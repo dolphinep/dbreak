@@ -1,7 +1,9 @@
 //! Execution plan model: parse what an engine's EXPLAIN returns into a tree of
 //! nodes the UI can draw (DataGrip's plan tab shows the same tree: node type,
 //! relation, cost, estimated / actual rows). PostgreSQL: `EXPLAIN (FORMAT
-//! JSON)`; SQLite: the `EXPLAIN QUERY PLAN` rows (steps only, no costs).
+//! JSON)`; SQLite: the `EXPLAIN QUERY PLAN` rows (steps only, no costs);
+//! MySQL: `EXPLAIN FORMAT=JSON` (estimates) and `EXPLAIN ANALYZE` (the
+//! indented tree, with actual rows and times).
 
 use serde_json::Value;
 
@@ -212,13 +214,296 @@ pub fn parse_sqlite(rows: &[(i64, i64, String)]) -> Option<Plan> {
     })
 }
 
+// ------------------------------------------------------------------ MySQL
+
+/// A MySQL cost: a string ("41.25") in FORMAT=JSON, sometimes a number.
+fn cost(v: &Value, key: &str) -> Option<f64> {
+    match v.get(key)? {
+        Value::String(s) => s.parse().ok(),
+        Value::Number(n) => n.as_f64(),
+        _ => None,
+    }
+}
+
+fn mysql_node(node_type: &str, detail: String) -> PlanNode {
+    let mut n = step(node_type);
+    n.full_scan = false;
+    n.detail = detail;
+    n
+}
+
+/// MySQL `access_type` → the words a reader understands.
+fn access_label(access: &str) -> &'static str {
+    match access {
+        "ALL" => "Full table scan",
+        "index" => "Full index scan",
+        "range" => "Index range scan",
+        "ref" | "ref_or_null" => "Index lookup",
+        "eq_ref" => "Unique key lookup",
+        "const" | "system" => "Single row",
+        "fulltext" => "Full-text search",
+        "index_merge" => "Index merge",
+        _ => "Table access",
+    }
+}
+
+fn mysql_table(t: &Value) -> PlanNode {
+    let access = text(t, "access_type").unwrap_or_default();
+    let mut detail = text(t, "table_name").unwrap_or_default();
+    if let Some(k) = text(t, "key") {
+        detail.push_str(&format!(" · using {k}"));
+    }
+    let mut n = mysql_node(access_label(&access), detail);
+    n.full_scan = access == "ALL";
+    // Each table's own share (read + evaluate); `prefix_cost` is cumulative
+    // along the join and would count earlier tables again.
+    if let Some(c) = t.get("cost_info") {
+        n.startup_cost = cost(c, "read_cost").unwrap_or(0.0);
+        n.total_cost = n.startup_cost + cost(c, "eval_cost").unwrap_or(0.0);
+    }
+    n.plan_rows = cost(t, "rows_examined_per_scan").unwrap_or(0.0);
+    for (key, label) in [
+        ("attached_condition", "Filter"),
+        ("possible_keys", "Possible keys"),
+        ("used_key_parts", "Key parts"),
+        ("ref", "Ref"),
+        ("rows_produced_per_join", "Rows produced"),
+        ("filtered", "Filtered %"),
+    ] {
+        if let Some(x) = t.get(key) {
+            let s = match x {
+                Value::String(s) => s.clone(),
+                Value::Array(a) => a
+                    .iter()
+                    .map(|e| {
+                        e.as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| e.to_string())
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                other => other.to_string(),
+            };
+            n.extras.push((label.to_owned(), s));
+        }
+    }
+    if let Some(q) = t.get("materialized_from_subquery") {
+        n.children = mysql_children(q);
+    }
+    n
+}
+
+/// The operations inside one JSON object, in the order MySQL nests them.
+fn mysql_children(v: &Value) -> Vec<PlanNode> {
+    let mut out = Vec::new();
+    let Some(obj) = v.as_object() else {
+        return out;
+    };
+    for (key, val) in obj {
+        match key.as_str() {
+            "query_block" => out.push(mysql_block(val)),
+            "table" => out.push(mysql_table(val)),
+            "nested_loop" => {
+                let mut n = mysql_node("Nested loop", String::new());
+                for item in val.as_array().into_iter().flatten() {
+                    n.children.extend(mysql_children(item));
+                }
+                n.total_cost = n.children.iter().map(|c| c.total_cost).sum();
+                out.push(n);
+            }
+            "ordering_operation" | "grouping_operation" | "duplicates_removal" | "windowing"
+            | "buffer_result" => {
+                let name = match key.as_str() {
+                    "ordering_operation" => "Sort",
+                    "grouping_operation" => "Group",
+                    "duplicates_removal" => "Distinct",
+                    "windowing" => "Window",
+                    _ => "Buffer",
+                };
+                let filesort = val.get("using_filesort").and_then(Value::as_bool) == Some(true);
+                let temp = val.get("using_temporary_table").and_then(Value::as_bool) == Some(true);
+                let mut how = Vec::new();
+                if filesort {
+                    how.push("filesort");
+                }
+                if temp {
+                    how.push("temporary table");
+                }
+                let label = if how.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{name} ({})", how.join(", "))
+                };
+                let mut n = mysql_node(&label, String::new());
+                n.children = mysql_children(val);
+                let own = val
+                    .get("cost_info")
+                    .and_then(|c| cost(c, "sort_cost"))
+                    .unwrap_or(0.0);
+                n.total_cost = own + n.children.iter().map(|c| c.total_cost).sum::<f64>();
+                out.push(n);
+            }
+            "union_result" => {
+                let mut n = mysql_node("Union", String::new());
+                for q in val
+                    .get("query_specifications")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    n.children.extend(mysql_children(q));
+                }
+                out.push(n);
+            }
+            "attached_subqueries"
+            | "optimized_away_subqueries"
+            | "order_by_subqueries"
+            | "select_list_subqueries"
+            | "having_subqueries" => {
+                for q in val.as_array().into_iter().flatten() {
+                    out.extend(mysql_children(q));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn mysql_block(qb: &Value) -> PlanNode {
+    let id = qb
+        .get("select_id")
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    let mut n = mysql_node(&format!("Query block #{id}"), String::new());
+    if let Some(c) = qb.get("cost_info") {
+        n.total_cost = cost(c, "query_cost").unwrap_or(0.0);
+    }
+    if let Some(m) = text(qb, "message") {
+        n.extras.push(("Note".into(), m));
+    }
+    n.children = mysql_children(qb);
+    n
+}
+
+/// MySQL's `EXPLAIN FORMAT=JSON` text: a tree of query blocks, nested loops,
+/// sorts and table accesses with cost estimates.
+pub fn parse_mysql_json(json: &str) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let qb = v.get("query_block")?;
+    Some(Plan {
+        root: mysql_block(qb),
+        planning_ms: None,
+        execution_ms: None,
+        costs: true,
+        widths: false,
+        note: Some(
+            "MySQL EXPLAIN FORMAT=JSON: cost = read + evaluate per table, rows = examined per scan"
+                .into(),
+        ),
+        raw: json.to_owned(),
+        raw_label: "Copy JSON",
+    })
+}
+
+/// `name=1.5` inside a MySQL tree line.
+fn tree_num(s: &str, key: &str) -> Option<f64> {
+    let at = s.find(key)? + key.len();
+    let rest = &s[at..];
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == 'e' || c == '+' || c == '-'))
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+/// MySQL's `EXPLAIN ANALYZE` / `FORMAT=TREE` text: one `-> step` per line,
+/// indented four spaces per level, with `(cost=… rows=…)` and
+/// `(actual time=a..b rows=… loops=…)`.
+pub fn parse_mysql_tree(text: &str) -> Option<Plan> {
+    let mut stack: Vec<(usize, PlanNode)> = Vec::new();
+    let mut roots: Vec<PlanNode> = Vec::new();
+    let mut analyzed = false;
+    fn attach(stack: &mut Vec<(usize, PlanNode)>, roots: &mut Vec<PlanNode>, depth: usize) {
+        while stack.last().is_some_and(|(d, _)| *d >= depth) {
+            let (_, n) = stack.pop().expect("node");
+            match stack.last_mut() {
+                Some((_, p)) => p.children.push(n),
+                None => roots.push(n),
+            }
+        }
+    }
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        let Some(body) = trimmed.strip_prefix("-> ") else {
+            continue;
+        };
+        let depth = line.len() - trimmed.len();
+        let label_end = body.find("  (").unwrap_or(body.len());
+        let label = body[..label_end].trim();
+        let figures = &body[label_end..];
+        let mut n = mysql_node(label, String::new());
+        n.full_scan = label.starts_with("Table scan on");
+        if let Some(c) = figures.find("(cost=") {
+            let part = &figures[c..];
+            let part = &part[..part.find(')').unwrap_or(part.len())];
+            n.total_cost = tree_num(part, "cost=").unwrap_or(0.0);
+            n.plan_rows = tree_num(part, "rows=").unwrap_or(0.0);
+        }
+        if let Some(a) = figures.find("(actual time=") {
+            analyzed = true;
+            let part = &figures[a..];
+            let part = &part[..part.find(')').unwrap_or(part.len())];
+            n.actual_ms = part
+                .split_once("..")
+                .and_then(|(_, r)| tree_num(&format!("x={r}"), "x="));
+            n.actual_rows = tree_num(part, "rows=");
+            n.loops = tree_num(part, "loops=");
+        }
+        attach(&mut stack, &mut roots, depth);
+        stack.push((depth, n));
+    }
+    attach(&mut stack, &mut roots, 0);
+    let root = match roots.len() {
+        0 => return None,
+        1 => roots.remove(0),
+        _ => {
+            let mut r = mysql_node("Query", String::new());
+            r.children = roots;
+            r
+        }
+    };
+    Some(Plan {
+        root,
+        planning_ms: None,
+        execution_ms: None,
+        costs: true,
+        widths: false,
+        note: Some(if analyzed {
+            "MySQL EXPLAIN ANALYZE: estimated cost / rows, then what actually ran".into()
+        } else {
+            "MySQL EXPLAIN FORMAT=TREE: estimated cost / rows".into()
+        }),
+        raw: text.to_owned(),
+        raw_label: "Copy plan",
+    })
+}
+
 /// A plan drawn from a result page, if the page is one: PostgreSQL's single
-/// `QUERY PLAN` cell in JSON.
+/// `QUERY PLAN` cell in JSON, SQLite's plan rows, or MySQL's single
+/// `EXPLAIN` cell (JSON or tree).
 pub fn from_page(page: &crate::driver::Page) -> Option<Plan> {
     let first = page.columns.first()?;
     if page.columns.len() == 1 && first.name == "QUERY PLAN" && page.rows.len() == 1 {
         let json = page.rows[0].first()?.as_deref()?;
         return parse(json);
+    }
+    if page.columns.len() == 1 && first.name == "EXPLAIN" && page.rows.len() == 1 {
+        let cell = page.rows[0].first()?.as_deref()?;
+        return if cell.trim_start().starts_with('{') {
+            parse_mysql_json(cell)
+        } else {
+            parse_mysql_tree(cell)
+        };
     }
     let names: Vec<&str> = page.columns.iter().map(|c| c.name.as_str()).collect();
     if names == ["id", "parent", "notused", "detail"] {
@@ -335,6 +620,48 @@ mod tests {
         assert_eq!(p.root.children[0].label(), "CORRELATED SCALAR SUBQUERY 1");
         assert_eq!(strip_explain("EXPLAIN QUERY PLAN select 1"), "select 1");
         assert_eq!(strip_explain("explain (format json) select 1"), "select 1");
+    }
+
+    #[test]
+    fn mysql_json_plan_becomes_a_tree() {
+        let json = r#"{"query_block": {"select_id": 1, "cost_info": {"query_cost": "41.25"},
+          "ordering_operation": {"using_filesort": true,
+            "nested_loop": [
+              {"table": {"table_name": "o", "access_type": "ALL", "rows_examined_per_scan": 400,
+                 "cost_info": {"read_cost": "1.00", "prefix_cost": "41.00"},
+                 "attached_condition": "(`breakfast`.`o`.`status` = 'paid')"}},
+              {"table": {"table_name": "c", "access_type": "eq_ref", "key": "PRIMARY",
+                 "rows_examined_per_scan": 1, "cost_info": {"prefix_cost": "41.25"}}}
+            ]}}}"#;
+        let p = parse_mysql_json(json).expect("plan");
+        assert_eq!(p.root.label(), "Query block #1");
+        assert_eq!(p.root.total_cost, 41.25);
+        let sort = &p.root.children[0];
+        assert_eq!(sort.node_type, "Sort (filesort)");
+        let lp = &sort.children[0];
+        assert_eq!(lp.node_type, "Nested loop");
+        assert_eq!(lp.children.len(), 2);
+        assert!(lp.children[0].full_scan);
+        assert_eq!(lp.children[0].plan_rows, 400.0);
+        assert_eq!(lp.children[0].extras[0].0, "Filter");
+        assert_eq!(
+            lp.children[1].label(),
+            "Unique key lookup on c · using PRIMARY"
+        );
+        assert!(!lp.children[1].full_scan);
+    }
+
+    #[test]
+    fn mysql_analyze_tree_nests_by_indent() {
+        let text = "-> Nested loop inner join  (cost=181 rows=400) (actual time=0.1..1.9 rows=400 loops=1)\n    -> Table scan on o  (cost=41 rows=400) (actual time=0.05..0.4 rows=400 loops=1)\n    -> Single-row index lookup on c using PRIMARY (id=o.customer_id)  (cost=0.25 rows=1) (actual time=0.002..0.002 rows=1 loops=400)\n";
+        let p = parse_mysql_tree(text).expect("plan");
+        assert_eq!(p.root.node_type, "Nested loop inner join");
+        assert_eq!(p.root.total_cost, 181.0);
+        assert_eq!(p.root.actual_rows, Some(400.0));
+        assert_eq!(p.root.actual_ms, Some(1.9));
+        assert_eq!(p.root.children.len(), 2);
+        assert!(p.root.children[0].full_scan);
+        assert_eq!(p.root.children[1].loops, Some(400.0));
     }
 
     #[test]

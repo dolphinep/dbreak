@@ -78,6 +78,7 @@ pub(super) fn engine_icon(k: wsp::Kind) -> &'static str {
     match k {
         wsp::Kind::Postgres => icon::DATABASE,
         wsp::Kind::Sqlite => icon::FEATHER,
+        wsp::Kind::Mysql => icon::FISH_SIMPLE,
     }
 }
 
@@ -178,6 +179,14 @@ impl SourceEditor {
     fn apply_url(&mut self) {
         match wsp::parse_url(&self.url) {
             Ok(u) => {
+                let kind = u.kind.unwrap_or(wsp::Kind::Postgres);
+                if kind != self.draft.kind {
+                    if self.port.trim() == self.draft.kind.default_port().to_string() {
+                        self.port = kind.default_port().to_string();
+                    }
+                    self.draft.kind = kind;
+                    self.test = TestState::Idle;
+                }
                 if let Some(h) = u.host {
                     self.draft.host = h;
                 }

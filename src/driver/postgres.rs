@@ -684,6 +684,85 @@ async fn export(
 mod live_tests {
     use super::*;
 
+    /// The worker against the demo PostgreSQL: `demo/up.sh`, then
+    /// `DATAFASTZ_TEST_PG=postgres://breakfast:breakfast@127.0.0.1:55439/breakfast
+    /// cargo test pg_live -- --ignored`. Read-only: touches no rows.
+    #[test]
+    #[ignore = "needs DATAFASTZ_TEST_PG (demo/up.sh)"]
+    fn pg_live_paging_plan_and_read_only() {
+        let Ok(url) = std::env::var("DATAFASTZ_TEST_PG") else {
+            eprintln!("DATAFASTZ_TEST_PG not set; skipped");
+            return;
+        };
+        let u = crate::workspace::parse_url(&url).expect("DATAFASTZ_TEST_PG");
+        let info = ConnectionInfo {
+            host: u.host.unwrap_or_else(|| "127.0.0.1".into()),
+            port: u.port.unwrap_or(5432),
+            user: u.user.unwrap_or_default(),
+            password: u.password.unwrap_or_default(),
+            database: u.database.unwrap_or_default(),
+            ssl: SslMode::Disable,
+            read_only: true,
+            ..Default::default()
+        };
+        let h = DbHandle::spawn(|| {});
+        let wait = |h: &DbHandle| {
+            for _ in 0..1000 {
+                if let Some(r) = h.try_recv() {
+                    return r;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("no response")
+        };
+        h.send(Request::Connect(info));
+        assert!(matches!(wait(&h), Response::Connected(_)));
+        let d = PG.paging(0, 501);
+        h.send(Request::Run {
+            id: 1,
+            sql: format!("select m.* from menu m order by id{d}"),
+            params: Vec::new(),
+            offset: 0,
+            page_size: 500,
+            mode: RunMode::Table,
+        });
+        match wait(&h) {
+            Response::Rows { page, .. } => {
+                assert_eq!(
+                    (page.rows.len(), page.total, page.precise),
+                    (500, 501, false)
+                )
+            }
+            other => panic!("{other:?}"),
+        }
+        h.send(Request::Run {
+            id: 2,
+            sql: PG
+                .explain("select * from menu where id = 1", false)
+                .unwrap(),
+            params: Vec::new(),
+            offset: 0,
+            page_size: 500,
+            mode: RunMode::Console,
+        });
+        match wait(&h) {
+            Response::Rows { page, .. } => assert!(crate::plan::from_page(&page).is_some()),
+            other => panic!("{other:?}"),
+        }
+        h.send(Request::Run {
+            id: 3,
+            sql: "update menu set price = price where id = -1".into(),
+            params: Vec::new(),
+            offset: 0,
+            page_size: 500,
+            mode: RunMode::Console,
+        });
+        match wait(&h) {
+            Response::Error { message, .. } => assert!(message.contains("25006"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// Manual check of the SSH tunnel against a real server (needs a network,
     /// so it is ignored by default). `DATAFASTZ_TEST_SSH=user@host:port`,
     /// `DATAFASTZ_TEST_SSH_KEY=<key file>` (empty: ssh-agent), the `PG*`

@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use crate::workspace::{DataSource, SshTunnel, SslMode};
 
+pub mod mysql;
 pub mod postgres;
 pub mod sqlite;
 
@@ -126,6 +127,7 @@ pub fn dialect(engine: Engine) -> &'static dyn Dialect {
     match engine {
         Engine::Postgres => &postgres::PG,
         Engine::Sqlite => &sqlite::SQLITE,
+        Engine::Mysql => &mysql::MYSQL,
     }
 }
 
@@ -187,6 +189,7 @@ async fn connect(info: &ConnectionInfo) -> anyhow::Result<Box<dyn Driver>> {
     match info.engine {
         Engine::Postgres => Ok(Box::new(postgres::PgDriver::connect(info).await?)),
         Engine::Sqlite => Ok(Box::new(sqlite::SqliteDriver::connect(info).await?)),
+        Engine::Mysql => Ok(Box::new(mysql::MysqlDriver::connect(info).await?)),
     }
 }
 
@@ -196,6 +199,7 @@ pub fn test_connection(info: &ConnectionInfo) -> Result<(String, u128, u128), St
     match info.engine {
         Engine::Postgres => postgres::test_connection(info),
         Engine::Sqlite => sqlite::test_connection(info),
+        Engine::Mysql => mysql::test_connection(info),
     }
 }
 
@@ -1004,7 +1008,10 @@ fn error(id: Option<u64>, e: anyhow::Error) -> Response {
 
 /// "db error" alone helps nobody: each engine adds its own detail.
 pub fn describe(e: &anyhow::Error) -> String {
-    if let Some(s) = postgres::describe(e).or_else(|| sqlite::describe(e)) {
+    if let Some(s) = postgres::describe(e)
+        .or_else(|| sqlite::describe(e))
+        .or_else(|| mysql::describe(e))
+    {
         return s;
     }
     e.to_string()

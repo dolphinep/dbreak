@@ -583,11 +583,44 @@ impl DataFastzApp {
             let at = sources.iter().take_while(|s| !s.saved).count();
             sources.insert(at, SourceState::new(ds, false, &ctx));
         }
+        // V5: DATAFASTZ_MYSQL=mysql://user:pass@host:port/db adds an unsaved
+        // MySQL source (password kept in memory only, like PGPASSWORD).
+        if let Some(url) = std::env::var("DATAFASTZ_MYSQL")
+            .ok()
+            .filter(|u| !u.is_empty())
+        {
+            match wsp::parse_url(&url) {
+                Ok(u) => {
+                    let database = u.database.unwrap_or_default();
+                    let ds = DataSource {
+                        id: "env-mysql".into(),
+                        name: if database.is_empty() {
+                            "mysql".into()
+                        } else {
+                            database.clone()
+                        },
+                        kind: wsp::Kind::Mysql,
+                        host: u.host.unwrap_or_else(|| "127.0.0.1".into()),
+                        port: u.port.unwrap_or(3306),
+                        user: u.user.unwrap_or_else(|| "root".into()),
+                        database,
+                        ssl: u.ssl.unwrap_or_default(),
+                        ..Default::default()
+                    };
+                    secrets.remember("env-mysql", u.password.unwrap_or_default());
+                    let at = sources.iter().take_while(|s| !s.saved).count();
+                    sources.insert(at, SourceState::new(ds, false, &ctx));
+                }
+                Err(e) => log::warn!("DATAFASTZ_MYSQL ignored: {e}"),
+            }
+        }
         let has = |id: &str| sources.iter().any(|s| s.ds.id == id);
         let active_source = if matches!(demo.as_deref(), Some("readonly" | "readonly-allow")) {
             "env-prod".to_owned()
         } else if demo.as_deref() == Some("sqlite") && has("env-sqlite") {
             "env-sqlite".to_owned()
+        } else if demo.as_deref() == Some("mysql") && has("env-mysql") {
+            "env-mysql".to_owned()
         } else if has(&ws_file.active_source) && !env {
             ws_file.active_source.clone()
         } else {
@@ -712,9 +745,10 @@ impl DataFastzApp {
             focus_erd: None,
             erd_png: None,
         };
-        // PG* variables connect at once (demos, demo/up.sh); saved sources
-        // connect when opened in the explorer or used by a console.
-        if env {
+        // Sources from the environment (PG*, DATAFASTZ_SQLITE / _MYSQL)
+        // connect at once (demos); saved sources connect when opened in the
+        // explorer or used by a console.
+        if app.sources.iter().any(|s| !s.saved) {
             for si in 0..app.sources.len() {
                 if !app.sources[si].saved {
                     app.connect_source(si);
@@ -890,6 +924,46 @@ impl DataFastzApp {
                 && self.demo_ready_tab().is_some()
                 && self.erds.last().is_some_and(erd::ErdView::settled)
             {
+                self.demo_state = 3;
+            }
+            return;
+        }
+        // V5: a MySQL source, a table open, then the EXPLAIN plan of a join.
+        if mode == "mysql" {
+            let Some(si) = self.csrc(self.active) else {
+                return;
+            };
+            if self.demo_state == 0
+                && !self.sources[si].tables.is_empty()
+                && self.consoles[self.active].connected
+            {
+                self.show_log = false;
+                let schema = self.sources[si].ds.database.clone();
+                self.open_table(schema, "orders".into());
+                self.demo_state = 1;
+            } else if self.demo_state == 1 && self.demo_ready_tab().is_some() {
+                self.consoles[self.active].cursor = Some(5..5);
+                self.explain_at_caret(false);
+                self.demo_state = 2;
+            } else if self.demo_state == 2
+                && self.consoles[self.active]
+                    .tabs
+                    .last()
+                    .is_some_and(|t| t.plan.is_some())
+            {
+                self.demo_state = 3;
+            }
+            return;
+        }
+        // V5: one source per engine in the explorer, each with its icon.
+        if mode == "engines" {
+            let all = self.sources.len() >= 3
+                && self.sources.iter().all(|s| !s.tables.is_empty() || s.saved);
+            if self.demo_state == 0 && all && self.consoles[self.active].connected {
+                self.show_log = false;
+                self.execute_at_caret();
+                self.demo_state = 1;
+            } else if self.demo_state == 1 && self.demo_ready_tab().is_some() {
                 self.demo_state = 3;
             }
             return;
@@ -3670,6 +3744,8 @@ impl DataFastzApp {
                         "erd-focus",
                         "graph",
                         "sqlite",
+                        "mysql",
+                        "engines",
                     ]
                     .contains(&m) =>
             {

@@ -28,15 +28,18 @@ pub enum Kind {
     #[default]
     Postgres,
     Sqlite,
+    /// MySQL and MariaDB (same wire protocol).
+    Mysql,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 2] = [Kind::Postgres, Kind::Sqlite];
+    pub const ALL: [Kind; 3] = [Kind::Postgres, Kind::Sqlite, Kind::Mysql];
 
     pub fn label(self) -> &'static str {
         match self {
             Kind::Postgres => "PostgreSQL",
             Kind::Sqlite => "SQLite",
+            Kind::Mysql => "MySQL",
         }
     }
 
@@ -45,6 +48,7 @@ impl Kind {
         match self {
             Kind::Postgres => "pg",
             Kind::Sqlite => "sqlite",
+            Kind::Mysql => "mysql",
         }
     }
 
@@ -57,6 +61,7 @@ impl Kind {
         match self {
             Kind::Postgres => 5432,
             Kind::Sqlite => 0,
+            Kind::Mysql => 3306,
         }
     }
 }
@@ -381,6 +386,8 @@ pub fn file_stem(name: &str) -> String {
 /// caller can hand it straight to the keychain.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ParsedUrl {
+    /// `mysql://` / `mariadb://` name the engine; `None` = PostgreSQL.
+    pub kind: Option<Kind>,
     pub host: Option<String>,
     pub port: Option<u16>,
     pub user: Option<String>,
@@ -389,14 +396,24 @@ pub struct ParsedUrl {
     pub ssl: Option<SslMode>,
 }
 
-/// Parse `postgres[ql]://[user[:password]@][host][:port][/db][?sslmode=…]`.
+/// Parse `postgres[ql]://[user[:password]@][host][:port][/db][?sslmode=…]`,
+/// or the same shape with `mysql://` / `mariadb://` (`?ssl-mode=…`).
 /// Percent-escapes are decoded; IPv6 hosts go in brackets.
 pub fn parse_url(url: &str) -> Result<ParsedUrl, String> {
     let url = url.trim();
-    let rest = url
+    let (kind, rest) = if let Some(r) = url
         .strip_prefix("postgresql://")
         .or_else(|| url.strip_prefix("postgres://"))
-        .ok_or("expected postgres:// or postgresql://")?;
+    {
+        (None, r)
+    } else if let Some(r) = url
+        .strip_prefix("mysql://")
+        .or_else(|| url.strip_prefix("mariadb://"))
+    {
+        (Some(Kind::Mysql), r)
+    } else {
+        return Err("expected postgres://, mysql:// or mariadb://".into());
+    };
     let (main, query) = match rest.split_once('?') {
         Some((m, q)) => (m, Some(q)),
         None => (rest, None),
@@ -405,7 +422,10 @@ pub fn parse_url(url: &str) -> Result<ParsedUrl, String> {
         Some((a, p)) => (a, Some(p)),
         None => (main, None),
     };
-    let mut out = ParsedUrl::default();
+    let mut out = ParsedUrl {
+        kind,
+        ..Default::default()
+    };
     // The password may contain '@' only when escaped; split at the last one.
     let hostport = match authority.rsplit_once('@') {
         Some((userinfo, hp)) => {
@@ -447,6 +467,17 @@ pub fn parse_url(url: &str) -> Result<ParsedUrl, String> {
         match k {
             "sslmode" => {
                 out.ssl = Some(SslMode::parse(&v).ok_or(format!("unknown sslmode {v:?}"))?);
+            }
+            // MySQL's spelling: DISABLED / PREFERRED / REQUIRED / VERIFY_CA / VERIFY_IDENTITY.
+            "ssl-mode" | "ssl_mode" => {
+                let pg = match v.to_ascii_uppercase().as_str() {
+                    "DISABLED" => "disable",
+                    "PREFERRED" => "prefer",
+                    "REQUIRED" => "require",
+                    "VERIFY_CA" | "VERIFY_IDENTITY" => "verify-full",
+                    _ => "",
+                };
+                out.ssl = Some(SslMode::parse(pg).ok_or(format!("unknown ssl-mode {v:?}"))?);
             }
             "host" if out.host.is_none() => out.host = Some(v),
             "port" if out.port.is_none() => {
@@ -584,7 +615,14 @@ mod tests {
 
     #[test]
     fn url_errors() {
-        assert!(parse_url("mysql://x").is_err());
+        assert!(parse_url("oracle://x").is_err());
+        let m = parse_url("mysql://breakfast:pw@127.0.0.1:33069/shop?ssl-mode=REQUIRED").unwrap();
+        assert_eq!(m.kind, Some(Kind::Mysql));
+        assert_eq!(m.port, Some(33069));
+        assert_eq!(m.database.as_deref(), Some("shop"));
+        assert_eq!(m.ssl, Some(SslMode::Require));
+        assert_eq!(parse_url("mariadb://h").unwrap().kind, Some(Kind::Mysql));
+        assert_eq!(parse_url("postgres://h").unwrap().kind, None);
         assert!(parse_url("postgres://h:notaport/db").is_err());
         assert!(parse_url("postgres://h/db?sslmode=maybe").is_err());
         assert!(parse_url("postgres://u:%zz@h").is_err());
