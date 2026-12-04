@@ -105,7 +105,7 @@ Crate ที่ตรง egui 0.38 แล้ว: `egui_dock 0.23`, `egui-phospho
 | **V1** | Shell + design system | `src/ui/` tokens/widgets, egui-phosphor, egui_dock, activity bar, status bar, Cmd+K, theme dark/light, ย้ายหน้าจอเดิมเข้า dock · mock ให้ปิงเลือกก่อน | ปิงดูแล้วบอก "ไม่เก่าแล้ว" · ทุกฟีเจอร์ R1–R5 ยังใช้ได้ |
 | **V2** | Data table v2 | A1–A10 ทั้งหมด (sort ทุกผล, pagination bar, แถวใหม่บน, transpose/record view, cell viewer, filter chips, copy/export ทั้งผล, error ใกล้กริด, column prefs) | ทำ 4 อย่างในคลิปปิง (sort / แก้ / ลบ / เพิ่ม) ไม่ต้องเลื่อนหา ไม่ต้องอ่าน Output |
 | **V3** | Workspace + หลาย connection | B11, B14, B15, keychain, prod guard, SSH tunnel, console เป็นไฟล์, snippets | เปิด 2 DB พร้อมกัน สลับ console ระหว่างกันได้ ปิดเปิดแอปแล้ว layout+ไฟล์กลับมา |
-| **V4** | ERD + graph | C18–C20 บน painter ของ egui, auto-layout, export PNG/SVG | demo DB 3 ตาราง + DB จริงของปิง 50+ ตาราง ยังลื่น (60 fps) |
+| **V4** ✅ | ERD + graph | C18–C20 บน painter ของ egui, auto-layout, export PNG/SVG | demo DB 3 ตาราง + DB จริงของปิง 50+ ตาราง ยังลื่น (60 fps) — **เสร็จ 5 ธ.ค. 2026** (schema `shop` 12 ตาราง + เทส layout 200 ตาราง; DB จริงของปิงยังไม่ได้ลอง) |
 | **V5** | Dialects | D21 trait + SQLite + MySQL (+ Mongo ถ้าทัน), D22 | สลับ DB แล้ว tree/กริด/DDL/explain ทำงาน · เทสต่อ dialect |
 | **V6** | Terminal + AI + MCP | E23–24, F25–27 | เปิด cloud-sql-proxy ในแอป → ต่อ DB → ถาม AI ให้เขียน query → รัน read-only · Claude Code ต่อ MCP ของแอปได้ |
 

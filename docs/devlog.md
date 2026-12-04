@@ -1,5 +1,99 @@
 # DataFastz devlog
 
+## V4 — ERD + relationship graph (Dec 2026)
+
+**Goal.** PLAN §3-C items 18–19: a Liam-style ER diagram (zoom / pan, key
+icons, crow's feet, click a table to highlight what it touches, side pane,
+auto-layout, export) and a relationship graph as a second view of the same
+engine, drawn on egui's painter.
+
+### What we built
+
+- `src/db.rs`: the constraint query now also returns `conkey` / `confrelid` /
+  `confkey` / `confdeltype` / `confupdtype`, the index query `indkey`, the table
+  query `reltuples`. Attribute numbers are turned into names after the column
+  query, so it is still one query per kind, cached in the source's schema model.
+- `src/erd/model.rs`: tables with flagged columns (pk, fk target, unique,
+  indexed) and relations (columns both ends, 1:1 vs 1:N, optional, on delete /
+  on update), `focus(table, hops)` by BFS.
+- `src/erd/layout.rs`, `geom.rs`, `graph.rs`, `svg.rs`, `png.rs`: pure and tested;
+  `canvas.rs`: the egui part; `src/app/erd.rs`: the dock tab, toolbar, side
+  pane, persistence, export, demos.
+- `demo/seed-erd.sql`: a 12-table `shop` schema (1:N, a 1:1 payment, a
+  self-referencing category tree, a many-to-many join, composite keys, every
+  common ON DELETE action, a little data, `analyze` for the row badges).
+
+### Decisions
+
+- **Layout: layered, not force-directed, for the diagram.** Cards with columns
+  need straight columns of cards to read; FK direction gives a natural left →
+  right order (referenced tables left). Steps: connected components; cycle
+  breaking by an iterative DFS that ignores edges back onto the stack;
+  longest-path layering; 8 alternating barycentre sweeps; cards stacked per
+  layer and centred; components stacked biggest first; tables without
+  relations in a √n-wide grid below. Tables are visited in name order, so the
+  output does not depend on catalog order (a test shuffles the input). 200
+  tables lay out in a few milliseconds; the result is cached and only redone on
+  a schema reload, the keys-only toggle or Re-layout.
+- **Card sizes come from a character-width estimate**, not measured text, so
+  the layout and the SVG writer need no font and stay pure. The canvas clips
+  text to the card in case the estimate is short.
+- **Edges: cubic beziers between column rows**, leaving the side that faces
+  the other card; cards in the same layer (or a self-reference) leave and enter
+  on the right and bulge out. Orthogonal routing would need obstacle avoidance
+  to look better than this; curves read fine at 12 tables and degrade
+  gracefully at 200. Markers are information engineering: crow's foot for
+  many, two bars for one, a circle for a nullable FK.
+- **One geometry, three renderers.** `geom.rs` produces card rects, row rects,
+  curves and marker segments; the canvas, the SVG writer and (through the SVG)
+  the PNG all draw the same numbers.
+- **PNG = our SVG rasterised by resvg** (tiny-skia underneath, text through
+  usvg with the app's bundled fonts) at 2×, on a background thread. An
+  offscreen egui pass in eframe would need our own GL framebuffer and a second
+  frame of the whole UI; writing a text rasteriser for tiny-skia by hand would
+  duplicate what usvg already does. Cost: about 1 MB of crates.
+- **Graph: Fruchterman–Reingold** with a cooling temperature, extra push
+  when circles would touch and a weak pull to the centre so components stay in
+  view. 300 steps, 5 per frame ≈ 1 s, then frozen; the view refits while it
+  moves. Circle radius grows with log(rows).
+- **`Tab::Erd(u64)`, not `Tab::Erd { source, scope }`**: dock tabs must be
+  `Copy + Hash` (the dock layout is serialised), so the tab holds a uid and the
+  view (source, scope, model, layout, camera, selection) lives in `app.erds`.
+  ERD tabs are not restored with the layout; they rebuild in milliseconds.
+- **Positions per data source and scope** in `<workspace>/erd/<source>.json`
+  (`"schema:shop" → table → [x, y]`), because a focused view's auto-layout is
+  different from the schema's, and mixing them scatters the cards.
+- Cross-schema FKs are dropped in a schema diagram and kept in a focus view.
+
+### What was hard in the egui painter
+
+- **The first fit was wrong.** The side pane settles its width a frame after
+  the canvas is first allocated, so a fit done on frame one left cards under
+  the pane. The canvas now remembers that the view is an untouched fit and
+  refits when its size changes, until the user pans or zooms.
+- **Context menus on painted items**: `Response::context_menu` has to be called
+  every frame while the menu is open, but the canvas only knew about the
+  right-click on its frame. The canvas now hands the item's response back
+  whenever its menu is open.
+- **Hit-testing**: cards use `ui.interact` per card (on top of the canvas's own
+  click-and-drag), edges are sampled into 24 segments for hover distance.
+- **Translucent tints over lines**: the selected circle's tint let edges show
+  through; draw an opaque base first.
+- ctrl+scroll already arrives as `zoom_delta`, so plain scroll pans and zoom
+  never fights it.
+
+### Left out (and why)
+
+- **Orthogonal edge routing** with obstacle avoidance: the curves are good
+  enough at this size; worth doing if real 50+ table schemas look tangled.
+- **Not checked on a real 50+ table database yet** (PLAN's V4 criterion): the
+  layout test covers 200 synthetic tables; frame time on the owner's DB still
+  needs a look.
+- Graph positions are not saved (the force layout is deterministic, it comes
+  back the same).
+- Filter by table name inside the ERD, comments on cards, and an "add a
+  relation" editor.
+
 ## V3 — workspace + many connections (Dec 2026)
 
 **Goal.** PLAN §3-B items 11, 14, 15, §3-D item 22 and §3-G: open two databases

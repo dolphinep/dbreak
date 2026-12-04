@@ -12,6 +12,61 @@ like one release at a time. Named after the channel, breakfastz.
 
 ![DataFastz V1: the new shell, connected, a console with a result and the explorer open](docs/screenshots/v1-shell.png)
 
+## V4 — ERD
+
+V3 put many databases side by side; V4 draws them. Every data source gets an
+ER diagram and a relationship graph, drawn on egui's own painter (no graph
+crate), built from the schema the app already introspects.
+
+![V4: the shop schema as an ER diagram, orders selected: its relations and neighbours stay bright, the rest dims, the side pane lists its columns, indexes, constraints and relations](docs/screenshots/v4-erd.png)
+
+- **diagram**: one card per table with its name, a row-count badge (planner
+  estimate) and its columns: key icon for primary keys, link icon for foreign
+  keys, the type in a muted colour. "Columns: All / Keys only" shrinks the
+  cards to their keys.
+- **relations** are bezier curves from the FK column's row to the referenced
+  column's row, with information-engineering ends: a crow's foot for many,
+  two bars for 1:1 (the FK columns are unique), a circle when the FK is
+  nullable. Hover a curve for `orders.customer_id → customers.id (on delete restrict)`.
+- **highlight related**: click a table and its relations and neighbours stay
+  bright while everything else dims; shift-click adds tables; the FK / key
+  rows on lit relations are tinted. Hovering a table does the same while
+  nothing is selected.
+- **auto-layout**: a layered layout along the FK direction (referenced tables
+  on the left), cycles and self-references handled, rows ordered to cut
+  crossings, tables without relations in a grid underneath. Deterministic,
+  computed once per schema load; "Re-layout" starts over.
+- **canvas**: drag the background or scroll to pan; ctrl+scroll / pinch to
+  zoom to the cursor (10 %–400 %); Fit (`F`), 100 %, `+` / `-`, `Esc` clears the
+  selection; a minimap in the corner (click or drag it to move). Drag cards
+  (shift-click several, drag them together); positions are saved per data
+  source in `<workspace>/erd/<source>.json`.
+- **side pane** for the selected table: columns with flags, indexes,
+  constraints, "References" and "Referenced by" (click one to jump), and
+  Open table / New console: select * / Show DDL. Right-click a card for the
+  same actions plus "Focus with neighbours"; double-click opens the table.
+- **scope**: the whole schema, or a table and its neighbours 1–3 hops away
+  (explorer → right-click a table → "Show in ERD (with neighbours)").
+
+![V4: orders and its direct neighbours](docs/screenshots/v4-erd-focus.png)
+
+- **relationship graph** (toggle Diagram / Graph): tables as circles sized by
+  row count, arrows along FKs, a force layout that settles in about a second
+  and then stays put. Same selection, highlight, pan and zoom; hover a circle
+  for its name, rows and links.
+
+![V4: the relationship graph of the shop schema](docs/screenshots/v4-graph.png)
+
+- **export**: "Export…" saves SVG (shapes and text, one `<path>` per relation,
+  readable in any browser or editor) or PNG at 2× to `~/Downloads`, with a
+  toast. The PNG is our own SVG rasterised with resvg, so both match the
+  canvas. Example: [`docs/screenshots/v4-erd.svg`](docs/screenshots/v4-erd.svg).
+- Open it from the activity bar (graph icon), the palette ("Show ERD",
+  "Show ERD of schema …", "Show relationship graph") or the explorer
+  (right-click a schema → "ERD of schema"). Light theme too:
+
+![V4: the same diagram in the light theme](docs/screenshots/v4-erd-light.png)
+
 ## V3 — workspace
 
 V2 made one database pleasant; V3 puts several of them side by side. A
@@ -291,6 +346,7 @@ edits / an explorer-opened table / a DDL tab / the completion popup / a second c
 V2 adds `sort|newrow|transpose|record|viewer|viewer-image|filter|export|fk` (the `v2-*.png` shots; `fk` tries a delete that a foreign key refuses, and is rolled back),
 and `DATAFASTZ_EXPORT_DIR=dir` changes where whole-result exports are written.
 V3 adds `sources` (a dev and a prod copy of the env source), `readonly` (an UPDATE refused on prod), `readonly-allow` (the same, then writes allowed and the statement rerun) and `editor` (the connection editor after Test connection) — the `v3-*.png` shots.
+V4 adds `erd` (the `shop` schema with `shop.orders` selected), `erd-light`, `erd-focus` (orders + 1 hop), `graph` and `erd-export` (writes `$DATAFASTZ_ERD_OUT`, default `docs/screenshots/v4-erd.svg`, plus a PNG when `DATAFASTZ_ERD_PNG=path` is set, then quits) — the `v4-*` shots; they need `demo/seed-erd.sql`, which `demo/up.sh` loads.
 Demo and screenshot runs never read or write the saved workspace and never touch the keychain (passwords stay in memory);
 `DATAFASTZ_KEEP_STATE=1` makes them persist anyway (use it with a throwaway `HOME`).
 `DATAFASTZ_KNOWN_HOSTS=file` checks SSH host keys against another known_hosts file.
@@ -300,6 +356,7 @@ The SSH tunnel has a live test that is ignored by default:
 `DATAFASTZ_TEST_SSH=user@host:port DATAFASTZ_TEST_SSH_KEY=path PG…=… cargo test ssh_tunnel_live -- --ignored`.
 
 Keys: Cmd+Enter run (in a result: Submit) · Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close result · Cmd+Shift+H history · Cmd+Shift+E explain · Cmd+Shift+O output · Ctrl+Space complete.
+In an ERD: F fit · + / - zoom · Esc clear selection · ctrl+scroll / pinch zoom · shift-click add to selection.
 In a result: Cmd+F find · Cmd+C copy as TSV · Cmd+A select all · Enter cell viewer · Cmd+N new row · Cmd+Delete delete rows · arrows / Shift+arrows move / extend.
 
 ## Roadmap
@@ -313,7 +370,8 @@ In a result: Cmd+F find · Cmd+C copy as TSV · Cmd+A select all · Enter cell v
 | R5 | explain plan, error chain prompt, results in editor, column stats |
 | V1 | new shell: design system, dock, command palette, toasts, light theme |
 | V2 | data table: sort, pagination bar, new rows, transpose / record, cell viewer, filter chips + find, copy as / streamed export, error banner, column prefs |
-| V3 | workspace: many data sources, keychain, prod guard, connection editor, TLS, SSH tunnel, consoles as files, snippets, workspaces (this one) |
+| V3 | workspace: many data sources, keychain, prod guard, connection editor, TLS, SSH tunnel, consoles as files, snippets, workspaces |
+| V4 | ERD + relationship graph: layered auto-layout, highlight related, side pane, focus with neighbours, minimap, SVG / PNG export (this one) |
 | next | see `docs/PLAN.md`; dialects if the series continues |
 
 ## Fonts

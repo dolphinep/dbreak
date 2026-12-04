@@ -1,0 +1,173 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1297" height="724" viewBox="-48.0 -48.0 1297.0 724.0" font-family="Inter, 'IBM Plex Sans Thai Looped', sans-serif">
+<rect x="-48.0" y="-48.0" width="1297.0" height="724.0" fill="#0f1117"/>
+<title>shop — 12 tables, 16 relations</title>
+<g fill="none" stroke-width="1.4" stroke="#626a7d">
+<g class="relation"><title>addresses.customer_id → customers.id (on delete cascade)</title><path class="rel" d="M320.0 71.0 C260.0 71.0 260.0 276.0 200.0 276.0"/>
+<path class="mark" d="M208.0 270.0 L208.0 282.0 M213.0 270.0 L213.0 282.0 M306.0 71.0 L320.0 64.0 M306.0 71.0 L320.0 71.0 M306.0 71.0 L320.0 78.0 M302.0 65.0 L302.0 77.0"/></g>
+<g class="relation"><title>cart_items.cart_id → carts.id (on delete cascade)</title><path class="rel" d="M654.0 403.0 C587.0 403.0 587.0 381.0 520.0 381.0"/>
+<path class="mark" d="M528.0 375.0 L528.0 387.0 M533.0 375.0 L533.0 387.0 M640.0 403.0 L654.0 396.0 M640.0 403.0 L654.0 403.0 M640.0 403.0 L654.0 410.0 M636.0 397.0 L636.0 409.0"/></g>
+<g class="relation"><title>cart_items.product_id → products.id (on delete restrict)</title><path class="rel" d="M654.0 425.0 C422.0 425.0 422.0 442.0 190.0 442.0"/>
+<path class="mark" d="M198.0 436.0 L198.0 448.0 M203.0 436.0 L203.0 448.0 M640.0 425.0 L654.0 418.0 M640.0 425.0 L654.0 425.0 M640.0 425.0 L654.0 432.0 M636.0 419.0 L636.0 431.0"/></g>
+<g class="relation"><title>carts.customer_id → customers.id (on delete set null)</title><path class="rel" d="M320.0 403.0 C260.0 403.0 260.0 276.0 200.0 276.0"/>
+<path class="mark" d="M208.0 270.0 L208.0 282.0 M306.0 403.0 L320.0 396.0 M306.0 403.0 L320.0 403.0 M306.0 403.0 L320.0 410.0 M302.0 397.0 L302.0 409.0"/><circle cx="217.0" cy="276.0" r="4.0" fill="#0f1117"/></g>
+<g class="relation"><title>categories.parent_id → categories.id (on delete set null)</title><path class="rel" d="M190.0 154.0 C227.8 154.0 227.8 132.0 190.0 132.0"/>
+<path class="mark" d="M198.0 126.0 L198.0 138.0 M204.0 154.0 L190.0 147.0 M204.0 154.0 L190.0 154.0 M204.0 154.0 L190.0 161.0 M208.0 148.0 L208.0 160.0"/><circle cx="207.0" cy="132.0" r="4.0" fill="#0f1117"/></g>
+<g class="relation"><title>order_items.order_id → orders.id (on delete cascade)</title><path class="rel" d="M988.0 475.0 C928.0 475.0 928.0 215.0 868.0 215.0"/>
+<path class="mark" d="M876.0 209.0 L876.0 221.0 M881.0 209.0 L881.0 221.0 M974.0 475.0 L988.0 468.0 M974.0 475.0 L988.0 475.0 M974.0 475.0 L988.0 482.0 M970.0 469.0 L970.0 481.0"/></g>
+<g class="relation"><title>order_items.product_id → products.id</title><path class="rel" d="M988.0 519.0 C589.0 519.0 589.0 442.0 190.0 442.0"/>
+<path class="mark" d="M198.0 436.0 L198.0 448.0 M203.0 436.0 L203.0 448.0 M974.0 519.0 L988.0 512.0 M974.0 519.0 L988.0 519.0 M974.0 519.0 L988.0 526.0 M970.0 513.0 L970.0 525.0"/></g>
+<g class="relation"><title>orders.customer_id → customers.id (on delete restrict)</title><path class="rel" d="M654.0 237.0 C427.0 237.0 427.0 276.0 200.0 276.0"/>
+<path class="mark" d="M208.0 270.0 L208.0 282.0 M213.0 270.0 L213.0 282.0 M640.0 237.0 L654.0 230.0 M640.0 237.0 L654.0 237.0 M640.0 237.0 L654.0 244.0 M636.0 231.0 L636.0 243.0"/></g>
+<g class="relation"><title>orders.shipping_address_id → addresses.id (on delete set null)</title><path class="rel" d="M654.0 259.0 C582.0 259.0 582.0 49.0 510.0 49.0"/>
+<path class="mark" d="M518.0 43.0 L518.0 55.0 M640.0 259.0 L654.0 252.0 M640.0 259.0 L654.0 259.0 M640.0 259.0 L654.0 266.0 M636.0 253.0 L636.0 265.0"/><circle cx="527.0" cy="49.0" r="4.0" fill="#0f1117"/></g>
+<g class="relation"><title>payments.order_id → orders.id (on delete cascade)</title><path class="rel" d="M988.0 309.0 C928.0 309.0 928.0 215.0 868.0 215.0"/>
+<path class="mark" d="M876.0 209.0 L876.0 221.0 M881.0 209.0 L881.0 221.0 M980.0 303.0 L980.0 315.0 M975.0 303.0 L975.0 315.0"/></g>
+<g class="relation"><title>product_categories.category_id → categories.id (on delete cascade)</title><path class="rel" d="M320.0 281.0 C255.0 281.0 255.0 132.0 190.0 132.0"/>
+<path class="mark" d="M198.0 126.0 L198.0 138.0 M203.0 126.0 L203.0 138.0 M306.0 281.0 L320.0 274.0 M306.0 281.0 L320.0 281.0 M306.0 281.0 L320.0 288.0 M302.0 275.0 L302.0 287.0"/></g>
+<g class="relation"><title>product_categories.product_id → products.id (on delete cascade)</title><path class="rel" d="M320.0 259.0 C255.0 259.0 255.0 442.0 190.0 442.0"/>
+<path class="mark" d="M198.0 436.0 L198.0 448.0 M203.0 436.0 L203.0 448.0 M306.0 259.0 L320.0 252.0 M306.0 259.0 L320.0 259.0 M306.0 259.0 L320.0 266.0 M302.0 253.0 L302.0 265.0"/></g>
+<g class="relation"><title>reviews.customer_id → customers.id (on delete set null)</title><path class="rel" d="M320.0 569.0 C260.0 569.0 260.0 276.0 200.0 276.0"/>
+<path class="mark" d="M208.0 270.0 L208.0 282.0 M306.0 569.0 L320.0 562.0 M306.0 569.0 L320.0 569.0 M306.0 569.0 L320.0 576.0 M302.0 563.0 L302.0 575.0"/><circle cx="217.0" cy="276.0" r="4.0" fill="#0f1117"/></g>
+<g class="relation"><title>reviews.product_id → products.id (on delete cascade)</title><path class="rel" d="M320.0 547.0 C255.0 547.0 255.0 442.0 190.0 442.0"/>
+<path class="mark" d="M198.0 436.0 L198.0 448.0 M203.0 436.0 L203.0 448.0 M306.0 547.0 L320.0 540.0 M306.0 547.0 L320.0 547.0 M306.0 547.0 L320.0 554.0 M302.0 541.0 L302.0 553.0"/></g>
+<g class="relation"><title>shipments.address_id → addresses.id</title><path class="rel" d="M988.0 143.0 C749.0 143.0 749.0 49.0 510.0 49.0"/>
+<path class="mark" d="M518.0 43.0 L518.0 55.0 M523.0 43.0 L523.0 55.0 M974.0 143.0 L988.0 136.0 M974.0 143.0 L988.0 143.0 M974.0 143.0 L988.0 150.0 M970.0 137.0 L970.0 149.0"/></g>
+<g class="relation"><title>shipments.order_id → orders.id (on delete cascade)</title><path class="rel" d="M988.0 121.0 C928.0 121.0 928.0 215.0 868.0 215.0"/>
+<path class="mark" d="M876.0 209.0 L876.0 221.0 M881.0 209.0 L881.0 221.0 M974.0 121.0 L988.0 114.0 M974.0 121.0 L988.0 121.0 M974.0 121.0 L988.0 128.0 M970.0 115.0 L970.0 127.0"/></g>
+</g>
+<g class="table" data-name="shop.addresses">
+<rect x="320.0" y="0.0" width="190.0" height="174.0" rx="6" fill="#161922" stroke="#2a2f3e" stroke-width="1"/>
+<path d="M320.0 34.0 V6.0 Q320.0 0.0 326.0 0.0 H504.0 Q510.0 0.0 510.0 6.0 V34.0 Z" fill="#1e2230"/>
+<rect x="320.0" y="8.0" width="3" height="18.0" rx="1.5" fill="#a6e6d9"/>
+<text x="332.0" y="21.5" font-size="13" font-weight="600" fill="#e6e8ef">addresses</text>
+<rect x="468.5" y="9.0" width="29.5" height="16" rx="8" fill="#0f1117"/><text x="483.2" y="20.8" font-size="10.5" text-anchor="middle" fill="#9aa1b2">150</text>
+<text x="332.0" y="52.5" font-size="8.5" font-weight="600" fill="#ffd54a">PK</text><text x="352.0" y="53.0" font-size="12.5" fill="#e6e8ef">id</text><text x="498.0" y="53.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="332.0" y="74.5" font-size="8.5" font-weight="600" fill="#a6e6d9">FK</text><text x="352.0" y="75.0" font-size="12.5" fill="#e6e8ef">customer_id</text><text x="498.0" y="75.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="352.0" y="97.0" font-size="12.5" fill="#9aa1b2">line1</text><text x="498.0" y="97.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">text</text>
+<text x="352.0" y="119.0" font-size="12.5" fill="#9aa1b2">city</text><text x="498.0" y="119.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">text</text>
+<text x="352.0" y="141.0" font-size="12.5" fill="#9aa1b2">postcode</text><text x="498.0" y="141.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">text</text>
+<text x="352.0" y="163.0" font-size="12.5" fill="#9aa1b2">country</text><text x="498.0" y="163.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">char(2)</text>
+</g>
+<g class="table" data-name="shop.cart_items">
+<rect x="654.0" y="354.0" width="190.0" height="108.0" rx="6" fill="#161922" stroke="#2a2f3e" stroke-width="1"/>
+<path d="M654.0 388.0 V360.0 Q654.0 354.0 660.0 354.0 H838.0 Q844.0 354.0 844.0 360.0 V388.0 Z" fill="#1e2230"/>
+<rect x="654.0" y="362.0" width="3" height="18.0" rx="1.5" fill="#a6e6d9"/>
+<text x="666.0" y="375.5" font-size="13" font-weight="600" fill="#e6e8ef">cart_items</text>
+<rect x="809.0" y="363.0" width="23.0" height="16" rx="8" fill="#0f1117"/><text x="820.5" y="374.8" font-size="10.5" text-anchor="middle" fill="#9aa1b2">90</text>
+<text x="666.0" y="406.5" font-size="8.5" font-weight="600" fill="#ffd54a">PK</text><text x="686.0" y="407.0" font-size="12.5" fill="#e6e8ef">cart_id</text><text x="832.0" y="407.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="666.0" y="428.5" font-size="8.5" font-weight="600" fill="#ffd54a">PK</text><text x="686.0" y="429.0" font-size="12.5" fill="#e6e8ef">product_id</text><text x="832.0" y="429.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="686.0" y="451.0" font-size="12.5" fill="#9aa1b2">qty</text><text x="832.0" y="451.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+</g>
+<g class="table" data-name="shop.carts">
+<rect x="320.0" y="332.0" width="200.0" height="108.0" rx="6" fill="#161922" stroke="#2a2f3e" stroke-width="1"/>
+<path d="M320.0 366.0 V338.0 Q320.0 332.0 326.0 332.0 H514.0 Q520.0 332.0 520.0 338.0 V366.0 Z" fill="#1e2230"/>
+<rect x="320.0" y="340.0" width="3" height="18.0" rx="1.5" fill="#a6e6d9"/>
+<text x="332.0" y="353.5" font-size="13" font-weight="600" fill="#e6e8ef">carts</text>
+<rect x="485.0" y="341.0" width="23.0" height="16" rx="8" fill="#0f1117"/><text x="496.5" y="352.8" font-size="10.5" text-anchor="middle" fill="#9aa1b2">40</text>
+<text x="332.0" y="384.5" font-size="8.5" font-weight="600" fill="#ffd54a">PK</text><text x="352.0" y="385.0" font-size="12.5" fill="#e6e8ef">id</text><text x="508.0" y="385.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="332.0" y="406.5" font-size="8.5" font-weight="600" fill="#a6e6d9">FK</text><text x="352.0" y="407.0" font-size="12.5" fill="#e6e8ef">customer_id</text><text x="508.0" y="407.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="352.0" y="429.0" font-size="12.5" fill="#9aa1b2">updated_at</text><text x="508.0" y="429.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">timestamptz</text>
+</g>
+<g class="table" data-name="shop.categories">
+<rect x="0.0" y="83.0" width="190.0" height="108.0" rx="6" fill="#161922" stroke="#2a2f3e" stroke-width="1"/>
+<path d="M0.0 117.0 V89.0 Q0.0 83.0 6.0 83.0 H184.0 Q190.0 83.0 190.0 89.0 V117.0 Z" fill="#1e2230"/>
+<rect x="0.0" y="91.0" width="3" height="18.0" rx="1.5" fill="#a6e6d9"/>
+<text x="12.0" y="104.5" font-size="13" font-weight="600" fill="#e6e8ef">categories</text>
+<rect x="161.5" y="92.0" width="16.5" height="16" rx="8" fill="#0f1117"/><text x="169.8" y="103.8" font-size="10.5" text-anchor="middle" fill="#9aa1b2">5</text>
+<text x="12.0" y="135.5" font-size="8.5" font-weight="600" fill="#ffd54a">PK</text><text x="32.0" y="136.0" font-size="12.5" fill="#e6e8ef">id</text><text x="178.0" y="136.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="12.0" y="157.5" font-size="8.5" font-weight="600" fill="#a6e6d9">FK</text><text x="32.0" y="158.0" font-size="12.5" fill="#e6e8ef">parent_id</text><text x="178.0" y="158.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="32.0" y="180.0" font-size="12.5" fill="#9aa1b2">name</text><text x="178.0" y="180.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">text</text>
+</g>
+<g class="table" data-name="shop.customers">
+<rect x="0.0" y="227.0" width="200.0" height="130.0" rx="6" fill="#161922" stroke="#2a2f3e" stroke-width="1"/>
+<path d="M0.0 261.0 V233.0 Q0.0 227.0 6.0 227.0 H194.0 Q200.0 227.0 200.0 233.0 V261.0 Z" fill="#1e2230"/>
+<rect x="0.0" y="235.0" width="3" height="18.0" rx="1.5" fill="#a6e6d9"/>
+<text x="12.0" y="248.5" font-size="13" font-weight="600" fill="#e6e8ef">customers</text>
+<rect x="158.5" y="236.0" width="29.5" height="16" rx="8" fill="#0f1117"/><text x="173.2" y="247.8" font-size="10.5" text-anchor="middle" fill="#9aa1b2">120</text>
+<text x="12.0" y="279.5" font-size="8.5" font-weight="600" fill="#ffd54a">PK</text><text x="32.0" y="280.0" font-size="12.5" fill="#e6e8ef">id</text><text x="188.0" y="280.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="32.0" y="302.0" font-size="12.5" fill="#9aa1b2">email</text><text x="188.0" y="302.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">text</text>
+<text x="32.0" y="324.0" font-size="12.5" fill="#9aa1b2">full_name</text><text x="188.0" y="324.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">text</text>
+<text x="32.0" y="346.0" font-size="12.5" fill="#9aa1b2">created_at</text><text x="188.0" y="346.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">timestamptz</text>
+</g>
+<g class="table" data-name="shop.order_items">
+<rect x="988.0" y="426.0" width="213.0" height="152.0" rx="6" fill="#161922" stroke="#2a2f3e" stroke-width="1"/>
+<path d="M988.0 460.0 V432.0 Q988.0 426.0 994.0 426.0 H1195.0 Q1201.0 426.0 1201.0 432.0 V460.0 Z" fill="#1e2230"/>
+<rect x="988.0" y="434.0" width="3" height="18.0" rx="1.5" fill="#a6e6d9"/>
+<text x="1000.0" y="447.5" font-size="13" font-weight="600" fill="#e6e8ef">order_items</text>
+<rect x="1153.0" y="435.0" width="36.0" height="16" rx="8" fill="#0f1117"/><text x="1171.0" y="446.8" font-size="10.5" text-anchor="middle" fill="#9aa1b2">1.2k</text>
+<text x="1000.0" y="478.5" font-size="8.5" font-weight="600" fill="#ffd54a">PK</text><text x="1020.0" y="479.0" font-size="12.5" fill="#e6e8ef">order_id</text><text x="1189.0" y="479.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="1000.0" y="500.5" font-size="8.5" font-weight="600" fill="#ffd54a">PK</text><text x="1020.0" y="501.0" font-size="12.5" fill="#e6e8ef">line_no</text><text x="1189.0" y="501.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="1000.0" y="522.5" font-size="8.5" font-weight="600" fill="#a6e6d9">FK</text><text x="1020.0" y="523.0" font-size="12.5" fill="#e6e8ef">product_id</text><text x="1189.0" y="523.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="1020.0" y="545.0" font-size="12.5" fill="#9aa1b2">qty</text><text x="1189.0" y="545.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="1020.0" y="567.0" font-size="12.5" fill="#9aa1b2">unit_price</text><text x="1189.0" y="567.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">numeric(10,2)</text>
+</g>
+<g class="table" data-name="shop.orders">
+<rect x="654.0" y="166.0" width="214.0" height="152.0" rx="6" fill="#161922" stroke="#2a2f3e" stroke-width="1"/>
+<path d="M654.0 200.0 V172.0 Q654.0 166.0 660.0 166.0 H862.0 Q868.0 166.0 868.0 172.0 V200.0 Z" fill="#1e2230"/>
+<rect x="654.0" y="174.0" width="3" height="18.0" rx="1.5" fill="#a6e6d9"/>
+<text x="666.0" y="187.5" font-size="13" font-weight="600" fill="#e6e8ef">orders</text>
+<rect x="826.5" y="175.0" width="29.5" height="16" rx="8" fill="#0f1117"/><text x="841.2" y="186.8" font-size="10.5" text-anchor="middle" fill="#9aa1b2">400</text>
+<text x="666.0" y="218.5" font-size="8.5" font-weight="600" fill="#ffd54a">PK</text><text x="686.0" y="219.0" font-size="12.5" fill="#e6e8ef">id</text><text x="856.0" y="219.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="666.0" y="240.5" font-size="8.5" font-weight="600" fill="#a6e6d9">FK</text><text x="686.0" y="241.0" font-size="12.5" fill="#e6e8ef">customer_id</text><text x="856.0" y="241.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="666.0" y="262.5" font-size="8.5" font-weight="600" fill="#a6e6d9">FK</text><text x="686.0" y="263.0" font-size="12.5" fill="#e6e8ef">shipping_address_id</text><text x="856.0" y="263.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="686.0" y="285.0" font-size="12.5" fill="#9aa1b2">status</text><text x="856.0" y="285.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">text</text>
+<text x="686.0" y="307.0" font-size="12.5" fill="#9aa1b2">placed_at</text><text x="856.0" y="307.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">timestamptz</text>
+</g>
+<g class="table" data-name="shop.payments">
+<rect x="988.0" y="238.0" width="190.0" height="152.0" rx="6" fill="#161922" stroke="#2a2f3e" stroke-width="1"/>
+<path d="M988.0 272.0 V244.0 Q988.0 238.0 994.0 238.0 H1172.0 Q1178.0 238.0 1178.0 244.0 V272.0 Z" fill="#1e2230"/>
+<rect x="988.0" y="246.0" width="3" height="18.0" rx="1.5" fill="#a6e6d9"/>
+<text x="1000.0" y="259.5" font-size="13" font-weight="600" fill="#e6e8ef">payments</text>
+<rect x="1136.5" y="247.0" width="29.5" height="16" rx="8" fill="#0f1117"/><text x="1151.2" y="258.8" font-size="10.5" text-anchor="middle" fill="#9aa1b2">300</text>
+<text x="1000.0" y="290.5" font-size="8.5" font-weight="600" fill="#ffd54a">PK</text><text x="1020.0" y="291.0" font-size="12.5" fill="#e6e8ef">id</text><text x="1166.0" y="291.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="1000.0" y="312.5" font-size="8.5" font-weight="600" fill="#a6e6d9">FK</text><text x="1020.0" y="313.0" font-size="12.5" fill="#e6e8ef">order_id</text><text x="1166.0" y="313.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="1020.0" y="335.0" font-size="12.5" fill="#9aa1b2">method</text><text x="1166.0" y="335.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">text</text>
+<text x="1020.0" y="357.0" font-size="12.5" fill="#9aa1b2">amount</text><text x="1166.0" y="357.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">numeric(10,2)</text>
+<text x="1020.0" y="379.0" font-size="12.5" fill="#9aa1b2">paid_at</text><text x="1166.0" y="379.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">timestamptz</text>
+</g>
+<g class="table" data-name="shop.product_categories">
+<rect x="320.0" y="210.0" width="214.0" height="86.0" rx="6" fill="#161922" stroke="#2a2f3e" stroke-width="1"/>
+<path d="M320.0 244.0 V216.0 Q320.0 210.0 326.0 210.0 H528.0 Q534.0 210.0 534.0 216.0 V244.0 Z" fill="#1e2230"/>
+<rect x="320.0" y="218.0" width="3" height="18.0" rx="1.5" fill="#a6e6d9"/>
+<text x="332.0" y="231.5" font-size="13" font-weight="600" fill="#e6e8ef">product_categories</text>
+<rect x="499.0" y="219.0" width="23.0" height="16" rx="8" fill="#0f1117"/><text x="510.5" y="230.8" font-size="10.5" text-anchor="middle" fill="#9aa1b2">60</text>
+<text x="332.0" y="262.5" font-size="8.5" font-weight="600" fill="#ffd54a">PK</text><text x="352.0" y="263.0" font-size="12.5" fill="#e6e8ef">product_id</text><text x="522.0" y="263.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="332.0" y="284.5" font-size="8.5" font-weight="600" fill="#ffd54a">PK</text><text x="352.0" y="285.0" font-size="12.5" fill="#e6e8ef">category_id</text><text x="522.0" y="285.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+</g>
+<g class="table" data-name="shop.products">
+<rect x="0.0" y="393.0" width="190.0" height="152.0" rx="6" fill="#161922" stroke="#2a2f3e" stroke-width="1"/>
+<path d="M0.0 427.0 V399.0 Q0.0 393.0 6.0 393.0 H184.0 Q190.0 393.0 190.0 399.0 V427.0 Z" fill="#1e2230"/>
+<rect x="0.0" y="401.0" width="3" height="18.0" rx="1.5" fill="#a6e6d9"/>
+<text x="12.0" y="414.5" font-size="13" font-weight="600" fill="#e6e8ef">products</text>
+<rect x="155.0" y="402.0" width="23.0" height="16" rx="8" fill="#0f1117"/><text x="166.5" y="413.8" font-size="10.5" text-anchor="middle" fill="#9aa1b2">60</text>
+<text x="12.0" y="445.5" font-size="8.5" font-weight="600" fill="#ffd54a">PK</text><text x="32.0" y="446.0" font-size="12.5" fill="#e6e8ef">id</text><text x="178.0" y="446.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="32.0" y="468.0" font-size="12.5" fill="#9aa1b2">sku</text><text x="178.0" y="468.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">text</text>
+<text x="32.0" y="490.0" font-size="12.5" fill="#9aa1b2">name</text><text x="178.0" y="490.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">text</text>
+<text x="32.0" y="512.0" font-size="12.5" fill="#9aa1b2">price</text><text x="178.0" y="512.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">numeric(10,2)</text>
+<text x="32.0" y="534.0" font-size="12.5" fill="#9aa1b2">stock</text><text x="178.0" y="534.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+</g>
+<g class="table" data-name="shop.reviews">
+<rect x="320.0" y="476.0" width="190.0" height="152.0" rx="6" fill="#161922" stroke="#2a2f3e" stroke-width="1"/>
+<path d="M320.0 510.0 V482.0 Q320.0 476.0 326.0 476.0 H504.0 Q510.0 476.0 510.0 482.0 V510.0 Z" fill="#1e2230"/>
+<rect x="320.0" y="484.0" width="3" height="18.0" rx="1.5" fill="#a6e6d9"/>
+<text x="332.0" y="497.5" font-size="13" font-weight="600" fill="#e6e8ef">reviews</text>
+<rect x="468.5" y="485.0" width="29.5" height="16" rx="8" fill="#0f1117"/><text x="483.2" y="496.8" font-size="10.5" text-anchor="middle" fill="#9aa1b2">250</text>
+<text x="332.0" y="528.5" font-size="8.5" font-weight="600" fill="#ffd54a">PK</text><text x="352.0" y="529.0" font-size="12.5" fill="#e6e8ef">id</text><text x="498.0" y="529.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="332.0" y="550.5" font-size="8.5" font-weight="600" fill="#a6e6d9">FK</text><text x="352.0" y="551.0" font-size="12.5" fill="#e6e8ef">product_id</text><text x="498.0" y="551.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="332.0" y="572.5" font-size="8.5" font-weight="600" fill="#a6e6d9">FK</text><text x="352.0" y="573.0" font-size="12.5" fill="#e6e8ef">customer_id</text><text x="498.0" y="573.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="352.0" y="595.0" font-size="12.5" fill="#9aa1b2">stars</text><text x="498.0" y="595.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">smallint</text>
+<text x="352.0" y="617.0" font-size="12.5" fill="#9aa1b2">body</text><text x="498.0" y="617.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">text</text>
+</g>
+<g class="table" data-name="shop.shipments">
+<rect x="988.0" y="50.0" width="200.0" height="152.0" rx="6" fill="#161922" stroke="#2a2f3e" stroke-width="1"/>
+<path d="M988.0 84.0 V56.0 Q988.0 50.0 994.0 50.0 H1182.0 Q1188.0 50.0 1188.0 56.0 V84.0 Z" fill="#1e2230"/>
+<rect x="988.0" y="58.0" width="3" height="18.0" rx="1.5" fill="#a6e6d9"/>
+<text x="1000.0" y="71.5" font-size="13" font-weight="600" fill="#e6e8ef">shipments</text>
+<rect x="1146.5" y="59.0" width="29.5" height="16" rx="8" fill="#0f1117"/><text x="1161.2" y="70.8" font-size="10.5" text-anchor="middle" fill="#9aa1b2">200</text>
+<text x="1000.0" y="102.5" font-size="8.5" font-weight="600" fill="#ffd54a">PK</text><text x="1020.0" y="103.0" font-size="12.5" fill="#e6e8ef">id</text><text x="1176.0" y="103.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="1000.0" y="124.5" font-size="8.5" font-weight="600" fill="#a6e6d9">FK</text><text x="1020.0" y="125.0" font-size="12.5" fill="#e6e8ef">order_id</text><text x="1176.0" y="125.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="1000.0" y="146.5" font-size="8.5" font-weight="600" fill="#a6e6d9">FK</text><text x="1020.0" y="147.0" font-size="12.5" fill="#e6e8ef">address_id</text><text x="1176.0" y="147.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">int</text>
+<text x="1020.0" y="169.0" font-size="12.5" fill="#9aa1b2">carrier</text><text x="1176.0" y="169.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">text</text>
+<text x="1020.0" y="191.0" font-size="12.5" fill="#9aa1b2">shipped_at</text><text x="1176.0" y="191.0" font-size="11" font-family="'IBM Plex Mono', monospace" text-anchor="end" fill="#626a7d">timestamptz</text>
+</g>
+</svg>
