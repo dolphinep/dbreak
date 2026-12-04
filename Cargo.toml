@@ -1,0 +1,25 @@
+[package]
+name = "skillet"
+version = "0.1.0"
+edition = "2024"
+description = "A database IDE in Rust, built by studying how DataGrip behaves (clean-room). Working name."
+license = "MIT"
+repository = "https://github.com/dolphinep/skillet"
+publish = false
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+egui = "0.38"
+egui_extras = { version = "0.38", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio-postgres = "0.7"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+log = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+env_logger = "0.11"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
