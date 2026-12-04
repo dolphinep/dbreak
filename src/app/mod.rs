@@ -12,7 +12,7 @@ use crate::db::{
     self, ColumnInfo, ConnectionInfo, DbHandle, Dml, Page, Request, Response, RunMode, TableInfo,
 };
 use crate::sql::{self, quote_ident};
-use crate::{complete, ddl, export, plan};
+use crate::{complete, ddl, export, plan, view};
 
 use crate::ui::tokens::{FS_SMALL, S1, S2, S3};
 use crate::ui::widgets as w;
@@ -20,8 +20,10 @@ use crate::ui::{CommandPalette, Palette, PaletteItem, Theme, ToastKind, Toasts, 
 
 mod grid;
 mod shell;
+mod table;
 use grid::{KeyMark, grid, plan_view, stats_panel};
 use shell::{Settings, SideView, Tab};
+use table::Nav;
 
 const NULL_TEXT: &str = "<null>";
 const DEFAULT_TEXT: &str = "<default>";
@@ -38,7 +40,8 @@ enum Source {
         /// Typed in the console (paging re-runs the statement) rather than
         /// opened from the explorer (paging adds OFFSET/LIMIT).
         from_console: bool,
-        order: Option<(String, bool)>,
+        /// Server-side ORDER BY (column, ascending), first key first.
+        order: Vec<(String, bool)>,
         filter: String,
     },
 }
@@ -50,6 +53,9 @@ struct Pending {
     cells: BTreeMap<(usize, usize), Option<String>>,
     deleted: BTreeSet<usize>,
     inserted: Vec<Vec<Option<String>>>,
+    /// Where each staged insert shows: `None` = top of the grid, `Some(r)` =
+    /// right below data row `r` (parallel to `inserted`).
+    inserted_after: Vec<Option<usize>>,
 }
 
 impl Pending {
@@ -64,7 +70,40 @@ impl Pending {
         self.cells.clear();
         self.deleted.clear();
         self.inserted.clear();
+        self.inserted_after.clear();
     }
+    fn push_insert(&mut self, row: Vec<Option<String>>, after: Option<usize>) {
+        self.inserted.push(row);
+        self.inserted_after.push(after);
+    }
+    fn remove_insert(&mut self, k: usize) {
+        if k < self.inserted.len() {
+            self.inserted.remove(k);
+        }
+        if k < self.inserted_after.len() {
+            self.inserted_after.remove(k);
+        }
+    }
+}
+
+/// What one frame of a result view asks the app to do afterwards.
+#[derive(Default)]
+struct ResultOut {
+    nav: Option<Nav>,
+    submit: bool,
+    want_preview: bool,
+    blocked: Option<String>,
+    export_file: Option<(&'static str, String)>,
+    copied: Option<String>,
+    start_export: Option<export::Format>,
+    count: bool,
+    page_size: Option<usize>,
+    goto: Option<usize>,
+    toggle_freeze: bool,
+    add_row: bool,
+    delete_rows: bool,
+    find: bool,
+    grid: Option<grid::GridAction>,
 }
 
 struct Editing {
@@ -72,6 +111,8 @@ struct Editing {
     col: usize,
     buf: String,
     fresh: bool,
+    /// The cell was NULL: leaving the buffer empty keeps it NULL.
+    orig_null: bool,
 }
 
 #[derive(Default)]
@@ -104,6 +145,34 @@ struct ResultTab {
     inline_hidden: bool,
     /// Column statistics panel open.
     show_stats: bool,
+
+    // ---- V2 data table
+    /// Client-side sort of the loaded page (console results).
+    sort: Vec<view::SortKey>,
+    /// Filter chips (server-side for explorer tables, else on the page).
+    chips: Vec<view::Chip>,
+    chip_draft: table::ChipDraft,
+    find: Option<table::Find>,
+    /// Show the selected row as `column | value` instead of the grid.
+    transpose: bool,
+    viewer: Option<table::CellViewer>,
+    banner: Option<table::Banner>,
+    /// Other corner of a range selection (`selected` is the anchor).
+    sel_end: Option<(usize, usize)>,
+    dragging: bool,
+    /// Data row to bring into view on the next frame.
+    scroll_to: Option<usize>,
+    /// Vertical offset shared by the frozen and the scrolling halves.
+    scroll_y: f32,
+    goto_row: String,
+    /// Absolute row (0-based) to select once the page that holds it lands.
+    select_after_load: Option<usize>,
+    counting: bool,
+    export: Option<table::ExportJob>,
+    export_done: Option<String>,
+    record_edit: Option<Editing>,
+    /// Frame the viewer popup was last drawn in (+1; 0 = never).
+    viewer_frame: u64,
 }
 
 impl ResultTab {
@@ -133,6 +202,67 @@ impl ResultTab {
     fn editable(&self) -> bool {
         self.table().is_some() && self.pk.is_some() && self.page.is_some() && !self.running
     }
+
+    /// Server-side ORDER BY of a table opened from the explorer; `None` for
+    /// results sorted on the client.
+    fn server_order(&self) -> Option<&Vec<(String, bool)>> {
+        match &self.source {
+            Source::Table {
+                from_console: false,
+                order,
+                ..
+            } => Some(order),
+            _ => None,
+        }
+    }
+
+    /// Key of the column preferences (widths, hidden): the table, or this
+    /// result alone for console queries (not saved).
+    fn prefs_key(&self) -> String {
+        match self.table() {
+            Some((s, n, _)) => format!("{s}.{n}"),
+            None => format!("result:{}", self.uid),
+        }
+    }
+
+    /// The SELECT behind the rows, without paging (export, count).
+    fn base_select(&self) -> String {
+        match &self.source {
+            Source::Table {
+                schema,
+                name,
+                from_console: false,
+                order,
+                filter,
+            } => {
+                let mut s = format!(
+                    "select t.* from {}.{} t",
+                    quote_ident(schema),
+                    quote_ident(name)
+                );
+                let w = view::where_clause(filter, &self.chips);
+                if !w.is_empty() {
+                    s.push_str(" where ");
+                    s.push_str(&w);
+                }
+                s.push_str(&order_by(order));
+                s
+            }
+            _ => self.sql.trim().trim_end_matches(';').to_owned(),
+        }
+    }
+}
+
+/// ` order by a asc, b desc` (empty without keys).
+fn order_by(order: &[(String, bool)]) -> String {
+    if order.is_empty() {
+        return String::new();
+    }
+    let keys: Vec<String> = order
+        .iter()
+        .map(|(c, asc)| format!("{} {}", quote_ident(c), if *asc { "asc" } else { "desc" }))
+        .collect();
+    format!(" order by {}", keys.join(", "))
 }
 
 struct LogLine {
@@ -168,6 +298,8 @@ struct Console {
     active_tab: usize,
     /// request id -> tab index
     pending: HashMap<u64, usize>,
+    /// `select count(*)` requests -> tab index (fills an "N+" total).
+    counts: HashMap<u64, usize>,
     /// Statements waiting their turn: one runs at a time so an error can
     /// stop the chain (DataGrip asks Stop / Retry / Ignore inline).
     queue: VecDeque<sql::Statement>,
@@ -194,6 +326,7 @@ impl Console {
             tabs: Vec::new(),
             active_tab: 0,
             pending: HashMap::new(),
+            counts: HashMap::new(),
             queue: VecDeque::new(),
             chain_id: None,
             chain_current: None,
@@ -268,6 +401,14 @@ pub struct DataFastzApp {
     settings_saved: Settings,
     /// Whether the console pane was last sized for results-in-editor.
     notebook_applied: bool,
+
+    // ---- V2 data table
+    /// Density, freeze and per-table column widths / hidden columns.
+    grid_prefs: shell::GridPrefs,
+    /// The result tab that last got a click: grid shortcuts go there.
+    focus_result: Option<u64>,
+    /// The Record dock tab (selected row, vertical).
+    show_record: bool,
 }
 
 impl DataFastzApp {
@@ -345,8 +486,11 @@ impl DataFastzApp {
             persist,
             layout_saved: String::new(),
             layout_checked_at: 0.0,
+            grid_prefs: settings.grid.clone(),
             settings_saved: settings,
             notebook_applied: false,
+            focus_result: None,
+            show_record: false,
         }
     }
 
@@ -484,6 +628,22 @@ impl DataFastzApp {
             }
             return;
         }
+        // V2 data-table demos (see `v2_demo`).
+        if matches!(
+            mode.as_str(),
+            "sort"
+                | "newrow"
+                | "transpose"
+                | "record"
+                | "viewer"
+                | "viewer-image"
+                | "filter"
+                | "export"
+                | "fk"
+        ) {
+            self.v2_demo(&mode);
+            return;
+        }
         // "table:<name>": open the table from the explorer (OFFSET/LIMIT paging),
         // filter, sort, then jump to the last page.
         if let Some(name) = mode.strip_prefix("table:") {
@@ -501,7 +661,7 @@ impl DataFastzApp {
                     if let Source::Table { order, filter, .. } =
                         &mut self.consoles[self.active].tabs[i].source
                     {
-                        *order = Some(("price".into(), false));
+                        *order = vec![("price".into(), false)];
                         *filter = "calories is not null".into();
                     }
                     self.load(i, None);
@@ -548,6 +708,7 @@ impl DataFastzApp {
         // Delete the last loaded row (the demo DB keeps unreferenced rows there).
         delete_row(t, last);
         insert_row(t, &self.columns);
+        t.editing = None;
         let new_row = t.page.as_ref().map(|p| p.rows.len()).unwrap_or(0);
         if let Some(c) = name {
             set_cell(t, new_row, c, Some("ทดสอบ R2".into()));
@@ -569,6 +730,182 @@ impl DataFastzApp {
         if mode == "submit" {
             self.submit(tab);
             self.demo_state = 2;
+        }
+    }
+
+    /// The last result of the active console, once its page is in.
+    fn demo_ready_tab(&self) -> Option<usize> {
+        let c = &self.consoles[self.active];
+        let i = c.tabs.len().checked_sub(1)?;
+        let t = &c.tabs[i];
+        (t.page.is_some() && !t.running && c.pending.is_empty()).then_some(i)
+    }
+
+    fn demo_col(&self, tab: usize, name: &str) -> usize {
+        self.consoles[self.active].tabs[tab]
+            .page
+            .as_ref()
+            .and_then(|p| p.columns.iter().position(|c| c.name == name))
+            .unwrap_or(0)
+    }
+
+    /// Scripted V2 screens: state 0 → open/run, 1 → act on the loaded
+    /// page, 2 → wait for a second response, 3 → ready for the shot.
+    fn v2_demo(&mut self, mode: &str) {
+        if self.demo_state == 0 {
+            if self.tables.is_empty() || !self.consoles[self.active].connected {
+                return;
+            }
+            match mode {
+                "sort" => {
+                    self.consoles[self.active].editor = "select * from orders".into();
+                    self.execute_at_caret();
+                }
+                "fk" => {
+                    self.consoles[self.active].editor =
+                        "select * from menu where id < 40 order by id".into();
+                    self.execute_at_caret();
+                }
+                "viewer-image" => {
+                    let hex: String = include_bytes!("../../docs/logo.png")
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect();
+                    self.consoles[self.active].editor = format!(
+                        "select 1 as id, 'DataFastz logo' as name, '\\x{hex}'::bytea as photo"
+                    );
+                    self.execute_at_caret();
+                    // Keep the huge literal out of the editor shot.
+                    self.consoles[self.active].editor =
+                        "select 1 as id, 'DataFastz logo' as name, '\\x89504e47…'::bytea as photo"
+                            .into();
+                }
+                _ => self.open_table("public".into(), "menu".into()),
+            }
+            self.demo_state = 1;
+            return;
+        }
+        let Some(tab) = self.demo_ready_tab() else {
+            return;
+        };
+        let ci = self.active;
+        if self.demo_state == 1 {
+            let tags = self.demo_col(tab, "tags");
+            let name = self.demo_col(tab, "name");
+            let note = self.demo_col(tab, "note");
+            let qty = self.demo_col(tab, "qty");
+            let menu_id = self.demo_col(tab, "menu_id");
+            let photo = self.demo_col(tab, "photo");
+            let uid = self.consoles[ci].tabs[tab].uid;
+            self.focus_result = Some(uid);
+            let mut state = 3;
+            {
+                let t = &mut self.consoles[ci].tabs[tab];
+                match mode {
+                    "sort" => {
+                        // A staged edit first: it must follow its row.
+                        set_cell(t, 0, note, Some("extra napkins".into()));
+                        t.sort = vec![
+                            view::SortKey {
+                                col: qty,
+                                asc: false,
+                            },
+                            view::SortKey {
+                                col: menu_id,
+                                asc: true,
+                            },
+                        ];
+                        t.selected = Some((0, note));
+                        t.scroll_to = Some(0);
+                    }
+                    "newrow" => {
+                        t.selected = Some((3, name));
+                        insert_row(t, &self.columns);
+                    }
+                    "transpose" => {
+                        t.selected = Some((2, tags));
+                        set_cell(t, 2, name, Some("ข้าวไข่เจียว".into()));
+                        t.transpose = true;
+                    }
+                    "record" => {
+                        t.selected = Some((4, name));
+                        self.show_record = true;
+                    }
+                    "viewer" => {
+                        t.selected = Some((1, tags));
+                        grid::open_viewer(t, 1, tags);
+                    }
+                    "viewer-image" => {
+                        grid::open_viewer(t, 0, photo);
+                    }
+                    "filter" => {
+                        if let Source::Table { filter, .. } = &mut t.source {
+                            *filter = "price > 50".into();
+                        }
+                        t.chips = vec![
+                            view::Chip {
+                                col: "calories".into(),
+                                op: view::Op::Ge,
+                                value: "300".into(),
+                            },
+                            view::Chip {
+                                col: "name".into(),
+                                op: view::Op::Contains,
+                                value: "เมนู 4".into(),
+                            },
+                        ];
+                        state = 2;
+                    }
+                    "export" => state = 2,
+                    "fk" => {
+                        // id = 8 is referenced by orders: the submit fails.
+                        if let Some(r) = t.page.as_ref().and_then(|p| {
+                            p.rows.iter().position(|row| row[0].as_deref() == Some("8"))
+                        }) {
+                            delete_row(t, r);
+                            t.selected = Some((r, name));
+                            t.scroll_to = Some(r);
+                        }
+                        state = 2;
+                    }
+                    _ => {}
+                }
+            }
+            match mode {
+                "filter" => self.load(tab, Some(0)),
+                "export" => self.start_export(tab, export::Format::Csv),
+                "fk" => self.submit(tab),
+                _ => {}
+            }
+            self.demo_state = state;
+            return;
+        }
+        if self.demo_state == 4 {
+            // One frame for the find jump to scroll.
+            self.demo_state = 3;
+            return;
+        }
+        if self.demo_state == 2 {
+            let t = &mut self.consoles[ci].tabs[tab];
+            match mode {
+                "filter" => {
+                    t.find = Some(table::Find {
+                        text: "เมนู 45".into(),
+                        current: 2,
+                        focus: false,
+                        jump: true,
+                    });
+                    self.demo_state = 4;
+                }
+                "export" if t.export_done.is_some() => self.demo_state = 3,
+                "fk" if t.banner.is_some() => {
+                    if let Some(b) = &mut t.banner {
+                        b.open = true;
+                    }
+                    self.demo_state = 3;
+                }
+                _ => {}
+            }
         }
     }
 
@@ -656,6 +993,33 @@ impl DataFastzApp {
                 id,
                 page,
                 elapsed_ms,
+            } if self.consoles[ci].counts.contains_key(&id) => {
+                let tab = self.consoles[ci].counts.remove(&id).unwrap_or(usize::MAX);
+                let n = page
+                    .rows
+                    .first()
+                    .and_then(|r| r.first())
+                    .cloned()
+                    .flatten()
+                    .and_then(|v| v.parse::<usize>().ok());
+                if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
+                    t.counting = false;
+                    if let (Some(n), Some(pg)) = (n, t.page.as_mut()) {
+                        pg.total = n.max(pg.offset + pg.rows.len());
+                        pg.precise = true;
+                    }
+                }
+                if let Some(n) = n {
+                    self.log(
+                        format!("counted {} rows in {elapsed_ms} ms", with_commas(n)),
+                        false,
+                    );
+                }
+            }
+            Response::Rows {
+                id,
+                page,
+                elapsed_ms,
             } => {
                 if let Some(tab) = self.consoles[ci].pending.remove(&id) {
                     let shown = page.rows.len();
@@ -687,8 +1051,26 @@ impl DataFastzApp {
                         t.elapsed_ms = elapsed_ms;
                         t.running = false;
                         t.editing = None;
+                        t.record_edit = None;
+                        t.viewer = None;
+                        t.sel_end = None;
                         if std::mem::take(&mut t.clear_on_load) {
                             t.pending.clear();
+                        }
+                        // Go to row: select the row once its page is here.
+                        if let Some(abs) = t.select_after_load.take()
+                            && let Some(pg) = &t.page
+                            && abs >= pg.offset
+                            && abs < pg.offset + pg.rows.len()
+                        {
+                            let r = abs - pg.offset;
+                            let c = t.selected.map(|(_, c)| c).unwrap_or(0);
+                            t.selected = Some((r, c));
+                            t.scroll_to = Some(r);
+                        } else if t.selected.is_some_and(|(r, _)| {
+                            t.page.as_ref().is_none_or(|pg| r >= pg.rows.len())
+                        }) {
+                            t.selected = None;
                         }
                     }
                 }
@@ -738,6 +1120,7 @@ impl DataFastzApp {
                         t.clear_on_load = true;
                         t.preview = None;
                         t.error = None;
+                        t.banner = None;
                         let offset = t.page.as_ref().map(|p| p.offset).unwrap_or(0);
                         let keep = self.active;
                         self.active = ci;
@@ -754,18 +1137,84 @@ impl DataFastzApp {
                 id,
                 message,
                 elapsed_ms,
+                statement,
             } => {
                 self.log(message.clone(), true);
+                if let Some(tab) = id.and_then(|id| self.consoles[ci].counts.remove(&id)) {
+                    if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
+                        t.counting = false;
+                    }
+                    return;
+                }
                 if let Some(t) = id
                     .and_then(|id| self.consoles[ci].pending.remove(&id))
                     .and_then(|tab| self.consoles[ci].tabs.get_mut(tab))
                 {
-                    t.error = Some(message.clone());
                     t.elapsed_ms = elapsed_ms;
                     t.running = false;
+                    if t.export.as_ref().is_some_and(|e| Some(e.id) == id) {
+                        t.export = None;
+                    } else if t.page.is_some() {
+                        // The rows are still there (a failed submit or
+                        // reload): say it right above them.
+                        t.banner = Some(table::Banner {
+                            message: message.clone(),
+                            statement,
+                            open: false,
+                        });
+                    } else {
+                        t.error = Some(message.clone());
+                    }
                 }
                 if let Some(id) = id {
                     self.chain_done(ci, id, Some(message));
+                }
+            }
+            Response::ExportProgress { id, rows } => {
+                if let Some(&tab) = self.consoles[ci].pending.get(&id)
+                    && let Some(job) = self.consoles[ci]
+                        .tabs
+                        .get_mut(tab)
+                        .and_then(|t| t.export.as_mut())
+                {
+                    job.rows = rows;
+                }
+            }
+            Response::Exported {
+                id,
+                rows,
+                path,
+                cancelled,
+                elapsed_ms,
+            } => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let msg = if cancelled {
+                    format!("Export cancelled after {} rows — {name}", with_commas(rows))
+                } else {
+                    format!("Saved {name} · {} rows", with_commas(rows))
+                };
+                self.log(
+                    format!("{msg} ({}) in {elapsed_ms} ms", path.display()),
+                    false,
+                );
+                self.notify(
+                    if cancelled {
+                        ToastKind::Info
+                    } else {
+                        ToastKind::Success
+                    },
+                    msg.clone(),
+                );
+                if let Some(t) = self.consoles[ci]
+                    .pending
+                    .remove(&id)
+                    .and_then(|tab| self.consoles[ci].tabs.get_mut(tab))
+                {
+                    t.export = None;
+                    t.export_done = Some(format!("{msg} → {}", export::save_dir_label()));
                 }
             }
         }
@@ -835,7 +1284,7 @@ impl DataFastzApp {
                 schema: self.resolve_schema(schema, &name),
                 name,
                 from_console: true,
-                order: None,
+                order: Vec::new(),
                 filter: String::new(),
             },
             None => Source::Console,
@@ -851,6 +1300,7 @@ impl DataFastzApp {
         });
         let tab = self.consoles[ci].tabs.len() - 1;
         self.consoles[ci].active_tab = tab;
+        self.focus_result = self.consoles[ci].tabs.last().map(|t| t.uid);
         let id = self.next_id;
         self.next_id += 1;
         self.consoles[ci].pending.insert(id, tab);
@@ -924,13 +1374,14 @@ impl DataFastzApp {
                 schema,
                 name,
                 from_console: false,
-                order: None,
+                order: Vec::new(),
                 filter: String::new(),
             },
             ..Default::default()
         });
         let tab = self.consoles[self.active].tabs.len() - 1;
         self.consoles[self.active].active_tab = tab;
+        self.focus_result = self.consoles[self.active].tabs.last().map(|t| t.uid);
         self.reload_page(tab, 0);
     }
 
@@ -955,17 +1406,12 @@ impl DataFastzApp {
                     quote_ident(schema),
                     quote_ident(name)
                 );
-                if !filter.trim().is_empty() {
+                let w = view::where_clause(filter, &t.chips);
+                if !w.is_empty() {
                     s.push_str(" where ");
-                    s.push_str(filter.trim());
+                    s.push_str(&w);
                 }
-                if let Some((col, asc)) = order {
-                    s.push_str(&format!(
-                        " order by {} {}",
-                        quote_ident(col),
-                        if *asc { "asc" } else { "desc" }
-                    ));
-                }
+                s.push_str(&order_by(order));
                 match offset {
                     Some(o) => (
                         format!("{s} offset {o} limit {}", page_size + 1),
@@ -2074,12 +2520,30 @@ impl DataFastzApp {
                         plan_view(ui, t, true);
                     } else if t.page.is_some() {
                         let hidden = t.hidden_col();
-                        egui::ScrollArea::both()
-                            .id_salt(("inline_grid", i))
-                            .max_height(row_h * 9.0)
-                            .show(ui, |ui| {
-                                let _ = grid(ui, t, false, hidden, &[]);
-                            });
+                        let n = t.page.as_ref().map(|pg| pg.rows.len()).unwrap_or(0);
+                        let h = row_h * (n.min(8) as f32 + 2.2);
+                        let w = ui.available_width();
+                        let view_rows = grid::display_rows(t, true);
+                        let mut prefs = shell::ColPrefs::default();
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(w, h),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.set_min_height(h);
+                                let opts = grid::GridOpts {
+                                    editable: false,
+                                    hidden,
+                                    keys: &[],
+                                    prefs: &mut prefs,
+                                    freeze: false,
+                                    compact: true,
+                                    has_keys: false,
+                                    sort: t.sort.clone(),
+                                    table_name: String::new(),
+                                };
+                                let _ = grid(ui, t, opts, &view_rows);
+                            },
+                        );
                     }
                     ui.add_space(S1);
                     ui.separator();
@@ -2134,19 +2598,9 @@ impl DataFastzApp {
         self.resolve_pk(active);
         let keys = self.key_marks(active);
 
-        enum Nav {
-            Offset(usize),
-            Last,
-        }
-        let mut nav: Option<Nav> = None;
-        let mut submit = false;
-        let mut want_preview = false;
-        let mut blocked_msg: Option<String> = None;
-        let mut export_file: Option<(&str, String)> = None;
-        let mut copied: Option<&str> = None;
-
         if let Some(text) = self.consoles[self.active].tabs[active].ddl.clone() {
             let mut paste = false;
+            let mut copied: Option<&str> = None;
             egui::Frame::new()
                 .inner_margin(Margin::same(S2 as i8))
                 .show(ui, |ui| {
@@ -2219,8 +2673,32 @@ impl DataFastzApp {
                 .show(ui, |ui| plan_view(ui, t, false));
             return;
         }
+        let uid = self.consoles[self.active].tabs[active].uid;
+        if ui.ui_contains_pointer() && ui.input(|i| i.pointer.any_pressed()) {
+            self.focus_result = Some(uid);
+        }
+        let has_keys = self.focus_result == Some(uid) && ui.memory(|m| m.focused().is_none());
+        let prefs_key = self.consoles[self.active].tabs[active].prefs_key();
+        let mut prefs = self
+            .grid_prefs
+            .tables
+            .remove(&prefs_key)
+            .unwrap_or_default();
+        let freeze = self.grid_prefs.freeze_first;
+        let mut compact = self.grid_prefs.compact;
+        let mut show_record = self.show_record;
+        let page_size = self.page_size;
+        let pk_cols = self.consoles[self.active].tabs[active]
+            .pk
+            .clone()
+            .filter(|pk| !pk.is_empty());
+        let mut o = ResultOut::default();
         {
             let t = &mut self.consoles[self.active].tabs[active];
+            let table_name = t
+                .table()
+                .map(|(s, n, _)| format!("{s}.{n}"))
+                .unwrap_or_else(|| "my_table".to_owned());
             let mut body = |ui: &mut egui::Ui| {
                 if let Some(err) = &t.error {
                     w::callout(ui, p.danger, p.danger_bg, |ui| {
@@ -2260,150 +2738,48 @@ impl DataFastzApp {
                 }
                 let editable = t.editable();
                 let has_pending = !t.pending.is_empty();
-                let page = t.page.as_ref().expect("checked");
-                let shown = page.rows.len();
-                let first = if shown == 0 { 0 } else { page.offset + 1 };
-                let last = page.offset + shown;
-                let is_first = page.offset == 0;
-                let is_last = page.precise && last >= page.total;
-                let (prev_offset, total_text) = (
-                    page.offset.saturating_sub(page.page_size),
-                    if page.precise {
-                        format!("of {}", with_commas(page.total))
-                    } else {
-                        format!(
-                            "of {}+",
-                            with_commas(page.total.saturating_sub(1).max(last))
-                        )
-                    },
-                );
+                let server = t.server_order().is_some();
                 let elapsed = t.elapsed_ms;
-                let cur_offset = page.offset;
-                let is_explorer_table = matches!(
-                    t.source,
-                    Source::Table {
-                        from_console: false,
-                        ..
-                    }
-                );
+                let cur_offset = t.page.as_ref().map(|pg| pg.offset).unwrap_or(0);
                 let mut stats_open = t.show_stats;
-                // Cloned so the toolbar closure does not hold the tab borrow.
-                let page_for_export = page.clone();
+                let mut transpose = t.transpose;
+                let page_for_export = t.page.clone().expect("checked");
+                let view_rows = grid::display_rows(t, !server);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = S2 - 2.0;
-                    // Navigation.
-                    w::toolbar_group(ui, |ui| {
-                        if w::icon_button_enabled(
-                            ui,
-                            !is_first,
-                            icon::CARET_DOUBLE_LEFT,
-                            "first page",
-                        )
-                        .clicked()
-                        {
-                            nav = Some(Nav::Offset(0));
-                        }
-                        if w::icon_button_enabled(ui, !is_first, icon::CARET_LEFT, "previous page")
-                            .clicked()
-                        {
-                            nav = Some(Nav::Offset(prev_offset));
-                        }
-                        let range_text = if is_first && is_last {
-                            format!("{shown} rows")
-                        } else {
-                            format!("{}–{} {total_text}", with_commas(first), with_commas(last))
-                        };
-                        ui.add_space(S1);
-                        ui.label(RichText::new(range_text).monospace().color(p.text));
-                        ui.add_space(S1);
-                        if w::icon_button_enabled(ui, !is_last, icon::CARET_RIGHT, "next page")
-                            .clicked()
-                        {
-                            nav = Some(Nav::Offset(last));
-                        }
-                        if w::icon_button_enabled(
-                            ui,
-                            !is_last,
-                            icon::CARET_DOUBLE_RIGHT,
-                            "last page",
-                        )
-                        .clicked()
-                        {
-                            nav = Some(Nav::Last);
-                        }
-                    });
                     // Data.
                     w::toolbar_group(ui, |ui| {
                         if w::icon_button(ui, icon::ARROWS_CLOCKWISE, "reload page (F5)").clicked()
                         {
-                            nav = Some(Nav::Offset(cur_offset));
+                            o.nav = Some(Nav::Offset(cur_offset));
+                        }
+                        if w::icon_button(ui, icon::MAGNIFYING_GLASS, "find in page (⌘F)").clicked()
+                        {
+                            o.find = true;
                         }
                     });
-                    if is_explorer_table && let Source::Table { filter, .. } = &mut t.source {
-                        let active_filter = !filter.trim().is_empty();
-                        egui::Frame::new()
-                            .fill(p.bg)
-                            .stroke(egui::Stroke::new(
-                                1.0,
-                                if active_filter {
-                                    p.accent_text
-                                } else {
-                                    p.border
-                                },
-                            ))
-                            .corner_radius(CornerRadius::same(12))
-                            .inner_margin(Margin::symmetric(S2 as i8, 0))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = S1;
-                                    ui.label(RichText::new(icon::FUNNEL).color(if active_filter {
-                                        p.accent_text
-                                    } else {
-                                        p.text_faint
-                                    }));
-                                    ui.label(
-                                        RichText::new("where").monospace().color(p.text_faint),
-                                    );
-                                    // Leave room for the edit / view groups on narrow tabs.
-                                    let width = (ui.available_width() - 430.0).clamp(110.0, 260.0);
-                                    let r = ui.add(
-                                        w::bare_input(
-                                            filter,
-                                            "price > 50 and calories is null",
-                                            width,
-                                        )
-                                        .font(TextStyle::Monospace)
-                                        .align(egui::Align2::LEFT_CENTER)
-                                        .min_size(egui::vec2(0.0, 22.0)),
-                                    );
-                                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                                        nav = Some(Nav::Offset(0));
-                                    }
-                                });
-                            })
-                            .response
-                            .on_hover_text("filter: a WHERE clause, Enter applies");
-                    }
                     // Edit.
                     if editable {
                         w::vsep(ui);
                         w::toolbar_group(ui, |ui| {
-                            if w::icon_button(ui, icon::PLUS, "add a row (prefilled with defaults)")
-                                .clicked()
-                            {
-                                insert_row(t, &self.columns);
-                            }
-                            let sel_row = t.selected.map(|(r, _)| r);
-                            if w::icon_button_enabled(
+                            if w::icon_button(
                                 ui,
-                                sel_row.is_some(),
-                                icon::MINUS,
-                                "delete the selected row",
+                                icon::PLUS,
+                                "add a row at the top, or below the selected row (⌘N)",
                             )
                             .clicked()
-                                && let Some(r) = sel_row
                             {
-                                delete_row(t, r);
+                                o.add_row = true;
+                            }
+                            if w::icon_button_enabled(
+                                ui,
+                                t.selected.is_some(),
+                                icon::MINUS,
+                                "delete the selected row(s) (⌘⌫)",
+                            )
+                            .clicked()
+                            {
+                                o.delete_rows = true;
                             }
                             if w::icon_button_enabled(
                                 ui,
@@ -2415,8 +2791,10 @@ impl DataFastzApp {
                             {
                                 t.pending.clear();
                                 t.editing = None;
+                                t.record_edit = None;
                                 t.preview = None;
                                 t.error = None;
+                                t.banner = None;
                             }
                             if w::icon_button_enabled(
                                 ui,
@@ -2426,7 +2804,7 @@ impl DataFastzApp {
                             )
                             .clicked()
                             {
-                                want_preview = true;
+                                o.want_preview = true;
                             }
                         });
                         if w::primary_button(ui, has_pending, icon::CHECK, "Submit")
@@ -2438,7 +2816,7 @@ impl DataFastzApp {
                             .clicked()
                             && has_pending
                         {
-                            submit = true;
+                            o.submit = true;
                         }
                         if has_pending {
                             let n = t.pending.count();
@@ -2455,11 +2833,97 @@ impl DataFastzApp {
                     w::toolbar_group(ui, |ui| {
                         w::icon_toggle(
                             ui,
+                            &mut transpose,
+                            icon::ARROWS_LEFT_RIGHT,
+                            "transpose: the selected row as column | value",
+                        );
+                        w::icon_toggle(
+                            ui,
+                            &mut show_record,
+                            icon::SIDEBAR_SIMPLE,
+                            "Record panel: the selected row on the right",
+                        );
+                        w::icon_toggle(
+                            ui,
                             &mut stats_open,
                             icon::CHART_BAR,
                             "column statistics of the selected column over this page",
                         );
+                        ui.menu_button(w::icon_text(icon::COLUMNS), |ui| {
+                            ui.label(RichText::new("columns").size(FS_SMALL).color(p.text_faint));
+                            let hidden = t.hidden_col();
+                            for (i, c) in page_for_export.columns.iter().enumerate() {
+                                if Some(i) == hidden {
+                                    continue;
+                                }
+                                let mut on = !prefs.hidden.contains(&c.name);
+                                if ui.checkbox(&mut on, &c.name).changed() {
+                                    if on {
+                                        prefs.hidden.remove(&c.name);
+                                    } else {
+                                        prefs.hidden.insert(c.name.clone());
+                                    }
+                                }
+                            }
+                            ui.separator();
+                            let mut f = freeze;
+                            if ui.checkbox(&mut f, "Freeze first column").changed() {
+                                o.toggle_freeze = true;
+                            }
+                            ui.checkbox(&mut compact, "Compact rows");
+                            if ui.button("Reset column widths").clicked() {
+                                prefs.widths.clear();
+                                ui.close();
+                            }
+                        })
+                        .response
+                        .on_hover_text("columns: show / hide, freeze, row density");
                         ui.menu_button(w::icon_text(icon::EXPORT), |ui| {
+                            ui.label(
+                                RichText::new("whole result — streamed to a file")
+                                    .size(FS_SMALL)
+                                    .color(p.text_faint),
+                            );
+                            let busy = t.export.is_some();
+                            let table = t
+                                .table()
+                                .map(|(s, n, _)| format!("{s}.{n}"))
+                                .unwrap_or_else(|| "my_table".to_owned());
+                            let mut fmts = vec![
+                                export::Format::Csv,
+                                export::Format::Json,
+                                export::Format::Insert(table.clone()),
+                            ];
+                            if let Some(keys) = &pk_cols {
+                                fmts.push(export::Format::Update {
+                                    table,
+                                    keys: keys.clone(),
+                                });
+                            }
+                            for f in fmts {
+                                if ui
+                                    .add_enabled(
+                                        !busy,
+                                        egui::Button::new(format!(
+                                            "{}  {}",
+                                            icon::DOWNLOAD_SIMPLE,
+                                            f.label()
+                                        )),
+                                    )
+                                    .clicked()
+                                {
+                                    o.start_export = Some(f);
+                                    ui.close();
+                                }
+                            }
+                            if pk_cols.is_none() {
+                                ui.label(
+                                    RichText::new("SQL UPDATE needs a table with a primary key")
+                                        .size(FS_SMALL)
+                                        .color(p.text_faint),
+                                );
+                            }
+                            ui.separator();
                             ui.label(
                                 RichText::new("current page")
                                     .size(FS_SMALL)
@@ -2467,20 +2931,19 @@ impl DataFastzApp {
                             );
                             if ui.button(format!("{}  Copy as CSV", icon::COPY)).clicked() {
                                 ui.ctx().copy_text(export::csv(&page_for_export));
-                                copied = Some("CSV copied");
+                                o.copied = Some("CSV copied".into());
                                 ui.close();
                             }
                             if ui.button(format!("{}  Copy as JSON", icon::COPY)).clicked() {
                                 ui.ctx().copy_text(export::json(&page_for_export));
-                                copied = Some("JSON copied");
+                                o.copied = Some("JSON copied".into());
                                 ui.close();
                             }
-                            ui.separator();
                             if ui
                                 .button(format!("{}  Save CSV to Downloads", icon::DOWNLOAD_SIMPLE))
                                 .clicked()
                             {
-                                export_file = Some(("csv", export::csv(&page_for_export)));
+                                o.export_file = Some(("csv", export::csv(&page_for_export)));
                                 ui.close();
                             }
                             if ui
@@ -2490,7 +2953,7 @@ impl DataFastzApp {
                                 ))
                                 .clicked()
                             {
-                                export_file = Some(("json", export::json(&page_for_export)));
+                                o.export_file = Some(("json", export::json(&page_for_export)));
                                 ui.close();
                             }
                         })
@@ -2521,6 +2984,11 @@ impl DataFastzApp {
                     });
                 });
                 ui.add_space(S1);
+                table::banner(ui, t);
+                if t.banner.is_some() {
+                    ui.add_space(S1);
+                }
+                table::export_strip(ui, t);
                 if let Some(pv) = &t.preview {
                     w::callout(ui, p.accent_text, p.surface2, |ui| {
                         ui.set_width(ui.available_width());
@@ -2545,24 +3013,180 @@ impl DataFastzApp {
                     ui.add_space(S1);
                 }
                 t.show_stats = stats_open;
+                t.transpose = transpose;
                 if t.show_stats {
                     stats_panel(ui, t);
                     ui.add_space(S1);
                 }
-                let hidden = t.hidden_col();
-                let action = grid(ui, t, editable, hidden, &keys);
-                if let Some(col) = action.sort
-                    && let Source::Table { order, .. } = &mut t.source
+                if table::filter_bar(ui, t, server).apply {
+                    o.nav = Some(Nav::Offset(0));
+                }
+                ui.add_space(S1);
+                // Find (Cmd+F).
+                if o.find
+                    || (has_keys && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)))
                 {
-                    let name = t.page.as_ref().map(|p| p.columns[col].name.clone());
-                    if let Some(name) = name {
-                        *order = match order.take() {
-                            Some((c, true)) if c == name => Some((name, false)),
-                            Some((c, false)) if c == name => None,
-                            _ => Some((name, true)),
-                        };
-                        nav = Some(Nav::Offset(0));
+                    let f = t.find.get_or_insert_with(Default::default);
+                    f.focus = true;
+                }
+                if t.find.is_some() {
+                    let page = t.page.as_ref().expect("checked");
+                    let vis = grid::visible_cols(page, t.hidden_col(), &prefs);
+                    let needle = t.find.as_ref().map(|f| f.text.clone()).unwrap_or_default();
+                    let matches = grid::find_matches(t, &view_rows, &vis, &needle);
+                    if table::find_bar(ui, t, matches.len())
+                        && let Some(f) = &t.find
+                        && let Some(&(r, c)) =
+                            matches.get(f.current.min(matches.len().saturating_sub(1)))
+                    {
+                        t.selected = Some((r, c));
+                        t.sel_end = None;
+                        t.scroll_to = Some(r);
                     }
+                    ui.add_space(S1);
+                }
+                // Grid (or one row transposed), then the pager.
+                let grid_h = (ui.available_height() - table::PAGER_H).max(60.0);
+                let grid_w = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(grid_w, grid_h),
+                    egui::Layout::top_down(egui::Align::LEFT),
+                    |ui| {
+                        ui.set_min_height(grid_h);
+                        if t.transpose {
+                            if let Some(row) = table::record_nav(ui, t, &view_rows) {
+                                egui::ScrollArea::vertical()
+                                    .id_salt(("transpose", t.uid))
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        table::record_form(ui, t, row, editable, "transpose");
+                                    });
+                            } else {
+                                ui.label(RichText::new("no rows").color(p.text_faint));
+                            }
+                            return;
+                        }
+                        let sort = match t.server_order() {
+                            Some(order) => order
+                                .iter()
+                                .filter_map(|(name, asc)| {
+                                    t.page.as_ref().and_then(|pg| {
+                                        pg.columns
+                                            .iter()
+                                            .position(|c| &c.name == name)
+                                            .map(|col| view::SortKey { col, asc: *asc })
+                                    })
+                                })
+                                .collect(),
+                            None => t.sort.clone(),
+                        };
+                        let opts = grid::GridOpts {
+                            editable,
+                            hidden: t.hidden_col(),
+                            keys: &keys,
+                            prefs: &mut prefs,
+                            freeze,
+                            compact,
+                            has_keys,
+                            sort,
+                            table_name: table_name.clone(),
+                        };
+                        let action = grid(ui, t, opts, &view_rows);
+                        o.grid = Some(action);
+                    },
+                );
+                let shown = view_rows.len();
+                let pg = table::pager(ui, t, shown, page_size);
+                if pg.nav.is_some() {
+                    o.nav = pg.nav;
+                }
+                o.count |= pg.count;
+                o.page_size = pg.page_size;
+                o.goto = pg.goto;
+                // Grid actions that only touch this tab.
+                if let Some(g) = &mut o.grid {
+                    if let Some(chip) = g.chip.take() {
+                        t.chips.push(chip);
+                        if server {
+                            o.nav = Some(Nav::Offset(0));
+                        }
+                    }
+                    let click = g.sort_click.take();
+                    let set = g.sort_set.take();
+                    if click.is_some() || set.is_some() {
+                        let cols: Vec<String> = t
+                            .page
+                            .as_ref()
+                            .map(|pg| pg.columns.iter().map(|c| c.name.clone()).collect())
+                            .unwrap_or_default();
+                        match &mut t.source {
+                            Source::Table {
+                                from_console: false,
+                                order,
+                                ..
+                            } => {
+                                let mut keys: Vec<view::SortKey> = order
+                                    .iter()
+                                    .filter_map(|(n, asc)| {
+                                        cols.iter()
+                                            .position(|c| c == n)
+                                            .map(|col| view::SortKey { col, asc: *asc })
+                                    })
+                                    .collect();
+                                if let Some((c, add)) = click {
+                                    view::click_sort(&mut keys, c, add);
+                                }
+                                if let Some(k) = set {
+                                    keys = k;
+                                }
+                                *order =
+                                    keys.iter().map(|k| (cols[k.col].clone(), k.asc)).collect();
+                                o.nav = Some(Nav::Offset(0));
+                            }
+                            _ => {
+                                if let Some((c, add)) = click {
+                                    view::click_sort(&mut t.sort, c, add);
+                                }
+                                if let Some(k) = set {
+                                    t.sort = k;
+                                }
+                            }
+                        }
+                    }
+                    if g.toggle_freeze {
+                        o.toggle_freeze = true;
+                    }
+                    if g.add_row {
+                        o.add_row = true;
+                    }
+                    if let Some(c) = g.copied.take() {
+                        o.copied = Some(c);
+                    }
+                }
+                // Grid shortcuts (the result has focus, no text field does).
+                if has_keys && editable {
+                    if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
+                        o.add_row = true;
+                    }
+                    if ui.input_mut(|i| {
+                        i.consume_key(Modifiers::COMMAND, Key::Backspace)
+                            || i.consume_key(Modifiers::COMMAND, Key::Delete)
+                    }) {
+                        o.delete_rows = true;
+                    }
+                }
+                if o.delete_rows {
+                    let page = t.page.as_ref().expect("checked");
+                    let vis = grid::visible_cols(page, t.hidden_col(), &prefs);
+                    let mut rows: Vec<usize> = match grid::selection_rect(t, &view_rows, &vis) {
+                        Some((rr, _)) => rr.map(|d| view_rows[d]).collect(),
+                        None => t.selected.map(|(r, _)| r).into_iter().collect(),
+                    };
+                    rows.sort_unstable_by(|a, b| b.cmp(a));
+                    for r in rows {
+                        delete_row(t, r);
+                    }
+                    t.sel_end = None;
                 }
                 // Cmd+Enter with the grid (not the editor) focused submits.
                 if editable
@@ -2574,15 +3198,20 @@ impl DataFastzApp {
                             || i.consume_key(Modifiers::CTRL, Key::Enter)
                     })
                 {
-                    submit = true;
+                    o.submit = true;
                 }
-                if nav.is_some() && has_pending {
+                if (o.nav.is_some() || o.page_size.is_some() || o.goto.is_some()) && has_pending {
                     let n = t.pending.count();
-                    blocked_msg = Some(format!(
+                    o.blocked = Some(format!(
                         "submit or revert {n} pending change{} first",
                         if n == 1 { "" } else { "s" }
                     ));
-                    nav = None;
+                    o.nav = None;
+                    o.page_size = None;
+                    o.goto = None;
+                }
+                if t.viewer.is_some() {
+                    table::viewer_window(ui.ctx(), t, editable);
                 }
             };
             egui::Frame::new()
@@ -2594,13 +3223,19 @@ impl DataFastzApp {
                 })
                 .show(ui, |ui| body(ui));
         }
-        if let Some(m) = blocked_msg {
+        self.grid_prefs.tables.insert(prefs_key, prefs);
+        self.grid_prefs.compact = compact;
+        self.show_record = show_record;
+        if o.toggle_freeze {
+            self.grid_prefs.freeze_first = !self.grid_prefs.freeze_first;
+        }
+        if let Some(m) = o.blocked {
             self.log(m, true);
         }
-        if let Some(m) = copied {
+        if let Some(m) = o.copied {
             self.notify(ToastKind::Info, m);
         }
-        if let Some((ext, body)) = export_file {
+        if let Some((ext, body)) = o.export_file {
             let title = self.consoles[self.active].tabs[active].title.clone();
             match export::save(&title, ext, &body) {
                 Ok(path) => {
@@ -2614,7 +3249,17 @@ impl DataFastzApp {
                 Err(e) => self.log(format!("export failed: {e}"), true),
             }
         }
-        if want_preview {
+        if let Some(f) = o.start_export {
+            self.start_export(active, f);
+        }
+        if o.add_row {
+            let t = &mut self.consoles[self.active].tabs[active];
+            if t.editable() {
+                t.transpose = false;
+                insert_row(t, &self.columns);
+            }
+        }
+        if o.want_preview {
             let t = &self.consoles[self.active].tabs[active];
             let preview = match build_dml(t, &self.columns) {
                 Ok(d) => d
@@ -2626,14 +3271,110 @@ impl DataFastzApp {
             };
             self.consoles[self.active].tabs[active].preview = Some(preview);
         }
-        match nav {
-            Some(Nav::Offset(o)) => self.reload_page(active, o),
+        if o.count {
+            self.count_rows(active);
+        }
+        if let Some(n) = o.page_size {
+            self.page_size = n;
+            o.nav = Some(Nav::Offset(0));
+        }
+        if let Some(row) = o.goto {
+            let abs = row - 1;
+            let t = &mut self.consoles[self.active].tabs[active];
+            if let Some(pg) = &t.page {
+                if abs >= pg.offset && abs < pg.offset + pg.rows.len() {
+                    let r = abs - pg.offset;
+                    let c = t.selected.map(|(_, c)| c).unwrap_or(0);
+                    t.selected = Some((r, c));
+                    t.sel_end = None;
+                    t.scroll_to = Some(r);
+                } else {
+                    t.select_after_load = Some(abs);
+                    t.goto_row.clear();
+                    let size = self.page_size.max(1);
+                    o.nav = Some(Nav::Offset(abs / size * size));
+                }
+            }
+        }
+        match o.nav {
+            Some(Nav::Offset(off)) => self.reload_page(active, off),
             Some(Nav::Last) => self.load(active, None),
             None => {}
         }
-        if submit {
+        if o.submit {
             self.submit(active);
         }
+    }
+
+    /// Stream the whole result of a tab to a file through its console's
+    /// connection (`Request::Export`), with progress and Cancel.
+    fn start_export(&mut self, tab: usize, format: export::Format) {
+        let Some(t) = self.consoles[self.active].tabs.get(tab) else {
+            return;
+        };
+        let sql = t.base_select();
+        let path = export::file_path(&t.title, format.ext());
+        let label = format.label();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let id = self.new_request(tab);
+        self.log(format!("> export {label}: {}", tab_title(&sql)), false);
+        let t = &mut self.consoles[self.active].tabs[tab];
+        t.export_done = None;
+        t.export = Some(table::ExportJob {
+            id,
+            label,
+            rows: 0,
+            cancel: cancel.clone(),
+        });
+        self.consoles[self.active].db.send(Request::Export {
+            id,
+            sql,
+            format,
+            path,
+            fetch: 1000,
+            cancel,
+        });
+    }
+
+    /// `select count(*)` for a result whose total is only "N+".
+    fn count_rows(&mut self, tab: usize) {
+        let Some(t) = self.consoles[self.active].tabs.get(tab) else {
+            return;
+        };
+        let sql = match &t.source {
+            Source::Table {
+                schema,
+                name,
+                from_console: false,
+                filter,
+                ..
+            } => {
+                let mut s = format!(
+                    "select count(*) from {}.{} t",
+                    quote_ident(schema),
+                    quote_ident(name)
+                );
+                let w = view::where_clause(filter, &t.chips);
+                if !w.is_empty() {
+                    s.push_str(" where ");
+                    s.push_str(&w);
+                }
+                s
+            }
+            _ => format!("select count(*) from ({}) t", t.base_select()),
+        };
+        let id = self.next_id;
+        self.next_id += 1;
+        self.consoles[self.active].counts.insert(id, tab);
+        self.consoles[self.active].tabs[tab].counting = true;
+        self.log(format!("> {sql}"), false);
+        self.consoles[self.active].db.send(Request::Run {
+            id,
+            sql,
+            offset: 0,
+            page_size: 1,
+            mode: RunMode::Console,
+        });
     }
 
     fn output_log(&mut self, ui: &mut egui::Ui) {
@@ -2755,7 +3496,19 @@ impl DataFastzApp {
                     || m == "history"
                     || m == "plan"
                     || m == "chain"
-                    || m == "palette" =>
+                    || m == "palette"
+                    || [
+                        "sort",
+                        "newrow",
+                        "transpose",
+                        "record",
+                        "viewer",
+                        "viewer-image",
+                        "filter",
+                        "export",
+                        "fk",
+                    ]
+                    .contains(&m) =>
             {
                 self.demo_state == 3
             }
@@ -2835,8 +3588,9 @@ fn delete_row(t: &mut ResultTab, row: usize) {
     let n = t.page.as_ref().map(|p| p.rows.len()).unwrap_or(0);
     if row >= n {
         // A row that only exists in the grid simply disappears.
-        t.pending.inserted.remove(row - n);
+        t.pending.remove_insert(row - n);
         t.selected = None;
+        t.editing = None;
     } else {
         t.pending.deleted.insert(row);
         t.pending.cells.retain(|(r, _), _| *r != row);
@@ -2846,16 +3600,31 @@ fn delete_row(t: &mut ResultTab, row: usize) {
 fn revert_row(t: &mut ResultTab, row: usize) {
     let n = t.page.as_ref().map(|p| p.rows.len()).unwrap_or(0);
     if row >= n {
-        t.pending.inserted.remove(row - n);
+        t.pending.remove_insert(row - n);
         t.selected = None;
+        t.editing = None;
     } else {
         t.pending.deleted.remove(&row);
         t.pending.cells.retain(|(r, _), _| *r != row);
     }
 }
 
+/// Where a new row shows: below the selected row (a staged insert keeps
+/// its own place), else at the top.
+fn insert_anchor(t: &ResultTab) -> Option<usize> {
+    let n = t.page.as_ref().map(|p| p.rows.len()).unwrap_or(0);
+    let (r, _) = t.selected?;
+    if r < n {
+        Some(r)
+    } else {
+        t.pending.inserted_after.get(r - n).copied().flatten()
+    }
+}
+
 /// Default cells of a new row: `<default>` when the column has one, NULL when
-/// nullable, otherwise an empty string the user has to fill in.
+/// nullable, otherwise an empty string the user has to fill in. The row
+/// shows at the top (or below the selected row), scrolled into view, with
+/// the first cell to fill already in edit mode.
 fn insert_row(t: &mut ResultTab, columns: &HashMap<(String, String), Vec<ColumnInfo>>) {
     let Some(page) = &t.page else {
         return;
@@ -2880,9 +3649,18 @@ fn insert_row(t: &mut ResultTab, columns: &HashMap<(String, String), Vec<ColumnI
             }
         })
         .collect();
-    t.pending.inserted.push(row);
-    let new_row = page.rows.len() + t.pending.inserted.len() - 1;
-    t.selected = Some((new_row, 0));
+    // First visible cell that has no default: that is what the user types.
+    let first = row
+        .iter()
+        .enumerate()
+        .position(|(i, v)| Some(i) != hidden && v.as_deref() != Some(DEFAULT_TEXT))
+        .or_else(|| (0..row.len()).find(|&i| Some(i) != hidden))
+        .unwrap_or(0);
+    let after = insert_anchor(t);
+    let new_row = page.rows.len() + t.pending.inserted.len();
+    t.pending.push_insert(row, after);
+    t.scroll_to = Some(new_row);
+    grid::start_edit(t, new_row, first);
 }
 
 fn clone_row(t: &mut ResultTab, row: usize) {
@@ -2901,7 +3679,16 @@ fn clone_row(t: &mut ResultTab, row: usize) {
             }
         })
         .collect();
-    t.pending.inserted.push(cells);
+    let n = page.rows.len();
+    let after = if row < n {
+        Some(row)
+    } else {
+        t.pending.inserted_after.get(row - n).copied().flatten()
+    };
+    let new_row = n + t.pending.inserted.len();
+    t.pending.push_insert(cells, after);
+    t.selected = Some((new_row, t.selected.map(|(_, c)| c).unwrap_or(0)));
+    t.scroll_to = Some(new_row);
 }
 
 /// SQL cast for a text parameter so the server converts it to the column type.

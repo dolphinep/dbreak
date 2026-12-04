@@ -22,6 +22,8 @@ pub(super) enum Tab {
     Results,
     History,
     Output,
+    /// The selected row of the focused result, vertically (V2).
+    Record,
 }
 
 /// Left side panel views (activity bar).
@@ -37,6 +39,9 @@ pub(super) enum SideView {
 pub(super) struct Settings {
     pub theme: Theme,
     pub side: Option<SideView>,
+    /// Data table preferences (V2); absent in older files.
+    #[serde(default)]
+    pub grid: GridPrefs,
 }
 
 impl Default for Settings {
@@ -44,8 +49,43 @@ impl Default for Settings {
         Self {
             theme: Theme::Dark,
             side: Some(SideView::Explorer),
+            grid: GridPrefs::default(),
         }
     }
+}
+
+/// Row density, frozen first column and per-table column preferences.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Clone, Default, Debug)]
+#[serde(default)]
+pub(super) struct GridPrefs {
+    pub compact: bool,
+    pub freeze_first: bool,
+    /// `schema.table` → widths and hidden columns. Console results use a
+    /// `result:<uid>` key that is never written to disk.
+    pub tables: std::collections::BTreeMap<String, ColPrefs>,
+}
+
+impl GridPrefs {
+    /// The part worth saving: table entries only.
+    pub(super) fn persistent(&self) -> Self {
+        Self {
+            compact: self.compact,
+            freeze_first: self.freeze_first,
+            tables: self
+                .tables
+                .iter()
+                .filter(|(k, v)| !k.starts_with("result:") && **v != ColPrefs::default())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Clone, Default, Debug)]
+#[serde(default)]
+pub(super) struct ColPrefs {
+    pub widths: std::collections::BTreeMap<String, f32>,
+    pub hidden: std::collections::BTreeSet<String>,
 }
 
 pub(super) fn config_path(file: &str) -> Option<std::path::PathBuf> {
@@ -91,7 +131,8 @@ pub(super) fn default_dock(first_console: u64) -> DockState<Tab> {
 pub(super) fn load_layout(first_console: u64) -> Option<DockState<Tab>> {
     let text = std::fs::read_to_string(config_path("layout.json")?).ok()?;
     let mut d: DockState<Tab> = serde_json::from_str(&text).ok()?;
-    let (mut console, mut results, mut history, mut output) = (false, false, false, false);
+    let (mut console, mut results, mut history, mut output, mut record) =
+        (false, false, false, false, false);
     d.retain_tabs(|t| {
         let seen = match t {
             Tab::Console(u) => {
@@ -104,6 +145,7 @@ pub(super) fn load_layout(first_console: u64) -> Option<DockState<Tab>> {
             }
             Tab::History => &mut history,
             Tab::Output => &mut output,
+            Tab::Record => &mut record,
         };
         !std::mem::replace(seen, true)
     });
@@ -240,6 +282,15 @@ impl DataFastzApp {
             (false, true) => remove(tree, Tab::History),
             _ => {}
         }
+        match (self.show_record, tree.find_tab(&Tab::Record).is_some()) {
+            (true, false) => {
+                // Next to the results, on the right.
+                let n = results_leaf(tree);
+                tree.split_right(n, 0.68, vec![Tab::Record]);
+            }
+            (false, true) => remove(tree, Tab::Record),
+            _ => {}
+        }
 
         // Notebook mode needs a taller console pane; give it back when off.
         if self.results_in_editor != self.notebook_applied {
@@ -282,6 +333,7 @@ impl DataFastzApp {
         let settings = Settings {
             theme: self.theme,
             side: self.side,
+            grid: self.grid_prefs.persistent(),
         };
         if json == self.layout_saved && settings == self.settings_saved {
             return;
@@ -401,6 +453,7 @@ impl DataFastzApp {
         let tree = dock.main_surface();
         self.show_history = tree.find_tab(&Tab::History).is_some();
         self.show_log = tree.find_tab(&Tab::Output).is_some();
+        self.show_record = tree.find_tab(&Tab::Record).is_some();
         self.dock = Some(dock);
 
         self.toasts.show(&ctx);
@@ -806,6 +859,31 @@ impl DataFastzApp {
                 Action::Explain(true),
             ),
             cmd(icon::PLUS, "New console", "⌘T", Action::NewConsole),
+            cmd(
+                icon::ARROWS_LEFT_RIGHT,
+                "Toggle transpose view (focused result)",
+                "",
+                Action::Transpose,
+            ),
+            cmd(
+                icon::SIDEBAR_SIMPLE,
+                "Toggle Record panel",
+                "",
+                Action::ToggleRecord,
+            ),
+            cmd(
+                icon::MAGNIFYING_GLASS,
+                "Find in result page",
+                "⌘F",
+                Action::FindInResult,
+            ),
+            cmd(icon::ROWS, "Toggle compact rows", "", Action::ToggleCompact),
+            cmd(
+                icon::PUSH_PIN,
+                "Toggle freeze first column",
+                "",
+                Action::ToggleFreeze,
+            ),
             cmd(icon::X, "Close result tab", "⌘W", Action::CloseResult),
             cmd(
                 icon::CLOCK_COUNTER_CLOCKWISE,
@@ -936,7 +1014,31 @@ impl DataFastzApp {
             Action::Rollback => self.consoles[self.active].db.send(Request::Rollback),
             Action::OpenTable(s, n) => self.open_table(s, n),
             Action::ShowDdl(s, n) => self.open_ddl(&s, &n),
+            Action::Transpose => {
+                if let Some(t) = self.focused_result_mut() {
+                    t.transpose = !t.transpose;
+                }
+            }
+            Action::ToggleRecord => self.show_record = !self.show_record,
+            Action::FindInResult => {
+                if let Some(t) = self.focused_result_mut() {
+                    t.find.get_or_insert_with(Default::default).focus = true;
+                }
+            }
+            Action::ToggleCompact => self.grid_prefs.compact = !self.grid_prefs.compact,
+            Action::ToggleFreeze => {
+                self.grid_prefs.freeze_first = !self.grid_prefs.freeze_first;
+            }
         }
+    }
+
+    /// The result tab that last had a click (or the active console's).
+    pub(super) fn focused_result_mut(&mut self) -> Option<&mut ResultTab> {
+        let (ci, ti) = self
+            .focus_result
+            .and_then(|u| self.find_result(u))
+            .unwrap_or((self.active, self.consoles[self.active].active_tab));
+        self.consoles.get_mut(ci)?.tabs.get_mut(ti)
     }
 }
 
@@ -960,6 +1062,11 @@ pub(super) enum Action {
     Rollback,
     OpenTable(String, String),
     ShowDdl(String, String),
+    Transpose,
+    ToggleRecord,
+    FindInResult,
+    ToggleCompact,
+    ToggleFreeze,
 }
 
 pub(super) fn table_icon(kind: &str) -> &'static str {
@@ -1083,6 +1190,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Results => format!("{}  Results", icon::ROWS),
             Tab::History => format!("{}  History", icon::CLOCK_COUNTER_CLOCKWISE),
             Tab::Output => format!("{}  Output", icon::TERMINAL_WINDOW),
+            Tab::Record => format!("{}  Record", icon::SIDEBAR_SIMPLE),
         };
         text.into()
     }
@@ -1131,6 +1239,7 @@ impl TabViewer for Viewer<'_> {
                     .show(ui, |ui| app.history_panel(ui));
             }
             Tab::Output => app.output_log(ui),
+            Tab::Record => app.record_panel(ui),
         }
     }
 
@@ -1181,7 +1290,7 @@ impl TabViewer for Viewer<'_> {
                 OnCloseResponse::Close
             }
             Tab::Results => OnCloseResponse::Ignore,
-            Tab::History | Tab::Output => OnCloseResponse::Close,
+            Tab::History | Tab::Output | Tab::Record => OnCloseResponse::Close,
         }
     }
 

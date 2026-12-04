@@ -12,6 +12,7 @@ mod export;
 mod plan;
 mod sql;
 mod ui;
+mod view;
 
 /// The DataFastz mark (docs/logo.png), decoded at start for the window icon.
 fn window_icon() -> egui::IconData {

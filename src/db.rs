@@ -114,6 +114,16 @@ pub enum Request {
     },
     Commit,
     Rollback,
+    /// Write the whole result of `sql` to `path`, `fetch` rows at a time,
+    /// reporting progress; `cancel` stops it between batches.
+    Export {
+        id: u64,
+        sql: String,
+        format: crate::export::Format,
+        path: std::path::PathBuf,
+        fetch: usize,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -212,6 +222,21 @@ pub enum Response {
     Error {
         id: Option<u64>,
         message: String,
+        elapsed_ms: u128,
+        /// The statement that failed, when a submit sent several.
+        statement: Option<String>,
+    },
+    /// A whole-result export wrote another batch of rows.
+    ExportProgress {
+        id: u64,
+        rows: usize,
+    },
+    /// The export finished (or was cancelled; the file keeps what was written).
+    Exported {
+        id: u64,
+        rows: usize,
+        path: std::path::PathBuf,
+        cancelled: bool,
         elapsed_ms: u128,
     },
 }
@@ -316,9 +341,60 @@ fn worker(rx: Receiver<Request>, tx: Sender<Response>, repaint: impl Fn()) {
                             id: Some(id),
                             message: describe(&e),
                             elapsed_ms: started.elapsed().as_millis(),
+                            statement: None,
                         }
                     }
                 },
+                None => not_connected(Some(id)),
+            },
+            Request::Export {
+                id,
+                sql,
+                format,
+                path,
+                fetch,
+                cancel,
+            } => match &mut session {
+                Some(s) => {
+                    let progress = |rows: usize| {
+                        let _ = tx.send(Response::ExportProgress { id, rows });
+                        repaint();
+                    };
+                    let job = ExportJob {
+                        sql: &sql,
+                        format,
+                        path: &path,
+                        fetch,
+                        cancel: &cancel,
+                    };
+                    match rt.block_on(export(s, job, progress)) {
+                        Ok((rows, cancelled)) => Response::Exported {
+                            id,
+                            rows,
+                            path,
+                            cancelled,
+                            elapsed_ms: started.elapsed().as_millis(),
+                        },
+                        Err(e) => {
+                            if s.in_tx {
+                                // Only reached when the user's own transaction
+                                // was open: PostgreSQL aborted it.
+                                let _ = rt.block_on(s.client.simple_query("ROLLBACK"));
+                                s.in_tx = false;
+                                extra.push(Response::Tx {
+                                    in_tx: false,
+                                    note: "transaction rolled back after an error".into(),
+                                });
+                            }
+                            Response::Error {
+                                id: Some(id),
+                                message: describe(&e),
+                                elapsed_ms: started.elapsed().as_millis(),
+                                statement: None,
+                            }
+                        }
+                    }
+                }
                 None => not_connected(Some(id)),
             },
             Request::Submit {
@@ -343,7 +419,7 @@ fn worker(rx: Receiver<Request>, tx: Sender<Response>, repaint: impl Fn()) {
                                 elapsed_ms: started.elapsed().as_millis(),
                             }
                         }
-                        Err(e) => {
+                        Err((e, failed)) => {
                             if s.in_tx {
                                 extra.push(Response::Tx {
                                     in_tx: false,
@@ -355,6 +431,9 @@ fn worker(rx: Receiver<Request>, tx: Sender<Response>, repaint: impl Fn()) {
                                 id: Some(id),
                                 message: describe(&e),
                                 elapsed_ms: started.elapsed().as_millis(),
+                                statement: failed
+                                    .and_then(|i| statements.get(i))
+                                    .map(|d| d.preview.clone()),
                             }
                         }
                     }
@@ -388,6 +467,7 @@ fn worker(rx: Receiver<Request>, tx: Sender<Response>, repaint: impl Fn()) {
                                     id: None,
                                     message: describe(&e.into()),
                                     elapsed_ms: 0,
+                                    statement: None,
                                 }
                             }
                         }
@@ -411,6 +491,7 @@ fn error(id: Option<u64>, e: anyhow::Error) -> Response {
         id,
         message: describe(&e),
         elapsed_ms: 0,
+        statement: None,
     }
 }
 
@@ -446,6 +527,7 @@ fn not_connected(id: Option<u64>) -> Response {
         id,
         message: "not connected".into(),
         elapsed_ms: 0,
+        statement: None,
     }
 }
 
@@ -753,15 +835,25 @@ async fn run(
 /// Execute staged DML inside one transaction. Every parameter is sent as
 /// text (the SQL casts it to the column type), so the grid never has to know
 /// how to encode each PostgreSQL type.
-async fn submit(session: &mut Session, statements: &[Dml], commit: bool) -> anyhow::Result<u64> {
+/// On failure, also says which statement failed (index into `statements`).
+async fn submit(
+    session: &mut Session,
+    statements: &[Dml],
+    commit: bool,
+) -> Result<u64, (anyhow::Error, Option<usize>)> {
     let client = &session.client;
     if !session.in_tx {
-        client.simple_query("BEGIN").await?;
+        client
+            .simple_query("BEGIN")
+            .await
+            .map_err(|e| (e.into(), None))?;
         session.in_tx = true;
     }
     let mut touched = 0u64;
+    let mut current = 0usize;
     let result: anyhow::Result<()> = async {
-        for d in statements {
+        for (i, d) in statements.iter().enumerate() {
+            current = i;
             let types = vec![Type::TEXT; d.params.len()];
             let stmt = client.prepare_typed(&d.sql, &types).await?;
             let params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = d
@@ -790,7 +882,10 @@ async fn submit(session: &mut Session, statements: &[Dml], commit: bool) -> anyh
     match result {
         Ok(()) => {
             if commit {
-                client.simple_query("COMMIT").await?;
+                client
+                    .simple_query("COMMIT")
+                    .await
+                    .map_err(|e| (e.into(), None))?;
                 session.in_tx = false;
             }
             Ok(touched)
@@ -798,7 +893,118 @@ async fn submit(session: &mut Session, statements: &[Dml], commit: bool) -> anyh
         Err(e) => {
             let _ = client.simple_query("ROLLBACK").await;
             session.in_tx = false;
-            Err(e)
+            Err((e, Some(current)))
         }
+    }
+}
+
+struct ExportJob<'a> {
+    sql: &'a str,
+    format: crate::export::Format,
+    path: &'a std::path::Path,
+    fetch: usize,
+    cancel: &'a std::sync::atomic::AtomicBool,
+}
+
+/// Stream the whole result of a query into a file through a server-side
+/// cursor (`DECLARE … CURSOR` + `FETCH n`): one scan, one snapshot, rows in
+/// text format exactly as the grid shows them. Inside the user's open
+/// transaction the cursor lives in it; otherwise in a short read-only one.
+/// Returns the rows written and whether it was cancelled.
+async fn export(
+    session: &mut Session,
+    job: ExportJob<'_>,
+    progress: impl Fn(usize),
+) -> anyhow::Result<(usize, bool)> {
+    use std::io::Write;
+    use std::sync::atomic::Ordering;
+    let client = &session.client;
+    let sql = job.sql.trim().trim_end_matches(';');
+    let types: Vec<String> = client
+        .prepare(sql)
+        .await?
+        .columns()
+        .iter()
+        .map(|c| c.type_().name().to_owned())
+        .collect();
+    let own_tx = !session.in_tx;
+    if own_tx {
+        client.simple_query("BEGIN TRANSACTION READ ONLY").await?;
+    }
+    let result: anyhow::Result<(usize, bool)> = async {
+        client
+            .simple_query(&format!("DECLARE _dfz_export NO SCROLL CURSOR FOR {sql}"))
+            .await?;
+        if let Some(dir) = job.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut file = std::io::BufWriter::new(std::fs::File::create(job.path)?);
+        let mut writer: Option<crate::export::Writer> = None;
+        let mut cancelled = false;
+        loop {
+            if job.cancel.load(Ordering::Relaxed) {
+                cancelled = true;
+                break;
+            }
+            let messages = client
+                .simple_query(&format!("FETCH {} FROM _dfz_export", job.fetch.max(1)))
+                .await?;
+            let mut rows: Vec<Vec<Option<String>>> = Vec::new();
+            let mut names: Vec<String> = Vec::new();
+            for m in messages {
+                match m {
+                    SimpleQueryMessage::RowDescription(desc) if names.is_empty() => {
+                        names = desc.iter().map(|c| c.name().to_owned()).collect();
+                    }
+                    SimpleQueryMessage::Row(row) => {
+                        if names.is_empty() {
+                            names = row.columns().iter().map(|c| c.name().to_owned()).collect();
+                        }
+                        rows.push(
+                            (0..row.len())
+                                .map(|i| row.get(i).map(str::to_owned))
+                                .collect(),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            if writer.is_none() {
+                let columns: Vec<Column> = names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| Column {
+                        name: n.clone(),
+                        type_name: types.get(i).cloned().unwrap_or_default(),
+                    })
+                    .collect();
+                let (w, head) = crate::export::Writer::start(job.format.clone(), columns)
+                    .map_err(anyhow::Error::msg)?;
+                file.write_all(head.as_bytes())?;
+                writer = Some(w);
+            }
+            let w = writer.as_mut().expect("writer");
+            if rows.is_empty() {
+                break;
+            }
+            file.write_all(w.chunk(&rows).as_bytes())?;
+            progress(w.rows());
+        }
+        if let Some(w) = &writer {
+            file.write_all(w.finish().as_bytes())?;
+        }
+        file.flush()?;
+        client.simple_query("CLOSE _dfz_export").await?;
+        Ok((writer.map(|w| w.rows()).unwrap_or(0), cancelled))
+    }
+    .await;
+    if own_tx {
+        // Read-only: COMMIT and ROLLBACK are the same; ROLLBACK also clears
+        // an aborted transaction after an error.
+        let _ = client.simple_query("ROLLBACK").await;
+    }
+    match result {
+        Err(e) if !own_tx => Err(e),
+        other => other,
     }
 }

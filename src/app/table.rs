@@ -1,0 +1,1365 @@
+//! The data-table furniture around the grid: filter bar with chips, find
+//! bar, error banner, export progress, pagination bar, the cell viewer popup
+//! and the record form (transpose view and the Record panel).
+
+use super::*;
+use crate::ui::tokens::semibold;
+use crate::view::{self, Chip, Kind, Op};
+
+/// Page navigation asked for by the toolbar, the pager or a shortcut.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Nav {
+    Offset(usize),
+    Last,
+}
+
+/// A filter chip being composed in the filter bar.
+pub(super) struct ChipDraft {
+    pub col: usize,
+    pub op: Op,
+    pub value: String,
+}
+
+impl Default for ChipDraft {
+    fn default() -> Self {
+        Self {
+            col: 0,
+            op: Op::Eq,
+            value: String::new(),
+        }
+    }
+}
+
+/// Find in page (Cmd+F).
+#[derive(Default)]
+pub(super) struct Find {
+    pub text: String,
+    pub current: usize,
+    pub focus: bool,
+    /// Select and scroll to the current match on the next frame.
+    pub jump: bool,
+}
+
+/// A failed submit (or reload) shown above the grid.
+pub(super) struct Banner {
+    pub message: String,
+    pub statement: Option<String>,
+    pub open: bool,
+}
+
+/// A whole-result export in flight.
+pub(super) struct ExportJob {
+    pub id: u64,
+    pub label: &'static str,
+    pub rows: usize,
+    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+// ------------------------------------------------------------ filter bar
+
+/// What the filter bar changed.
+#[derive(Default)]
+pub(super) struct FilterOut {
+    /// Re-run the query (server-side filter changed).
+    pub apply: bool,
+}
+
+/// Free SQL WHERE (explorer tables) + chips `column · operator · value`.
+/// Server-side for explorer tables, client-side on the page otherwise.
+pub(super) fn filter_bar(ui: &mut egui::Ui, t: &mut ResultTab, server: bool) -> FilterOut {
+    let mut out = FilterOut::default();
+    let p = pal(ui);
+    let Some(page) = &t.page else {
+        return out;
+    };
+    let names: Vec<String> = page.columns.iter().map(|c| c.name.clone()).collect();
+    let hidden = t.hidden_col();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(S1 + 2.0, S1);
+        let active = !t.chips.is_empty()
+            || matches!(&t.source, Source::Table { filter, .. } if !filter.trim().is_empty());
+        ui.label(RichText::new(icon::FUNNEL).color(if active {
+            p.accent_text
+        } else {
+            p.text_faint
+        }));
+        if server && let Source::Table { filter, .. } = &mut t.source {
+            let has = !filter.trim().is_empty();
+            egui::Frame::new()
+                .fill(p.bg)
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    if has { p.accent_text } else { p.border },
+                ))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::symmetric(S2 as i8, 0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = S1;
+                        ui.label(RichText::new("where").monospace().color(p.text_faint));
+                        let r = ui.add(
+                            w::bare_input(filter, "price > 50 and calories is null", 240.0)
+                                .font(TextStyle::Monospace)
+                                .align(egui::Align2::LEFT_CENTER)
+                                .min_size(egui::vec2(0.0, 22.0)),
+                        );
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            out.apply = true;
+                        }
+                    });
+                })
+                .response
+                .on_hover_text("free SQL WHERE, runs on the server — Enter applies");
+        }
+        // Chips (horizontal_wrapped cannot measure a frame first: break the
+        // line ourselves when one would not fit).
+        let mut remove: Option<usize> = None;
+        for (i, chip) in t.chips.iter().enumerate() {
+            let est = chip.label().chars().count() as f32 * 8.0 + 44.0;
+            if room(ui) < est {
+                ui.end_row();
+            }
+            egui::Frame::new()
+                .fill(p.surface2)
+                .stroke(egui::Stroke::new(1.0, p.accent_text))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::symmetric(S2 as i8, 1))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = S1;
+                        ui.label(RichText::new(chip.label()).monospace().color(p.text));
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(icon::X).size(11.0).color(p.text_dim),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_text("remove this filter")
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                    });
+                })
+                .response
+                .on_hover_text(chip.sql());
+        }
+        if let Some(i) = remove {
+            t.chips.remove(i);
+            out.apply = server;
+        }
+        // Draft chip: column · operator · value · add.
+        let d = &mut t.chip_draft;
+        let choices: Vec<usize> = (0..names.len()).filter(|&i| Some(i) != hidden).collect();
+        if !choices.contains(&d.col) {
+            d.col = choices.first().copied().unwrap_or(0);
+        }
+        if room(ui) < 400.0 {
+            ui.end_row();
+        }
+        w::toolbar_group(ui, |ui| {
+            egui::ComboBox::from_id_salt(("chip_col", t.uid))
+                .selected_text(
+                    RichText::new(names.get(d.col).cloned().unwrap_or_default()).monospace(),
+                )
+                .width(110.0)
+                .show_ui(ui, |ui| {
+                    for &i in &choices {
+                        ui.selectable_value(&mut d.col, i, RichText::new(&names[i]).monospace());
+                    }
+                });
+            egui::ComboBox::from_id_salt(("chip_op", t.uid))
+                .selected_text(d.op.label())
+                .width(84.0)
+                .show_ui(ui, |ui| {
+                    for op in Op::ALL {
+                        ui.selectable_value(&mut d.op, op, op.label());
+                    }
+                });
+            let mut add = false;
+            if !d.op.unary() {
+                let hint = if d.op == Op::In { "a, b, c" } else { "value" };
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut d.value)
+                        .hint_text(hint)
+                        .desired_width(110.0)
+                        .font(TextStyle::Monospace),
+                );
+                add |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            }
+            add |= w::icon_button(ui, icon::PLUS, "add this filter").clicked();
+            if add && let Some(col) = names.get(d.col) {
+                t.chips.push(Chip {
+                    col: col.clone(),
+                    op: d.op,
+                    value: std::mem::take(&mut d.value),
+                });
+                out.apply = server;
+            }
+        });
+        if (!t.chips.is_empty() || (server && active))
+            && ui
+                .add(
+                    egui::Button::new(RichText::new("clear").size(FS_SMALL).color(p.text_dim))
+                        .frame(false),
+                )
+                .clicked()
+        {
+            t.chips.clear();
+            if let Source::Table { filter, .. } = &mut t.source {
+                filter.clear();
+            }
+            out.apply = server;
+        }
+        if !server && !t.chips.is_empty() {
+            w::chip(
+                ui,
+                Some(icon::INFO),
+                "page only",
+                p.yolk_text,
+                p.cell_modified,
+            )
+            .on_hover_text("console results are filtered on the loaded page, not on the server");
+        }
+    });
+    out
+}
+
+/// Width left on the current line of a wrapping layout.
+fn room(ui: &egui::Ui) -> f32 {
+    ui.max_rect().right() - ui.cursor().left()
+}
+
+/// Cmd+F bar; returns the cell to select when the current match moved.
+pub(super) fn find_bar(ui: &mut egui::Ui, t: &mut ResultTab, matches: usize) -> bool {
+    let p = pal(ui);
+    let mut moved = false;
+    let mut close = false;
+    let Some(f) = &mut t.find else {
+        return false;
+    };
+    moved |= std::mem::take(&mut f.jump);
+    ui.horizontal(|ui| {
+        egui::Frame::new()
+            .fill(p.bg)
+            .stroke(egui::Stroke::new(1.0, p.yolk))
+            .corner_radius(CornerRadius::same(crate::ui::tokens::RADIUS))
+            .inner_margin(Margin::symmetric(S2 as i8, 1))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::MAGNIFYING_GLASS).color(p.yolk_text));
+                    let before = f.text.clone();
+                    let r = ui.add(w::bare_input(&mut f.text, "find in page", 220.0));
+                    if f.focus {
+                        r.request_focus();
+                        f.focus = false;
+                    }
+                    if f.text != before {
+                        f.current = 0;
+                        moved = true;
+                    }
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        let back = ui.input(|i| i.modifiers.shift);
+                        if matches > 0 {
+                            f.current = if back {
+                                (f.current + matches - 1) % matches
+                            } else {
+                                (f.current + 1) % matches
+                            };
+                        }
+                        moved = true;
+                        r.request_focus();
+                    }
+                    if ui.input(|i| i.key_pressed(Key::Escape)) {
+                        close = true;
+                    }
+                });
+            });
+        let count = if f.text.is_empty() {
+            String::new()
+        } else if matches == 0 {
+            "no matches".into()
+        } else {
+            format!("{} / {matches}", f.current.min(matches - 1) + 1)
+        };
+        ui.label(
+            RichText::new(count)
+                .monospace()
+                .size(FS_SMALL)
+                .color(p.text_dim),
+        );
+        if w::icon_button_enabled(ui, matches > 0, icon::CARET_UP, "previous match (⇧↵)").clicked()
+        {
+            f.current = (f.current + matches - 1) % matches;
+            moved = true;
+        }
+        if w::icon_button_enabled(ui, matches > 0, icon::CARET_DOWN, "next match (↵)").clicked() {
+            f.current = (f.current + 1) % matches;
+            moved = true;
+        }
+        if w::icon_button(ui, icon::X, "close (Esc)").clicked() {
+            close = true;
+        }
+        ui.label(
+            RichText::new("this page only")
+                .size(FS_SMALL)
+                .color(p.text_faint),
+        );
+    });
+    if close {
+        t.find = None;
+        return false;
+    }
+    moved
+}
+
+// ------------------------------------------------------------ banner
+
+/// Red strip above the grid for a failed submit: the message, the failing
+/// statement on demand, dismiss.
+pub(super) fn banner(ui: &mut egui::Ui, t: &mut ResultTab) {
+    let p = pal(ui);
+    let Some(b) = &mut t.banner else {
+        return;
+    };
+    let mut dismiss = false;
+    w::callout(ui, p.danger, p.danger_bg, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(icon::WARNING_CIRCLE)
+                    .size(16.0)
+                    .color(p.danger),
+            );
+            let mut lines = b.message.lines();
+            let first = lines.next().unwrap_or("");
+            ui.label(RichText::new(first).family(semibold()).color(p.text));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if w::icon_button(ui, icon::X, "dismiss").clicked() {
+                    dismiss = true;
+                }
+                if b.statement.is_some() {
+                    let label = if b.open {
+                        "hide statement"
+                    } else {
+                        "show statement"
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(label).size(FS_SMALL).color(p.text))
+                                .frame(false),
+                        )
+                        .clicked()
+                    {
+                        b.open = !b.open;
+                    }
+                }
+            });
+        });
+        let rest: Vec<&str> = b.message.lines().skip(1).take(4).collect();
+        if !rest.is_empty() {
+            ui.label(
+                RichText::new(rest.join("\n"))
+                    .monospace()
+                    .size(FS_SMALL)
+                    .color(p.text_dim),
+            );
+        }
+        if b.open
+            && let Some(st) = &b.statement
+        {
+            ui.add_space(S1);
+            ui.add(egui::Label::new(RichText::new(st).monospace().color(p.text)).selectable(true));
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(format!("{}  copy", icon::COPY)).size(FS_SMALL),
+                    )
+                    .frame(false),
+                )
+                .clicked()
+            {
+                ui.ctx().copy_text(st.clone());
+            }
+        }
+        ui.label(
+            RichText::new("nothing was changed — the transaction was rolled back; your edits are still staged")
+                .size(FS_SMALL)
+                .color(p.text_faint),
+        );
+    });
+    if dismiss {
+        t.banner = None;
+    }
+}
+
+/// Progress of a whole-result export; returns true when Cancel is clicked.
+pub(super) fn export_strip(ui: &mut egui::Ui, t: &mut ResultTab) {
+    let p = pal(ui);
+    if let Some(job) = &t.export {
+        w::callout(ui, p.accent_text, p.surface2, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    RichText::new(format!(
+                        "Exporting the whole result as {} — {} rows written",
+                        job.label,
+                        with_commas(job.rows)
+                    ))
+                    .color(p.text),
+                );
+                if ui.button(format!("{}  Cancel", icon::STOP)).clicked() {
+                    job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        });
+        ui.add_space(S1);
+    }
+    let mut dismiss = false;
+    if let Some(done) = &t.export_done {
+        w::callout(ui, p.success, p.row_inserted, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon::CHECK_CIRCLE).color(p.success));
+                ui.label(RichText::new(done).color(p.text));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if w::icon_button(ui, icon::X, "dismiss").clicked() {
+                        dismiss = true;
+                    }
+                });
+            });
+        });
+        ui.add_space(S1);
+    }
+    if dismiss {
+        t.export_done = None;
+    }
+}
+
+// ------------------------------------------------------------ pager
+
+#[derive(Default)]
+pub(super) struct PagerOut {
+    pub nav: Option<Nav>,
+    pub page_size: Option<usize>,
+    pub count: bool,
+    /// 1-based absolute row to jump to.
+    pub goto: Option<usize>,
+}
+
+pub const PAGER_H: f32 = 34.0;
+const PAGE_SIZES: [usize; 6] = [50, 100, 200, 500, 1000, 5000];
+
+/// Bottom bar: "1–500 of 2,503", first/prev/next/last, rows per page,
+/// go to row, and `count` when the total is only a lower bound.
+pub(super) fn pager(
+    ui: &mut egui::Ui,
+    t: &mut ResultTab,
+    shown_rows: usize,
+    page_size: usize,
+) -> PagerOut {
+    let mut out = PagerOut::default();
+    let p = pal(ui);
+    let Some(page) = &t.page else {
+        return out;
+    };
+    let n = page.rows.len();
+    let first = if n == 0 { 0 } else { page.offset + 1 };
+    let last = page.offset + n;
+    let is_first = page.offset == 0;
+    let is_last = page.precise && last >= page.total;
+    let prev = page.offset.saturating_sub(page.page_size);
+    let (offset, precise, total, size_now) =
+        (page.offset, page.precise, page.total, page.page_size);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        egui::Stroke::new(1.0, p.border),
+    );
+    ui.horizontal_centered(|ui| {
+        ui.set_height(PAGER_H - 2.0);
+        ui.spacing_mut().item_spacing.x = S1;
+        w::toolbar_group(ui, |ui| {
+            if w::icon_button_enabled(ui, !is_first, icon::CARET_DOUBLE_LEFT, "first page")
+                .clicked()
+            {
+                out.nav = Some(Nav::Offset(0));
+            }
+            if w::icon_button_enabled(ui, !is_first, icon::CARET_LEFT, "previous page").clicked() {
+                out.nav = Some(Nav::Offset(prev));
+            }
+            if w::icon_button_enabled(ui, !is_last, icon::CARET_RIGHT, "next page").clicked() {
+                out.nav = Some(Nav::Offset(last));
+            }
+            if w::icon_button_enabled(ui, !is_last, icon::CARET_DOUBLE_RIGHT, "last page").clicked()
+            {
+                out.nav = Some(Nav::Last);
+            }
+        });
+        ui.add_space(S1);
+        let range = if n == 0 {
+            "no rows".to_owned()
+        } else {
+            format!("{}–{}", with_commas(first), with_commas(last))
+        };
+        ui.label(RichText::new(range).monospace().color(p.text));
+        if precise {
+            ui.label(
+                RichText::new(format!("of {}", with_commas(total)))
+                    .monospace()
+                    .color(p.text_dim),
+            );
+        } else {
+            ui.label(
+                RichText::new(format!("of {}+", with_commas(last)))
+                    .monospace()
+                    .color(p.text_dim),
+            )
+            .on_hover_text("more rows exist; the exact total is not counted yet");
+            if t.counting {
+                ui.spinner();
+            } else if ui
+                .add(egui::Button::new(
+                    RichText::new(format!("{}  count", icon::HASH)).size(FS_SMALL),
+                ))
+                .on_hover_text("run select count(*) once and show the total")
+                .clicked()
+            {
+                out.count = true;
+            }
+        }
+        if shown_rows != n + t.pending.inserted.len() {
+            w::chip(
+                ui,
+                Some(icon::FUNNEL),
+                &format!("{} shown on this page", with_commas(shown_rows)),
+                p.yolk_text,
+                p.cell_modified,
+            );
+        }
+        if !t.sort.is_empty() && t.server_order().is_none() {
+            w::chip(
+                ui,
+                Some(icon::SORT_ASCENDING),
+                "sorted on this page",
+                p.text_dim,
+                p.surface2,
+            )
+            .on_hover_text(
+                "console results sort the loaded page in the app; Shift+click adds a key",
+            );
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = S1;
+            // Go to row.
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut t.goto_row)
+                    .hint_text("row #")
+                    .desired_width(64.0)
+                    .font(TextStyle::Monospace),
+            );
+            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                out.goto = t
+                    .goto_row
+                    .trim()
+                    .replace(',', "")
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&n| n > 0);
+            }
+            ui.label(RichText::new("go to").size(FS_SMALL).color(p.text_faint));
+            w::vsep(ui);
+            let mut size = page_size;
+            egui::ComboBox::from_id_salt(("page_size", t.uid))
+                .selected_text(RichText::new(size.to_string()).monospace())
+                .width(64.0)
+                .show_ui(ui, |ui| {
+                    for s in PAGE_SIZES {
+                        ui.selectable_value(&mut size, s, s.to_string());
+                    }
+                });
+            if size != page_size {
+                out.page_size = Some(size);
+            }
+            ui.label(
+                RichText::new("rows per page")
+                    .size(FS_SMALL)
+                    .color(p.text_faint),
+            );
+            if size_now > 0 && precise && total > 0 {
+                w::vsep(ui);
+                let pages = total.div_ceil(size_now.max(1));
+                let cur = offset / size_now.max(1) + 1;
+                ui.label(
+                    RichText::new(format!("page {cur} of {}", with_commas(pages)))
+                        .size(FS_SMALL)
+                        .color(p.text_dim),
+                );
+            }
+        });
+    });
+    out
+}
+
+// ------------------------------------------------------------ cell viewer
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum VTab {
+    Text,
+    Json,
+    Hex,
+    Image,
+}
+
+pub(super) struct CellViewer {
+    pub row: usize,
+    pub col: usize,
+    pub tab: VTab,
+    pub text: String,
+    pub json: String,
+    pub was_null: bool,
+    pub type_name: String,
+    bytes: Vec<u8>,
+    is_image: bool,
+    texture: Option<Result<egui::TextureHandle, String>>,
+}
+
+/// `\x89504e…` (bytea text output) → bytes; anything else → its UTF-8.
+pub(super) fn value_bytes(v: &str, type_name: &str) -> Vec<u8> {
+    if type_name == "bytea"
+        && let Some(hex) = v.strip_prefix("\\x")
+    {
+        return (0..hex.len() / 2)
+            .filter_map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok())
+            .collect();
+    }
+    v.as_bytes().to_vec()
+}
+
+/// Classic hex dump: offset, 16 bytes, ASCII.
+pub(super) fn hex_dump(bytes: &[u8], limit: usize) -> String {
+    let mut out = String::new();
+    for (i, chunk) in bytes.chunks(16).take(limit.div_ceil(16)).enumerate() {
+        out.push_str(&format!("{:08x}  ", i * 16));
+        for j in 0..16 {
+            match chunk.get(j) {
+                Some(b) => out.push_str(&format!("{b:02x} ")),
+                None => out.push_str("   "),
+            }
+            if j == 7 {
+                out.push(' ');
+            }
+        }
+        out.push_str(" |");
+        out.extend(chunk.iter().map(|&b| {
+            if (0x20..0x7f).contains(&b) {
+                b as char
+            } else {
+                '.'
+            }
+        }));
+        out.push_str("|\n");
+    }
+    if bytes.len() > limit {
+        out.push_str(&format!("… {} more bytes\n", bytes.len() - limit));
+    }
+    out
+}
+
+fn pretty_json(v: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(v).ok()?;
+    serde_json::to_string_pretty(&parsed).ok()
+}
+
+impl CellViewer {
+    pub fn new(row: usize, col: usize, value: Option<String>, type_name: &str) -> Self {
+        let was_null = value.is_none();
+        let text = value.unwrap_or_default();
+        let bytes = value_bytes(&text, type_name);
+        let is_image = matches!(
+            image::guess_format(&bytes),
+            Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg)
+        );
+        let json = pretty_json(&text);
+        let tab = if is_image {
+            VTab::Image
+        } else if type_name == "bytea" {
+            VTab::Hex
+        } else if json.is_some()
+            && (matches!(type_name, "json" | "jsonb") || text.starts_with(['{', '[']))
+        {
+            VTab::Json
+        } else {
+            VTab::Text
+        };
+        Self {
+            row,
+            col,
+            tab,
+            json: json.unwrap_or_else(|| text.clone()),
+            text,
+            was_null,
+            type_name: type_name.to_owned(),
+            bytes,
+            is_image,
+            texture: None,
+        }
+    }
+}
+
+/// The popup; edits go through `set_cell` like grid edits (staged).
+pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bool) {
+    // The result tab and the Record panel may both ask in one frame.
+    let frame = ctx.cumulative_frame_nr();
+    if t.viewer_frame == frame + 1 {
+        return;
+    }
+    t.viewer_frame = frame + 1;
+    let p = crate::ui::tokens::pal_ctx(ctx);
+    let Some(page) = &t.page else {
+        t.viewer = None;
+        return;
+    };
+    let Some(v) = &mut t.viewer else {
+        return;
+    };
+    let Some(col) = page.columns.get(v.col) else {
+        t.viewer = None;
+        return;
+    };
+    let editable = editable && !t.pending.deleted.contains(&v.row);
+    let title = format!(
+        "{}  {} · row {}",
+        icon::ARROWS_OUT,
+        col.name,
+        if v.row < page.rows.len() {
+            with_commas(page.offset + v.row + 1)
+        } else {
+            "new".into()
+        }
+    );
+    let mut open = true;
+    let mut save: Option<Option<String>> = None;
+    let mut close = false;
+    egui::Window::new(title)
+        .id(egui::Id::unique(("cell_viewer", t.uid)))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .fade_in(false)
+        .fade_out(false)
+        .default_size([560.0, 420.0])
+        .default_pos(ctx.content_rect().center() - egui::vec2(280.0, 230.0))
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let tabs = [
+                    (VTab::Text, "Text", true),
+                    (VTab::Json, "JSON", true),
+                    (VTab::Hex, "Hex", true),
+                    (VTab::Image, "Image", v.is_image),
+                ];
+                for (tab, label, on) in tabs {
+                    let r = ui.add_enabled(on, egui::Button::selectable(v.tab == tab, label));
+                    let r = if on {
+                        r
+                    } else {
+                        r.on_disabled_hover_text("the bytes are not a PNG or JPEG image")
+                    };
+                    if r.clicked() {
+                        v.tab = tab;
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} · {} bytes",
+                            if v.type_name.is_empty() {
+                                "?"
+                            } else {
+                                &v.type_name
+                            },
+                            with_commas(v.bytes.len())
+                        ))
+                        .monospace()
+                        .size(FS_SMALL)
+                        .color(p.text_faint),
+                    );
+                });
+            });
+            ui.separator();
+            let body_h = (ui.available_height() - 40.0).max(120.0);
+            match v.tab {
+                VTab::Text => {
+                    if v.was_null && v.text.is_empty() {
+                        ui.label(RichText::new("NULL").italics().color(p.text_faint));
+                    }
+                    if view::kind_of(&v.type_name) == Kind::Time {
+                        time_helper(ui, &mut v.text, editable);
+                    }
+                    egui::ScrollArea::vertical()
+                        .max_height(body_h)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut v.text)
+                                    .font(TextStyle::Monospace)
+                                    .desired_width(f32::INFINITY)
+                                    .desired_rows(10)
+                                    .interactive(editable),
+                            );
+                        });
+                }
+                VTab::Json => {
+                    let parsed = serde_json::from_str::<serde_json::Value>(&v.json);
+                    ui.horizontal(|ui| match &parsed {
+                        Ok(_) => {
+                            ui.label(
+                                RichText::new(format!("{}  valid JSON", icon::CHECK_CIRCLE))
+                                    .color(p.success),
+                            );
+                        }
+                        Err(e) => {
+                            ui.label(
+                                RichText::new(format!("{}  {e}", icon::WARNING_CIRCLE))
+                                    .color(p.danger),
+                            );
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(parsed.is_ok(), egui::Button::new("Format"))
+                            .clicked()
+                            && let Some(s) = pretty_json(&v.json)
+                        {
+                            v.json = s;
+                        }
+                        if ui
+                            .add_enabled(parsed.is_ok(), egui::Button::new("Compact"))
+                            .clicked()
+                            && let Ok(val) = &parsed
+                        {
+                            v.json = val.to_string();
+                        }
+                    });
+                    let font = TextStyle::Monospace.resolve(ui.style());
+                    let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+                        let mut job = json_highlight(text.as_str(), font.clone(), pal(ui));
+                        job.wrap.max_width = wrap;
+                        ui.fonts_mut(|f| f.layout_job(job))
+                    };
+                    egui::ScrollArea::vertical()
+                        .max_height(body_h - 30.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut v.json)
+                                    .code_editor()
+                                    .desired_width(f32::INFINITY)
+                                    .desired_rows(10)
+                                    .interactive(editable)
+                                    .layouter(&mut layouter),
+                            );
+                        });
+                }
+                VTab::Hex => {
+                    let dump = hex_dump(&v.bytes, 64 * 1024);
+                    egui::ScrollArea::both().max_height(body_h).show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(dump).monospace().size(FS_SMALL + 0.5))
+                                .selectable(true),
+                        );
+                    });
+                }
+                VTab::Image => {
+                    if v.texture.is_none() {
+                        v.texture = Some(
+                            image::load_from_memory(&v.bytes)
+                                .map(|img| {
+                                    let img = img.into_rgba8();
+                                    let (w, h) = img.dimensions();
+                                    let ci = egui::ColorImage::from_rgba_unmultiplied(
+                                        [w as usize, h as usize],
+                                        img.as_raw(),
+                                    );
+                                    ui.ctx().load_texture(
+                                        format!("cell_img_{}_{}", v.row, v.col),
+                                        ci,
+                                        egui::TextureOptions::LINEAR,
+                                    )
+                                })
+                                .map_err(|e| e.to_string()),
+                        );
+                    }
+                    match v.texture.as_ref().expect("set") {
+                        Ok(tex) => {
+                            let size = tex.resolution_vec2();
+                            ui.label(
+                                RichText::new(format!("{} × {} px", size.x, size.y))
+                                    .size(FS_SMALL)
+                                    .color(p.text_faint),
+                            );
+                            let max = egui::vec2(ui.available_width(), (body_h - 30.0).min(420.0));
+                            let scale = (max.x / size.x).min(max.y / size.y).min(4.0);
+                            // vertical_centered keeps the footer visible;
+                            // centered_and_justified would take all the room.
+                            ui.vertical_centered(|ui| {
+                                ui.add(
+                                    egui::Image::from_texture(tex).fit_to_exact_size(size * scale),
+                                );
+                            });
+                        }
+                        Err(e) => {
+                            ui.label(RichText::new(e).color(p.danger));
+                        }
+                    }
+                }
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                if editable {
+                    let from_json = v.tab == VTab::Json;
+                    if w::primary_button(ui, true, icon::CHECK, "Stage change")
+                        .on_hover_text("stage the edit; Submit sends it")
+                        .clicked()
+                    {
+                        save = Some(Some(if from_json {
+                            v.json.clone()
+                        } else {
+                            v.text.clone()
+                        }));
+                    }
+                    if ui.button(format!("{}  Set NULL", icon::PROHIBIT)).clicked() {
+                        save = Some(None);
+                    }
+                } else {
+                    ui.label(
+                        RichText::new(format!("{}  read-only", icon::LOCK_SIMPLE))
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
+                    );
+                }
+                if ui.button(format!("{}  Copy", icon::COPY)).clicked() {
+                    let text = if v.tab == VTab::Json {
+                        v.json.clone()
+                    } else {
+                        v.text.clone()
+                    };
+                    ui.ctx().copy_text(text);
+                }
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        });
+    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        close = true;
+    }
+    if let Some(value) = save {
+        let (r, c) = (v.row, v.col);
+        set_cell(t, r, c, value);
+        close = true;
+    }
+    if !open || close {
+        t.viewer = None;
+    }
+}
+
+/// Small date-time helper under a time value: UTC / local / epoch, "now".
+fn time_helper(ui: &mut egui::Ui, text: &mut String, editable: bool) {
+    let p = pal(ui);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(icon::CALENDAR).color(p.accent_text));
+        match view::parse_time(text).filter(|s| s.is_finite()) {
+            Some(secs) if text.len() >= 10 => {
+                let whole = secs.floor() as i64;
+                let nanos = ((secs - secs.floor()) * 1e9) as u32;
+                if let Some(utc) = chrono::DateTime::<chrono::Utc>::from_timestamp(whole, nanos) {
+                    let local = utc.with_timezone(&chrono::Local);
+                    let item = |ui: &mut egui::Ui, k: &str, v: String| {
+                        ui.label(RichText::new(k).size(FS_SMALL).color(p.text_faint));
+                        ui.label(RichText::new(v).monospace().size(FS_SMALL).color(p.text));
+                    };
+                    item(ui, "UTC", utc.format("%Y-%m-%d %H:%M:%S%.3f").to_string());
+                    item(
+                        ui,
+                        "local",
+                        local.format("%a %d %b %Y %H:%M:%S %:z").to_string(),
+                    );
+                    item(ui, "epoch", whole.to_string());
+                }
+            }
+            _ => {
+                ui.label(
+                    RichText::new("not a full date-time")
+                        .size(FS_SMALL)
+                        .color(p.text_faint),
+                );
+            }
+        }
+        if editable && ui.small_button("now").clicked() {
+            *text = chrono::Local::now()
+                .format("%Y-%m-%d %H:%M:%S%.6f%:z")
+                .to_string();
+        }
+    });
+}
+
+/// Minimal JSON colouring: keys, strings, numbers, literals.
+fn json_highlight(text: &str, font: egui::FontId, p: &Palette) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    let mut job = LayoutJob::default();
+    let fmt = |c: Color32| TextFormat::simple(font.clone(), c);
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let start = i;
+        let color = match b[i] {
+            b'"' => {
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    if b[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i = (i + 1).min(b.len());
+                // A key is a string followed by ':'.
+                let rest = text[i..].trim_start();
+                if rest.starts_with(':') {
+                    p.syn_keyword
+                } else {
+                    p.syn_string
+                }
+            }
+            b'-' | b'0'..=b'9' => {
+                while i < b.len()
+                    && (b[i].is_ascii_digit() || matches!(b[i], b'.' | b'e' | b'E' | b'-' | b'+'))
+                {
+                    i += 1;
+                }
+                p.syn_number
+            }
+            b't' | b'f' | b'n'
+                if text[i..].starts_with("true")
+                    || text[i..].starts_with("false")
+                    || text[i..].starts_with("null") =>
+            {
+                while i < b.len() && b[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                p.syn_number
+            }
+            _ => {
+                // Advance one whole char.
+                i += text[i..].chars().next().map(char::len_utf8).unwrap_or(1);
+                p.text
+            }
+        };
+        job.append(&text[start..i], 0.0, fmt(color));
+    }
+    job
+}
+
+// ------------------------------------------------------------ record form
+
+/// One row as `column | value`, editable: the transpose view and the
+/// Record panel. Long text wraps, JSON is pretty-printed.
+pub(super) fn record_form(
+    ui: &mut egui::Ui,
+    t: &mut ResultTab,
+    row: usize,
+    editable: bool,
+    salt: &str,
+) {
+    let p = pal(ui);
+    let Some(page) = &t.page else {
+        return;
+    };
+    let hidden = t.hidden_col();
+    let n_db = page.rows.len();
+    let is_deleted = t.pending.deleted.contains(&row);
+    let editable = editable && !is_deleted;
+    let mut commit: Option<(usize, Option<String>)> = None;
+    let mut start: Option<usize> = None;
+    let mut viewer: Option<usize> = None;
+    let mut cancel = false;
+    let cols: Vec<usize> = (0..page.columns.len())
+        .filter(|&c| Some(c) != hidden)
+        .collect();
+    let values: Vec<Option<String>> = cols
+        .iter()
+        .map(|&c| cell_value(t, page, row, c).map(str::to_owned))
+        .collect();
+    egui::Grid::new(("record", salt, t.uid))
+        .num_columns(2)
+        .striped(true)
+        .spacing([S3, S2])
+        .min_col_width(120.0)
+        .show(ui, |ui| {
+            for (i, &c) in cols.iter().enumerate() {
+                let col = &page.columns[c];
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(RichText::new(&col.name).family(semibold()).color(p.text));
+                    ui.label(
+                        RichText::new(&col.type_name)
+                            .monospace()
+                            .size(FS_SMALL - 0.5)
+                            .color(p.text_faint),
+                    );
+                });
+                let modified = t.pending.cells.contains_key(&(row, c)) || row >= n_db;
+                if let Some(e) = t.record_edit.as_mut()
+                    && e.row == row
+                    && e.col == c
+                {
+                    let lines = e.buf.lines().count().clamp(1, 12);
+                    let r = ui.add(
+                        egui::TextEdit::multiline(&mut e.buf)
+                            .font(TextStyle::Monospace)
+                            .desired_width(ui.available_width().max(200.0))
+                            .desired_rows(lines),
+                    );
+                    if e.fresh {
+                        r.request_focus();
+                        e.fresh = false;
+                    }
+                    if ui.input(|i| i.key_pressed(Key::Escape)) {
+                        cancel = true;
+                    } else if r.lost_focus() {
+                        let v = if e.buf == NULL_TEXT || (e.buf.is_empty() && e.orig_null) {
+                            None
+                        } else {
+                            Some(e.buf.clone())
+                        };
+                        commit = Some((c, v));
+                    }
+                } else {
+                    let v = values[i].as_deref();
+                    let text = match v {
+                        None => RichText::new("NULL").italics().color(p.text_faint),
+                        Some(DEFAULT_TEXT) => {
+                            RichText::new("default").italics().color(p.accent_text)
+                        }
+                        Some(s) => {
+                            let shown = if matches!(col.type_name.as_str(), "json" | "jsonb") {
+                                pretty_json(s).unwrap_or_else(|| s.to_owned())
+                            } else {
+                                s.chars().take(4000).collect()
+                            };
+                            let mut rt = RichText::new(shown).color(p.text);
+                            if col.type_name != "text" || s.starts_with(['{', '[']) {
+                                rt = rt.monospace();
+                            }
+                            if is_deleted {
+                                rt = rt.strikethrough();
+                            }
+                            rt
+                        }
+                    };
+                    let frame = egui::Frame::new()
+                        .fill(if modified {
+                            p.cell_modified
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(Margin::symmetric(S1 as i8, 2));
+                    let r = frame
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width().max(200.0));
+                            ui.add(egui::Label::new(text).wrap())
+                        })
+                        .response
+                        .interact(Sense::click());
+                    if r.double_clicked() {
+                        if editable {
+                            start = Some(c);
+                        } else {
+                            viewer = Some(c);
+                        }
+                    }
+                    r.context_menu(|ui| {
+                        if ui
+                            .button(format!("{}  Open in viewer", icon::ARROWS_OUT))
+                            .clicked()
+                        {
+                            viewer = Some(c);
+                            ui.close();
+                        }
+                        if editable {
+                            if ui
+                                .button(format!("{}  Edit", icon::PENCIL_SIMPLE))
+                                .clicked()
+                            {
+                                start = Some(c);
+                                ui.close();
+                            }
+                            if ui.button(format!("{}  Set NULL", icon::PROHIBIT)).clicked() {
+                                commit = Some((c, None));
+                                ui.close();
+                            }
+                        }
+                        if ui.button(format!("{}  Copy value", icon::COPY)).clicked() {
+                            ui.ctx().copy_text(v.unwrap_or("").to_owned());
+                            ui.close();
+                        }
+                    });
+                }
+                ui.end_row();
+            }
+        });
+    if cancel {
+        t.record_edit = None;
+    }
+    if let Some((c, v)) = commit {
+        t.record_edit = None;
+        set_cell(t, row, c, v);
+    }
+    if let Some(c) = start {
+        let cur = t
+            .page
+            .as_ref()
+            .and_then(|pg| cell_value(t, pg, row, c).map(str::to_owned));
+        let orig_null = cur.is_none();
+        let buf = match cur {
+            Some(s)
+                if t.page.as_ref().is_some_and(|pg| {
+                    matches!(pg.columns[c].type_name.as_str(), "json" | "jsonb")
+                }) =>
+            {
+                pretty_json(&s).unwrap_or(s)
+            }
+            Some(s) => s,
+            None => String::new(),
+        };
+        t.record_edit = Some(Editing {
+            row,
+            col: c,
+            buf,
+            fresh: true,
+            orig_null,
+        });
+    }
+    if let Some(c) = viewer {
+        grid::open_viewer(t, row, c);
+    }
+}
+
+/// Header above a record: "row N of M" with prev / next.
+pub(super) fn record_nav(ui: &mut egui::Ui, t: &mut ResultTab, view: &[usize]) -> Option<usize> {
+    let p = pal(ui);
+    let row = t
+        .selected
+        .map(|(r, _)| r)
+        .or_else(|| view.first().copied())?;
+    let pos = view.iter().position(|&r| r == row).unwrap_or(0);
+    let page = t.page.as_ref()?;
+    let mut go: Option<usize> = None;
+    ui.horizontal(|ui| {
+        if w::icon_button_enabled(ui, pos > 0, icon::CARET_UP, "previous row").clicked() {
+            go = Some(view[pos - 1]);
+        }
+        if w::icon_button_enabled(ui, pos + 1 < view.len(), icon::CARET_DOWN, "next row").clicked()
+        {
+            go = Some(view[pos + 1]);
+        }
+        let label = if row < page.rows.len() {
+            format!("row {}", with_commas(page.offset + row + 1))
+        } else {
+            "new row".to_owned()
+        };
+        ui.label(RichText::new(label).family(semibold()).color(p.text));
+        ui.label(
+            RichText::new(format!("{} of {} on this page", pos + 1, view.len()))
+                .size(FS_SMALL)
+                .color(p.text_faint),
+        );
+    });
+    if let Some(r) = go {
+        let c = t.selected.map(|(_, c)| c).unwrap_or(0);
+        t.selected = Some((r, c));
+        t.sel_end = None;
+        t.scroll_to = Some(r);
+        return Some(r);
+    }
+    Some(row)
+}
+
+impl DataFastzApp {
+    /// The Record dock tab: the focused result's selected row, vertically,
+    /// editable like the grid (edits are staged in that result).
+    pub(super) fn record_panel(&mut self, ui: &mut egui::Ui) {
+        let p = pal(ui);
+        let found = self
+            .focus_result
+            .and_then(|u| self.find_result(u))
+            .filter(|&(ci, ti)| self.consoles[ci].tabs[ti].page.is_some());
+        let Some((ci, ti)) = found else {
+            w::empty_state(
+                ui,
+                icon::SIDEBAR_SIMPLE,
+                "No row selected",
+                "Click a row in a result to see it here, one column per line.",
+                &[],
+            );
+            return;
+        };
+        let t = &mut self.consoles[ci].tabs[ti];
+        let editable = t.editable();
+        let view_rows = grid::display_rows(t, t.server_order().is_none());
+        egui::Frame::new()
+            .inner_margin(Margin::same(S2 as i8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::TABLE).color(p.accent_text));
+                    ui.label(RichText::new(&t.title).family(semibold()).color(p.text));
+                    if !editable {
+                        w::chip(
+                            ui,
+                            Some(icon::LOCK_SIMPLE),
+                            "read-only",
+                            p.text_dim,
+                            p.surface2,
+                        );
+                    }
+                });
+                let Some(row) = record_nav(ui, t, &view_rows) else {
+                    return;
+                };
+                ui.add_space(S1);
+                egui::ScrollArea::vertical()
+                    .id_salt(("record_panel", t.uid))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| record_form(ui, t, row, editable, "panel"));
+            });
+        if t.viewer.is_some() {
+            viewer_window(ui.ctx(), t, editable);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bytea_text_output_decodes_to_bytes() {
+        assert_eq!(
+            value_bytes("\\x89504e47", "bytea"),
+            vec![0x89, 0x50, 0x4e, 0x47]
+        );
+        assert_eq!(value_bytes("\\x89", "text"), b"\\x89".to_vec());
+    }
+
+    #[test]
+    fn hex_dump_shows_offset_bytes_and_ascii() {
+        let d = hex_dump(b"PNG\x00", 64);
+        assert_eq!(
+            d,
+            "00000000  50 4e 47 00                                       |PNG.|\n"
+        );
+        assert!(hex_dump(&[0u8; 40], 16).ends_with("… 24 more bytes\n"));
+    }
+}
