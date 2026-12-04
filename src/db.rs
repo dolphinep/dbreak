@@ -137,7 +137,7 @@ pub struct Page {
 /// One table / view / materialized view with everything the explorer, the
 /// DDL generator and completion need. Loaded in one go at connect time
 /// (five catalog queries), the way DataGrip introspects up front.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TableInfo {
     pub oid: u32,
     pub schema: String,
@@ -151,7 +151,7 @@ pub struct TableInfo {
     pub view_def: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ColumnInfo {
     pub name: String,
     pub data_type: String,
@@ -166,7 +166,7 @@ pub struct ColumnInfo {
     pub comment: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ConstraintInfo {
     pub name: String,
     /// `p` primary key, `f` foreign key, `u` unique, `c` check, `x` exclusion
@@ -174,7 +174,7 @@ pub struct ConstraintInfo {
     pub definition: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct IndexInfo {
     pub name: String,
     pub definition: String,

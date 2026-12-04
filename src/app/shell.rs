@@ -1,0 +1,1195 @@
+//! The IDE shell around the screens: top bar, activity bar + side panel,
+//! the egui_dock tree in the centre (consoles, result tabs, history, output),
+//! status bar, command palette, toasts, persisted layout and theme.
+
+use std::collections::HashSet;
+
+use egui::{Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, vec2};
+use egui_dock::tab_viewer::OnCloseResponse;
+use egui_dock::{DockArea, DockState, NodeIndex, TabViewer, Tree};
+
+use super::*;
+use crate::ui::tokens::{self, ACTIVITY_BAR_W, S1, S2, S3, STATUS_BAR_H, TOP_BAR_H, semibold};
+use crate::ui::widgets as w;
+
+/// What a dock tab shows. Consoles and results are referred to by a uid that
+/// never changes while they live (their index in the vectors does).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) enum Tab {
+    Console(u64),
+    Result(u64),
+    /// Placeholder in the results area while there are no results.
+    Results,
+    History,
+    Output,
+}
+
+/// Left side panel views (activity bar).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) enum SideView {
+    Explorer,
+    Queries,
+    Settings,
+}
+
+/// Saved between runs in `~/.config/datafastz/settings.json`.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Clone)]
+pub(super) struct Settings {
+    pub theme: Theme,
+    pub side: Option<SideView>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::Dark,
+            side: Some(SideView::Explorer),
+        }
+    }
+}
+
+pub(super) fn config_path(file: &str) -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(
+        std::path::PathBuf::from(home)
+            .join(".config")
+            .join("datafastz")
+            .join(file),
+    )
+}
+
+pub(super) fn load_settings() -> Settings {
+    config_path("settings.json")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn write_config(file: &str, body: &str) {
+    let Some(p) = config_path(file) else {
+        return;
+    };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&p, body) {
+        log::warn!("{file} not saved: {e}");
+    }
+}
+
+/// Consoles above, a results area below (placeholder + Output until the first
+/// result arrives).
+pub(super) fn default_dock(first_console: u64) -> DockState<Tab> {
+    let mut d = DockState::new(vec![Tab::Console(first_console)]);
+    d.main_surface_mut()
+        .split_below(NodeIndex::root(), 0.42, vec![Tab::Results, Tab::Output]);
+    d
+}
+
+/// The saved layout, with result tabs folded into the placeholder and only
+/// one console (the first one of a fresh start).
+pub(super) fn load_layout(first_console: u64) -> Option<DockState<Tab>> {
+    let text = std::fs::read_to_string(config_path("layout.json")?).ok()?;
+    let mut d: DockState<Tab> = serde_json::from_str(&text).ok()?;
+    let (mut console, mut results, mut history, mut output) = (false, false, false, false);
+    d.retain_tabs(|t| {
+        let seen = match t {
+            Tab::Console(u) => {
+                *u = first_console;
+                &mut console
+            }
+            Tab::Result(_) | Tab::Results => {
+                *t = Tab::Results;
+                &mut results
+            }
+            Tab::History => &mut history,
+            Tab::Output => &mut output,
+        };
+        !std::mem::replace(seen, true)
+    });
+    console.then_some(d)
+}
+
+fn uid_counter() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(100);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A fresh uid for a console or a result tab.
+pub(super) fn new_uid() -> u64 {
+    uid_counter()
+}
+
+// --------------------------------------------------------------- dock sync
+
+fn find(tree: &Tree<Tab>, pred: impl Fn(&Tab) -> bool) -> Option<(NodeIndex, egui_dock::TabIndex)> {
+    tree.find_tab_from(pred)
+}
+
+fn remove(tree: &mut Tree<Tab>, tab: Tab) {
+    if let Some(at) = tree.find_tab(&tab) {
+        tree.remove_tab(at);
+    }
+}
+
+/// Insert `tab` into the leaf `node` (before Output when it is there) and focus it.
+fn insert_into(tree: &mut Tree<Tab>, node: NodeIndex, tab: Tab) {
+    if let Some(leaf) = tree[node].get_leaf_mut() {
+        let at = leaf
+            .tabs()
+            .iter()
+            .position(|t| *t == Tab::Output)
+            .unwrap_or(leaf.len());
+        leaf.insert_tab(at, tab);
+        let _ = leaf.set_active_tab(at);
+    }
+}
+
+/// The leaf results go to: one that already has results, the placeholder,
+/// or Output; otherwise a new leaf under the consoles.
+fn results_leaf(tree: &mut Tree<Tab>) -> NodeIndex {
+    if let Some((n, _)) = find(tree, |t| matches!(t, Tab::Result(_) | Tab::Results))
+        .or_else(|| find(tree, |t| *t == Tab::Output))
+    {
+        return n;
+    }
+    let console = find(tree, |t| matches!(t, Tab::Console(_)))
+        .map(|(n, _)| n)
+        .unwrap_or(NodeIndex::root());
+    tree.split_below(console, 0.5, vec![Tab::Results])[1]
+}
+
+impl DataFastzApp {
+    pub(super) fn find_console(&self, uid: u64) -> Option<usize> {
+        self.consoles.iter().position(|c| c.uid == uid)
+    }
+
+    pub(super) fn find_result(&self, uid: u64) -> Option<(usize, usize)> {
+        self.consoles
+            .iter()
+            .enumerate()
+            .find_map(|(ci, c)| c.tabs.iter().position(|t| t.uid == uid).map(|ti| (ci, ti)))
+    }
+
+    /// Make the dock match the app state: live consoles / results, History and
+    /// Output visibility, the placeholder, and which result is in front.
+    fn sync_dock(&mut self) {
+        let Some(mut dock) = self.dock.take() else {
+            return;
+        };
+        let consoles: HashSet<u64> = self.consoles.iter().map(|c| c.uid).collect();
+        let results: HashSet<u64> = self
+            .consoles
+            .iter()
+            .flat_map(|c| c.tabs.iter().map(|t| t.uid))
+            .collect();
+        dock.retain_tabs(|t| match t {
+            Tab::Console(u) => consoles.contains(u),
+            Tab::Result(u) => results.contains(u),
+            _ => true,
+        });
+        let tree = dock.main_surface_mut();
+
+        for c in &self.consoles {
+            if tree.find_tab(&Tab::Console(c.uid)).is_none() {
+                match find(tree, |t| matches!(t, Tab::Console(_))) {
+                    Some((n, _)) => insert_into(tree, n, Tab::Console(c.uid)),
+                    None => {
+                        if tree.is_empty() {
+                            *tree = Tree::new(vec![Tab::Console(c.uid)]);
+                        } else {
+                            tree.split_above(NodeIndex::root(), 0.42, vec![Tab::Console(c.uid)]);
+                        }
+                    }
+                }
+            }
+        }
+
+        for c in &self.consoles {
+            for t in &c.tabs {
+                if tree.find_tab(&Tab::Result(t.uid)).is_none() {
+                    let n = results_leaf(tree);
+                    insert_into(tree, n, Tab::Result(t.uid));
+                }
+            }
+        }
+        if results.is_empty() {
+            if tree.find_tab(&Tab::Results).is_none() {
+                let n = results_leaf(tree);
+                insert_into(tree, n, Tab::Results);
+            }
+        } else {
+            remove(tree, Tab::Results);
+        }
+
+        match (self.show_log, tree.find_tab(&Tab::Output).is_some()) {
+            (true, false) => {
+                let n = results_leaf(tree);
+                if let Some(leaf) = tree[n].get_leaf_mut() {
+                    leaf.append_tab(Tab::Output);
+                    let _ = leaf.set_active_tab(leaf.len() - 1);
+                }
+            }
+            (false, true) => remove(tree, Tab::Output),
+            _ => {}
+        }
+        match (self.show_history, tree.find_tab(&Tab::History).is_some()) {
+            (true, false) => {
+                tree.split_right(NodeIndex::root(), 0.74, vec![Tab::History]);
+            }
+            (false, true) => remove(tree, Tab::History),
+            _ => {}
+        }
+
+        // Notebook mode needs a taller console pane; give it back when off.
+        if self.results_in_editor != self.notebook_applied {
+            self.notebook_applied = self.results_in_editor;
+            if let Some((n, _)) = find(tree, |t| matches!(t, Tab::Console(_)))
+                && n.is_left()
+                && let Some(parent) = n.parent()
+                && let egui_dock::Node::Vertical(split) = &mut tree[parent]
+            {
+                split.fraction = if self.results_in_editor { 0.7 } else { 0.42 };
+            }
+        }
+
+        // Bring a console's newly active result to the front once.
+        for c in &mut self.consoles {
+            let uid = c.tabs.get(c.active_tab).map(|t| t.uid);
+            if uid.is_some() && uid != c.shown_uid {
+                if let Some(at) = uid.and_then(|u| tree.find_tab(&Tab::Result(u))) {
+                    let _ = tree.set_active_tab(at.0, at.1);
+                }
+                c.shown_uid = uid;
+            }
+        }
+        self.dock = Some(dock);
+    }
+
+    /// Persist layout and settings: only on change, at most once a second,
+    /// never in demo runs.
+    fn save_layout_if_changed(&mut self, ctx: &egui::Context) {
+        if !self.persist {
+            return;
+        }
+        let Some(json) = self
+            .dock
+            .as_ref()
+            .and_then(|d| serde_json::to_string(d).ok())
+        else {
+            return;
+        };
+        let settings = Settings {
+            theme: self.theme,
+            side: self.side,
+        };
+        if json == self.layout_saved && settings == self.settings_saved {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let wait = 1.0 - (now - self.layout_checked_at);
+        if wait > 0.0 && !self.layout_saved.is_empty() {
+            // egui sleeps when idle: ask for one more frame after the
+            // throttle so the change still reaches the disk.
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            return;
+        }
+        self.layout_checked_at = now;
+        if json != self.layout_saved {
+            write_config("layout.json", &json);
+            self.layout_saved = json;
+        }
+        if settings != self.settings_saved {
+            if let Ok(body) = serde_json::to_string_pretty(&settings) {
+                write_config("settings.json", &body);
+            }
+            self.settings_saved = settings;
+        }
+    }
+
+    pub(super) fn set_theme(&mut self, ctx: &egui::Context, theme: Theme) {
+        self.theme = theme;
+        tokens::apply(ctx, theme);
+    }
+
+    /// Close result tab `ti` of console `ci`, fixing the request → tab map.
+    pub(super) fn close_result(&mut self, ci: usize, ti: usize) {
+        let c = &mut self.consoles[ci];
+        if ti >= c.tabs.len() {
+            return;
+        }
+        c.tabs.remove(ti);
+        c.pending.retain(|_, t| *t != ti);
+        for t in c.pending.values_mut() {
+            if *t > ti {
+                *t -= 1;
+            }
+        }
+        if c.active_tab > ti || c.active_tab >= c.tabs.len() {
+            c.active_tab = c.active_tab.saturating_sub(1);
+        }
+        // Do not yank focus to another result just because one closed.
+        c.shown_uid = c.tabs.get(c.active_tab).map(|t| t.uid);
+    }
+
+    // ------------------------------------------------------------ frame
+
+    pub(super) fn shell(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let p = pal(ui);
+
+        egui::Panel::top("top")
+            .exact_size(TOP_BAR_H)
+            .frame(
+                Frame::new()
+                    .fill(p.surface)
+                    .inner_margin(Margin::symmetric(S3 as i8, 0)),
+            )
+            .show(ui, |ui| self.top_bar(ui));
+        egui::Panel::bottom("status")
+            .exact_size(STATUS_BAR_H)
+            .frame(
+                Frame::new()
+                    .fill(p.surface)
+                    .inner_margin(Margin::symmetric(S2 as i8, 0)),
+            )
+            .show(ui, |ui| self.status_bar(ui));
+        egui::Panel::left("activity")
+            .exact_size(ACTIVITY_BAR_W)
+            .resizable(false)
+            .frame(
+                Frame::new()
+                    .fill(p.bg)
+                    .inner_margin(Margin::symmetric(0, S2 as i8)),
+            )
+            .show(ui, |ui| self.activity_bar(ui));
+        if let Some(view) = self.side {
+            egui::Panel::left("side")
+                .resizable(true)
+                .default_size(270.0)
+                .min_size(200.0)
+                .frame(
+                    Frame::new()
+                        .fill(p.surface)
+                        .inner_margin(Margin::symmetric(S2 as i8, S1 as i8)),
+                )
+                .show(ui, |ui| match view {
+                    SideView::Explorer => self.schema_tree(ui),
+                    SideView::Queries => self.history_panel(ui),
+                    SideView::Settings => self.settings_view(ui),
+                });
+        }
+
+        // The palette goes before the dock so it gets arrows / Enter first.
+        self.command_palette(&ctx);
+
+        self.sync_dock();
+        let mut dock = self.dock.take().unwrap_or_else(|| default_dock(1));
+        let style = dock_style(ui.style(), p);
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(p.bg))
+            .show(ui, |ui| {
+                let mut viewer = Viewer { app: self };
+                DockArea::new(&mut dock)
+                    .id(egui::Id::unique("datafastz_dock"))
+                    .style(style)
+                    .show_leaf_collapse_buttons(false)
+                    .show_leaf_close_all_buttons(false)
+                    .show_inside(ui, &mut viewer);
+            });
+        // Tabs closed with their x update the toggles.
+        let tree = dock.main_surface();
+        self.show_history = tree.find_tab(&Tab::History).is_some();
+        self.show_log = tree.find_tab(&Tab::Output).is_some();
+        self.dock = Some(dock);
+
+        self.toasts.show(&ctx);
+        self.save_layout_if_changed(&ctx);
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        let p = pal(ui);
+        ui.horizontal_centered(|ui| {
+            if let Some(tex) = &self.logo {
+                ui.add(egui::Image::from_texture(tex).fit_to_exact_size(vec2(22.0, 22.0)));
+            }
+            ui.label(RichText::new("DataFastz").family(semibold()).size(14.5));
+            ui.add_space(S2);
+
+            // Connection chip: click for connect / disconnect.
+            let (dot, label) = match &self.connected {
+                Some(l) => (p.success, l.clone()),
+                None if self.connecting => (p.yolk, "connecting…".to_owned()),
+                None => (p.text_faint, "Not connected".to_owned()),
+            };
+            let chip = Frame::new()
+                .fill(p.surface2)
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::symmetric(S2 as i8 + 2, 3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = S1;
+                        w::dot(ui, dot);
+                        ui.label(RichText::new(icon::DATABASE).color(p.text_dim));
+                        ui.label(RichText::new(label).size(12.5));
+                        ui.label(
+                            RichText::new(icon::CARET_DOWN)
+                                .size(11.0)
+                                .color(p.text_faint),
+                        );
+                    });
+                })
+                .response
+                .interact(Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            egui::Popup::menu(&chip).show(|ui| {
+                if self.connected.is_some() {
+                    if ui
+                        .button(format!("{}  Reload schema", icon::ARROWS_CLOCKWISE))
+                        .clicked()
+                    {
+                        self.schema_db.send(Request::LoadSchema);
+                    }
+                    if ui.button(format!("{}  Disconnect", icon::PLUGS)).clicked() {
+                        self.disconnect_all();
+                    }
+                } else if ui
+                    .button(format!("{}  Connect…", icon::PLUGS_CONNECTED))
+                    .clicked()
+                {
+                    self.show_connect = true;
+                }
+            });
+            w::vsep(ui);
+
+            let can = self.connected.is_some();
+            if w::primary_button(ui, can, icon::PLAY, "Run")
+                .on_hover_text("run the statement at the caret, or the selection (⌘↵)")
+                .clicked()
+            {
+                self.execute_at_caret();
+            }
+            w::toolbar_group(ui, |ui| {
+                if w::icon_label_button(
+                    ui,
+                    can,
+                    icon::TREE_STRUCTURE,
+                    "Explain",
+                    "EXPLAIN (FORMAT JSON) the statement at the caret (⌘⇧E)",
+                )
+                .clicked()
+                {
+                    self.explain_at_caret(false);
+                }
+                if w::icon_button_enabled(
+                    ui,
+                    can,
+                    icon::LIGHTNING,
+                    "Explain analyze — runs the statement! (ANALYZE, BUFFERS)",
+                )
+                .clicked()
+                {
+                    self.explain_at_caret(true);
+                }
+            });
+            w::vsep(ui);
+
+            // Transaction mode as a segmented control.
+            w::toolbar_group(ui, |ui| {
+                for (mode, label, tip) in [
+                    (TxMode::Auto, "Auto", "auto-commit every statement"),
+                    (
+                        TxMode::Manual,
+                        "Manual",
+                        "submits stay open until Commit / Rollback",
+                    ),
+                ] {
+                    let on = self.tx_mode == mode;
+                    let text =
+                        RichText::new(label)
+                            .size(12.0)
+                            .color(if on { p.text } else { p.text_dim });
+                    if ui
+                        .add(
+                            egui::Button::new(text)
+                                .fill(if on { p.bg } else { Color32::TRANSPARENT })
+                                .frame_when_inactive(on)
+                                .min_size(vec2(0.0, 22.0)),
+                        )
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        self.tx_mode = mode;
+                    }
+                }
+            });
+            if self.consoles[self.active].in_tx {
+                w::chip(
+                    ui,
+                    Some(icon::CIRCLE_HALF),
+                    "tx open",
+                    p.yolk_text,
+                    p.cell_modified,
+                );
+                if w::icon_label_button(
+                    ui,
+                    true,
+                    icon::CHECK,
+                    "Commit",
+                    "commit the open transaction",
+                )
+                .clicked()
+                {
+                    self.consoles[self.active].db.send(Request::Commit);
+                }
+                if w::icon_label_button(
+                    ui,
+                    true,
+                    icon::ARROW_COUNTER_CLOCKWISE,
+                    "Rollback",
+                    "roll back the open transaction",
+                )
+                .clicked()
+                {
+                    self.consoles[self.active].db.send(Request::Rollback);
+                    // Rolled-back data must be re-read.
+                    let active = self.consoles[self.active].active_tab;
+                    if let Some(t) = self.consoles[self.active].tabs.get_mut(active) {
+                        t.clear_on_load = true;
+                        let offset = t.page.as_ref().map(|p| p.offset).unwrap_or(0);
+                        self.reload_page(active, offset);
+                    }
+                }
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (glyph, tip) = match self.theme {
+                    Theme::Dark => (icon::SUN, "switch to the light theme"),
+                    Theme::Light => (icon::MOON, "switch to the dark theme"),
+                };
+                if w::icon_button(ui, glyph, tip).clicked() {
+                    let t = self.theme.toggled();
+                    self.set_theme(ui.ctx(), t);
+                }
+                w::icon_toggle(
+                    ui,
+                    &mut self.show_log,
+                    icon::TERMINAL_WINDOW,
+                    "Output (⌘⇧O)",
+                );
+                w::icon_toggle(
+                    ui,
+                    &mut self.show_history,
+                    icon::CLOCK_COUNTER_CLOCKWISE,
+                    "History (⌘⇧H)",
+                );
+                ui.add_space(S1);
+                // A search-box look-alike that opens the palette.
+                let r = Frame::new()
+                    .fill(p.bg)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(CornerRadius::same(tokens::RADIUS))
+                    .inner_margin(Margin::symmetric(S2 as i8, 2))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(icon::MAGNIFYING_GLASS).color(p.text_faint));
+                            ui.label(RichText::new("Search commands, tables").color(p.text_faint));
+                            ui.add_space(S3);
+                            w::key_hint(ui, "⌘K");
+                        });
+                    })
+                    .response
+                    .interact(Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if r.clicked() {
+                    self.palette.open_with("");
+                }
+            });
+        });
+    }
+
+    fn activity_bar(&mut self, ui: &mut egui::Ui) {
+        let p = pal(ui);
+        let item = |ui: &mut egui::Ui,
+                    side: &mut Option<SideView>,
+                    v: SideView,
+                    glyph: &str,
+                    tip: &str| {
+            let on = *side == Some(v);
+            let (rect, r) = ui.allocate_exact_size(vec2(ACTIVITY_BAR_W, 40.0), Sense::click());
+            let r = r.on_hover_text(tip);
+            if r.hovered() {
+                ui.painter()
+                    .rect_filled(rect.shrink2(vec2(6.0, 2.0)), 6.0, p.surface2);
+            }
+            if on {
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(rect.left_top() + vec2(0.0, 8.0), vec2(2.0, 24.0)),
+                    1.0,
+                    p.accent,
+                );
+            }
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                glyph,
+                egui::FontId::proportional(20.0),
+                if on || r.hovered() {
+                    p.text
+                } else {
+                    p.text_faint
+                },
+            );
+            if r.clicked() {
+                *side = if on { None } else { Some(v) };
+            }
+        };
+        ui.spacing_mut().item_spacing.y = 2.0;
+        item(
+            ui,
+            &mut self.side,
+            SideView::Explorer,
+            icon::DATABASE,
+            "Explorer (⌘B)",
+        );
+        item(
+            ui,
+            &mut self.side,
+            SideView::Queries,
+            icon::FILE_SQL,
+            "Queries — history for now",
+        );
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+            item(
+                ui,
+                &mut self.side,
+                SideView::Settings,
+                icon::GEAR,
+                "Settings",
+            );
+        });
+    }
+
+    fn settings_view(&mut self, ui: &mut egui::Ui) {
+        let p = pal(ui);
+        w::panel_header(ui, "Settings", |_| {});
+        ui.add_space(S2);
+        egui::Grid::new("settings")
+            .num_columns(2)
+            .spacing([S3, S2])
+            .show(ui, |ui| {
+                ui.label(RichText::new("Theme").color(p.text_dim));
+                let mut theme = self.theme;
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut theme, Theme::Dark, format!("{} Dark", icon::MOON));
+                    ui.selectable_value(&mut theme, Theme::Light, format!("{} Light", icon::SUN));
+                });
+                if theme != self.theme {
+                    self.set_theme(ui.ctx(), theme);
+                }
+                ui.end_row();
+                ui.label(RichText::new("Page size").color(p.text_dim));
+                egui::ComboBox::from_id_salt("page_size")
+                    .selected_text(self.page_size.to_string())
+                    .show_ui(ui, |ui| {
+                        for n in [10usize, 100, 500, 1000] {
+                            ui.selectable_value(&mut self.page_size, n, n.to_string());
+                        }
+                    });
+                ui.end_row();
+                ui.label(RichText::new("Results").color(p.text_dim));
+                ui.checkbox(&mut self.results_in_editor, "also under the editor");
+                ui.end_row();
+            });
+        ui.add_space(S3);
+        ui.label(
+            RichText::new("Connections, keymap and fonts move here in V3.")
+                .size(tokens::FS_SMALL)
+                .color(p.text_faint),
+        );
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let p = pal(ui);
+        let small = |t: String, c: Color32| RichText::new(t).size(tokens::FS_SMALL + 0.5).color(c);
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = S2;
+            match &self.connected {
+                Some(l) => {
+                    w::dot(ui, p.success);
+                    ui.label(small(l.clone(), p.text_dim));
+                }
+                None => {
+                    w::dot(ui, p.text_faint);
+                    ui.label(small("offline".into(), p.text_faint));
+                }
+            }
+            w::vsep(ui);
+            let c = &self.consoles[self.active];
+            let tx = match self.tx_mode {
+                TxMode::Auto => "Auto-commit",
+                TxMode::Manual => "Manual tx",
+            };
+            ui.label(small(
+                format!("{}  {tx}", icon::ARROWS_LEFT_RIGHT),
+                p.text_dim,
+            ));
+            if c.in_tx {
+                ui.label(small("· transaction open".into(), p.yolk_text));
+            }
+            if let Some(t) = c.tabs.get(c.active_tab) {
+                w::vsep(ui);
+                let what = if t.running {
+                    "running…".to_owned()
+                } else if t.error.is_some() {
+                    "error".to_owned()
+                } else if let Some(n) = t.affected {
+                    format!("{n} rows affected · {} ms", t.elapsed_ms)
+                } else if t.plan.is_some() {
+                    format!("plan · {} ms", t.elapsed_ms)
+                } else if t.ddl.is_some() {
+                    "DDL".to_owned()
+                } else if let Some(pg) = &t.page {
+                    format!("{} rows · {} ms", with_commas(pg.rows.len()), t.elapsed_ms)
+                } else {
+                    String::new()
+                };
+                ui.label(small(format!("{}  {what}", icon::ROWS), p.text_dim));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(small(format!("{}  ⌘K", icon::COMMAND), p.text_faint));
+                w::vsep(ui);
+                let glyph = match self.theme {
+                    Theme::Dark => icon::MOON,
+                    Theme::Light => icon::SUN,
+                };
+                ui.label(small(
+                    format!("{glyph}  {}", self.theme.label()),
+                    p.text_faint,
+                ));
+                w::vsep(ui);
+                let (line, col) = caret_line_col(c);
+                ui.label(small(format!("Ln {line}, Col {col}"), p.text_dim));
+                w::vsep(ui);
+                ui.label(small(c.name.clone(), p.text_faint));
+            });
+        });
+    }
+
+    // ---------------------------------------------------- command palette
+
+    fn palette_entries(&self) -> Vec<(PaletteItem, Action)> {
+        let cmd = |icon: &'static str, label: &str, keys: &'static str, a: Action| {
+            (
+                PaletteItem {
+                    icon,
+                    label: label.to_owned(),
+                    detail: "command",
+                    keys,
+                },
+                a,
+            )
+        };
+        let mut v = vec![
+            cmd(icon::PLAY, "Run statement at caret", "⌘↵", Action::Run),
+            cmd(
+                icon::TREE_STRUCTURE,
+                "Explain plan",
+                "⌘⇧E",
+                Action::Explain(false),
+            ),
+            cmd(
+                icon::LIGHTNING,
+                "Explain analyze",
+                "",
+                Action::Explain(true),
+            ),
+            cmd(icon::PLUS, "New console", "⌘T", Action::NewConsole),
+            cmd(icon::X, "Close result tab", "⌘W", Action::CloseResult),
+            cmd(
+                icon::CLOCK_COUNTER_CLOCKWISE,
+                "Toggle history",
+                "⌘⇧H",
+                Action::ToggleHistory,
+            ),
+            cmd(
+                icon::TERMINAL_WINDOW,
+                "Toggle output",
+                "⌘⇧O",
+                Action::ToggleOutput,
+            ),
+            cmd(
+                icon::SIDEBAR_SIMPLE,
+                "Toggle side panel",
+                "⌘B",
+                Action::ToggleSide,
+            ),
+            cmd(
+                icon::CIRCLE_HALF,
+                "Toggle dark / light theme",
+                "",
+                Action::ToggleTheme,
+            ),
+            cmd(
+                icon::NOTEBOOK,
+                "Toggle results in editor",
+                "",
+                Action::ToggleNotebook,
+            ),
+            cmd(
+                icon::ARROWS_CLOCKWISE,
+                "Reload schema",
+                "",
+                Action::ReloadSchema,
+            ),
+            cmd(
+                icon::ARROWS_LEFT_RIGHT,
+                "Transaction mode: Auto",
+                "",
+                Action::Tx(TxMode::Auto),
+            ),
+            cmd(
+                icon::ARROWS_LEFT_RIGHT,
+                "Transaction mode: Manual",
+                "",
+                Action::Tx(TxMode::Manual),
+            ),
+        ];
+        if self.connected.is_some() {
+            v.push(cmd(icon::PLUGS, "Disconnect", "", Action::Disconnect));
+        } else {
+            v.push(cmd(icon::PLUGS_CONNECTED, "Connect…", "", Action::Connect));
+        }
+        if self.consoles[self.active].in_tx {
+            v.push(cmd(icon::CHECK, "Commit", "", Action::Commit));
+            v.push(cmd(
+                icon::ARROW_COUNTER_CLOCKWISE,
+                "Rollback",
+                "",
+                Action::Rollback,
+            ));
+        }
+        for t in &self.tables {
+            let name = format!("{}.{}", t.schema, t.name);
+            v.push((
+                PaletteItem {
+                    icon: table_icon(&t.kind),
+                    label: format!("Go to table {name}"),
+                    detail: "table",
+                    keys: "",
+                },
+                Action::OpenTable(t.schema.clone(), t.name.clone()),
+            ));
+            v.push((
+                PaletteItem {
+                    icon: icon::CODE,
+                    label: format!("Show DDL {name}"),
+                    detail: "ddl",
+                    keys: "",
+                },
+                Action::ShowDdl(t.schema.clone(), t.name.clone()),
+            ));
+        }
+        v
+    }
+
+    fn command_palette(&mut self, ctx: &egui::Context) {
+        if !self.palette.open {
+            return;
+        }
+        let (items, actions): (Vec<PaletteItem>, Vec<Action>) =
+            self.palette_entries().into_iter().unzip();
+        if let Some(i) = self.palette.show(ctx, &items) {
+            self.run_action(ctx, actions[i].clone());
+        }
+    }
+
+    pub(super) fn run_action(&mut self, ctx: &egui::Context, a: Action) {
+        match a {
+            Action::Run => self.execute_at_caret(),
+            Action::Explain(analyze) => self.explain_at_caret(analyze),
+            Action::NewConsole => self.new_console(ctx),
+            Action::CloseResult => {
+                let ci = self.active;
+                let ti = self.consoles[ci].active_tab;
+                self.close_result(ci, ti);
+            }
+            Action::ToggleHistory => self.show_history = !self.show_history,
+            Action::ToggleOutput => self.show_log = !self.show_log,
+            Action::ToggleSide => {
+                self.side = match self.side {
+                    Some(_) => None,
+                    None => Some(SideView::Explorer),
+                }
+            }
+            Action::ToggleTheme => {
+                let t = self.theme.toggled();
+                self.set_theme(ctx, t);
+            }
+            Action::ToggleNotebook => self.results_in_editor = !self.results_in_editor,
+            Action::ReloadSchema => self.schema_db.send(Request::LoadSchema),
+            Action::Tx(m) => self.tx_mode = m,
+            Action::Connect => self.show_connect = true,
+            Action::Disconnect => self.disconnect_all(),
+            Action::Commit => self.consoles[self.active].db.send(Request::Commit),
+            Action::Rollback => self.consoles[self.active].db.send(Request::Rollback),
+            Action::OpenTable(s, n) => self.open_table(s, n),
+            Action::ShowDdl(s, n) => self.open_ddl(&s, &n),
+        }
+    }
+}
+
+/// Commands reachable from the palette (and some keys).
+#[derive(Clone)]
+pub(super) enum Action {
+    Run,
+    Explain(bool),
+    NewConsole,
+    CloseResult,
+    ToggleHistory,
+    ToggleOutput,
+    ToggleSide,
+    ToggleTheme,
+    ToggleNotebook,
+    ReloadSchema,
+    Tx(TxMode),
+    Connect,
+    Disconnect,
+    Commit,
+    Rollback,
+    OpenTable(String, String),
+    ShowDdl(String, String),
+}
+
+pub(super) fn table_icon(kind: &str) -> &'static str {
+    match kind {
+        "VIEW" => icon::EYE,
+        "MATERIALIZED VIEW" => icon::CUBE,
+        "FOREIGN TABLE" => icon::ARROW_SQUARE_OUT,
+        "PARTITIONED TABLE" => icon::SQUARES_FOUR,
+        _ => icon::TABLE,
+    }
+}
+
+/// 1-based line and column of a console's caret.
+fn caret_line_col(c: &Console) -> (usize, usize) {
+    let at = c
+        .cursor
+        .as_ref()
+        .map(|r| r.end)
+        .unwrap_or(0)
+        .min(c.editor.len());
+    let before = &c.editor[..at];
+    let line = before.matches('\n').count() + 1;
+    let col = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+    (line, col)
+}
+
+fn dock_style(style: &egui::Style, p: &Palette) -> egui_dock::Style {
+    let mut s = egui_dock::Style::from_egui(style);
+    s.main_surface_border_stroke = Stroke::NONE;
+    s.tab_bar.bg_fill = p.surface;
+    s.tab_bar.hline_color = p.border;
+    s.tab_bar.height = 30.0;
+    s.tab_bar.corner_radius = CornerRadius::ZERO;
+    s.separator.width = 1.0;
+    s.separator.extra = 4.0;
+    s.separator.color_idle = p.border;
+    s.separator.color_hovered = p.accent_text;
+    s.separator.color_dragged = p.accent;
+    let tab = |bg: Color32, fg: Color32, outline: Color32| egui_dock::TabInteractionStyle {
+        outline_color: outline,
+        corner_radius: CornerRadius {
+            nw: 6,
+            ne: 6,
+            sw: 0,
+            se: 0,
+        },
+        bg_fill: bg,
+        text_color: fg,
+    };
+    s.tab.active = tab(p.bg, p.text, p.border);
+    s.tab.focused = tab(p.bg, p.text, p.border);
+    s.tab.active_with_kb_focus = s.tab.active.clone();
+    s.tab.focused_with_kb_focus = s.tab.focused.clone();
+    s.tab.inactive = tab(p.surface, p.text_dim, Color32::TRANSPARENT);
+    s.tab.inactive_with_kb_focus = s.tab.inactive.clone();
+    s.tab.hovered = tab(p.surface2, p.text, Color32::TRANSPARENT);
+    s.tab.hline_below_active_tab_name = false;
+    s.tab.tab_body.bg_fill = p.bg;
+    s.tab.tab_body.stroke = Stroke::NONE;
+    s.tab.tab_body.inner_margin = Margin::ZERO;
+    s.tab.tab_body.corner_radius = CornerRadius::ZERO;
+    s.buttons.close_tab_color = p.text_faint;
+    s.buttons.close_tab_active_color = p.text;
+    s.buttons.close_tab_bg_fill = p.surface2;
+    s.overlay.selection_color = p.accent.gamma_multiply(0.35);
+    s.overlay.button_color = p.surface2;
+    s.overlay.button_border_stroke = Stroke::new(1.0, p.border);
+    s
+}
+
+// -------------------------------------------------------------- tab viewer
+
+struct Viewer<'a> {
+    app: &'a mut DataFastzApp,
+}
+
+/// True when the pointer was pressed inside this ui this frame.
+fn pressed_inside(ui: &egui::Ui) -> bool {
+    ui.ui_contains_pointer() && ui.input(|i| i.pointer.any_pressed())
+}
+
+impl TabViewer for Viewer<'_> {
+    type Tab = Tab;
+
+    fn id(&mut self, tab: &mut Tab) -> egui::Id {
+        egui::Id::unique(("dock_tab", *tab))
+    }
+
+    fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
+        let app = &*self.app;
+        let text = match *tab {
+            Tab::Console(uid) => match app.find_console(uid) {
+                Some(ci) => {
+                    let c = &app.consoles[ci];
+                    let tx = if c.in_tx { "  ●" } else { "" };
+                    format!("{}  {}{tx}", icon::FILE_SQL, c.name)
+                }
+                None => "console".to_owned(),
+            },
+            Tab::Result(uid) => match app.find_result(uid) {
+                Some((ci, ti)) => {
+                    let t = &app.consoles[ci].tabs[ti];
+                    let glyph = if t.running {
+                        icon::CIRCLE_NOTCH
+                    } else if t.error.is_some() {
+                        icon::WARNING_CIRCLE
+                    } else if t.ddl.is_some() {
+                        icon::CODE
+                    } else if t.plan.is_some() {
+                        icon::TREE_STRUCTURE
+                    } else if t.table().is_some() {
+                        icon::TABLE
+                    } else {
+                        icon::ROWS
+                    };
+                    let dirty = if t.pending.is_empty() { "" } else { "  ●" };
+                    format!("{glyph}  {}{dirty}", t.title)
+                }
+                None => "result".to_owned(),
+            },
+            Tab::Results => format!("{}  Results", icon::ROWS),
+            Tab::History => format!("{}  History", icon::CLOCK_COUNTER_CLOCKWISE),
+            Tab::Output => format!("{}  Output", icon::TERMINAL_WINDOW),
+        };
+        text.into()
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
+        let app = &mut *self.app;
+        match *tab {
+            Tab::Console(uid) => {
+                let Some(ci) = app.find_console(uid) else {
+                    return;
+                };
+                let prev = app.active;
+                app.active = ci;
+                let focused = app.console_view(ui);
+                if !(focused || pressed_inside(ui)) {
+                    app.active = prev.min(app.consoles.len() - 1);
+                }
+            }
+            Tab::Result(uid) => {
+                let Some((ci, ti)) = app.find_result(uid) else {
+                    return;
+                };
+                let prev = app.active;
+                app.active = ci;
+                app.result_view(ui, ti);
+                if pressed_inside(ui) {
+                    let c = &mut app.consoles[ci];
+                    c.active_tab = ti.min(c.tabs.len().saturating_sub(1));
+                    c.shown_uid = c.tabs.get(c.active_tab).map(|t| t.uid);
+                } else {
+                    app.active = prev.min(app.consoles.len() - 1);
+                }
+            }
+            Tab::Results => {
+                w::empty_state(
+                    ui,
+                    icon::ROWS,
+                    "No results yet",
+                    "Run a statement, or open a table from the explorer.",
+                    &[("⌘↵", "run at caret"), ("⌘K", "go to table")],
+                );
+            }
+            Tab::History => {
+                egui::Frame::new()
+                    .inner_margin(Margin::same(S2 as i8))
+                    .show(ui, |ui| app.history_panel(ui));
+            }
+            Tab::Output => app.output_log(ui),
+        }
+    }
+
+    fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
+        if !response.clicked() {
+            return;
+        }
+        let app = &mut *self.app;
+        match *tab {
+            Tab::Console(uid) => {
+                if let Some(ci) = app.find_console(uid) {
+                    app.active = ci;
+                }
+            }
+            Tab::Result(uid) => {
+                if let Some((ci, ti)) = app.find_result(uid) {
+                    app.active = ci;
+                    app.consoles[ci].active_tab = ti;
+                    app.consoles[ci].shown_uid = Some(uid);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn is_closeable(&self, tab: &Tab) -> bool {
+        match tab {
+            Tab::Results => false,
+            Tab::Console(_) => self.app.consoles.len() > 1,
+            _ => true,
+        }
+    }
+
+    fn on_close(&mut self, tab: &mut Tab) -> OnCloseResponse {
+        let app = &mut *self.app;
+        match *tab {
+            Tab::Console(uid) => match app.find_console(uid) {
+                Some(ci) if app.consoles.len() > 1 => {
+                    app.close_console(ci);
+                    OnCloseResponse::Close
+                }
+                _ => OnCloseResponse::Ignore,
+            },
+            Tab::Result(uid) => {
+                if let Some((ci, ti)) = app.find_result(uid) {
+                    app.close_result(ci, ti);
+                }
+                OnCloseResponse::Close
+            }
+            Tab::Results => OnCloseResponse::Ignore,
+            Tab::History | Tab::Output => OnCloseResponse::Close,
+        }
+    }
+
+    fn allowed_in_windows(&self, _tab: &mut Tab) -> bool {
+        false
+    }
+
+    fn scroll_bars(&self, _tab: &Tab) -> [bool; 2] {
+        [false, false]
+    }
+}

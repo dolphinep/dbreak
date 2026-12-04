@@ -1,9 +1,11 @@
-//! The window: schema tree (left), SQL editor (top), results + log (bottom).
+//! The window: an IDE shell (see `shell.rs`) around the screens drawn here —
+//! schema explorer, SQL consoles, result grids, history and output.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
 
-use egui::{Color32, Key, Modifiers, RichText, Sense, TextStyle};
+use egui::{Color32, CornerRadius, Key, Margin, Modifiers, RichText, Sense, TextStyle};
+use egui_dock::DockState;
 use egui_extras::{Column as TCol, TableBuilder};
 
 use crate::db::{
@@ -11,6 +13,15 @@ use crate::db::{
 };
 use crate::sql::{self, quote_ident};
 use crate::{complete, ddl, export, plan};
+
+use crate::ui::tokens::{FS_SMALL, S1, S2, S3};
+use crate::ui::widgets as w;
+use crate::ui::{CommandPalette, Palette, PaletteItem, Theme, ToastKind, Toasts, icon, pal};
+
+mod grid;
+mod shell;
+use grid::{KeyMark, grid, plan_view, stats_panel};
+use shell::{Settings, SideView, Tab};
 
 const NULL_TEXT: &str = "<null>";
 const DEFAULT_TEXT: &str = "<default>";
@@ -65,6 +76,8 @@ struct Editing {
 
 #[derive(Default)]
 struct ResultTab {
+    /// Stable id for the dock tab (indices shift when tabs close).
+    uid: u64,
     title: String,
     sql: String,
     page: Option<Page>,
@@ -137,6 +150,10 @@ enum TxMode {
 /// One console = one editor + one connection + its result tabs
 /// (DataGrip: "one session = one connection").
 struct Console {
+    /// Stable id for the dock tab.
+    uid: u64,
+    /// The result uid last brought to the front in the dock.
+    shown_uid: Option<u64>,
     name: String,
     db: DbHandle,
     connected: bool,
@@ -161,8 +178,10 @@ struct Console {
 }
 
 impl Console {
-    fn new(name: String, ctx: egui::Context, text: String) -> Self {
+    fn new(uid: u64, name: String, ctx: egui::Context, text: String) -> Self {
         Self {
+            uid,
+            shown_uid: None,
             name,
             db: DbHandle::spawn(move || ctx.request_repaint()),
             connected: false,
@@ -233,14 +252,49 @@ pub struct DataFastzApp {
     demo: Option<String>,
     demo_state: u8,
     demo_force_complete: bool,
+
+    // ---- V1 shell
+    theme: Theme,
+    /// Taken out while the dock is drawn (the tab viewer borrows the app).
+    dock: Option<DockState<Tab>>,
+    side: Option<SideView>,
+    toasts: Toasts,
+    palette: CommandPalette,
+    logo: Option<egui::TextureHandle>,
+    /// Save layout / settings to ~/.config/datafastz (off in demo runs).
+    persist: bool,
+    layout_saved: String,
+    layout_checked_at: f64,
+    settings_saved: Settings,
+    /// Whether the console pane was last sized for results-in-editor.
+    notebook_applied: bool,
 }
 
 impl DataFastzApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        install_fonts(&cc.egui_ctx);
+        crate::ui::fonts::install(&cc.egui_ctx);
+        // Demo / screenshot runs never read or write the owner's saved state.
+        let persist = std::env::var_os("DATAFASTZ_SCREENSHOT").is_none()
+            && std::env::var_os("DATAFASTZ_DEMO").is_none();
+        let settings = if persist {
+            shell::load_settings()
+        } else {
+            Settings::default()
+        };
+        let theme = match std::env::var("DATAFASTZ_THEME").as_deref() {
+            Ok("light") => Theme::Light,
+            Ok("dark") => Theme::Dark,
+            _ => settings.theme,
+        };
+        crate::ui::tokens::apply(&cc.egui_ctx, theme);
+        let dock = persist
+            .then(|| shell::load_layout(1))
+            .flatten()
+            .unwrap_or_else(|| shell::default_dock(1));
         let ctx = cc.egui_ctx.clone();
         let schema_db = DbHandle::spawn(move || ctx.request_repaint());
         let first = Console::new(
+            1,
             "console".into(),
             cc.egui_ctx.clone(),
             std::env::var("DATAFASTZ_EDITOR")
@@ -253,8 +307,6 @@ impl DataFastzApp {
             schema_db.send(Request::Connect(ConnectionInfo::from_env()));
             first.db.send(Request::Connect(ConnectionInfo::from_env()));
         }
-        cc.egui_ctx
-            .all_styles_mut(|style| style.spacing.item_spacing = egui::vec2(6.0, 4.0));
         Self {
             schema_db,
             conn: ConnectionInfo::from_env(),
@@ -284,13 +336,24 @@ impl DataFastzApp {
             demo: std::env::var("DATAFASTZ_DEMO").ok(),
             demo_state: 0,
             demo_force_complete: false,
+            theme,
+            dock: Some(dock),
+            side: settings.side,
+            toasts: Toasts::default(),
+            palette: CommandPalette::default(),
+            logo: load_logo(&cc.egui_ctx),
+            persist,
+            layout_saved: String::new(),
+            layout_checked_at: 0.0,
+            settings_saved: settings,
+            notebook_applied: false,
         }
     }
 
     fn new_console(&mut self, ctx: &egui::Context) {
         let name = format!("console_{}", self.next_console);
         self.next_console += 1;
-        let c = Console::new(name, ctx.clone(), String::new());
+        let c = Console::new(shell::new_uid(), name, ctx.clone(), String::new());
         if self.connected.is_some() {
             c.db.send(Request::Connect(self.conn.clone()));
         }
@@ -398,6 +461,16 @@ impl DataFastzApp {
             }
             return;
         }
+        // "palette": the command palette over a loaded schema, filtered to "men".
+        if mode == "palette" {
+            if self.demo_state == 0 && !self.tables.is_empty() {
+                self.palette.open_with("men");
+                self.demo_state = 1;
+            } else if self.demo_state == 1 {
+                self.demo_state = 3;
+            }
+            return;
+        }
         // "complete": type `select m. from menu m` and open the popup after `m.`.
         if mode == "complete" {
             if self.demo_state == 0 && !self.tables.is_empty() {
@@ -501,11 +574,19 @@ impl DataFastzApp {
 
     fn log(&mut self, text: impl Into<String>, is_error: bool) {
         let when = chrono::Local::now().format("%H:%M:%S").to_string();
+        let text = text.into();
+        if is_error {
+            self.toasts.push(ToastKind::Error, clip_error(&text));
+        }
         self.log.push(LogLine {
             when,
-            text: text.into(),
+            text,
             is_error,
         });
+    }
+
+    fn notify(&mut self, kind: ToastKind, text: impl Into<String>) {
+        self.toasts.push(kind, text);
     }
 
     fn drain_responses(&mut self) {
@@ -648,6 +729,10 @@ impl DataFastzApp {
                         ),
                         false,
                     );
+                    self.notify(
+                        ToastKind::Success,
+                        format!("{statements} statements, {rows} rows {committed}"),
+                    );
                     // Reload the page; staged edits are cleared when it lands.
                     if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
                         t.clear_on_load = true;
@@ -756,6 +841,7 @@ impl DataFastzApp {
             None => Source::Console,
         };
         self.consoles[ci].tabs.push(ResultTab {
+            uid: shell::new_uid(),
             title,
             sql: st.text.clone(),
             running: true,
@@ -831,6 +917,7 @@ impl DataFastzApp {
             return;
         }
         self.consoles[self.active].tabs.push(ResultTab {
+            uid: shell::new_uid(),
             title: name.clone(),
             running: true,
             source: Source::Table {
@@ -980,6 +1067,7 @@ impl DataFastzApp {
         };
         let text = ddl::generate(t);
         self.consoles[self.active].tabs.push(ResultTab {
+            uid: shell::new_uid(),
             title: format!("DDL {name}"),
             ddl: Some(text),
             ..Default::default()
@@ -1034,20 +1122,29 @@ impl DataFastzApp {
                 }
             }
         }
+        let p = crate::ui::tokens::pal_ctx(ctx);
         let mut run = false;
         let mut cancel = false;
-        egui::Window::new("Parameters")
+        egui::Window::new(format!("{}  Parameters", icon::BRACKETS_CURLY))
+            .fade_in(false)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.weak("values are inserted as quoted literals");
+                ui.label(
+                    RichText::new("Values are inserted as quoted literals.").color(p.text_dim),
+                );
+                ui.add_space(S2);
                 egui::Grid::new("params")
                     .num_columns(2)
-                    .spacing([12.0, 6.0])
+                    .spacing([S3, S2])
                     .show(ui, |ui| {
                         for (i, n) in names.iter().enumerate() {
-                            ui.monospace(format!(":{n}"));
+                            ui.label(
+                                RichText::new(format!(":{n}"))
+                                    .monospace()
+                                    .color(p.accent_text),
+                            );
                             let v = self.param_values.entry(n.clone()).or_default();
                             let r = ui.add(egui::TextEdit::singleline(v).desired_width(260.0));
                             if i == 0 && !r.has_focus() && ui.memory(|m| m.focused().is_none()) {
@@ -1059,8 +1156,9 @@ impl DataFastzApp {
                             ui.end_row();
                         }
                     });
+                ui.add_space(S2);
                 ui.horizontal(|ui| {
-                    if ui.button("Run").clicked() {
+                    if w::primary_button(ui, true, icon::PLAY, "Run").clicked() {
                         run = true;
                     }
                     if ui.button("Cancel").clicked() {
@@ -1085,47 +1183,77 @@ impl DataFastzApp {
     }
 
     fn history_panel(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Query history").strong());
-            ui.weak(format!("{}", self.history.len()));
-            if ui
-                .small_button("clear")
-                .on_hover_text("forget everything")
-                .clicked()
-            {
-                self.history.clear();
-                save_history(&self.history);
+        let p = pal(ui);
+        let mut clear = false;
+        let count = self.history.len();
+        w::panel_header(ui, "Query history", |ui| {
+            if w::icon_button(ui, icon::BROOM, "forget everything").clicked() {
+                clear = true;
             }
+            w::badge(ui, &with_commas(count), p.text_dim, p.surface2);
         });
-        ui.add(
-            egui::TextEdit::singleline(&mut self.history_filter)
-                .hint_text("filter…")
-                .desired_width(f32::INFINITY),
-        );
-        ui.separator();
+        if clear {
+            self.history.clear();
+            save_history(&self.history);
+        }
+        search_box(ui, &mut self.history_filter, "Filter history…");
+        ui.add_space(S1);
         let filter = self.history_filter.to_ascii_lowercase();
         let mut paste: Option<String> = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for e in self.history.iter().rev() {
-                if !filter.is_empty() && !e.sql.to_ascii_lowercase().contains(&filter) {
-                    continue;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for e in self.history.iter().rev() {
+                    if !filter.is_empty() && !e.sql.to_ascii_lowercase().contains(&filter) {
+                        continue;
+                    }
+                    let first = e
+                        .sql
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(60)
+                        .collect::<String>();
+                    let r = egui::Frame::new()
+                        .inner_margin(Margin::symmetric(S2 as i8, 3))
+                        .corner_radius(CornerRadius::same(crate::ui::tokens::RADIUS))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                egui::Label::new(RichText::new(first).monospace().color(p.text))
+                                    .truncate(),
+                            );
+                            ui.label(
+                                RichText::new(format!("{}  ·  {}", e.when, e.console))
+                                    .size(FS_SMALL)
+                                    .color(p.text_faint),
+                            );
+                        })
+                        .response
+                        .interact(Sense::click());
+                    if r.hovered() {
+                        ui.painter().rect_filled(
+                            r.rect,
+                            crate::ui::tokens::RADIUS,
+                            p.row_selected.gamma_multiply(0.6),
+                        );
+                    }
+                    let r = r
+                        .on_hover_text(format!(
+                            "{}  {}\n\n{}\n\nclick: paste into the console",
+                            e.when, e.console, e.sql
+                        ))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if r.clicked() {
+                        paste = Some(e.sql.clone());
+                    }
                 }
-                let first = e
-                    .sql
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .chars()
-                    .take(48)
-                    .collect::<String>();
-                let r = ui
-                    .selectable_label(false, RichText::new(first).monospace())
-                    .on_hover_text(format!("{}  {}\n\n{}", e.when, e.console, e.sql));
-                if r.clicked() {
-                    paste = Some(e.sql.clone());
+                if self.history.is_empty() {
+                    ui.add_space(S3);
+                    ui.label(RichText::new("Statements you run show up here.").color(p.text_faint));
                 }
-            }
-        });
+            });
         if let Some(sql_text) = paste {
             let c = &mut self.consoles[self.active];
             if !c.editor.ends_with('\n') && !c.editor.is_empty() {
@@ -1138,128 +1266,15 @@ impl DataFastzApp {
         }
     }
 
-    fn console_tabs(&mut self, ui: &mut egui::Ui) {
-        let mut select: Option<usize> = None;
-        let mut close: Option<usize> = None;
-        let mut add = false;
-        ui.horizontal_wrapped(|ui| {
-            for (i, c) in self.consoles.iter().enumerate() {
-                let mut label = c.name.clone();
-                if c.in_tx {
-                    label.push_str(" [tx]");
-                }
-                let r = ui.selectable_label(self.active == i, label);
-                if r.clicked() {
-                    select = Some(i);
-                }
-                if self.consoles.len() > 1
-                    && ui
-                        .small_button("x")
-                        .on_hover_text("close console")
-                        .clicked()
-                {
-                    close = Some(i);
-                }
-            }
-            if ui
-                .small_button("+")
-                .on_hover_text("new console (Cmd+T): its own connection and transaction")
-                .clicked()
-            {
-                add = true;
-            }
-        });
-        if let Some(i) = select {
-            self.active = i;
-        }
-        if let Some(i) = close {
-            self.close_console(i);
-        }
-        if add {
-            let ctx = ui.ctx().clone();
-            self.new_console(&ctx);
-        }
-    }
-
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.heading(RichText::new("DataFastz").strong());
-            ui.separator();
-            match &self.connected {
-                Some(label) => {
-                    ui.colored_label(Color32::from_rgb(70, 170, 90), "connected");
-                    ui.label(label);
-                    if ui.button("Disconnect").clicked() {
-                        self.disconnect_all();
-                    }
-                }
-                None => {
-                    ui.colored_label(Color32::GRAY, "not connected");
-                    if ui.button("Connect…").clicked() {
-                        self.show_connect = true;
-                    }
-                }
-            }
-            ui.separator();
-            let run = ui
-                .add_enabled(
-                    self.connected.is_some(),
-                    egui::Button::new("Run  (Cmd+Enter)"),
-                )
-                .clicked();
-            if run {
-                self.execute_at_caret();
-            }
-            ui.separator();
-            ui.label("Page size");
-            egui::ComboBox::from_id_salt("page_size")
-                .selected_text(self.page_size.to_string())
-                .show_ui(ui, |ui| {
-                    for n in [10usize, 100, 500, 1000] {
-                        ui.selectable_value(&mut self.page_size, n, n.to_string());
-                    }
-                });
-            ui.separator();
-            ui.label("Tx");
-            egui::ComboBox::from_id_salt("tx_mode")
-                .selected_text(match self.tx_mode {
-                    TxMode::Auto => "Auto",
-                    TxMode::Manual => "Manual",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.tx_mode, TxMode::Auto, "Auto");
-                    ui.selectable_value(&mut self.tx_mode, TxMode::Manual, "Manual");
-                });
-            if self.consoles[self.active].in_tx {
-                ui.colored_label(Color32::from_rgb(230, 180, 60), "transaction open");
-                if ui.button("Commit").clicked() {
-                    self.consoles[self.active].db.send(Request::Commit);
-                }
-                if ui.button("Rollback").clicked() {
-                    self.consoles[self.active].db.send(Request::Rollback);
-                    // Rolled-back data must be re-read.
-                    let active = self.consoles[self.active].active_tab;
-                    if let Some(t) = self.consoles[self.active].tabs.get_mut(active) {
-                        t.clear_on_load = true;
-                        let offset = t.page.as_ref().map(|p| p.offset).unwrap_or(0);
-                        self.reload_page(active, offset);
-                    }
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.toggle_value(&mut self.show_log, "Output");
-                ui.toggle_value(&mut self.show_history, "History");
-            });
-        });
-    }
-
     fn connect_window(&mut self, ctx: &egui::Context) {
         if !self.show_connect {
             return;
         }
+        let p = crate::ui::tokens::pal_ctx(ctx);
         let mut open = self.show_connect;
         let mut connect_now = false;
-        egui::Window::new("Data Source — PostgreSQL")
+        egui::Window::new(format!("{}  Connect to PostgreSQL", icon::DATABASE))
+            .fade_in(false)
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -1267,40 +1282,56 @@ impl DataFastzApp {
             .show(ctx, |ui| {
                 egui::Grid::new("conn")
                     .num_columns(2)
-                    .spacing([12.0, 8.0])
+                    .spacing([S3, S2])
                     .show(ui, |ui| {
-                        ui.label("Host");
-                        ui.text_edit_singleline(&mut self.conn.host);
+                        let label = |ui: &mut egui::Ui, t: &str| {
+                            ui.label(RichText::new(t).color(p.text_dim));
+                        };
+                        label(ui, "Host");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.conn.host).desired_width(240.0),
+                        );
                         ui.end_row();
-                        ui.label("Port");
+                        label(ui, "Port");
                         let mut port = self.conn.port.to_string();
-                        if ui.text_edit_singleline(&mut port).changed()
+                        if ui
+                            .add(egui::TextEdit::singleline(&mut port).desired_width(240.0))
+                            .changed()
                             && let Ok(p) = port.parse()
                         {
                             self.conn.port = p;
                         }
                         ui.end_row();
-                        ui.label("User");
-                        ui.text_edit_singleline(&mut self.conn.user);
+                        label(ui, "User");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.conn.user).desired_width(240.0),
+                        );
                         ui.end_row();
-                        ui.label("Password");
-                        ui.add(egui::TextEdit::singleline(&mut self.conn.password).password(true));
+                        label(ui, "Password");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.conn.password)
+                                .password(true)
+                                .desired_width(240.0),
+                        );
                         ui.end_row();
-                        ui.label("Database");
-                        ui.text_edit_singleline(&mut self.conn.database);
+                        label(ui, "Database");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.conn.database)
+                                .desired_width(240.0),
+                        );
                         ui.end_row();
                     });
-                ui.add_space(8.0);
+                ui.add_space(S3);
                 ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(!self.connecting, egui::Button::new("Connect"))
+                    if w::primary_button(ui, !self.connecting, icon::PLUGS_CONNECTED, "Connect")
                         .clicked()
+                        && !self.connecting
                     {
                         connect_now = true;
                     }
                     if self.connecting {
                         ui.spinner();
-                        ui.label("connecting…");
+                        ui.label(RichText::new("connecting…").color(p.text_dim));
                     }
                 });
             });
@@ -1311,28 +1342,47 @@ impl DataFastzApp {
     }
 
     fn schema_tree(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Database Explorer").strong());
-            if ui
-                .add_enabled(self.connected.is_some(), egui::Button::new("reload"))
-                .on_hover_text("re-read the schema")
+        let p = pal(ui);
+        let mut reload = false;
+        let connected = self.connected.is_some();
+        w::panel_header(ui, "Explorer", |ui| {
+            if w::icon_button_enabled(ui, connected, icon::ARROWS_CLOCKWISE, "re-read the schema")
                 .clicked()
             {
-                self.schema_db.send(Request::LoadSchema);
+                reload = true;
+            }
+            if !self.tables.is_empty() {
+                w::badge(ui, &self.tables.len().to_string(), p.text_dim, p.surface2);
             }
         });
-        ui.add(
-            egui::TextEdit::singleline(&mut self.explorer_filter)
-                .hint_text("filter tables…")
-                .desired_width(f32::INFINITY),
-        );
-        ui.separator();
+        if reload {
+            self.schema_db.send(Request::LoadSchema);
+        }
+        search_box(ui, &mut self.explorer_filter, "Filter tables…");
+        ui.add_space(S1);
         if self.tables.is_empty() {
-            ui.weak(if self.connected.is_some() {
-                "no tables"
+            if connected {
+                w::empty_state(
+                    ui,
+                    icon::TABLE,
+                    "No tables",
+                    "This database has no tables yet.",
+                    &[],
+                );
             } else {
-                "connect to browse"
-            });
+                w::empty_state(
+                    ui,
+                    icon::PLUGS,
+                    "Not connected",
+                    "Connect to browse schemas and tables.",
+                    &[],
+                );
+                ui.vertical_centered(|ui| {
+                    if w::primary_button(ui, true, icon::PLUGS_CONNECTED, "Connect…").clicked() {
+                        self.show_connect = true;
+                    }
+                });
+            }
             return;
         }
         let filter = self.explorer_filter.trim().to_ascii_lowercase();
@@ -1345,90 +1395,116 @@ impl DataFastzApp {
         let mut open_table: Option<(String, String)> = None;
         let mut show_ddl: Option<(String, String)> = None;
         let mut paste: Option<String> = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for (schema, tables) in by_schema {
-                egui::CollapsingHeader::new(RichText::new(schema).strong())
+        let dim = |t: String| RichText::new(t).size(FS_SMALL).color(p.text_faint);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (schema, tables) in by_schema {
+                    egui::CollapsingHeader::new(
+                        RichText::new(format!("{}  {schema}", icon::FOLDER_SIMPLE))
+                            .family(crate::ui::tokens::semibold()),
+                    )
+                    .id_salt(("schema", schema))
                     .default_open(schema == "public" || !filter.is_empty())
                     .show(ui, |ui| {
                         for t in tables {
                             let key = (t.schema.clone(), t.name.clone());
-                            let icon = match t.kind.as_str() {
-                                "VIEW" => "[v]",
-                                "MATERIALIZED VIEW" => "[mv]",
-                                "FOREIGN TABLE" => "[ft]",
-                                "PARTITIONED TABLE" => "[pt]",
-                                _ => "[t]",
-                            };
-                            let header = egui::CollapsingHeader::new(format!("{icon} {}", t.name))
-                                .id_salt(&key)
+                            let fks = grid::fk_columns(t);
+                            let glyph = shell::table_icon(&t.kind);
+                            let header = egui::CollapsingHeader::new(
+                                RichText::new(format!("{glyph}  {}", t.name)).color(p.text),
+                            )
+                            .id_salt(&key)
+                            .show(ui, |ui| {
+                                egui::CollapsingHeader::new(
+                                    RichText::new(format!("columns  {}", t.columns.len()))
+                                        .color(p.text_dim),
+                                )
+                                .id_salt((&key, "cols"))
+                                .default_open(true)
                                 .show(ui, |ui| {
-                                    egui::CollapsingHeader::new(format!(
-                                        "columns ({})",
-                                        t.columns.len()
-                                    ))
-                                    .id_salt((&key, "cols"))
-                                    .default_open(true)
-                                    .show(ui, |ui| {
-                                        for c in &t.columns {
-                                            let mark = if c.is_pk { "PK" } else { "  " };
+                                    for c in &t.columns {
+                                        let fk = fks.contains(&c.name);
+                                        let r = ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = S1 + 2.0;
+                                            let (g, col) = if c.is_pk {
+                                                (icon::KEY, p.yolk_text)
+                                            } else if fk {
+                                                (icon::LINK, p.accent_text)
+                                            } else {
+                                                (icon::COLUMNS, p.text_faint)
+                                            };
+                                            ui.label(RichText::new(g).color(col));
+                                            ui.label(RichText::new(&c.name).color(p.text));
                                             let null = if c.nullable { "" } else { " not null" };
-                                            let r = ui.monospace(format!(
-                                                "{mark} {}  {}{}",
-                                                c.name, c.data_type, null
-                                            ));
-                                            let mut tip = String::new();
-                                            if let Some(d) = &c.default {
-                                                tip.push_str(&format!("default {d}\n"));
-                                            }
-                                            if let Some(cm) = &c.comment {
-                                                tip.push_str(cm);
-                                            }
-                                            if !tip.is_empty() {
-                                                r.on_hover_text(tip);
-                                            }
+                                            ui.label(dim(format!("{}{null}", c.data_type)));
+                                        });
+                                        let mut tip = String::new();
+                                        if let Some(d) = &c.default {
+                                            tip.push_str(&format!("default {d}\n"));
                                         }
-                                    });
-                                    if !t.constraints.is_empty() {
-                                        egui::CollapsingHeader::new(format!(
-                                            "keys ({})",
-                                            t.constraints.len()
-                                        ))
-                                        .id_salt((&key, "keys"))
-                                        .show(ui, |ui| {
-                                            for k in &t.constraints {
-                                                let kind = match k.kind.as_str() {
-                                                    "p" => "PK",
-                                                    "f" => "FK",
-                                                    "u" => "UQ",
-                                                    "c" => "CK",
-                                                    _ => "  ",
-                                                };
-                                                ui.monospace(format!("{kind} {}", k.name))
-                                                    .on_hover_text(&k.definition);
-                                            }
-                                        });
-                                    }
-                                    if !t.indexes.is_empty() {
-                                        egui::CollapsingHeader::new(format!(
-                                            "indexes ({})",
-                                            t.indexes.len()
-                                        ))
-                                        .id_salt((&key, "idx"))
-                                        .show(ui, |ui| {
-                                            for i in &t.indexes {
-                                                let kind = if i.primary {
-                                                    "PK"
-                                                } else if i.unique {
-                                                    "UQ"
-                                                } else {
-                                                    "  "
-                                                };
-                                                ui.monospace(format!("{kind} {}", i.name))
-                                                    .on_hover_text(&i.definition);
-                                            }
-                                        });
+                                        if let Some(cm) = &c.comment {
+                                            tip.push_str(cm);
+                                        }
+                                        if !tip.is_empty() {
+                                            r.response.on_hover_text(tip);
+                                        }
                                     }
                                 });
+                                if !t.constraints.is_empty() {
+                                    egui::CollapsingHeader::new(
+                                        RichText::new(format!("keys  {}", t.constraints.len()))
+                                            .color(p.text_dim),
+                                    )
+                                    .id_salt((&key, "keys"))
+                                    .show(ui, |ui| {
+                                        for k in &t.constraints {
+                                            let (g, kind) = match k.kind.as_str() {
+                                                "p" => (icon::KEY, "PK"),
+                                                "f" => (icon::LINK, "FK"),
+                                                "u" => (icon::FINGERPRINT, "UQ"),
+                                                "c" => (icon::CHECK_SQUARE, "CK"),
+                                                _ => (icon::DOT_OUTLINE, ""),
+                                            };
+                                            ui.horizontal(|ui| {
+                                                ui.label(RichText::new(g).color(p.text_dim));
+                                                ui.label(&k.name);
+                                                ui.label(dim(kind.to_owned()));
+                                            })
+                                            .response
+                                            .on_hover_text(&k.definition);
+                                        }
+                                    });
+                                }
+                                if !t.indexes.is_empty() {
+                                    egui::CollapsingHeader::new(
+                                        RichText::new(format!("indexes  {}", t.indexes.len()))
+                                            .color(p.text_dim),
+                                    )
+                                    .id_salt((&key, "idx"))
+                                    .show(ui, |ui| {
+                                        for i in &t.indexes {
+                                            let kind = if i.primary {
+                                                "primary"
+                                            } else if i.unique {
+                                                "unique"
+                                            } else {
+                                                ""
+                                            };
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(icon::LIST_MAGNIFYING_GLASS)
+                                                        .color(p.text_dim),
+                                                );
+                                                ui.label(&i.name);
+                                                ui.label(dim(kind.to_owned()));
+                                            })
+                                            .response
+                                            .on_hover_text(&i.definition);
+                                        }
+                                    });
+                                }
+                            });
                             let hr = header.header_response;
                             if hr.double_clicked() {
                                 open_table = Some(key.clone());
@@ -1438,15 +1514,21 @@ impl DataFastzApp {
                                 None => "double-click: open · right-click: more".to_owned(),
                             });
                             hr.context_menu(|ui| {
-                                if ui.button("Open table").clicked() {
+                                if ui.button(format!("{}  Open table", icon::TABLE)).clicked() {
                                     open_table = Some(key.clone());
                                     ui.close();
                                 }
-                                if ui.button("Show DDL").clicked() {
+                                if ui.button(format!("{}  Show DDL", icon::CODE)).clicked() {
                                     show_ddl = Some(key.clone());
                                     ui.close();
                                 }
-                                if ui.button("Paste name into console").clicked() {
+                                if ui
+                                    .button(format!(
+                                        "{}  Paste name into console",
+                                        icon::CLIPBOARD_TEXT
+                                    ))
+                                    .clicked()
+                                {
                                     paste = Some(format!(
                                         "{}.{}",
                                         quote_ident(&key.0),
@@ -1457,8 +1539,8 @@ impl DataFastzApp {
                             });
                         }
                     });
-            }
-        });
+                }
+            });
         if let Some((schema, table)) = open_table {
             self.open_table(schema, table);
         }
@@ -1476,30 +1558,75 @@ impl DataFastzApp {
         }
     }
 
-    fn editor(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            self.console_tabs(ui);
-            ui.separator();
-            let can = self.connected.is_some();
-            if ui
-                .add_enabled(can, egui::Button::new("Explain"))
-                .on_hover_text("EXPLAIN (FORMAT JSON) the statement at the caret (Cmd+Shift+E)")
-                .clicked()
-            {
-                self.explain_at_caret(false);
-            }
-            if ui
-                .add_enabled(can, egui::Button::new("Explain analyze"))
-                .on_hover_text("runs the statement! EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)")
-                .clicked()
-            {
-                self.explain_at_caret(true);
-            }
-            ui.toggle_value(&mut self.results_in_editor, "Results in editor")
-                .on_hover_text("show each statement's result under the editor, 8 rows each");
-            ui.weak("Cmd+Enter runs · Ctrl+Space completes · :name = parameter");
-        });
-        let editor_id = ui.make_persistent_id(("console_editor", self.active));
+    /// One console tab: small toolbar, the editor (with line numbers and the
+    /// completion popup), the chain error prompt and results-in-editor.
+    /// Returns true while its editor has keyboard focus.
+    fn console_view(&mut self, ui: &mut egui::Ui) -> bool {
+        let p = pal(ui);
+        let uid = self.consoles[self.active].uid;
+        let mut add = false;
+        egui::Frame::new()
+            .fill(p.bg)
+            .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_width(ui.available_width());
+                    if w::icon_button(
+                        ui,
+                        icon::PLUS,
+                        "New console (⌘T): its own connection and transaction",
+                    )
+                    .clicked()
+                    {
+                        add = true;
+                    }
+                    w::icon_toggle(
+                        ui,
+                        &mut self.results_in_editor,
+                        icon::NOTEBOOK,
+                        "Results in editor: each statement's result under the text, 8 rows each",
+                    );
+                    w::vsep(ui);
+                    let c = &self.consoles[self.active];
+                    let (fg, bg, text) = if c.connected {
+                        (p.success, p.row_inserted, "session")
+                    } else {
+                        (p.text_faint, p.surface2, "no session")
+                    };
+                    w::chip(ui, Some(icon::PLUG), text, fg, bg)
+                        .on_hover_text("each console has its own connection");
+                    if c.in_tx {
+                        w::chip(
+                            ui,
+                            Some(icon::CIRCLE_HALF),
+                            "in transaction",
+                            p.yolk_text,
+                            p.cell_modified,
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let hint = |ui: &mut egui::Ui, k: &str, what: &str| {
+                            ui.label(RichText::new(what).size(FS_SMALL).color(p.text_faint));
+                            w::key_hint(ui, k);
+                            ui.add_space(S1);
+                        };
+                        hint(ui, ":name", "parameter");
+                        hint(ui, "⌃Space", "complete");
+                        hint(ui, "⌘↵", "run");
+                    });
+                });
+            });
+        let line_y = ui.min_rect().bottom();
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            line_y,
+            egui::Stroke::new(1.0, p.border),
+        );
+        if add {
+            let ctx = ui.ctx().clone();
+            self.new_console(&ctx);
+        }
+        let editor_id = egui::Id::unique(("console_editor", uid));
 
         // Keys for the completion popup are consumed before the editor sees them.
         let mut accept: Option<usize> = None;
@@ -1529,10 +1656,14 @@ impl DataFastzApp {
                 }
             });
         }
-        if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Space)) {
+        let focused_now = ui.memory(|m| m.has_focus(editor_id));
+        if focused_now && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Space)) {
             forced = true;
         }
-        if std::mem::take(&mut self.demo_force_complete) {
+        // Stays on for the whole "complete" demo, so the popup is still open on
+        // the frame the screenshot is taken.
+        let demo_forced = self.demo_force_complete;
+        if demo_forced {
             let ctx = ui.ctx().clone();
             let mut state =
                 egui::text_edit::TextEditState::load(&ctx, editor_id).unwrap_or_default();
@@ -1554,47 +1685,79 @@ impl DataFastzApp {
             && let Some(c) = self.consoles[self.active].completion.take()
             && let Some(item) = c.items.get(sel)
         {
-            let caret = self.consoles[self.active]
-                .cursor
-                .as_ref()
-                .map(|r| r.end)
-                .unwrap_or(self.consoles[self.active].editor.len())
-                .min(self.consoles[self.active].editor.len());
-            let start = c.word_start.min(caret);
-            self.consoles[self.active]
-                .editor
-                .replace_range(start..caret, &item.label);
-            let new_caret = start + item.label.len();
-            self.consoles[self.active].cursor = Some(new_caret..new_caret);
-            // Move the editor's own caret too.
-            let ctx = ui.ctx().clone();
-            if let Some(mut state) = egui::text_edit::TextEditState::load(&ctx, editor_id) {
-                let chars = self.consoles[self.active].editor[..new_caret]
-                    .chars()
-                    .count();
-                state
-                    .cursor
-                    .set_char_range(Some(egui::text::CCursorRange::one(
-                        egui::text::CCursor::new(chars),
-                    )));
-                state.store(&ctx, editor_id);
-            }
+            self.accept_completion(ui.ctx(), editor_id, c.word_start, &item.label.clone());
         }
 
+        // Editor height: all of the tab, minus the chain prompt; a third of it
+        // when results are shown underneath.
+        let reserve = if self.consoles[self.active].chain_error.is_some() {
+            110.0
+        } else {
+            0.0
+        };
+        let avail = ui.available_height();
+        let editor_h = if self.results_in_editor {
+            // Fit the text (plus a spare line), at most a third of the pane.
+            let lines = self.consoles[self.active].editor.lines().count().max(1) + 1;
+            let line_h = ui.text_style_height(&TextStyle::Monospace) + 1.0;
+            (lines as f32 * line_h + 2.0 * S2).clamp(70.0, (avail * 0.34).max(70.0))
+        } else {
+            (avail - reserve).max(80.0)
+        };
         let font = TextStyle::Monospace.resolve(ui.style());
+        let gutter = 44.0;
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
-            let mut job = highlight(text.as_str(), font.clone(), ui.visuals().dark_mode);
+            let mut job = highlight(text.as_str(), font.clone(), pal(ui));
             job.wrap.max_width = wrap_width;
             ui.fonts_mut(|f| f.layout_job(job))
         };
-        let output = egui::TextEdit::multiline(&mut self.consoles[self.active].editor)
-            .id(editor_id)
-            .code_editor()
-            .desired_width(f32::INFINITY)
-            .desired_rows(if self.results_in_editor { 5 } else { 10 })
-            .lock_focus(true)
-            .layouter(&mut layouter)
-            .show(ui);
+        let output = egui::ScrollArea::vertical()
+            .id_salt(("editor_scroll", uid))
+            .max_height(editor_h)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                // The gutter is space beside the editor (a TextEdit without a
+                // frame ignores its left margin), numbers painted into it.
+                let out = ui
+                    .horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(gutter);
+                        egui::TextEdit::multiline(&mut self.consoles[self.active].editor)
+                            .id(editor_id)
+                            .code_editor()
+                            .frame(egui::Frame::NONE)
+                            .margin(Margin::symmetric(S1 as i8, S2 as i8))
+                            .desired_width(f32::INFINITY)
+                            .min_size(egui::vec2(0.0, editor_h))
+                            .lock_focus(true)
+                            .layouter(&mut layouter)
+                            .show(ui)
+                    })
+                    .inner;
+                // Line numbers in the gutter (one per logical line).
+                let painter = ui.painter();
+                let mut line = 1usize;
+                let mut start_of_line = true;
+                let num_font = egui::FontId::monospace(crate::ui::tokens::FS_SMALL);
+                for row in &out.galley.rows {
+                    if start_of_line {
+                        let y = out.galley_pos.y + row.pos.y + row.rect().height() * 0.5;
+                        painter.text(
+                            egui::pos2(out.galley_pos.x - S2 - S1, y),
+                            egui::Align2::RIGHT_CENTER,
+                            line.to_string(),
+                            num_font.clone(),
+                            p.text_faint,
+                        );
+                    }
+                    start_of_line = row.ends_with_newline;
+                    if row.ends_with_newline {
+                        line += 1;
+                    }
+                }
+                out
+            })
+            .inner;
         let mut caret_rect: Option<egui::Rect> = None;
         if let Some(range) = output.cursor_range {
             let chars = range.as_sorted_char_range();
@@ -1606,7 +1769,8 @@ impl DataFastzApp {
                 .pos_from_cursor(egui::text::CCursor::new(chars.end.0));
             caret_rect = Some(r.translate(output.galley_pos.to_vec2()));
         }
-        let wants_run = output.response.has_focus()
+        let has_focus = output.response.has_focus();
+        let wants_run = has_focus
             && ui.input_mut(|i| {
                 i.consume_key(Modifiers::COMMAND, Key::Enter)
                     || i.consume_key(Modifiers::CTRL, Key::Enter)
@@ -1616,10 +1780,14 @@ impl DataFastzApp {
             self.execute_at_caret();
         }
 
-        self.chain_error_panel(ui);
-        if self.results_in_editor {
-            self.inline_results(ui);
-        }
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(S2 as i8, 0))
+            .show(ui, |ui| {
+                self.chain_error_panel(ui);
+                if self.results_in_editor {
+                    self.inline_results(ui);
+                }
+            });
 
         // Recompute candidates when the user typed (text or caret changed).
         let caret = self.consoles[self.active]
@@ -1629,14 +1797,12 @@ impl DataFastzApp {
             .unwrap_or(self.consoles[self.active].editor.len());
         let now = (self.consoles[self.active].editor.len(), caret);
         let typed = output.response.changed();
-        if output.response.has_focus() && (typed || forced) {
+        // A focus request lands next frame; the demo's forced popup counts as focused.
+        if (has_focus || demo_forced) && (typed || forced) {
+            let bytes = self.consoles[self.active].editor.as_bytes();
             let in_word = caret > 0
-                && self.consoles[self.active].editor.as_bytes()[caret - 1].is_ascii_alphanumeric()
-                || (caret > 0
-                    && matches!(
-                        self.consoles[self.active].editor.as_bytes()[caret - 1],
-                        b'_' | b'.'
-                    ));
+                && (bytes[caret - 1].is_ascii_alphanumeric()
+                    || matches!(bytes[caret - 1], b'_' | b'.'));
             self.consoles[self.active].completion = if in_word || forced {
                 complete::complete(
                     &self.consoles[self.active].editor,
@@ -1654,7 +1820,7 @@ impl DataFastzApp {
                 self.consoles[self.active].completion = None;
             }
         }
-        if !output.response.has_focus() && accept.is_none() {
+        if !has_focus && !demo_forced && accept.is_none() {
             self.consoles[self.active].completion = None;
         }
         self.consoles[self.active].editor_prev = now;
@@ -1667,65 +1833,96 @@ impl DataFastzApp {
                 .order(egui::Order::Foreground)
                 .fixed_pos(pos)
                 .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.set_min_width(260.0);
-                        for (i, item) in c.items.iter().enumerate() {
-                            let tag = match item.kind {
-                                complete::Kind::Column => "col",
-                                complete::Kind::Table => "tbl",
-                                complete::Kind::Schema => "sch",
-                                complete::Kind::Keyword => "kw",
-                            };
-                            let label = format!("{tag}  {}", item.label);
-                            let r = ui.horizontal(|ui| {
-                                let r = ui.selectable_label(
-                                    i == self.consoles[self.active].completion_sel,
-                                    RichText::new(label).monospace(),
-                                );
-                                if !item.detail.is_empty() {
-                                    ui.weak(RichText::new(&item.detail).small());
+                    egui::Frame::popup(ui.style())
+                        .inner_margin(Margin::same(S1 as i8))
+                        .show(ui, |ui| {
+                            ui.set_width(340.0);
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            for (i, item) in c.items.iter().enumerate() {
+                                let (g, col) = match item.kind {
+                                    complete::Kind::Column => (icon::COLUMNS, p.accent_text),
+                                    complete::Kind::Table => (icon::TABLE, p.yolk_text),
+                                    complete::Kind::Schema => (icon::FOLDER_SIMPLE, p.text_dim),
+                                    complete::Kind::Keyword => (icon::TEXT_AA, p.syn_keyword),
+                                };
+                                let sel = i == self.consoles[self.active].completion_sel;
+                                let r = egui::Frame::new()
+                                    .fill(if sel {
+                                        p.row_selected
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    })
+                                    .corner_radius(CornerRadius::same(4))
+                                    .inner_margin(Margin::symmetric(S1 as i8 + 2, 2))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(RichText::new(g).color(col));
+                                            ui.label(RichText::new(&item.label).monospace());
+                                            if !item.detail.is_empty() {
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(&item.detail)
+                                                                .size(FS_SMALL)
+                                                                .color(p.text_faint),
+                                                        );
+                                                    },
+                                                );
+                                            }
+                                        });
+                                    })
+                                    .response
+                                    .interact(Sense::click());
+                                if r.clicked() {
+                                    click_accept = Some(i);
                                 }
-                                r
-                            });
-                            if r.inner.clicked() {
-                                click_accept = Some(i);
                             }
-                        }
-                    });
+                        });
                 });
         }
         if let Some(i) = click_accept {
             self.consoles[self.active].completion_sel = i;
-            // Re-enter next frame through the key path with Enter semantics.
             if let Some(c) = self.consoles[self.active].completion.take()
                 && let Some(item) = c.items.get(i)
             {
-                let caret = self.consoles[self.active]
-                    .cursor
-                    .as_ref()
-                    .map(|r| r.end)
-                    .unwrap_or(self.consoles[self.active].editor.len())
-                    .min(self.consoles[self.active].editor.len());
-                let start = c.word_start.min(caret);
-                self.consoles[self.active]
-                    .editor
-                    .replace_range(start..caret, &item.label);
-                let new_caret = start + item.label.len();
-                self.consoles[self.active].cursor = Some(new_caret..new_caret);
-                let ctx = ui.ctx().clone();
-                if let Some(mut state) = egui::text_edit::TextEditState::load(&ctx, editor_id) {
-                    let chars = self.consoles[self.active].editor[..new_caret]
-                        .chars()
-                        .count();
-                    state
-                        .cursor
-                        .set_char_range(Some(egui::text::CCursorRange::one(
-                            egui::text::CCursor::new(chars),
-                        )));
-                    state.store(&ctx, editor_id);
-                }
-                ctx.memory_mut(|m| m.request_focus(editor_id));
+                self.accept_completion(ui.ctx(), editor_id, c.word_start, &item.label.clone());
+                ui.ctx().memory_mut(|m| m.request_focus(editor_id));
             }
+        }
+        has_focus
+    }
+
+    /// Replace the word being typed with `label` and move both carets after it.
+    fn accept_completion(
+        &mut self,
+        ctx: &egui::Context,
+        editor_id: egui::Id,
+        word_start: usize,
+        label: &str,
+    ) {
+        let c = &mut self.consoles[self.active];
+        let caret = c
+            .cursor
+            .as_ref()
+            .map(|r| r.end)
+            .unwrap_or(c.editor.len())
+            .min(c.editor.len());
+        let start = word_start.min(caret);
+        c.editor.replace_range(start..caret, label);
+        let new_caret = start + label.len();
+        c.cursor = Some(new_caret..new_caret);
+        if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, editor_id) {
+            let chars = c.editor[..new_caret].chars().count();
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(
+                    egui::text::CCursor::new(chars),
+                )));
+            state.store(ctx, editor_id);
         }
     }
 
@@ -1735,29 +1932,45 @@ impl DataFastzApp {
         let Some(err) = self.consoles[ci].chain_error.clone() else {
             return;
         };
+        let p = pal(ui);
         let left = self.consoles[ci].queue.len();
         let mut action: Option<&str> = None;
-        egui::Frame::new()
-            .fill(Color32::from_rgb(90, 40, 40))
-            .inner_margin(8.0)
-            .corner_radius(4.0)
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(Color32::from_rgb(255, 150, 150), "error");
-                    ui.label(clip_error(&err));
-                });
-                ui.horizontal(|ui| {
-                    ui.weak(format!("{left} statement(s) still waiting"));
-                    for b in ["Stop", "Retry", "Ignore", "Ignore all"] {
-                        if ui.button(b).clicked() {
-                            action = Some(b);
-                        }
-                    }
-                    if ui.input(|i| i.key_pressed(Key::Escape)) {
-                        action = Some("Stop");
-                    }
-                });
+        ui.add_space(S2);
+        w::callout(ui, p.danger, p.danger_bg, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(icon::WARNING_CIRCLE)
+                        .size(16.0)
+                        .color(p.danger),
+                );
+                ui.label(
+                    RichText::new("Statement failed")
+                        .family(crate::ui::tokens::semibold())
+                        .color(p.text),
+                );
+                ui.label(
+                    RichText::new(format!("{left} statement(s) still waiting")).color(p.text_dim),
+                );
             });
+            ui.label(RichText::new(clip_error(&err)).monospace().color(p.text));
+            ui.add_space(S1);
+            ui.horizontal(|ui| {
+                for (b, tip) in [
+                    ("Stop", "skip the rest (Esc)"),
+                    ("Retry", "run the failed statement again"),
+                    ("Ignore", "go on with the next statement"),
+                    ("Ignore all", "go on and ignore further errors"),
+                ] {
+                    if ui.button(b).on_hover_text(tip).clicked() {
+                        action = Some(b);
+                    }
+                }
+                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                    action = Some("Stop");
+                }
+            });
+        });
         let Some(a) = action else {
             return;
         };
@@ -1790,6 +2003,7 @@ impl DataFastzApp {
     /// they stack below it).
     fn inline_results(&mut self, ui: &mut egui::Ui) {
         let ci = self.active;
+        let p = pal(ui);
         let mut order: Vec<(usize, usize)> = self.consoles[ci]
             .tabs
             .iter()
@@ -1801,12 +2015,14 @@ impl DataFastzApp {
         if order.is_empty() {
             return;
         }
-        let row_h = ui.text_style_height(&TextStyle::Monospace) + 6.0;
+        let row_h = ui.text_style_height(&TextStyle::Monospace) + 8.0;
         let mut hide: Option<usize> = None;
         let mut focus: Option<usize> = None;
+        ui.add_space(S2);
         egui::ScrollArea::vertical()
             .id_salt("inline_results")
             .max_height(ui.available_height())
+            .auto_shrink([false, true])
             .show(ui, |ui| {
                 for (_, i) in order {
                     let t = &mut self.consoles[ci].tabs[i];
@@ -1818,32 +2034,41 @@ impl DataFastzApp {
                         .chars()
                         .take(70)
                         .collect::<String>();
-                    let status = if t.running {
-                        "running…".to_owned()
+                    let (status, color) = if t.running {
+                        ("running…".to_owned(), p.text_dim)
                     } else if let Some(e) = &t.error {
-                        format!("error: {}", e.lines().next().unwrap_or(""))
+                        (
+                            format!("error: {}", e.lines().next().unwrap_or("")),
+                            p.danger,
+                        )
                     } else if let Some(n) = t.affected {
-                        format!("{n} rows affected · {} ms", t.elapsed_ms)
-                    } else if let Some(p) = &t.page {
-                        format!("{} rows · {} ms", p.rows.len(), t.elapsed_ms)
+                        (
+                            format!("{n} rows affected · {} ms", t.elapsed_ms),
+                            p.text_dim,
+                        )
+                    } else if let Some(pg) = &t.page {
+                        (
+                            format!("{} rows · {} ms", pg.rows.len(), t.elapsed_ms),
+                            p.text_dim,
+                        )
                     } else {
-                        String::new()
+                        (String::new(), p.text_dim)
                     };
                     ui.horizontal(|ui| {
-                        if ui
-                            .small_button("hide")
-                            .on_hover_text("hide this result (Delete in DataGrip)")
-                            .clicked()
-                        {
+                        if w::icon_button(ui, icon::EYE_SLASH, "hide this result").clicked() {
                             hide = Some(i);
                         }
                         if ui
-                            .selectable_label(false, RichText::new(first).monospace())
+                            .add(
+                                egui::Label::new(RichText::new(first).monospace().color(p.text))
+                                    .sense(Sense::click()),
+                            )
+                            .on_hover_text("show in its result tab")
                             .clicked()
                         {
                             focus = Some(i);
                         }
-                        ui.weak(status);
+                        ui.label(RichText::new(status).size(FS_SMALL).color(color));
                     });
                     if t.plan.is_some() {
                         plan_view(ui, t, true);
@@ -1853,9 +2078,10 @@ impl DataFastzApp {
                             .id_salt(("inline_grid", i))
                             .max_height(row_h * 9.0)
                             .show(ui, |ui| {
-                                let _ = grid(ui, t, false, hidden);
+                                let _ = grid(ui, t, false, hidden, &[]);
                             });
                     }
+                    ui.add_space(S1);
                     ui.separator();
                 }
             });
@@ -1867,58 +2093,46 @@ impl DataFastzApp {
         }
     }
 
-    fn results(&mut self, ui: &mut egui::Ui) {
-        if self.consoles[self.active].tabs.is_empty() {
-            ui.centered_and_justified(|ui| ui.weak("run a query to see results here"));
+    /// PK / FK marks for the columns of a result that maps onto one table.
+    fn key_marks(&self, tab: usize) -> Vec<KeyMark> {
+        let Some(t) = self.consoles[self.active].tabs.get(tab) else {
+            return Vec::new();
+        };
+        let (Some((schema, name, _)), Some(page)) = (t.table(), &t.page) else {
+            return Vec::new();
+        };
+        let Some(info) = self
+            .tables
+            .iter()
+            .find(|i| i.schema == schema && i.name == name)
+        else {
+            return Vec::new();
+        };
+        let fks = grid::fk_columns(info);
+        page.columns
+            .iter()
+            .map(|c| {
+                let pk = info.columns.iter().any(|ic| ic.name == c.name && ic.is_pk);
+                let fk = fks.contains(&c.name);
+                match (pk, fk) {
+                    (true, true) => KeyMark::PkFk,
+                    (true, false) => KeyMark::Pk,
+                    (false, true) => KeyMark::Fk,
+                    _ => KeyMark::None,
+                }
+            })
+            .collect()
+    }
+
+    /// One result tab: toolbar groups, error / affected / preview / stats
+    /// strips, then the grid (or the DDL text, or the plan tree).
+    fn result_view(&mut self, ui: &mut egui::Ui, active: usize) {
+        let p = pal(ui);
+        if active >= self.consoles[self.active].tabs.len() {
             return;
         }
-        let mut close: Option<usize> = None;
-        let mut select: Option<usize> = None;
-        let current_tab = self.consoles[self.active].active_tab;
-        ui.horizontal_wrapped(|ui| {
-            for (i, t) in self.consoles[self.active].tabs.iter().enumerate() {
-                let mut label = if t.running {
-                    format!("... {}", t.title)
-                } else {
-                    t.title.clone()
-                };
-                if !t.pending.is_empty() {
-                    label.push('*');
-                }
-                if ui.selectable_label(current_tab == i, label).clicked() {
-                    select = Some(i);
-                }
-                if ui.small_button("x").on_hover_text("close tab").clicked() {
-                    close = Some(i);
-                }
-            }
-        });
-        if let Some(i) = select {
-            self.consoles[self.active].active_tab = i;
-        }
-        if let Some(i) = close {
-            self.consoles[self.active].tabs.remove(i);
-            self.consoles[self.active]
-                .pending
-                .retain(|_, tab| *tab != i);
-            for tab in self.consoles[self.active].pending.values_mut() {
-                if *tab > i {
-                    *tab -= 1;
-                }
-            }
-            if self.consoles[self.active].active_tab >= self.consoles[self.active].tabs.len() {
-                self.consoles[self.active].active_tab =
-                    self.consoles[self.active].tabs.len().saturating_sub(1);
-            }
-            if self.consoles[self.active].tabs.is_empty() {
-                return;
-            }
-        }
-        ui.separator();
-        let active = self.consoles[self.active]
-            .active_tab
-            .min(self.consoles[self.active].tabs.len() - 1);
         self.resolve_pk(active);
+        let keys = self.key_marks(active);
 
         enum Nav {
             Offset(usize),
@@ -1929,59 +2143,121 @@ impl DataFastzApp {
         let mut want_preview = false;
         let mut blocked_msg: Option<String> = None;
         let mut export_file: Option<(&str, String)> = None;
+        let mut copied: Option<&str> = None;
+
         if let Some(text) = self.consoles[self.active].tabs[active].ddl.clone() {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("DDL").strong());
-                ui.weak("generated from the catalog (pg_class / pg_attribute / pg_constraint / pg_index)");
-                if ui.button("Copy").clicked() {
-                    ui.ctx().copy_text(text.clone());
-                }
-                if ui.button("Paste into console").clicked() {
-                    self.consoles[self.active].editor.push('\n');
-                    self.consoles[self.active].editor.push_str(&text);
-                }
-            });
+            let mut paste = false;
+            egui::Frame::new()
+                .inner_margin(Margin::same(S2 as i8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        w::toolbar_group(ui, |ui| {
+                            if w::icon_label_button(ui, true, icon::COPY, "Copy", "copy the DDL")
+                                .clicked()
+                            {
+                                ui.ctx().copy_text(text.clone());
+                                copied = Some("DDL copied");
+                            }
+                            if w::icon_label_button(
+                                ui,
+                                true,
+                                icon::CLIPBOARD_TEXT,
+                                "Paste into console",
+                                "append to the active console",
+                            )
+                            .clicked()
+                            {
+                                paste = true;
+                            }
+                        });
+                        ui.label(
+                            RichText::new(
+                                "generated from the catalog (pg_class / pg_attribute / pg_constraint / pg_index)",
+                            )
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
+                        );
+                    });
+                });
+            if paste {
+                self.consoles[self.active].editor.push('\n');
+                self.consoles[self.active].editor.push_str(&text);
+            }
             let font = TextStyle::Monospace.resolve(ui.style());
             let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
-                let mut job = highlight(text.as_str(), font.clone(), ui.visuals().dark_mode);
+                let mut job = highlight(text.as_str(), font.clone(), pal(ui));
                 job.wrap.max_width = wrap_width;
                 ui.fonts_mut(|f| f.layout_job(job))
             };
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let mut shown = text.clone();
-                ui.add(
-                    egui::TextEdit::multiline(&mut shown)
-                        .code_editor()
-                        .desired_width(f32::INFINITY)
-                        .interactive(false)
-                        .layouter(&mut layouter),
-                );
-            });
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let mut shown = text.clone();
+                    // TextEdit ignores its margin without a frame: pad outside it.
+                    egui::Frame::new()
+                        .inner_margin(Margin::symmetric(S3 as i8 + 2, S1 as i8))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut shown)
+                                    .code_editor()
+                                    .frame(egui::Frame::NONE)
+                                    .desired_width(f32::INFINITY)
+                                    .interactive(false)
+                                    .layouter(&mut layouter),
+                            );
+                        });
+                });
+            if let Some(m) = copied {
+                self.notify(ToastKind::Info, m);
+            }
             return;
         }
         if self.consoles[self.active].tabs[active].plan.is_some() {
             let t = &mut self.consoles[self.active].tabs[active];
-            plan_view(ui, t, false);
+            egui::Frame::new()
+                .inner_margin(Margin::same(S2 as i8))
+                .show(ui, |ui| plan_view(ui, t, false));
             return;
         }
         {
             let t = &mut self.consoles[self.active].tabs[active];
-            if let Some(err) = &t.error {
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(90, 40, 40))
-                    .inner_margin(8.0)
-                    .corner_radius(4.0)
-                    .show(ui, |ui| {
+            let mut body = |ui: &mut egui::Ui| {
+                if let Some(err) = &t.error {
+                    w::callout(ui, p.danger, p.danger_bg, |ui| {
+                        ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            ui.colored_label(Color32::from_rgb(255, 150, 150), "error");
-                            ui.label(clip_error(err));
+                            ui.label(
+                                RichText::new(icon::WARNING_CIRCLE)
+                                    .size(16.0)
+                                    .color(p.danger),
+                            );
+                            ui.label(RichText::new(clip_error(err)).monospace().color(p.text));
                         });
                     });
-            }
-            if let Some(n) = t.affected {
-                ui.label(format!("{n} rows affected in {} ms", t.elapsed_ms));
-            }
-            if t.page.is_some() {
+                    ui.add_space(S1);
+                }
+                if let Some(n) = t.affected {
+                    w::callout(ui, p.success, p.row_inserted, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new(format!(
+                                "{}  {n} rows affected in {} ms",
+                                icon::CHECK_CIRCLE,
+                                t.elapsed_ms
+                            ))
+                            .color(p.text),
+                        );
+                    });
+                }
+                if t.page.is_none() {
+                    if t.running {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new("running…").color(p.text_dim));
+                        });
+                    }
+                    return;
+                }
                 let editable = t.editable();
                 let has_pending = !t.pending.is_empty();
                 let page = t.page.as_ref().expect("checked");
@@ -2014,157 +2290,267 @@ impl DataFastzApp {
                 // Cloned so the toolbar closure does not hold the tab borrow.
                 let page_for_export = page.clone();
                 ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(!is_first, egui::Button::new("|<"))
-                        .on_hover_text("first page")
+                    ui.spacing_mut().item_spacing.x = S2 - 2.0;
+                    // Navigation.
+                    w::toolbar_group(ui, |ui| {
+                        if w::icon_button_enabled(
+                            ui,
+                            !is_first,
+                            icon::CARET_DOUBLE_LEFT,
+                            "first page",
+                        )
                         .clicked()
-                    {
-                        nav = Some(Nav::Offset(0));
-                    }
-                    if ui
-                        .add_enabled(!is_first, egui::Button::new("<"))
-                        .on_hover_text("previous page")
-                        .clicked()
-                    {
-                        nav = Some(Nav::Offset(prev_offset));
-                    }
-                    let range_text = if is_first && is_last {
-                        format!("{shown} rows")
-                    } else {
-                        format!("{}-{}", with_commas(first), with_commas(last))
-                    };
-                    ui.label(RichText::new(range_text).monospace());
-                    if !(is_first && is_last) {
-                        ui.weak(total_text);
-                    }
-                    if ui
-                        .add_enabled(!is_last, egui::Button::new(">"))
-                        .on_hover_text("next page")
-                        .clicked()
-                    {
-                        nav = Some(Nav::Offset(last));
-                    }
-                    if ui
-                        .add_enabled(!is_last, egui::Button::new(">|"))
-                        .on_hover_text("last page")
-                        .clicked()
-                    {
-                        nav = Some(Nav::Last);
-                    }
-                    ui.separator();
-                    ui.weak(format!("{elapsed} ms"));
-                    if ui.button("reload").on_hover_text("reload page").clicked() {
-                        nav = Some(Nav::Offset(cur_offset));
-                    }
-                    ui.toggle_value(&mut stats_open, "Stats")
-                        .on_hover_text("statistics of the selected column over this page");
-                    ui.menu_button("Export", |ui| {
-                        ui.weak("current page");
-                        if ui.button("Copy as CSV").clicked() {
-                            ui.ctx().copy_text(export::csv(&page_for_export));
-                            ui.close();
+                        {
+                            nav = Some(Nav::Offset(0));
                         }
-                        if ui.button("Copy as JSON").clicked() {
-                            ui.ctx().copy_text(export::json(&page_for_export));
-                            ui.close();
+                        if w::icon_button_enabled(ui, !is_first, icon::CARET_LEFT, "previous page")
+                            .clicked()
+                        {
+                            nav = Some(Nav::Offset(prev_offset));
                         }
-                        if ui.button("Save CSV to Downloads").clicked() {
-                            export_file = Some(("csv", export::csv(&page_for_export)));
-                            ui.close();
+                        let range_text = if is_first && is_last {
+                            format!("{shown} rows")
+                        } else {
+                            format!("{}–{} {total_text}", with_commas(first), with_commas(last))
+                        };
+                        ui.add_space(S1);
+                        ui.label(RichText::new(range_text).monospace().color(p.text));
+                        ui.add_space(S1);
+                        if w::icon_button_enabled(ui, !is_last, icon::CARET_RIGHT, "next page")
+                            .clicked()
+                        {
+                            nav = Some(Nav::Offset(last));
                         }
-                        if ui.button("Save JSON to Downloads").clicked() {
-                            export_file = Some(("json", export::json(&page_for_export)));
-                            ui.close();
+                        if w::icon_button_enabled(
+                            ui,
+                            !is_last,
+                            icon::CARET_DOUBLE_RIGHT,
+                            "last page",
+                        )
+                        .clicked()
+                        {
+                            nav = Some(Nav::Last);
                         }
                     });
-                    if is_explorer_table {
-                        ui.separator();
-                        ui.label("where");
-                        if let Source::Table { filter, .. } = &mut t.source {
-                            let r = ui.add(
-                                egui::TextEdit::singleline(filter)
-                                    .desired_width(220.0)
-                                    .hint_text("price > 50 and calories is null"),
-                            );
-                            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                                nav = Some(Nav::Offset(0));
-                            }
-                        }
-                    }
-                    if editable {
-                        ui.separator();
-                        if ui.button("+ row").on_hover_text("insert a row").clicked() {
-                            insert_row(t, &self.columns);
-                        }
-                        let sel_row = t.selected.map(|(r, _)| r);
-                        if ui
-                            .add_enabled(sel_row.is_some(), egui::Button::new("- row"))
-                            .on_hover_text("delete the selected row")
-                            .clicked()
-                            && let Some(r) = sel_row
+                    // Data.
+                    w::toolbar_group(ui, |ui| {
+                        if w::icon_button(ui, icon::ARROWS_CLOCKWISE, "reload page (F5)").clicked()
                         {
-                            delete_row(t, r);
+                            nav = Some(Nav::Offset(cur_offset));
                         }
-                        ui.separator();
-                        let changes = t.pending.count();
-                        if ui
-                            .add_enabled(
-                                has_pending,
-                                egui::Button::new(RichText::new("Submit").strong()),
+                    });
+                    if is_explorer_table && let Source::Table { filter, .. } = &mut t.source {
+                        let active_filter = !filter.trim().is_empty();
+                        egui::Frame::new()
+                            .fill(p.bg)
+                            .stroke(egui::Stroke::new(
+                                1.0,
+                                if active_filter {
+                                    p.accent_text
+                                } else {
+                                    p.border
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::symmetric(S2 as i8, 0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = S1;
+                                    ui.label(RichText::new(icon::FUNNEL).color(if active_filter {
+                                        p.accent_text
+                                    } else {
+                                        p.text_faint
+                                    }));
+                                    ui.label(
+                                        RichText::new("where").monospace().color(p.text_faint),
+                                    );
+                                    // Leave room for the edit / view groups on narrow tabs.
+                                    let width = (ui.available_width() - 430.0).clamp(110.0, 260.0);
+                                    let r = ui.add(
+                                        w::bare_input(
+                                            filter,
+                                            "price > 50 and calories is null",
+                                            width,
+                                        )
+                                        .font(TextStyle::Monospace)
+                                        .align(egui::Align2::LEFT_CENTER)
+                                        .min_size(egui::vec2(0.0, 22.0)),
+                                    );
+                                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                                        nav = Some(Nav::Offset(0));
+                                    }
+                                });
+                            })
+                            .response
+                            .on_hover_text("filter: a WHERE clause, Enter applies");
+                    }
+                    // Edit.
+                    if editable {
+                        w::vsep(ui);
+                        w::toolbar_group(ui, |ui| {
+                            if w::icon_button(ui, icon::PLUS, "add a row (prefilled with defaults)")
+                                .clicked()
+                            {
+                                insert_row(t, &self.columns);
+                            }
+                            let sel_row = t.selected.map(|(r, _)| r);
+                            if w::icon_button_enabled(
+                                ui,
+                                sel_row.is_some(),
+                                icon::MINUS,
+                                "delete the selected row",
                             )
-                            .on_hover_text("Cmd+Enter in the grid")
                             .clicked()
+                                && let Some(r) = sel_row
+                            {
+                                delete_row(t, r);
+                            }
+                            if w::icon_button_enabled(
+                                ui,
+                                has_pending,
+                                icon::ARROW_COUNTER_CLOCKWISE,
+                                "revert all staged changes",
+                            )
+                            .clicked()
+                            {
+                                t.pending.clear();
+                                t.editing = None;
+                                t.preview = None;
+                                t.error = None;
+                            }
+                            if w::icon_button_enabled(
+                                ui,
+                                has_pending,
+                                icon::EYE,
+                                "preview the DML that Submit will send",
+                            )
+                            .clicked()
+                            {
+                                want_preview = true;
+                            }
+                        });
+                        if w::primary_button(ui, has_pending, icon::CHECK, "Submit")
+                            .on_hover_text(if has_pending {
+                                "send the staged changes in one transaction (⌘↵ in the grid)"
+                            } else {
+                                "nothing staged yet — double-click a cell to edit"
+                            })
+                            .clicked()
+                            && has_pending
                         {
                             submit = true;
                         }
-                        if ui
-                            .add_enabled(has_pending, egui::Button::new("Revert"))
-                            .clicked()
-                        {
-                            t.pending.clear();
-                            t.editing = None;
-                            t.preview = None;
-                            t.error = None;
-                        }
-                        if ui
-                            .add_enabled(has_pending, egui::Button::new("Preview DML"))
-                            .clicked()
-                        {
-                            want_preview = true;
-                        }
                         if has_pending {
-                            ui.colored_label(
-                                Color32::from_rgb(230, 180, 60),
-                                format!("{changes} change{}", if changes == 1 { "" } else { "s" }),
+                            let n = t.pending.count();
+                            w::badge(
+                                ui,
+                                &format!("{n} change{}", if n == 1 { "" } else { "s" }),
+                                p.yolk_text,
+                                p.cell_modified,
                             );
                         }
-                    } else if t.table().is_some() && t.pk.is_none() {
-                        ui.weak("read-only: table not in the explorer model (reload schema)");
-                    } else if t.table().is_none() {
-                        ui.weak("read-only (not a plain table select)");
                     }
+                    // View.
+                    w::vsep(ui);
+                    w::toolbar_group(ui, |ui| {
+                        w::icon_toggle(
+                            ui,
+                            &mut stats_open,
+                            icon::CHART_BAR,
+                            "column statistics of the selected column over this page",
+                        );
+                        ui.menu_button(w::icon_text(icon::EXPORT), |ui| {
+                            ui.label(
+                                RichText::new("current page")
+                                    .size(FS_SMALL)
+                                    .color(p.text_faint),
+                            );
+                            if ui.button(format!("{}  Copy as CSV", icon::COPY)).clicked() {
+                                ui.ctx().copy_text(export::csv(&page_for_export));
+                                copied = Some("CSV copied");
+                                ui.close();
+                            }
+                            if ui.button(format!("{}  Copy as JSON", icon::COPY)).clicked() {
+                                ui.ctx().copy_text(export::json(&page_for_export));
+                                copied = Some("JSON copied");
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui
+                                .button(format!("{}  Save CSV to Downloads", icon::DOWNLOAD_SIMPLE))
+                                .clicked()
+                            {
+                                export_file = Some(("csv", export::csv(&page_for_export)));
+                                ui.close();
+                            }
+                            if ui
+                                .button(format!(
+                                    "{}  Save JSON to Downloads",
+                                    icon::DOWNLOAD_SIMPLE
+                                ))
+                                .clicked()
+                            {
+                                export_file = Some(("json", export::json(&page_for_export)));
+                                ui.close();
+                            }
+                        })
+                        .response
+                        .on_hover_text("export");
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{} {elapsed} ms", icon::TIMER))
+                                .size(FS_SMALL)
+                                .color(p.text_faint),
+                        );
+                        if !editable {
+                            let why = if t.table().is_some() && t.pk.is_none() {
+                                "table not in the explorer model (reload schema)"
+                            } else {
+                                "not a plain table select"
+                            };
+                            w::chip(
+                                ui,
+                                Some(icon::LOCK_SIMPLE),
+                                "read-only",
+                                p.text_dim,
+                                p.surface2,
+                            )
+                            .on_hover_text(why);
+                        }
+                    });
                 });
-                if let Some(p) = &t.preview {
-                    egui::Frame::new()
-                        .fill(ui.visuals().extreme_bg_color)
-                        .inner_margin(8.0)
-                        .corner_radius(4.0)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("DML preview").strong());
-                                ui.weak(
-                                    "(literals shown; the real statements use bind parameters)",
-                                );
-                            });
-                            ui.add(egui::Label::new(RichText::new(p).monospace()).selectable(true));
+                ui.add_space(S1);
+                if let Some(pv) = &t.preview {
+                    w::callout(ui, p.accent_text, p.surface2, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("{}  DML preview", icon::EYE))
+                                    .family(crate::ui::tokens::semibold()),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "literals shown; the real statements use bind parameters",
+                                )
+                                .size(FS_SMALL)
+                                .color(p.text_faint),
+                            );
                         });
+                        ui.add(
+                            egui::Label::new(RichText::new(pv).monospace().color(p.text))
+                                .selectable(true),
+                        );
+                    });
+                    ui.add_space(S1);
                 }
                 t.show_stats = stats_open;
                 if t.show_stats {
                     stats_panel(ui, t);
+                    ui.add_space(S1);
                 }
                 let hidden = t.hidden_col();
-                let action = grid(ui, t, editable, hidden);
+                let action = grid(ui, t, editable, hidden, &keys);
                 if let Some(col) = action.sort
                     && let Source::Table { order, .. } = &mut t.source
                 {
@@ -2182,6 +2568,7 @@ impl DataFastzApp {
                 if editable
                     && has_pending
                     && !ui.memory(|m| m.focused().is_some())
+                    && ui.ui_contains_pointer()
                     && ui.input_mut(|i| {
                         i.consume_key(Modifiers::COMMAND, Key::Enter)
                             || i.consume_key(Modifiers::CTRL, Key::Enter)
@@ -2197,20 +2584,33 @@ impl DataFastzApp {
                     ));
                     nav = None;
                 }
-            } else if t.running {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("running…");
-                });
-            }
+            };
+            egui::Frame::new()
+                .inner_margin(Margin {
+                    left: S2 as i8,
+                    right: S2 as i8,
+                    top: S2 as i8,
+                    bottom: 0,
+                })
+                .show(ui, |ui| body(ui));
         }
         if let Some(m) = blocked_msg {
             self.log(m, true);
         }
+        if let Some(m) = copied {
+            self.notify(ToastKind::Info, m);
+        }
         if let Some((ext, body)) = export_file {
             let title = self.consoles[self.active].tabs[active].title.clone();
             match export::save(&title, ext, &body) {
-                Ok(p) => self.log(format!("saved {}", p.display()), false),
+                Ok(path) => {
+                    self.log(format!("saved {}", path.display()), false);
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    self.notify(ToastKind::Success, format!("Saved {name} to Downloads"));
+                }
                 Err(e) => self.log(format!("export failed: {e}"), true),
             }
         }
@@ -2237,29 +2637,50 @@ impl DataFastzApp {
     }
 
     fn output_log(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Output").strong());
-            if ui.small_button("clear").clicked() {
-                self.log.clear();
-            }
-        });
-        egui::ScrollArea::vertical()
-            .stick_to_bottom(true)
+        let p = pal(ui);
+        let mut clear = false;
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
             .show(ui, |ui| {
-                for line in &self.log {
-                    ui.horizontal(|ui| {
-                        ui.weak(RichText::new(&line.when).monospace());
-                        if line.is_error {
-                            ui.colored_label(
-                                Color32::from_rgb(255, 120, 120),
-                                RichText::new(&line.text).monospace(),
-                            );
-                        } else {
-                            ui.label(RichText::new(&line.text).monospace());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} lines", self.log.len()))
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if w::icon_button(ui, icon::BROOM, "clear the output").clicked() {
+                            clear = true;
                         }
                     });
-                }
+                });
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for line in &self.log {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(&line.when)
+                                        .monospace()
+                                        .size(FS_SMALL)
+                                        .color(p.text_faint),
+                                );
+                                if line.is_error {
+                                    ui.label(RichText::new(icon::WARNING_CIRCLE).color(p.danger));
+                                    ui.label(RichText::new(&line.text).monospace().color(p.danger));
+                                } else {
+                                    ui.label(
+                                        RichText::new(&line.text).monospace().color(p.text_dim),
+                                    );
+                                }
+                            });
+                        }
+                    });
             });
+        if clear {
+            self.log.clear();
+        }
     }
 }
 
@@ -2271,37 +2692,7 @@ impl eframe::App for DataFastzApp {
             let ctx = ui.ctx().clone();
             self.run_demo(&ctx, active);
         }
-
-        egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
-        egui::Panel::left("explorer")
-            .resizable(true)
-            .default_size(260.0)
-            .min_size(180.0)
-            .show(ui, |ui| self.schema_tree(ui));
-        if self.show_log {
-            egui::Panel::bottom("output")
-                .resizable(true)
-                .default_size(140.0)
-                .show(ui, |ui| self.output_log(ui));
-        }
-        if self.show_history {
-            egui::Panel::right("history")
-                .resizable(true)
-                .default_size(300.0)
-                .show(ui, |ui| self.history_panel(ui));
-        }
-        // Two panel ids so each mode keeps its own remembered height.
-        let (id, size) = if self.results_in_editor {
-            ("editor_notebook", 620.0)
-        } else {
-            ("editor", 220.0)
-        };
-        egui::Panel::top(id)
-            .resizable(true)
-            .default_size(size)
-            .show(ui, |ui| self.editor(ui));
-        egui::CentralPanel::default().show(ui, |ui| self.results(ui));
-
+        self.shell(ui);
         let ctx = ui.ctx().clone();
         self.connect_window(&ctx);
         self.param_window(&ctx);
@@ -2312,27 +2703,22 @@ impl eframe::App for DataFastzApp {
 
 impl DataFastzApp {
     /// Global shortcuts (DataGrip-like where it makes sense):
-    /// Cmd+T new console · Cmd+W close result tab · Cmd+Shift+H history ·
-    /// Cmd+Shift+O output · F5 reload page.
+    /// Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close
+    /// result tab · Cmd+Shift+H history · Cmd+Shift+O output · F5 reload page.
     fn keymap(&mut self, ctx: &egui::Context) {
         let cmd = Modifiers::COMMAND;
         let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        if ctx.input_mut(|i| i.consume_key(cmd, Key::K) || i.consume_key(cmd_shift, Key::P)) {
+            self.palette.toggle();
+        }
+        if ctx.input_mut(|i| i.consume_key(cmd, Key::B)) {
+            self.run_action(ctx, shell::Action::ToggleSide);
+        }
         if ctx.input_mut(|i| i.consume_key(cmd, Key::T)) {
             self.new_console(ctx);
         }
         if ctx.input_mut(|i| i.consume_key(cmd, Key::W)) {
-            let c = &mut self.consoles[self.active];
-            if !c.tabs.is_empty() {
-                let i = c.active_tab.min(c.tabs.len() - 1);
-                c.tabs.remove(i);
-                c.pending.retain(|_, t| *t != i);
-                for t in c.pending.values_mut() {
-                    if *t > i {
-                        *t -= 1;
-                    }
-                }
-                c.active_tab = c.active_tab.min(c.tabs.len().saturating_sub(1));
-            }
+            self.run_action(ctx, shell::Action::CloseResult);
         }
         if ctx.input_mut(|i| i.consume_key(cmd_shift, Key::H)) {
             self.show_history = !self.show_history;
@@ -2368,7 +2754,8 @@ impl DataFastzApp {
                     || m == "complete"
                     || m == "history"
                     || m == "plan"
-                    || m == "chain" =>
+                    || m == "chain"
+                    || m == "palette" =>
             {
                 self.demo_state == 3
             }
@@ -2688,540 +3075,39 @@ fn build_dml(
 
 // ------------------------------------------------------------------ grid
 
-#[derive(Default)]
-struct GridAction {
-    sort: Option<usize>,
-}
-
-/// Draw a parsed execution plan as an indented tree with cost / rows bars.
-fn plan_view(ui: &mut egui::Ui, t: &ResultTab, compact: bool) {
-    let Some(p) = &t.plan else {
-        return;
-    };
-    let total = p.root.total_cost.max(1e-9);
-    let analyzed = p.root.actual_rows.is_some();
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Execution plan").strong());
-        ui.weak(format!("total cost {:.2}", p.root.total_cost));
-        if let Some(ms) = p.planning_ms {
-            ui.weak(format!("· planning {ms:.2} ms"));
-        }
-        if let Some(ms) = p.execution_ms {
-            ui.weak(format!("· execution {ms:.2} ms"));
-        }
-        if !analyzed {
-            ui.weak("· estimates only (use Explain analyze for actual rows)");
-        }
-        let json = t
-            .page
-            .as_ref()
-            .and_then(|pg| pg.rows.first())
-            .and_then(|r| r.first())
-            .cloned()
-            .flatten();
-        if let Some(json) = json
-            && ui.small_button("Copy JSON").clicked()
-        {
-            ui.ctx().copy_text(json);
-        }
-    });
-    let rows = p.root.flatten();
-    let text_h = ui.text_style_height(&TextStyle::Monospace) + 6.0;
-    let bar_w = 120.0;
-    let body = |ui: &mut egui::Ui| {
-        let mut table = TableBuilder::new(ui)
-            .striped(true)
-            .column(TCol::remainder().at_least(260.0))
-            .column(TCol::exact(bar_w + 70.0))
-            .column(TCol::exact(90.0))
-            .column(TCol::exact(90.0));
-        if analyzed {
-            table = table.column(TCol::exact(90.0));
-        }
-        table
-            .header(text_h, |mut h| {
-                h.col(|ui| {
-                    ui.strong("node");
-                });
-                h.col(|ui| {
-                    ui.strong("cost (own)");
-                });
-                h.col(|ui| {
-                    ui.strong("est. rows");
-                });
-                h.col(|ui| {
-                    ui.strong("width");
-                });
-                if analyzed {
-                    h.col(|ui| {
-                        ui.strong("actual rows");
-                    });
-                }
-            })
-            .body(|body| {
-                body.rows(text_h, rows.len(), |mut row| {
-                    let (depth, n) = rows[row.index()];
-                    row.col(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.add_space(depth as f32 * 18.0);
-                            let label = RichText::new(n.label()).monospace();
-                            let label = if n.node_type.contains("Seq Scan") {
-                                label.color(Color32::from_rgb(240, 170, 90))
-                            } else {
-                                label
-                            };
-                            let mut r = ui.label(label);
-                            if !n.extras.is_empty() {
-                                let tip = n
-                                    .extras
-                                    .iter()
-                                    .map(|(k, v)| format!("{k}: {v}"))
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                r = r.on_hover_text(tip);
-                            }
-                            if !compact && let Some((k, v)) = n.extras.first() {
-                                ui.weak(format!("{k}: {v}"));
-                            }
-                            let _ = r;
-                        });
-                    });
-                    row.col(|ui| {
-                        let own = n.own_cost();
-                        let frac = (own / total) as f32;
-                        ui.horizontal(|ui| {
-                            let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(bar_w, text_h - 8.0),
-                                Sense::hover(),
-                            );
-                            ui.painter().rect_filled(rect, 2.0, Color32::from_gray(60));
-                            let fill = egui::Rect::from_min_size(
-                                rect.min,
-                                egui::vec2(bar_w * frac.clamp(0.0, 1.0), rect.height()),
-                            );
-                            let col = if frac > 0.5 {
-                                Color32::from_rgb(220, 90, 80)
-                            } else if frac > 0.2 {
-                                Color32::from_rgb(230, 170, 60)
-                            } else {
-                                Color32::from_rgb(90, 160, 110)
-                            };
-                            ui.painter().rect_filled(fill, 2.0, col);
-                            ui.monospace(format!("{own:.1}"));
-                        });
-                    });
-                    row.col(|ui| {
-                        ui.monospace(with_commas(n.plan_rows as usize));
-                    });
-                    row.col(|ui| {
-                        ui.monospace(format!("{}", n.plan_width as usize));
-                    });
-                    if analyzed {
-                        row.col(|ui| {
-                            let a = n.actual_rows.unwrap_or(0.0) * n.loops.unwrap_or(1.0);
-                            let mut txt = RichText::new(with_commas(a as usize)).monospace();
-                            let est = n.plan_rows.max(1.0);
-                            if a / est > 10.0 || est / a.max(1.0) > 10.0 {
-                                txt = txt.color(Color32::from_rgb(255, 150, 150));
-                            }
-                            ui.label(txt).on_hover_text(format!(
-                                "{:.3} ms × {} loops",
-                                n.actual_ms.unwrap_or(0.0),
-                                n.loops.unwrap_or(1.0)
-                            ));
-                        });
-                    }
-                });
-            });
-    };
-    if compact {
-        egui::ScrollArea::both()
-            .id_salt(("plan", t.title.clone()))
-            .max_height(text_h * 9.0)
-            .show(ui, body);
-    } else {
-        egui::ScrollArea::both().show(ui, body);
-    }
-}
-
-/// Count / nulls / distinct / min / max (/ avg) of the selected column over
-/// the loaded page — client-side, no query.
-fn stats_panel(ui: &mut egui::Ui, t: &ResultTab) {
-    let Some(page) = &t.page else {
-        return;
-    };
-    let Some((_, col)) = t.selected else {
-        ui.weak("select a cell to see its column's statistics");
-        return;
-    };
-    let Some(c) = page.columns.get(col) else {
-        return;
-    };
-    let values: Vec<Option<&str>> = page
-        .rows
-        .iter()
-        .map(|r| r.get(col).and_then(|v| v.as_deref()))
-        .collect();
-    let n = values.len();
-    let nulls = values.iter().filter(|v| v.is_none()).count();
-    let present: Vec<&str> = values.iter().flatten().copied().collect();
-    let distinct = present.iter().collect::<BTreeSet<_>>().len();
-    let numeric = is_numeric(&c.type_name);
-    let (min, max, avg) = if numeric {
-        let nums: Vec<f64> = present
-            .iter()
-            .filter_map(|v| v.parse::<f64>().ok())
-            .collect();
-        let min = nums.iter().cloned().fold(f64::INFINITY, f64::min);
-        let max = nums.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-        let avg = if nums.is_empty() {
-            None
-        } else {
-            Some(nums.iter().sum::<f64>() / nums.len() as f64)
-        };
-        (
-            if nums.is_empty() {
-                "-".to_owned()
-            } else {
-                trim_float(min)
-            },
-            if nums.is_empty() {
-                "-".to_owned()
-            } else {
-                trim_float(max)
-            },
-            avg.map(trim_float),
-        )
-    } else {
-        (
-            present
-                .iter()
-                .min()
-                .map(|v| (*v).to_owned())
-                .unwrap_or_else(|| "-".into()),
-            present
-                .iter()
-                .max()
-                .map(|v| (*v).to_owned())
-                .unwrap_or_else(|| "-".into()),
-            None,
-        )
-    };
-    egui::Frame::new()
-        .fill(ui.visuals().faint_bg_color)
-        .inner_margin(6.0)
-        .corner_radius(4.0)
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(&c.name).strong().monospace());
-                ui.weak(&c.type_name);
-                ui.separator();
-                ui.monospace(format!("rows {n}"));
-                ui.monospace(format!("nulls {nulls}"));
-                ui.monospace(format!("distinct {distinct}"));
-                ui.monospace(format!("min {}", min.chars().take(40).collect::<String>()));
-                ui.monospace(format!("max {}", max.chars().take(40).collect::<String>()));
-                if let Some(a) = avg {
-                    ui.monospace(format!("avg {a}"));
-                }
-                ui.weak("(this page only)");
-            });
-        });
-}
-
-fn trim_float(v: f64) -> String {
-    let s = format!("{v:.4}");
-    s.trim_end_matches('0').trim_end_matches('.').to_owned()
-}
-
-enum CellAction {
-    Select(usize, usize),
-    Edit(usize, usize),
-    Commit(usize, usize, Option<String>),
-    Cancel,
-    SetNull(usize, usize),
-    SetDefault(usize, usize),
-    RevertCell(usize, usize),
-    DeleteRow(usize),
-    CloneRow(usize),
-    RevertRow(usize),
-}
-
-fn grid(ui: &mut egui::Ui, t: &mut ResultTab, editable: bool, hidden: Option<usize>) -> GridAction {
-    let mut out = GridAction::default();
-    let Some(page) = t.page.as_ref() else {
-        return out;
-    };
-    let text_height = ui.text_style_height(&TextStyle::Monospace) + 6.0;
-    let null_color = ui.visuals().weak_text_color();
-    let default_color = Color32::from_rgb(120, 170, 220);
-    let modified_bg = Color32::from_rgb(110, 85, 20);
-    let deleted_bg = Color32::from_rgb(110, 45, 45);
-    let inserted_bg = Color32::from_rgb(35, 90, 50);
-    let selected_stroke = egui::Stroke::new(1.5, Color32::from_rgb(90, 150, 230));
-    let n_db = page.rows.len();
-    let n_rows = n_db + t.pending.inserted.len();
-    let sortable = matches!(
-        t.source,
-        Source::Table {
-            from_console: false,
-            ..
-        }
-    );
-    let order = match &t.source {
-        Source::Table { order, .. } => order.clone(),
-        Source::Console => None,
-    };
-    let mut actions: Vec<CellAction> = Vec::new();
-
-    let mut table = TableBuilder::new(ui)
-        .striped(true)
-        .resizable(true)
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(TCol::exact(48.0));
-    for (i, _) in page.columns.iter().enumerate() {
-        if Some(i) == hidden {
-            table = table.column(TCol::exact(0.0));
-        } else {
-            table = table.column(TCol::initial(140.0).at_least(60.0).clip(true));
-        }
-    }
-    let editing = &mut t.editing;
-    let selected = t.selected;
-    let pending = &t.pending;
-    table
-        .header(text_height + 4.0, |mut header| {
-            header.col(|ui| {
-                ui.weak("#");
-            });
-            for (i, c) in page.columns.iter().enumerate() {
-                header.col(|ui| {
-                    if Some(i) == hidden {
-                        return;
-                    }
-                    let arrow = match &order {
-                        Some((name, true)) if *name == c.name => " ^",
-                        Some((name, false)) if *name == c.name => " v",
-                        _ => "",
-                    };
-                    let r = ui.vertical(|ui| {
-                        ui.label(RichText::new(format!("{}{arrow}", c.name)).strong());
-                        if !c.type_name.is_empty() {
-                            ui.weak(RichText::new(&c.type_name).small());
-                        }
-                    });
-                    if sortable {
-                        let r = ui.interact(
-                            r.response.rect,
-                            ui.scope_id().with(("hdr", i)),
-                            Sense::click(),
-                        );
-                        if r.on_hover_text("click: sort").clicked() {
-                            out.sort = Some(i);
-                        }
-                    }
-                });
-            }
-        })
-        .body(|body| {
-            body.rows(text_height, n_rows, |mut row| {
-                let r = row.index();
-                let is_inserted = r >= n_db;
-                let is_deleted = pending.deleted.contains(&r);
-                row.col(|ui| {
-                    if is_deleted {
-                        ui.painter().rect_filled(ui.max_rect(), 0.0, deleted_bg);
-                    } else if is_inserted {
-                        ui.painter().rect_filled(ui.max_rect(), 0.0, inserted_bg);
-                    }
-                    let label = if is_inserted {
-                        "+".to_owned()
-                    } else {
-                        (page.offset + r + 1).to_string()
-                    };
-                    ui.weak(RichText::new(label).monospace());
-                });
-                for c in 0..page.columns.len() {
-                    row.col(|ui| {
-                        if Some(c) == hidden {
-                            return;
-                        }
-                        let rect = ui.max_rect();
-                        let modified = pending.cells.contains_key(&(r, c));
-                        if is_deleted {
-                            ui.painter().rect_filled(rect, 0.0, deleted_bg);
-                        } else if is_inserted {
-                            ui.painter().rect_filled(rect, 0.0, inserted_bg);
-                        } else if modified {
-                            ui.painter().rect_filled(rect, 0.0, modified_bg);
-                        }
-                        if selected == Some((r, c)) {
-                            ui.painter().rect_stroke(
-                                rect.shrink(0.5),
-                                0.0,
-                                selected_stroke,
-                                egui::StrokeKind::Inside,
-                            );
-                        }
-                        // Inline editor for the cell being edited.
-                        if let Some(e) = editing.as_mut()
-                            && e.row == r
-                            && e.col == c
-                        {
-                            let resp = ui.add(
-                                egui::TextEdit::singleline(&mut e.buf)
-                                    .desired_width(f32::INFINITY)
-                                    .font(TextStyle::Monospace),
-                            );
-                            if e.fresh {
-                                resp.request_focus();
-                                e.fresh = false;
-                            }
-                            if ui.input(|i| i.key_pressed(Key::Escape)) {
-                                actions.push(CellAction::Cancel);
-                            } else if resp.lost_focus() {
-                                let v = if e.buf == NULL_TEXT {
-                                    None
-                                } else {
-                                    Some(e.buf.clone())
-                                };
-                                actions.push(CellAction::Commit(r, c, v));
-                            }
-                            return;
-                        }
-                        let value: Option<&str> = if is_inserted {
-                            pending.inserted[r - n_db][c].as_deref()
-                        } else if let Some(v) = pending.cells.get(&(r, c)) {
-                            v.as_deref()
-                        } else {
-                            page.rows[r][c].as_deref()
-                        };
-                        match value {
-                            Some(v) if v == DEFAULT_TEXT => {
-                                ui.label(
-                                    RichText::new(DEFAULT_TEXT).monospace().color(default_color),
-                                );
-                            }
-                            Some(v) => {
-                                let one_line = v.lines().next().unwrap_or("");
-                                let mut text = RichText::new(one_line).monospace();
-                                if is_deleted {
-                                    text = text.strikethrough();
-                                }
-                                if is_numeric(v) {
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(text).on_hover_text(v);
-                                        },
-                                    );
-                                } else {
-                                    ui.label(text).on_hover_text(v);
-                                }
-                            }
-                            None => {
-                                ui.label(RichText::new(NULL_TEXT).monospace().color(null_color));
-                            }
-                        }
-                        let resp =
-                            ui.interact(rect, ui.scope_id().with(("cell", r, c)), Sense::click());
-                        if resp.double_clicked() && editable && !is_deleted {
-                            actions.push(CellAction::Edit(r, c));
-                        } else if resp.clicked() || resp.secondary_clicked() {
-                            actions.push(CellAction::Select(r, c));
-                        }
-                        if editable {
-                            resp.context_menu(|ui| {
-                                if ui.button("Edit").clicked() {
-                                    actions.push(CellAction::Edit(r, c));
-                                    ui.close();
-                                }
-                                if ui.button("Set NULL").clicked() {
-                                    actions.push(CellAction::SetNull(r, c));
-                                    ui.close();
-                                }
-                                if ui.button("Set DEFAULT").clicked() {
-                                    actions.push(CellAction::SetDefault(r, c));
-                                    ui.close();
-                                }
-                                if ui.button("Revert cell").clicked() {
-                                    actions.push(CellAction::RevertCell(r, c));
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui.button("Delete row").clicked() {
-                                    actions.push(CellAction::DeleteRow(r));
-                                    ui.close();
-                                }
-                                if ui.button("Clone row").clicked() {
-                                    actions.push(CellAction::CloneRow(r));
-                                    ui.close();
-                                }
-                                if ui.button("Revert row").clicked() {
-                                    actions.push(CellAction::RevertRow(r));
-                                    ui.close();
-                                }
-                            });
-                        }
-                    });
-                }
-            });
-        });
-
-    for a in actions {
-        match a {
-            CellAction::Select(r, c) => t.selected = Some((r, c)),
-            CellAction::Edit(r, c) => {
-                let page = t.page.as_ref().expect("page");
-                let buf = cell_value(t, page, r, c)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| NULL_TEXT.to_owned());
-                t.selected = Some((r, c));
-                t.editing = Some(Editing {
-                    row: r,
-                    col: c,
-                    buf,
-                    fresh: true,
-                });
-            }
-            CellAction::Commit(r, c, v) => {
-                t.editing = None;
-                set_cell(t, r, c, v);
-            }
-            CellAction::Cancel => t.editing = None,
-            CellAction::SetNull(r, c) => set_cell(t, r, c, None),
-            CellAction::SetDefault(r, c) => set_cell(t, r, c, Some(DEFAULT_TEXT.to_owned())),
-            CellAction::RevertCell(r, c) => {
-                t.pending.cells.remove(&(r, c));
-            }
-            CellAction::DeleteRow(r) => delete_row(t, r),
-            CellAction::CloneRow(r) => clone_row(t, r),
-            CellAction::RevertRow(r) => revert_row(t, r),
-        }
-    }
-    out
-}
-
 // ------------------------------------------------------------------ helpers
 
-/// egui's default fonts have no Thai glyphs; add IBM Plex Sans Thai Looped
-/// (SIL OFL 1.1, see assets/fonts) as a fallback for both font families.
-fn install_fonts(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        "plex-thai".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
-            "../assets/fonts/IBMPlexSansThaiLooped-Regular.ttf"
-        ))),
-    );
-    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        fonts
-            .families
-            .entry(family)
-            .or_default()
-            .push("plex-thai".to_owned());
-    }
-    ctx.set_fonts(fonts);
+/// Search field with a magnifying-glass icon (explorer, history).
+fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str) {
+    let p = pal(ui);
+    egui::Frame::new()
+        .fill(p.bg)
+        .stroke(egui::Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(crate::ui::tokens::RADIUS))
+        .inner_margin(Margin::symmetric(S2 as i8, 1))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon::MAGNIFYING_GLASS).color(p.text_faint));
+                ui.add(w::bare_input(text, hint, f32::INFINITY));
+            });
+        });
+}
+
+/// The DataFastz mark for the top bar (docs/logo.png).
+fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let img = image::load_from_memory(include_bytes!("../../docs/logo.png")).ok()?;
+    let img = img.into_rgba8();
+    let (w, h) = img.dimensions();
+    let color = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
+    Some(ctx.load_texture("logo", color, egui::TextureOptions::LINEAR))
+}
+
+/// Postgres type names that hold numbers (right-aligned, numeric stats).
+fn is_numeric_type(type_name: &str) -> bool {
+    matches!(
+        type_name,
+        "int2" | "int4" | "int8" | "float4" | "float8" | "numeric" | "money" | "oid"
+    )
 }
 
 fn is_numeric(v: &str) -> bool {
@@ -3338,25 +3224,15 @@ const KEYWORDS: &[&str] = &[
 ];
 
 /// Minimal SQL highlighting: keywords, strings, numbers, comments.
-fn highlight(text: &str, font: egui::FontId, dark: bool) -> egui::text::LayoutJob {
+fn highlight(text: &str, font: egui::FontId, p: &Palette) -> egui::text::LayoutJob {
     use egui::text::{LayoutJob, TextFormat};
-    let (kw, string, num, comment, plain) = if dark {
-        (
-            Color32::from_rgb(198, 120, 221),
-            Color32::from_rgb(152, 195, 121),
-            Color32::from_rgb(209, 154, 102),
-            Color32::from_rgb(120, 120, 120),
-            Color32::from_rgb(220, 220, 220),
-        )
-    } else {
-        (
-            Color32::from_rgb(130, 30, 150),
-            Color32::from_rgb(30, 120, 40),
-            Color32::from_rgb(170, 90, 20),
-            Color32::from_rgb(130, 130, 130),
-            Color32::from_rgb(30, 30, 30),
-        )
-    };
+    let (kw, string, num, comment, plain) = (
+        p.syn_keyword,
+        p.syn_string,
+        p.syn_number,
+        p.syn_comment,
+        p.text,
+    );
     let fmt = |c: Color32| TextFormat {
         font_id: font.clone(),
         color: c,
@@ -3407,13 +3283,7 @@ fn highlight(text: &str, font: egui::FontId, dark: bool) -> egui::text::LayoutJo
 }
 
 fn history_path() -> Option<std::path::PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(
-        std::path::PathBuf::from(home)
-            .join(".config")
-            .join("datafastz")
-            .join("history.jsonl"),
-    )
+    shell::config_path("history.jsonl")
 }
 
 fn load_history() -> Vec<HistoryEntry> {
