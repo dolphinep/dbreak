@@ -10,9 +10,30 @@ like one release at a time. Named after the channel, breakfastz.
 
 ![DataFastz R2: staged grid edits with the DML preview](docs/screenshots/r2-staged.png)
 
-## Status — R3 "schema explorer"
+## Status — R4 "sessions, history, export"
 
-New in R3:
+New in R4:
+
+- **several consoles**, each with its own connection and its own transaction
+  (`+` or Cmd+T; a console in a manual transaction shows `[tx]`), exactly the
+  multi-session behaviour we saw in the Postgres log when DataGrip opens a
+  second console
+- **query history** (History / Cmd+Shift+H): every statement run, with time
+  and console, persisted to `~/.config/datafastz/history.jsonl` (last 500);
+  filter, click to paste into the active console
+- **export** of the current page from the result toolbar: copy as CSV / JSON
+  to the clipboard or save to `~/Downloads/<tab>-<stamp>.csv|json` — CSV keeps
+  NULL (`,,`) distinct from an empty string (`""`), JSON types numbers,
+  booleans and `json[b]` values
+- **`:name` parameters**: statements with `:min_price`-style placeholders open
+  a Parameters prompt before running (values remembered for the session);
+  `::type` casts, strings and comments are left alone
+- **keymap**: Cmd+T new console, Cmd+W close result tab, Cmd+Shift+H history,
+  Cmd+Shift+O output, F5 reload page
+
+![DataFastz R4: two consoles, history panel and a parameter prompt](docs/screenshots/r4-history.png)
+
+### R3 "schema explorer"
 
 - the whole schema is introspected at connect time from `pg_catalog`
   (tables, views, materialized / partitioned / foreign tables, columns with
@@ -78,8 +99,8 @@ PGHOST=localhost PGPORT=5432 PGUSER=me PGPASSWORD=secret PGDATABASE=mydb cargo r
 Developer switches: `DATAFASTZ_AUTORUN=1` runs the console once after connecting,
 `DATAFASTZ_EDITOR="select …"` presets the console text,
 `DATAFASTZ_SCREENSHOT=path.png` saves a frame once results arrive and quits,
-`DATAFASTZ_DEMO=stage|submit|table:<name>|ddl:<name>|complete` scripts grid
-edits / an explorer-opened table / a DDL tab / the completion popup (used for the screenshots in `docs/` and smoke tests).
+`DATAFASTZ_DEMO=stage|submit|table:<name>|ddl:<name>|complete|history` scripts grid
+edits / an explorer-opened table / a DDL tab / the completion popup / a second console with the history panel and a parameter prompt (used for the screenshots in `docs/` and smoke tests).
 
 ## Roadmap
 
@@ -87,8 +108,8 @@ edits / an explorer-opened table / a DDL tab / the completion popup (used for th
 |---|---|
 | R1 | connect, run, paged grid |
 | R2 | data grid editing: staged cell edits, submit / revert, DELETE → UPDATE → INSERT, transactions |
-| R3 | schema explorer with DDL and completion (this one) |
-| R4 | sessions, query history, export, keymap |
+| R3 | schema explorer with DDL and completion |
+| R4 | sessions, query history, export, `:name` parameters, keymap (this one) |
 | R5 | in-editor results, explain plan, more dialects, our own redesign |
 
 ## Fonts

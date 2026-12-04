@@ -10,7 +10,7 @@ use crate::db::{
     self, ColumnInfo, ConnectionInfo, DbHandle, Dml, Page, Request, Response, RunMode, TableInfo,
 };
 use crate::sql::{self, quote_ident};
-use crate::{complete, ddl};
+use crate::{complete, ddl, export};
 
 const NULL_TEXT: &str = "<null>";
 const DEFAULT_TEXT: &str = "<default>";
@@ -126,8 +126,58 @@ enum TxMode {
     Manual,
 }
 
-pub struct DataFastzApp {
+/// One console = one editor + one connection + its result tabs
+/// (DataGrip: "one session = one connection").
+struct Console {
+    name: String,
     db: DbHandle,
+    connected: bool,
+    editor: String,
+    cursor: Option<Range<usize>>,
+    completion: Option<complete::Completion>,
+    completion_sel: usize,
+    /// Editor text / caret of the previous frame, to notice typing.
+    editor_prev: (usize, usize),
+    in_tx: bool,
+    tabs: Vec<ResultTab>,
+    active_tab: usize,
+    /// request id -> tab index
+    pending: HashMap<u64, usize>,
+}
+
+impl Console {
+    fn new(name: String, ctx: egui::Context, text: String) -> Self {
+        Self {
+            name,
+            db: DbHandle::spawn(move || ctx.request_repaint()),
+            connected: false,
+            editor: text,
+            cursor: None,
+            completion: None,
+            completion_sel: 0,
+            editor_prev: (0, 0),
+            in_tx: false,
+            tabs: Vec::new(),
+            active_tab: 0,
+            pending: HashMap::new(),
+        }
+    }
+}
+
+/// One statement run from a console, kept in the history panel and on disk.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct HistoryEntry {
+    when: String,
+    console: String,
+    sql: String,
+}
+
+/// Most recent statements kept (older ones fall off the file).
+const HISTORY_LIMIT: usize = 500;
+
+pub struct DataFastzApp {
+    /// Connection used for introspection only; consoles have their own.
+    schema_db: DbHandle,
     conn: ConnectionInfo,
     connected: Option<String>,
     connecting: bool,
@@ -137,21 +187,19 @@ pub struct DataFastzApp {
     columns: HashMap<(String, String), Vec<ColumnInfo>>,
     explorer_filter: String,
 
-    editor: String,
-    cursor: Option<Range<usize>>,
-    completion: Option<complete::Completion>,
-    completion_sel: usize,
-    /// Editor text / caret of the previous frame, to notice typing.
-    editor_prev: (usize, usize),
+    consoles: Vec<Console>,
+    active: usize,
+    next_console: usize,
     page_size: usize,
     tx_mode: TxMode,
-    in_tx: bool,
-
-    tabs: Vec<ResultTab>,
-    active_tab: usize,
     next_id: u64,
-    /// request id -> tab index
-    pending: HashMap<u64, usize>,
+
+    history: Vec<HistoryEntry>,
+    show_history: bool,
+    history_filter: String,
+    /// Statements waiting for `:name` values, and the remembered values.
+    param_prompt: Option<Vec<sql::Statement>>,
+    param_values: std::collections::BTreeMap<String, String>,
     log: Vec<LogLine>,
     show_log: bool,
     autorun: bool,
@@ -169,16 +217,24 @@ impl DataFastzApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_fonts(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
-        let db = DbHandle::spawn(move || ctx.request_repaint());
+        let schema_db = DbHandle::spawn(move || ctx.request_repaint());
+        let first = Console::new(
+            "console".into(),
+            cc.egui_ctx.clone(),
+            std::env::var("DATAFASTZ_EDITOR")
+                .map(|s| s + "\n")
+                .unwrap_or_else(|_| "select * from menu\n".to_owned()),
+        );
         // libpq-style PG* variables prefill the dialog; PGHOST also connects at once.
         let auto_connect = std::env::var_os("PGHOST").is_some();
         if auto_connect {
-            db.send(Request::Connect(ConnectionInfo::from_env()));
+            schema_db.send(Request::Connect(ConnectionInfo::from_env()));
+            first.db.send(Request::Connect(ConnectionInfo::from_env()));
         }
         cc.egui_ctx
             .all_styles_mut(|style| style.spacing.item_spacing = egui::vec2(6.0, 4.0));
         Self {
-            db,
+            schema_db,
             conn: ConnectionInfo::from_env(),
             connected: None,
             connecting: false,
@@ -186,20 +242,17 @@ impl DataFastzApp {
             tables: Vec::new(),
             columns: HashMap::new(),
             explorer_filter: String::new(),
-            completion: None,
-            completion_sel: 0,
-            editor_prev: (0, 0),
-            editor: std::env::var("DATAFASTZ_EDITOR")
-                .map(|s| s + "\n")
-                .unwrap_or_else(|_| "select * from menu\n".to_owned()),
-            cursor: None,
+            consoles: vec![first],
+            active: 0,
+            next_console: 2,
             page_size: db::DEFAULT_PAGE_SIZE,
             tx_mode: TxMode::Auto,
-            in_tx: false,
-            tabs: Vec::new(),
-            active_tab: 0,
             next_id: 1,
-            pending: HashMap::new(),
+            history: load_history(),
+            show_history: false,
+            history_filter: String::new(),
+            param_prompt: None,
+            param_values: std::collections::BTreeMap::new(),
             log: Vec::new(),
             show_log: true,
             autorun: std::env::var_os("DATAFASTZ_AUTORUN").is_some(),
@@ -211,8 +264,59 @@ impl DataFastzApp {
         }
     }
 
+    fn new_console(&mut self, ctx: &egui::Context) {
+        let name = format!("console_{}", self.next_console);
+        self.next_console += 1;
+        let c = Console::new(name, ctx.clone(), String::new());
+        if self.connected.is_some() {
+            c.db.send(Request::Connect(self.conn.clone()));
+        }
+        self.consoles.push(c);
+        self.active = self.consoles.len() - 1;
+    }
+
+    fn close_console(&mut self, i: usize) {
+        if self.consoles.len() <= 1 {
+            return;
+        }
+        self.consoles.remove(i);
+        if self.active >= self.consoles.len() {
+            self.active = self.consoles.len() - 1;
+        }
+    }
+
+    fn connect_all(&mut self) {
+        self.connecting = true;
+        self.log(format!("connecting to {}…", self.conn.label()), false);
+        self.schema_db.send(Request::Connect(self.conn.clone()));
+        for c in &self.consoles {
+            c.db.send(Request::Connect(self.conn.clone()));
+        }
+    }
+
+    fn disconnect_all(&mut self) {
+        self.schema_db.send(Request::Disconnect);
+        for c in &self.consoles {
+            c.db.send(Request::Disconnect);
+        }
+    }
+
+    fn push_history(&mut self, sql_text: &str) {
+        let e = HistoryEntry {
+            when: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            console: self.consoles[self.active].name.clone(),
+            sql: sql_text.to_owned(),
+        };
+        self.history.push(e);
+        if self.history.len() > HISTORY_LIMIT {
+            let drop = self.history.len() - HISTORY_LIMIT;
+            self.history.drain(0..drop);
+        }
+        save_history(&self.history);
+    }
+
     /// Scripted edits for DATAFASTZ_DEMO (see field docs).
-    fn run_demo(&mut self, tab: usize) {
+    fn run_demo(&mut self, ctx: &egui::Context, tab: usize) {
         let Some(mode) = self.demo.clone() else {
             return;
         };
@@ -224,14 +328,29 @@ impl DataFastzApp {
             }
             return;
         }
+        // "history": a second console in its own transaction, history panel open,
+        // a `:name` parameter prompt on screen.
+        if mode == "history" {
+            if self.demo_state == 0 && !self.tables.is_empty() {
+                self.show_history = true;
+                self.new_console(ctx);
+                self.consoles[self.active].editor =
+                    "select * from menu where price > :min_price order by price".into();
+                self.run_statements(sql::split(&self.consoles[self.active].editor));
+                self.param_values.insert("min_price".into(), "80".into());
+                self.demo_state = 3;
+            }
+            return;
+        }
         // "complete": type `select m. from menu m` and open the popup after `m.`.
         if mode == "complete" {
             if self.demo_state == 0 && !self.tables.is_empty() {
-                self.editor = "select m. from menu m join orders o on o.menu_id = m.id".into();
-                self.cursor = Some(9..9);
+                self.consoles[self.active].editor =
+                    "select m. from menu m join orders o on o.menu_id = m.id".into();
+                self.consoles[self.active].cursor = Some(9..9);
                 self.demo_force_complete = true;
                 self.demo_state = 1;
-            } else if self.demo_state == 1 && self.completion.is_some() {
+            } else if self.demo_state == 1 && self.consoles[self.active].completion.is_some() {
                 self.demo_state = 3;
             }
             return;
@@ -244,20 +363,22 @@ impl DataFastzApp {
                     self.open_table("public".into(), name.to_owned());
                     self.demo_state = 1;
                 }
-                1 if self
+                1 if self.consoles[self.active]
                     .tabs
                     .last()
                     .is_some_and(|t| t.page.is_some() && !t.running) =>
                 {
-                    let i = self.tabs.len() - 1;
-                    if let Source::Table { order, filter, .. } = &mut self.tabs[i].source {
+                    let i = self.consoles[self.active].tabs.len() - 1;
+                    if let Source::Table { order, filter, .. } =
+                        &mut self.consoles[self.active].tabs[i].source
+                    {
                         *order = Some(("price".into(), false));
                         *filter = "calories is not null".into();
                     }
                     self.load(i, None);
                     self.demo_state = 2;
                 }
-                2 if self
+                2 if self.consoles[self.active]
                     .tabs
                     .last()
                     .is_some_and(|t| t.page.is_some() && !t.running) =>
@@ -271,10 +392,14 @@ impl DataFastzApp {
         if self.demo_state != 0 {
             return;
         }
-        if !self.tabs.get(tab).is_some_and(|t| t.editable()) {
+        if !self.consoles[self.active]
+            .tabs
+            .get(tab)
+            .is_some_and(|t| t.editable())
+        {
             return;
         }
-        let t = &mut self.tabs[tab];
+        let t = &mut self.consoles[self.active].tabs[tab];
         let page = t.page.as_ref().expect("page");
         if page.rows.len() < 3 {
             return;
@@ -310,7 +435,7 @@ impl DataFastzApp {
                 .join("\n"),
             Err(e) => e,
         };
-        self.tabs[tab].preview = Some(preview);
+        self.consoles[self.active].tabs[tab].preview = Some(preview);
         self.demo_state = 1;
         if mode == "submit" {
             self.submit(tab);
@@ -328,19 +453,14 @@ impl DataFastzApp {
     }
 
     fn drain_responses(&mut self) {
-        while let Some(r) = self.db.try_recv() {
+        while let Some(r) = self.schema_db.try_recv() {
             match r {
                 Response::Connected(label) => {
                     self.connecting = false;
                     self.show_connect = false;
                     self.log(format!("connected to {label}"), false);
                     self.connected = Some(label);
-                    self.db.send(Request::LoadSchema);
-                    // DATAFASTZ_AUTORUN=1 runs the console once after the first connect
-                    // (handy for demos and screenshots).
-                    if std::mem::take(&mut self.autorun) {
-                        self.execute_at_caret();
-                    }
+                    self.schema_db.send(Request::LoadSchema);
                 }
                 Response::ConnectError(e) => {
                     self.connecting = false;
@@ -348,7 +468,6 @@ impl DataFastzApp {
                 }
                 Response::Disconnected => {
                     self.connected = None;
-                    self.in_tx = false;
                     self.tables.clear();
                     self.columns.clear();
                     self.log("disconnected", false);
@@ -365,95 +484,126 @@ impl DataFastzApp {
                         .collect();
                     self.tables = t;
                 }
-                Response::Rows {
-                    id,
-                    page,
-                    elapsed_ms,
-                } => {
-                    if let Some(tab) = self.pending.remove(&id) {
-                        let shown = page.rows.len();
-                        let from = page.offset + 1;
-                        self.log(
-                            format!(
-                                "{shown} rows retrieved starting from {from} in {elapsed_ms} ms"
-                            ),
-                            false,
-                        );
-                        if let Some(t) = self.tabs.get_mut(tab) {
-                            t.page = Some(page);
-                            t.error = None;
-                            t.affected = None;
-                            t.elapsed_ms = elapsed_ms;
-                            t.running = false;
-                            t.editing = None;
-                            if std::mem::take(&mut t.clear_on_load) {
-                                t.pending.clear();
-                            }
+                Response::Error { message, .. } => self.log(message, true),
+                _ => {}
+            }
+        }
+        for ci in 0..self.consoles.len() {
+            while let Some(r) = self.consoles[ci].db.try_recv() {
+                self.handle_console_response(ci, r);
+            }
+        }
+    }
+
+    fn handle_console_response(&mut self, ci: usize, r: Response) {
+        let name = self.consoles[ci].name.clone();
+        match r {
+            Response::Connected(_) => {
+                self.consoles[ci].connected = true;
+                // DATAFASTZ_AUTORUN=1 runs the first console once after it connects
+                // (handy for demos and screenshots).
+                if ci == 0 && std::mem::take(&mut self.autorun) {
+                    self.active = 0;
+                    self.execute_at_caret();
+                }
+            }
+            Response::ConnectError(e) => {
+                self.log(format!("{name}: connect failed: {e}"), true);
+            }
+            Response::Disconnected => {
+                self.consoles[ci].connected = false;
+                self.consoles[ci].in_tx = false;
+            }
+            Response::Schema(_) => {}
+            Response::Rows {
+                id,
+                page,
+                elapsed_ms,
+            } => {
+                if let Some(tab) = self.consoles[ci].pending.remove(&id) {
+                    let shown = page.rows.len();
+                    let from = page.offset + 1;
+                    self.log(
+                        format!("{shown} rows retrieved starting from {from} in {elapsed_ms} ms"),
+                        false,
+                    );
+                    if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
+                        t.page = Some(page);
+                        t.error = None;
+                        t.affected = None;
+                        t.elapsed_ms = elapsed_ms;
+                        t.running = false;
+                        t.editing = None;
+                        if std::mem::take(&mut t.clear_on_load) {
+                            t.pending.clear();
                         }
                     }
                 }
-                Response::Affected {
-                    id,
-                    count,
-                    elapsed_ms,
-                } => {
-                    if let Some(tab) = self.pending.remove(&id) {
-                        self.log(format!("{count} rows affected in {elapsed_ms} ms"), false);
-                        if let Some(t) = self.tabs.get_mut(tab) {
-                            t.page = None;
-                            t.error = None;
-                            t.affected = Some(count);
-                            t.elapsed_ms = elapsed_ms;
-                            t.running = false;
-                        }
-                    }
-                }
-                Response::Submitted {
-                    id,
-                    statements,
-                    rows,
-                    elapsed_ms,
-                } => {
-                    if let Some(tab) = self.pending.remove(&id) {
-                        let committed = if self.tx_mode == TxMode::Auto {
-                            "committed"
-                        } else {
-                            "pending commit"
-                        };
-                        self.log(
-                            format!(
-                                "{statements} statements, {rows} rows {committed} in {elapsed_ms} ms"
-                            ),
-                            false,
-                        );
-                        // Reload the page; staged edits are cleared when it lands.
-                        if let Some(t) = self.tabs.get_mut(tab) {
-                            t.clear_on_load = true;
-                            t.preview = None;
-                            t.error = None;
-                            let offset = t.page.as_ref().map(|p| p.offset).unwrap_or(0);
-                            self.reload_page(tab, offset);
-                        }
-                    }
-                }
-                Response::Tx { in_tx, note } => {
-                    self.in_tx = in_tx;
-                    self.log(note, false);
-                }
-                Response::Error {
-                    id,
-                    message,
-                    elapsed_ms,
-                } => {
-                    self.log(message.clone(), true);
-                    if let Some(t) = id
-                        .and_then(|id| self.pending.remove(&id))
-                        .and_then(|tab| self.tabs.get_mut(tab))
-                    {
-                        t.error = Some(message);
+            }
+            Response::Affected {
+                id,
+                count,
+                elapsed_ms,
+            } => {
+                if let Some(tab) = self.consoles[ci].pending.remove(&id) {
+                    self.log(format!("{count} rows affected in {elapsed_ms} ms"), false);
+                    if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
+                        t.page = None;
+                        t.error = None;
+                        t.affected = Some(count);
                         t.elapsed_ms = elapsed_ms;
                         t.running = false;
                     }
+                }
+            }
+            Response::Submitted {
+                id,
+                statements,
+                rows,
+                elapsed_ms,
+            } => {
+                if let Some(tab) = self.consoles[ci].pending.remove(&id) {
+                    let committed = if self.tx_mode == TxMode::Auto {
+                        "committed"
+                    } else {
+                        "pending commit"
+                    };
+                    self.log(
+                        format!(
+                            "{statements} statements, {rows} rows {committed} in {elapsed_ms} ms"
+                        ),
+                        false,
+                    );
+                    // Reload the page; staged edits are cleared when it lands.
+                    if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
+                        t.clear_on_load = true;
+                        t.preview = None;
+                        t.error = None;
+                        let offset = t.page.as_ref().map(|p| p.offset).unwrap_or(0);
+                        let keep = self.active;
+                        self.active = ci;
+                        self.reload_page(tab, offset);
+                        self.active = keep;
+                    }
+                }
+            }
+            Response::Tx { in_tx, note } => {
+                self.consoles[ci].in_tx = in_tx;
+                self.log(format!("{name}: {note}"), false);
+            }
+            Response::Error {
+                id,
+                message,
+                elapsed_ms,
+            } => {
+                self.log(message.clone(), true);
+                if let Some(t) = id
+                    .and_then(|id| self.consoles[ci].pending.remove(&id))
+                    .and_then(|tab| self.consoles[ci].tabs.get_mut(tab))
+                {
+                    t.error = Some(message);
+                    t.elapsed_ms = elapsed_ms;
+                    t.running = false;
                 }
             }
         }
@@ -462,7 +612,7 @@ impl DataFastzApp {
     fn new_request(&mut self, tab: usize) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        self.pending.insert(id, tab);
+        self.consoles[self.active].pending.insert(id, tab);
         id
     }
 
@@ -484,6 +634,23 @@ impl DataFastzApp {
             self.log("not connected — open Connect first", true);
             return;
         }
+        // `:name` parameters: ask for values first (DataGrip pops the same dialog).
+        if statements
+            .iter()
+            .any(|st| !sql::parameters(&st.text).is_empty())
+        {
+            for st in &statements {
+                for name in sql::parameters(&st.text) {
+                    self.param_values.entry(name).or_default();
+                }
+            }
+            self.param_prompt = Some(statements);
+            return;
+        }
+        self.run_bound(statements);
+    }
+
+    fn run_bound(&mut self, statements: Vec<sql::Statement>) {
         for st in statements {
             let title = tab_title(&st.text);
             let source = match sql::simple_table(&st.text) {
@@ -496,15 +663,15 @@ impl DataFastzApp {
                 },
                 None => Source::Console,
             };
-            self.tabs.push(ResultTab {
+            self.consoles[self.active].tabs.push(ResultTab {
                 title,
                 sql: st.text.clone(),
                 running: true,
                 source,
                 ..Default::default()
             });
-            let tab = self.tabs.len() - 1;
-            self.active_tab = tab;
+            let tab = self.consoles[self.active].tabs.len() - 1;
+            self.consoles[self.active].active_tab = tab;
             let id = self.new_request(tab);
             let short = st
                 .text
@@ -515,7 +682,8 @@ impl DataFastzApp {
                 .take(60)
                 .collect::<String>();
             self.log(format!("> {short}"), false);
-            self.db.send(Request::Run {
+            self.push_history(&st.text);
+            self.consoles[self.active].db.send(Request::Run {
                 id,
                 sql: st.text,
                 offset: 0,
@@ -530,7 +698,7 @@ impl DataFastzApp {
         if self.connected.is_none() {
             return;
         }
-        self.tabs.push(ResultTab {
+        self.consoles[self.active].tabs.push(ResultTab {
             title: name.clone(),
             running: true,
             source: Source::Table {
@@ -542,14 +710,14 @@ impl DataFastzApp {
             },
             ..Default::default()
         });
-        let tab = self.tabs.len() - 1;
-        self.active_tab = tab;
+        let tab = self.consoles[self.active].tabs.len() - 1;
+        self.consoles[self.active].active_tab = tab;
         self.reload_page(tab, 0);
     }
 
     /// Load `offset` of a tab; `None` means the last page.
     fn load(&mut self, tab: usize, offset: Option<usize>) {
-        let Some(t) = self.tabs.get(tab) else {
+        let Some(t) = self.consoles[self.active].tabs.get(tab) else {
             return;
         };
         let page_size = self.page_size;
@@ -597,11 +765,11 @@ impl DataFastzApp {
             ),
         };
         let id = self.new_request(tab);
-        let t = &mut self.tabs[tab];
+        let t = &mut self.consoles[self.active].tabs[tab];
         t.running = true;
         t.sql = sql_text.clone();
         t.editing = None;
-        self.db.send(Request::Run {
+        self.consoles[self.active].db.send(Request::Run {
             id,
             sql: sql_text,
             offset: offset.unwrap_or(0),
@@ -615,13 +783,16 @@ impl DataFastzApp {
     }
 
     fn execute_at_caret(&mut self) {
-        let caret = self
+        let caret = self.consoles[self.active]
             .cursor
             .as_ref()
             .map(|r| r.end)
-            .unwrap_or(self.editor.len());
-        let selection = self.cursor.clone().filter(|r| r.start != r.end);
-        let statements = sql::select_to_run(&self.editor, caret, selection);
+            .unwrap_or(self.consoles[self.active].editor.len());
+        let selection = self.consoles[self.active]
+            .cursor
+            .clone()
+            .filter(|r| r.start != r.end);
+        let statements = sql::select_to_run(&self.consoles[self.active].editor, caret, selection);
         if statements.is_empty() {
             self.log("nothing to run", true);
             return;
@@ -631,7 +802,7 @@ impl DataFastzApp {
 
     /// Make sure a table tab knows its primary key; ask for the columns once.
     fn resolve_pk(&mut self, tab: usize) {
-        let Some(t) = self.tabs.get(tab) else {
+        let Some(t) = self.consoles[self.active].tabs.get(tab) else {
             return;
         };
         if t.pk.is_some() {
@@ -649,10 +820,14 @@ impl DataFastzApp {
                     .map(|c| c.name.clone())
                     .collect();
                 let needs_ctid = pk.is_empty() && !from_console;
-                self.tabs[tab].pk = Some(pk);
+                self.consoles[self.active].tabs[tab].pk = Some(pk);
                 // Explorer-opened tables without a PK re-run with t.ctid appended.
-                if needs_ctid && !self.tabs[tab].running {
-                    let offset = self.tabs[tab].page.as_ref().map(|p| p.offset).unwrap_or(0);
+                if needs_ctid && !self.consoles[self.active].tabs[tab].running {
+                    let offset = self.consoles[self.active].tabs[tab]
+                        .page
+                        .as_ref()
+                        .map(|p| p.offset)
+                        .unwrap_or(0);
                     self.reload_page(tab, offset);
                 }
             }
@@ -672,16 +847,16 @@ impl DataFastzApp {
             return;
         };
         let text = ddl::generate(t);
-        self.tabs.push(ResultTab {
+        self.consoles[self.active].tabs.push(ResultTab {
             title: format!("DDL {name}"),
             ddl: Some(text),
             ..Default::default()
         });
-        self.active_tab = self.tabs.len() - 1;
+        self.consoles[self.active].active_tab = self.consoles[self.active].tabs.len() - 1;
     }
 
     fn submit(&mut self, tab: usize) {
-        let Some(t) = self.tabs.get(tab) else {
+        let Some(t) = self.consoles[self.active].tabs.get(tab) else {
             return;
         };
         if t.pending.is_empty() {
@@ -700,7 +875,7 @@ impl DataFastzApp {
                     ),
                     false,
                 );
-                self.db.send(Request::Submit {
+                self.consoles[self.active].db.send(Request::Submit {
                     id,
                     statements,
                     commit,
@@ -708,12 +883,171 @@ impl DataFastzApp {
             }
             Err(e) => {
                 self.log(e.clone(), true);
-                self.tabs[tab].error = Some(e);
+                self.consoles[self.active].tabs[tab].error = Some(e);
             }
         }
     }
 
     // ---------------------------------------------------------------- UI
+
+    fn param_window(&mut self, ctx: &egui::Context) {
+        let Some(statements) = self.param_prompt.clone() else {
+            return;
+        };
+        let mut names: Vec<String> = Vec::new();
+        for st in &statements {
+            for n in sql::parameters(&st.text) {
+                if !names.contains(&n) {
+                    names.push(n);
+                }
+            }
+        }
+        let mut run = false;
+        let mut cancel = false;
+        egui::Window::new("Parameters")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.weak("values are inserted as quoted literals");
+                egui::Grid::new("params")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        for (i, n) in names.iter().enumerate() {
+                            ui.monospace(format!(":{n}"));
+                            let v = self.param_values.entry(n.clone()).or_default();
+                            let r = ui.add(egui::TextEdit::singleline(v).desired_width(260.0));
+                            if i == 0 && !r.has_focus() && ui.memory(|m| m.focused().is_none()) {
+                                r.request_focus();
+                            }
+                            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                                run = true;
+                            }
+                            ui.end_row();
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    if ui.button("Run").clicked() {
+                        run = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if cancel {
+            self.param_prompt = None;
+        }
+        if run {
+            self.param_prompt = None;
+            let bound: Vec<sql::Statement> = statements
+                .into_iter()
+                .map(|st| sql::Statement {
+                    text: sql::bind_parameters(&st.text, &self.param_values),
+                    range: st.range,
+                })
+                .collect();
+            self.run_bound(bound);
+        }
+    }
+
+    fn history_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Query history").strong());
+            ui.weak(format!("{}", self.history.len()));
+            if ui
+                .small_button("clear")
+                .on_hover_text("forget everything")
+                .clicked()
+            {
+                self.history.clear();
+                save_history(&self.history);
+            }
+        });
+        ui.add(
+            egui::TextEdit::singleline(&mut self.history_filter)
+                .hint_text("filter…")
+                .desired_width(f32::INFINITY),
+        );
+        ui.separator();
+        let filter = self.history_filter.to_ascii_lowercase();
+        let mut paste: Option<String> = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for e in self.history.iter().rev() {
+                if !filter.is_empty() && !e.sql.to_ascii_lowercase().contains(&filter) {
+                    continue;
+                }
+                let first = e
+                    .sql
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take(48)
+                    .collect::<String>();
+                let r = ui
+                    .selectable_label(false, RichText::new(first).monospace())
+                    .on_hover_text(format!("{}  {}\n\n{}", e.when, e.console, e.sql));
+                if r.clicked() {
+                    paste = Some(e.sql.clone());
+                }
+            }
+        });
+        if let Some(sql_text) = paste {
+            let c = &mut self.consoles[self.active];
+            if !c.editor.ends_with('\n') && !c.editor.is_empty() {
+                c.editor.push('\n');
+            }
+            let at = c.editor.len();
+            c.editor.push_str(&sql_text);
+            c.editor.push('\n');
+            c.cursor = Some(at..at);
+        }
+    }
+
+    fn console_tabs(&mut self, ui: &mut egui::Ui) {
+        let mut select: Option<usize> = None;
+        let mut close: Option<usize> = None;
+        let mut add = false;
+        ui.horizontal_wrapped(|ui| {
+            for (i, c) in self.consoles.iter().enumerate() {
+                let mut label = c.name.clone();
+                if c.in_tx {
+                    label.push_str(" [tx]");
+                }
+                let r = ui.selectable_label(self.active == i, label);
+                if r.clicked() {
+                    select = Some(i);
+                }
+                if self.consoles.len() > 1
+                    && ui
+                        .small_button("x")
+                        .on_hover_text("close console")
+                        .clicked()
+                {
+                    close = Some(i);
+                }
+            }
+            if ui
+                .small_button("+")
+                .on_hover_text("new console (Cmd+T): its own connection and transaction")
+                .clicked()
+            {
+                add = true;
+            }
+        });
+        if let Some(i) = select {
+            self.active = i;
+        }
+        if let Some(i) = close {
+            self.close_console(i);
+        }
+        if add {
+            let ctx = ui.ctx().clone();
+            self.new_console(&ctx);
+        }
+    }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
@@ -724,7 +1058,7 @@ impl DataFastzApp {
                     ui.colored_label(Color32::from_rgb(70, 170, 90), "connected");
                     ui.label(label);
                     if ui.button("Disconnect").clicked() {
-                        self.db.send(Request::Disconnect);
+                        self.disconnect_all();
                     }
                 }
                 None => {
@@ -764,16 +1098,16 @@ impl DataFastzApp {
                     ui.selectable_value(&mut self.tx_mode, TxMode::Auto, "Auto");
                     ui.selectable_value(&mut self.tx_mode, TxMode::Manual, "Manual");
                 });
-            if self.in_tx {
+            if self.consoles[self.active].in_tx {
                 ui.colored_label(Color32::from_rgb(230, 180, 60), "transaction open");
                 if ui.button("Commit").clicked() {
-                    self.db.send(Request::Commit);
+                    self.consoles[self.active].db.send(Request::Commit);
                 }
                 if ui.button("Rollback").clicked() {
-                    self.db.send(Request::Rollback);
+                    self.consoles[self.active].db.send(Request::Rollback);
                     // Rolled-back data must be re-read.
-                    let active = self.active_tab;
-                    if let Some(t) = self.tabs.get_mut(active) {
+                    let active = self.consoles[self.active].active_tab;
+                    if let Some(t) = self.consoles[self.active].tabs.get_mut(active) {
                         t.clear_on_load = true;
                         let offset = t.page.as_ref().map(|p| p.offset).unwrap_or(0);
                         self.reload_page(active, offset);
@@ -782,6 +1116,7 @@ impl DataFastzApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.toggle_value(&mut self.show_log, "Output");
+                ui.toggle_value(&mut self.show_history, "History");
             });
         });
     }
@@ -839,9 +1174,7 @@ impl DataFastzApp {
             });
         self.show_connect = open;
         if connect_now {
-            self.connecting = true;
-            self.log(format!("connecting to {}…", self.conn.label()), false);
-            self.db.send(Request::Connect(self.conn.clone()));
+            self.connect_all();
         }
     }
 
@@ -853,7 +1186,7 @@ impl DataFastzApp {
                 .on_hover_text("re-read the schema")
                 .clicked()
             {
-                self.db.send(Request::LoadSchema);
+                self.schema_db.send(Request::LoadSchema);
             }
         });
         ui.add(
@@ -1001,44 +1334,48 @@ impl DataFastzApp {
             self.open_ddl(&schema, &table);
         }
         if let Some(name) = paste {
-            let at = self
+            let at = self.consoles[self.active]
                 .cursor
                 .as_ref()
                 .map(|r| r.end)
-                .unwrap_or(self.editor.len());
-            let at = at.min(self.editor.len());
-            self.editor.insert_str(at, &name);
+                .unwrap_or(self.consoles[self.active].editor.len());
+            let at = at.min(self.consoles[self.active].editor.len());
+            self.consoles[self.active].editor.insert_str(at, &name);
         }
     }
 
     fn editor(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("console").strong());
-            ui.weak(
-                "Cmd+Enter runs the statement at the caret · Ctrl+Space completes · Tab/Enter accepts",
-            );
+            self.console_tabs(ui);
+            ui.weak("Cmd+Enter runs · Ctrl+Space completes · :name = parameter");
         });
-        let editor_id = ui.make_persistent_id("console_editor");
+        let editor_id = ui.make_persistent_id(("console_editor", self.active));
 
         // Keys for the completion popup are consumed before the editor sees them.
         let mut accept: Option<usize> = None;
         let mut forced = false;
-        if self.completion.is_some() {
-            let n = self.completion.as_ref().map(|c| c.items.len()).unwrap_or(0);
+        if self.consoles[self.active].completion.is_some() {
+            let n = self.consoles[self.active]
+                .completion
+                .as_ref()
+                .map(|c| c.items.len())
+                .unwrap_or(0);
             ui.input_mut(|i| {
                 if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
-                    self.completion_sel = (self.completion_sel + 1) % n.max(1);
+                    self.consoles[self.active].completion_sel =
+                        (self.consoles[self.active].completion_sel + 1) % n.max(1);
                 }
                 if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
-                    self.completion_sel = (self.completion_sel + n.max(1) - 1) % n.max(1);
+                    self.consoles[self.active].completion_sel =
+                        (self.consoles[self.active].completion_sel + n.max(1) - 1) % n.max(1);
                 }
                 if i.consume_key(Modifiers::NONE, Key::Tab)
                     || i.consume_key(Modifiers::NONE, Key::Enter)
                 {
-                    accept = Some(self.completion_sel);
+                    accept = Some(self.consoles[self.active].completion_sel);
                 }
                 if i.consume_key(Modifiers::NONE, Key::Escape) {
-                    self.completion = None;
+                    self.consoles[self.active].completion = None;
                 }
             });
         }
@@ -1049,10 +1386,10 @@ impl DataFastzApp {
             let ctx = ui.ctx().clone();
             let mut state =
                 egui::text_edit::TextEditState::load(&ctx, editor_id).unwrap_or_default();
-            let chars = self
+            let chars = self.consoles[self.active]
                 .cursor
                 .as_ref()
-                .map(|r| self.editor[..r.end].chars().count())
+                .map(|r| self.consoles[self.active].editor[..r.end].chars().count())
                 .unwrap_or(0);
             state
                 .cursor
@@ -1064,23 +1401,27 @@ impl DataFastzApp {
             forced = true;
         }
         if let Some(sel) = accept
-            && let Some(c) = self.completion.take()
+            && let Some(c) = self.consoles[self.active].completion.take()
             && let Some(item) = c.items.get(sel)
         {
-            let caret = self
+            let caret = self.consoles[self.active]
                 .cursor
                 .as_ref()
                 .map(|r| r.end)
-                .unwrap_or(self.editor.len())
-                .min(self.editor.len());
+                .unwrap_or(self.consoles[self.active].editor.len())
+                .min(self.consoles[self.active].editor.len());
             let start = c.word_start.min(caret);
-            self.editor.replace_range(start..caret, &item.label);
+            self.consoles[self.active]
+                .editor
+                .replace_range(start..caret, &item.label);
             let new_caret = start + item.label.len();
-            self.cursor = Some(new_caret..new_caret);
+            self.consoles[self.active].cursor = Some(new_caret..new_caret);
             // Move the editor's own caret too.
             let ctx = ui.ctx().clone();
             if let Some(mut state) = egui::text_edit::TextEditState::load(&ctx, editor_id) {
-                let chars = self.editor[..new_caret].chars().count();
+                let chars = self.consoles[self.active].editor[..new_caret]
+                    .chars()
+                    .count();
                 state
                     .cursor
                     .set_char_range(Some(egui::text::CCursorRange::one(
@@ -1096,7 +1437,7 @@ impl DataFastzApp {
             job.wrap.max_width = wrap_width;
             ui.fonts_mut(|f| f.layout_job(job))
         };
-        let output = egui::TextEdit::multiline(&mut self.editor)
+        let output = egui::TextEdit::multiline(&mut self.consoles[self.active].editor)
             .id(editor_id)
             .code_editor()
             .desired_width(f32::INFINITY)
@@ -1107,9 +1448,9 @@ impl DataFastzApp {
         let mut caret_rect: Option<egui::Rect> = None;
         if let Some(range) = output.cursor_range {
             let chars = range.as_sorted_char_range();
-            let a = char_to_byte(&self.editor, chars.start.0);
-            let b = char_to_byte(&self.editor, chars.end.0);
-            self.cursor = Some(a..b);
+            let a = char_to_byte(&self.consoles[self.active].editor, chars.start.0);
+            let b = char_to_byte(&self.consoles[self.active].editor, chars.end.0);
+            self.consoles[self.active].cursor = Some(a..b);
             let r = output
                 .galley
                 .pos_from_cursor(egui::text::CCursor::new(chars.end.0));
@@ -1121,41 +1462,51 @@ impl DataFastzApp {
                     || i.consume_key(Modifiers::CTRL, Key::Enter)
             });
         if wants_run {
-            self.completion = None;
+            self.consoles[self.active].completion = None;
             self.execute_at_caret();
         }
 
         // Recompute candidates when the user typed (text or caret changed).
-        let caret = self
+        let caret = self.consoles[self.active]
             .cursor
             .as_ref()
             .map(|r| r.end)
-            .unwrap_or(self.editor.len());
-        let now = (self.editor.len(), caret);
+            .unwrap_or(self.consoles[self.active].editor.len());
+        let now = (self.consoles[self.active].editor.len(), caret);
         let typed = output.response.changed();
         if output.response.has_focus() && (typed || forced) {
-            let in_word = caret > 0 && self.editor.as_bytes()[caret - 1].is_ascii_alphanumeric()
-                || (caret > 0 && matches!(self.editor.as_bytes()[caret - 1], b'_' | b'.'));
-            self.completion = if in_word || forced {
-                complete::complete(&self.editor, caret, &self.tables, forced)
+            let in_word = caret > 0
+                && self.consoles[self.active].editor.as_bytes()[caret - 1].is_ascii_alphanumeric()
+                || (caret > 0
+                    && matches!(
+                        self.consoles[self.active].editor.as_bytes()[caret - 1],
+                        b'_' | b'.'
+                    ));
+            self.consoles[self.active].completion = if in_word || forced {
+                complete::complete(
+                    &self.consoles[self.active].editor,
+                    caret,
+                    &self.tables,
+                    forced,
+                )
             } else {
                 None
             };
-            self.completion_sel = 0;
-        } else if now != self.editor_prev && !typed {
+            self.consoles[self.active].completion_sel = 0;
+        } else if now != self.consoles[self.active].editor_prev && !typed {
             // Caret moved without typing (click / arrows): close the popup.
-            if self.editor_prev.0 == now.0 {
-                self.completion = None;
+            if self.consoles[self.active].editor_prev.0 == now.0 {
+                self.consoles[self.active].completion = None;
             }
         }
         if !output.response.has_focus() && accept.is_none() {
-            self.completion = None;
+            self.consoles[self.active].completion = None;
         }
-        self.editor_prev = now;
+        self.consoles[self.active].editor_prev = now;
 
         // The popup itself.
         let mut click_accept: Option<usize> = None;
-        if let (Some(c), Some(rect)) = (&self.completion, caret_rect) {
+        if let (Some(c), Some(rect)) = (&self.consoles[self.active].completion, caret_rect) {
             let pos = egui::pos2(rect.left(), rect.bottom() + 2.0);
             egui::Area::new(editor_id.with("completion"))
                 .order(egui::Order::Foreground)
@@ -1173,7 +1524,7 @@ impl DataFastzApp {
                             let label = format!("{tag}  {}", item.label);
                             let r = ui.horizontal(|ui| {
                                 let r = ui.selectable_label(
-                                    i == self.completion_sel,
+                                    i == self.consoles[self.active].completion_sel,
                                     RichText::new(label).monospace(),
                                 );
                                 if !item.detail.is_empty() {
@@ -1189,24 +1540,28 @@ impl DataFastzApp {
                 });
         }
         if let Some(i) = click_accept {
-            self.completion_sel = i;
+            self.consoles[self.active].completion_sel = i;
             // Re-enter next frame through the key path with Enter semantics.
-            if let Some(c) = self.completion.take()
+            if let Some(c) = self.consoles[self.active].completion.take()
                 && let Some(item) = c.items.get(i)
             {
-                let caret = self
+                let caret = self.consoles[self.active]
                     .cursor
                     .as_ref()
                     .map(|r| r.end)
-                    .unwrap_or(self.editor.len())
-                    .min(self.editor.len());
+                    .unwrap_or(self.consoles[self.active].editor.len())
+                    .min(self.consoles[self.active].editor.len());
                 let start = c.word_start.min(caret);
-                self.editor.replace_range(start..caret, &item.label);
+                self.consoles[self.active]
+                    .editor
+                    .replace_range(start..caret, &item.label);
                 let new_caret = start + item.label.len();
-                self.cursor = Some(new_caret..new_caret);
+                self.consoles[self.active].cursor = Some(new_caret..new_caret);
                 let ctx = ui.ctx().clone();
                 if let Some(mut state) = egui::text_edit::TextEditState::load(&ctx, editor_id) {
-                    let chars = self.editor[..new_caret].chars().count();
+                    let chars = self.consoles[self.active].editor[..new_caret]
+                        .chars()
+                        .count();
                     state
                         .cursor
                         .set_char_range(Some(egui::text::CCursorRange::one(
@@ -1220,13 +1575,15 @@ impl DataFastzApp {
     }
 
     fn results(&mut self, ui: &mut egui::Ui) {
-        if self.tabs.is_empty() {
+        if self.consoles[self.active].tabs.is_empty() {
             ui.centered_and_justified(|ui| ui.weak("run a query to see results here"));
             return;
         }
         let mut close: Option<usize> = None;
+        let mut select: Option<usize> = None;
+        let current_tab = self.consoles[self.active].active_tab;
         ui.horizontal_wrapped(|ui| {
-            for (i, t) in self.tabs.iter().enumerate() {
+            for (i, t) in self.consoles[self.active].tabs.iter().enumerate() {
                 let mut label = if t.running {
                     format!("... {}", t.title)
                 } else {
@@ -1235,31 +1592,39 @@ impl DataFastzApp {
                 if !t.pending.is_empty() {
                     label.push('*');
                 }
-                if ui.selectable_label(self.active_tab == i, label).clicked() {
-                    self.active_tab = i;
+                if ui.selectable_label(current_tab == i, label).clicked() {
+                    select = Some(i);
                 }
                 if ui.small_button("x").on_hover_text("close tab").clicked() {
                     close = Some(i);
                 }
             }
         });
+        if let Some(i) = select {
+            self.consoles[self.active].active_tab = i;
+        }
         if let Some(i) = close {
-            self.tabs.remove(i);
-            self.pending.retain(|_, tab| *tab != i);
-            for tab in self.pending.values_mut() {
+            self.consoles[self.active].tabs.remove(i);
+            self.consoles[self.active]
+                .pending
+                .retain(|_, tab| *tab != i);
+            for tab in self.consoles[self.active].pending.values_mut() {
                 if *tab > i {
                     *tab -= 1;
                 }
             }
-            if self.active_tab >= self.tabs.len() {
-                self.active_tab = self.tabs.len().saturating_sub(1);
+            if self.consoles[self.active].active_tab >= self.consoles[self.active].tabs.len() {
+                self.consoles[self.active].active_tab =
+                    self.consoles[self.active].tabs.len().saturating_sub(1);
             }
-            if self.tabs.is_empty() {
+            if self.consoles[self.active].tabs.is_empty() {
                 return;
             }
         }
         ui.separator();
-        let active = self.active_tab.min(self.tabs.len() - 1);
+        let active = self.consoles[self.active]
+            .active_tab
+            .min(self.consoles[self.active].tabs.len() - 1);
         self.resolve_pk(active);
 
         enum Nav {
@@ -1270,7 +1635,8 @@ impl DataFastzApp {
         let mut submit = false;
         let mut want_preview = false;
         let mut blocked_msg: Option<String> = None;
-        if let Some(text) = self.tabs[active].ddl.clone() {
+        let mut export_file: Option<(&str, String)> = None;
+        if let Some(text) = self.consoles[self.active].tabs[active].ddl.clone() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("DDL").strong());
                 ui.weak("generated from the catalog (pg_class / pg_attribute / pg_constraint / pg_index)");
@@ -1278,8 +1644,8 @@ impl DataFastzApp {
                     ui.ctx().copy_text(text.clone());
                 }
                 if ui.button("Paste into console").clicked() {
-                    self.editor.push('\n');
-                    self.editor.push_str(&text);
+                    self.consoles[self.active].editor.push('\n');
+                    self.consoles[self.active].editor.push_str(&text);
                 }
             });
             let font = TextStyle::Monospace.resolve(ui.style());
@@ -1301,7 +1667,7 @@ impl DataFastzApp {
             return;
         }
         {
-            let t = &mut self.tabs[active];
+            let t = &mut self.consoles[self.active].tabs[active];
             if let Some(err) = &t.error {
                 egui::Frame::new()
                     .fill(Color32::from_rgb(90, 40, 40))
@@ -1346,6 +1712,8 @@ impl DataFastzApp {
                         ..
                     }
                 );
+                // Cloned so the toolbar closure does not hold the tab borrow.
+                let page_for_export = page.clone();
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(!is_first, egui::Button::new("|<"))
@@ -1389,6 +1757,25 @@ impl DataFastzApp {
                     if ui.button("reload").on_hover_text("reload page").clicked() {
                         nav = Some(Nav::Offset(cur_offset));
                     }
+                    ui.menu_button("Export", |ui| {
+                        ui.weak("current page");
+                        if ui.button("Copy as CSV").clicked() {
+                            ui.ctx().copy_text(export::csv(&page_for_export));
+                            ui.close();
+                        }
+                        if ui.button("Copy as JSON").clicked() {
+                            ui.ctx().copy_text(export::json(&page_for_export));
+                            ui.close();
+                        }
+                        if ui.button("Save CSV to Downloads").clicked() {
+                            export_file = Some(("csv", export::csv(&page_for_export)));
+                            ui.close();
+                        }
+                        if ui.button("Save JSON to Downloads").clicked() {
+                            export_file = Some(("json", export::json(&page_for_export)));
+                            ui.close();
+                        }
+                    });
                     if is_explorer_table {
                         ui.separator();
                         ui.label("where");
@@ -1515,8 +1902,15 @@ impl DataFastzApp {
         if let Some(m) = blocked_msg {
             self.log(m, true);
         }
+        if let Some((ext, body)) = export_file {
+            let title = self.consoles[self.active].tabs[active].title.clone();
+            match export::save(&title, ext, &body) {
+                Ok(p) => self.log(format!("saved {}", p.display()), false),
+                Err(e) => self.log(format!("export failed: {e}"), true),
+            }
+        }
         if want_preview {
-            let t = &self.tabs[active];
+            let t = &self.consoles[self.active].tabs[active];
             let preview = match build_dml(t, &self.columns) {
                 Ok(d) => d
                     .into_iter()
@@ -1525,7 +1919,7 @@ impl DataFastzApp {
                     .join("\n"),
                 Err(e) => e,
             };
-            self.tabs[active].preview = Some(preview);
+            self.consoles[self.active].tabs[active].preview = Some(preview);
         }
         match nav {
             Some(Nav::Offset(o)) => self.reload_page(active, o),
@@ -1568,8 +1962,9 @@ impl eframe::App for DataFastzApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_responses();
         if self.demo.is_some() {
-            let active = self.active_tab;
-            self.run_demo(active);
+            let active = self.consoles[self.active].active_tab;
+            let ctx = ui.ctx().clone();
+            self.run_demo(&ctx, active);
         }
 
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
@@ -1584,6 +1979,12 @@ impl eframe::App for DataFastzApp {
                 .default_size(140.0)
                 .show(ui, |ui| self.output_log(ui));
         }
+        if self.show_history {
+            egui::Panel::right("history")
+                .resizable(true)
+                .default_size(300.0)
+                .show(ui, |ui| self.history_panel(ui));
+        }
         egui::Panel::top("editor")
             .resizable(true)
             .default_size(220.0)
@@ -1592,11 +1993,54 @@ impl eframe::App for DataFastzApp {
 
         let ctx = ui.ctx().clone();
         self.connect_window(&ctx);
+        self.param_window(&ctx);
+        self.keymap(&ctx);
         self.maybe_screenshot(&ctx);
     }
 }
 
 impl DataFastzApp {
+    /// Global shortcuts (DataGrip-like where it makes sense):
+    /// Cmd+T new console · Cmd+W close result tab · Cmd+Shift+H history ·
+    /// Cmd+Shift+O output · F5 reload page.
+    fn keymap(&mut self, ctx: &egui::Context) {
+        let cmd = Modifiers::COMMAND;
+        let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        if ctx.input_mut(|i| i.consume_key(cmd, Key::T)) {
+            self.new_console(ctx);
+        }
+        if ctx.input_mut(|i| i.consume_key(cmd, Key::W)) {
+            let c = &mut self.consoles[self.active];
+            if !c.tabs.is_empty() {
+                let i = c.active_tab.min(c.tabs.len() - 1);
+                c.tabs.remove(i);
+                c.pending.retain(|_, t| *t != i);
+                for t in c.pending.values_mut() {
+                    if *t > i {
+                        *t -= 1;
+                    }
+                }
+                c.active_tab = c.active_tab.min(c.tabs.len().saturating_sub(1));
+            }
+        }
+        if ctx.input_mut(|i| i.consume_key(cmd_shift, Key::H)) {
+            self.show_history = !self.show_history;
+        }
+        if ctx.input_mut(|i| i.consume_key(cmd_shift, Key::O)) {
+            self.show_log = !self.show_log;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) {
+            let c = &self.consoles[self.active];
+            if let Some(t) = c.tabs.get(c.active_tab)
+                && let Some(p) = &t.page
+                && t.pending.is_empty()
+            {
+                let (tab, offset) = (c.active_tab, p.offset);
+                self.reload_page(tab, offset);
+            }
+        }
+    }
+
     fn maybe_screenshot(&mut self, ctx: &egui::Context) {
         let Some(path) = self.screenshot_path.clone() else {
             return;
@@ -1604,20 +2048,25 @@ impl DataFastzApp {
         let ready = match self.demo.as_deref() {
             // stage: shot once the edits are staged; submit: once the page reloaded.
             Some("stage") => self.demo_state == 1,
-            Some(m) if m.starts_with("table:") || m.starts_with("ddl:") || m == "complete" => {
+            Some(m)
+                if m.starts_with("table:")
+                    || m.starts_with("ddl:")
+                    || m == "complete"
+                    || m == "history" =>
+            {
                 self.demo_state == 3
             }
             Some("submit") => {
                 self.demo_state == 2
-                    && self.tabs.iter().any(|t| {
+                    && self.consoles[self.active].tabs.iter().any(|t| {
                         !t.running
                             && t.pending.is_empty()
                             && t.page.is_some()
-                            && !self.pending.contains_key(&0)
+                            && !self.consoles[self.active].pending.contains_key(&0)
                     })
-                    && self.pending.is_empty()
+                    && self.consoles[self.active].pending.is_empty()
             }
-            _ => self
+            _ => self.consoles[self.active]
                 .tabs
                 .iter()
                 .any(|t| t.page.is_some() || t.error.is_some()),
@@ -2398,4 +2847,43 @@ fn highlight(text: &str, font: egui::FontId, dark: bool) -> egui::text::LayoutJo
         }
     }
     job
+}
+
+fn history_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(
+        std::path::PathBuf::from(home)
+            .join(".config")
+            .join("datafastz")
+            .join("history.jsonl"),
+    )
+}
+
+fn load_history() -> Vec<HistoryEntry> {
+    let Some(p) = history_path() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(p) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+fn save_history(h: &[HistoryEntry]) {
+    let Some(p) = history_path() else {
+        return;
+    };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let body: String = h
+        .iter()
+        .filter_map(|e| serde_json::to_string(e).ok())
+        .map(|l| l + "\n")
+        .collect();
+    if let Err(e) = std::fs::write(&p, body) {
+        log::warn!("history not saved: {e}");
+    }
 }

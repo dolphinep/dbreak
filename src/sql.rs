@@ -227,6 +227,105 @@ pub fn literal(v: Option<&str>) -> String {
     }
 }
 
+/// Named parameters `:name` in a statement (outside strings, quoted
+/// identifiers, comments and `::casts`), in order of first appearance.
+pub fn parameters(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < n {
+        match bytes[i] {
+            b'\'' => i = skip_quoted(bytes, i, b'\''),
+            b'"' => i = skip_quoted(bytes, i, b'"'),
+            b'-' if i + 1 < n && bytes[i + 1] == b'-' => {
+                while i < n && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < n && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(n);
+            }
+            b':' => {
+                // `::` is a cast, `:name` a parameter (letters/underscore first).
+                if i + 1 < n && bytes[i + 1] == b':' {
+                    i += 2;
+                    continue;
+                }
+                if i > 0 && bytes[i - 1] == b':' {
+                    i += 1;
+                    continue;
+                }
+                let start = i + 1;
+                let mut j = start;
+                while j < n && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                    j += 1;
+                }
+                if j > start && (bytes[start].is_ascii_alphabetic() || bytes[start] == b'_') {
+                    let name = text[start..j].to_owned();
+                    if !out.contains(&name) {
+                        out.push(name);
+                    }
+                }
+                i = j.max(i + 1);
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// Replace `:name` parameters with quoted literals (same scanning rules).
+pub fn bind_parameters(text: &str, values: &std::collections::BTreeMap<String, String>) -> String {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        let start = i;
+        match bytes[i] {
+            b'\'' => i = skip_quoted(bytes, i, b'\''),
+            b'"' => i = skip_quoted(bytes, i, b'"'),
+            b'-' if i + 1 < n && bytes[i + 1] == b'-' => {
+                while i < n && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < n && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(n);
+            }
+            b':' if i + 1 < n && bytes[i + 1] == b':' => i += 2,
+            b':' if i == 0 || bytes[i - 1] != b':' => {
+                let s = i + 1;
+                let mut j = s;
+                while j < n && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                    j += 1;
+                }
+                if j > s
+                    && (bytes[s].is_ascii_alphabetic() || bytes[s] == b'_')
+                    && let Some(v) = values.get(&text[s..j])
+                {
+                    out.push_str(&literal(Some(v)));
+                    i = j;
+                    continue;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+        out.push_str(&text[start..i]);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,5 +378,18 @@ mod tests {
         );
         assert_eq!(simple_table("select id from menu"), None);
         assert_eq!(simple_table("select * from a join b on a.id = b.id"), None);
+    }
+
+    #[test]
+    fn parameters_skip_casts_strings_and_comments() {
+        let t = "select :a, ':b', x::int -- :c\nfrom t where y = :a and z = :d_1";
+        assert_eq!(parameters(t), ["a", "d_1"]);
+        let mut v = std::collections::BTreeMap::new();
+        v.insert("a".to_owned(), "it's".to_owned());
+        v.insert("d_1".to_owned(), "7".to_owned());
+        assert_eq!(
+            bind_parameters(t, &v),
+            "select 'it''s', ':b', x::int -- :c\nfrom t where y = 'it''s' and z = '7'"
+        );
     }
 }
