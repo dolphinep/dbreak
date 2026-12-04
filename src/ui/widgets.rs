@@ -1,0 +1,274 @@
+//! Small building blocks every screen uses: icon buttons, toolbar groups,
+//! chips, panel headers, key hints, empty states.
+
+use egui::{Color32, CornerRadius, Frame, Margin, Response, RichText, Sense, Stroke, Ui, vec2};
+
+use super::tokens::{FS_SMALL, RADIUS, S1, S2, S3, pal, semibold};
+
+/// Phosphor icons (regular weight), e.g. `icon::PLAY`.
+pub use egui_phosphor::regular as icon;
+
+pub const ICON_SIZE: f32 = 15.0;
+
+pub fn icon_text(icon: &str) -> RichText {
+    RichText::new(icon).size(ICON_SIZE)
+}
+
+/// Frameless icon button with a tooltip; hover shows a soft background.
+pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str) -> Response {
+    icon_button_enabled(ui, true, icon, tip)
+}
+
+pub fn icon_button_enabled(ui: &mut Ui, enabled: bool, icon: &str, tip: &str) -> Response {
+    let r = ui.add_enabled(
+        enabled,
+        egui::Button::new(icon_text(icon))
+            .frame_when_inactive(false)
+            .min_size(vec2(26.0, 24.0)),
+    );
+    if enabled {
+        r.on_hover_text(tip)
+    } else {
+        r.on_disabled_hover_text(tip)
+    }
+}
+
+/// Icon button that stays highlighted (accent) while `on` is true.
+pub fn icon_toggle(ui: &mut Ui, on: &mut bool, icon: &str, tip: &str) -> Response {
+    let p = pal(ui);
+    let mut text = icon_text(icon);
+    if *on {
+        text = text.color(p.accent_text);
+    }
+    let mut r = ui
+        .add(
+            egui::Button::new(text)
+                .frame_when_inactive(*on)
+                .fill(if *on {
+                    p.surface2
+                } else {
+                    Color32::TRANSPARENT
+                })
+                .min_size(vec2(26.0, 24.0)),
+        )
+        .on_hover_text(tip);
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    r
+}
+
+/// Frameless button with an icon and a label ("▶ Run").
+pub fn icon_label_button(
+    ui: &mut Ui,
+    enabled: bool,
+    icon: &str,
+    label: &str,
+    tip: &str,
+) -> Response {
+    let r = ui.add_enabled(
+        enabled,
+        egui::Button::new(format!("{icon}  {label}"))
+            .frame_when_inactive(false)
+            .min_size(vec2(0.0, 24.0)),
+    );
+    if enabled {
+        r.on_hover_text(tip)
+    } else {
+        r.on_disabled_hover_text(tip)
+    }
+}
+
+/// The one strong action of a group (mint fill). Disabled = flat and faint,
+/// so "nothing to submit" is obvious at a glance.
+pub fn primary_button(ui: &mut Ui, enabled: bool, icon: &str, label: &str) -> Response {
+    let p = pal(ui);
+    let (fill, fg, stroke) = if enabled {
+        (p.accent, p.on_accent, Stroke::NONE)
+    } else {
+        (
+            Color32::TRANSPARENT,
+            p.text_faint,
+            Stroke::new(1.0, p.border),
+        )
+    };
+    let text = RichText::new(format!("{icon}  {label}"))
+        .color(fg)
+        .family(semibold());
+    let button = egui::Button::new(text)
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(RADIUS))
+        .min_size(vec2(0.0, 24.0));
+    // Draw "disabled" ourselves: egui's disabled fade would also fade the fill.
+    let r = ui.add(button.sense(if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    }));
+    if enabled {
+        r.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        r
+    }
+}
+
+/// A rounded strip that groups related toolbar buttons.
+pub fn toolbar_group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let p = pal(ui);
+    Frame::new()
+        .fill(p.surface2)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(RADIUS))
+        .inner_margin(Margin::symmetric(2, 1))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                add(ui)
+            })
+            .inner
+        })
+        .inner
+}
+
+/// Thin vertical divider between toolbar groups.
+pub fn vsep(ui: &mut Ui) {
+    let p = pal(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(S2 + 1.0, 18.0), Sense::hover());
+    ui.painter()
+        .vline(rect.center().x, rect.y_range(), Stroke::new(1.0, p.border));
+}
+
+/// Pill with an optional icon: connection state, tx mode, filters, badges.
+pub fn chip(ui: &mut Ui, icon: Option<&str>, text: &str, fg: Color32, bg: Color32) -> Response {
+    let label = match icon {
+        Some(i) => format!("{i} {text}"),
+        None => text.to_owned(),
+    };
+    Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(S2 as i8, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).color(fg).size(FS_SMALL + 1.0));
+        })
+        .response
+}
+
+/// Small count badge ("1 change").
+pub fn badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
+    Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(6, 1))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(text)
+                    .color(fg)
+                    .size(FS_SMALL)
+                    .family(semibold()),
+            );
+        })
+        .response
+}
+
+/// Coloured dot (connection state etc.).
+pub fn dot(ui: &mut Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.5, color);
+}
+
+/// Header of a side panel: small caps title left, actions right.
+pub fn panel_header(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
+    let p = pal(ui);
+    ui.horizontal(|ui| {
+        ui.set_min_height(28.0);
+        ui.add_space(S1);
+        ui.label(
+            RichText::new(title.to_uppercase())
+                .size(FS_SMALL)
+                .family(semibold())
+                .color(p.text_dim),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+    });
+}
+
+/// A keyboard shortcut drawn as a key cap ("⌘↵").
+pub fn key_hint(ui: &mut Ui, keys: &str) -> Response {
+    let p = pal(ui);
+    Frame::new()
+        .fill(p.surface2)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(5, 0))
+        .show(ui, |ui| {
+            // Inter has the key symbols (⌘ ⇧ ⌃ ↵); the mono font does not.
+            ui.label(RichText::new(keys).size(FS_SMALL).color(p.text_dim));
+        })
+        .response
+}
+
+/// Centred placeholder for an empty area: big icon, title, hint, key hints.
+pub fn empty_state(ui: &mut Ui, icon: &str, title: &str, hint: &str, keys: &[(&str, &str)]) {
+    let p = pal(ui);
+    ui.vertical_centered(|ui| {
+        let top = (ui.available_height() * 0.5 - 70.0).max(S3);
+        ui.add_space(top);
+        ui.label(RichText::new(icon).size(34.0).color(p.text_faint));
+        ui.add_space(S2);
+        ui.label(
+            RichText::new(title)
+                .family(semibold())
+                .size(14.0)
+                .color(p.text_dim),
+        );
+        ui.label(RichText::new(hint).color(p.text_faint));
+        ui.add_space(S2);
+        for (k, what) in keys {
+            ui.horizontal(|ui| {
+                // Centre the row: measure roughly, then pad.
+                let w = 160.0;
+                ui.add_space(((ui.available_width() - w) * 0.5).max(0.0));
+                key_hint(ui, k);
+                ui.label(RichText::new(*what).color(p.text_faint));
+            });
+        }
+    });
+}
+
+/// A framed message strip (errors near the grid, chain prompt).
+pub fn callout<R>(ui: &mut Ui, color: Color32, bg: Color32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let resp = Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(RADIUS))
+        .inner_margin(Margin {
+            left: (S3 as i8),
+            right: S2 as i8,
+            top: S2 as i8,
+            bottom: S2 as i8,
+        })
+        .show(ui, add);
+    let r = resp.response.rect;
+    ui.painter().rect_filled(
+        egui::Rect::from_min_size(r.min, vec2(3.0, r.height())),
+        CornerRadius {
+            nw: RADIUS,
+            sw: RADIUS,
+            ne: 0,
+            se: 0,
+        },
+        color,
+    );
+    resp.inner
+}
+
+/// Text input without its own frame, for use inside a chip / group.
+pub fn bare_input<'t>(text: &'t mut String, hint: &str, width: f32) -> egui::TextEdit<'t> {
+    egui::TextEdit::singleline(text)
+        .hint_text(hint)
+        .frame(egui::Frame::NONE)
+        .margin(Margin::symmetric(S1 as i8, 2))
+        .desired_width(width)
+}
