@@ -72,6 +72,15 @@ pub(super) fn cols_in(
         .unwrap_or(&NO_COLUMNS)
 }
 
+/// Icon of an engine (explorer roots, the connection editor, the switcher):
+/// generic Phosphor glyphs, no vendor marks.
+pub(super) fn engine_icon(k: wsp::Kind) -> &'static str {
+    match k {
+        wsp::Kind::Postgres => icon::DATABASE,
+        wsp::Kind::Sqlite => icon::FEATHER,
+    }
+}
+
 pub(super) fn src_color(ds: &DataSource) -> Color32 {
     let [r, g, b] = ds.rgb();
     Color32::from_rgb(r, g, b)
@@ -137,6 +146,15 @@ impl SourceEditor {
         d.name = d.name.trim().to_owned();
         if d.name.is_empty() {
             return Err("give the data source a name".into());
+        }
+        if !d.kind.networked() {
+            d.path = d.path.trim().to_owned();
+            if d.path.is_empty() {
+                return Err("choose a database file, or In-memory".into());
+            }
+            d.port = 0;
+            d.ssh = None;
+            return Ok(d);
         }
         d.port = self
             .port
@@ -968,73 +986,142 @@ impl DataFastzApp {
                         });
                         ui.end_row();
                         label(ui, "Type");
-                        ui.label("PostgreSQL");
-                        ui.end_row();
-                        label(ui, "Host");
                         ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut e.draft.host).desired_width(220.0),
-                            );
-                            ui.label(RichText::new("port").color(p.text_dim));
-                            ui.add(egui::TextEdit::singleline(&mut e.port).desired_width(56.0));
-                        });
-                        ui.end_row();
-                        label(ui, "User");
-                        ui.add(egui::TextEdit::singleline(&mut e.draft.user).desired_width(300.0));
-                        ui.end_row();
-                        label(ui, "Password");
-                        let hint = if e.editing.is_some() && !e.password_changed {
-                            "unchanged (stored)"
-                        } else {
-                            ""
-                        };
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut e.password)
-                                    .password(true)
-                                    .hint_text(hint)
-                                    .desired_width(300.0),
-                            )
-                            .changed()
-                        {
-                            e.password_changed = true;
-                        }
-                        ui.end_row();
-                        ui.label("");
-                        ui.label(
-                            RichText::new(match (&secrets_note, keychain) {
-                                (Some(n), _) => n.clone(),
-                                (None, true) => {
-                                    "kept in the OS keychain, never in workspace.toml".into()
+                            for k in wsp::Kind::ALL {
+                                let text = format!("{}  {}", engine_icon(k), k.label());
+                                if ui.selectable_label(e.draft.kind == k, text).clicked()
+                                    && e.draft.kind != k
+                                {
+                                    // Keep a typed port; swap the engine default.
+                                    if e.port.trim() == e.draft.kind.default_port().to_string() {
+                                        e.port = k.default_port().to_string();
+                                    }
+                                    e.draft.kind = k;
+                                    e.test = TestState::Idle;
                                 }
-                                (None, false) => "kept for this session only".into(),
-                            })
-                            .size(FS_SMALL)
-                            .color(if secrets_note.is_some() && keychain {
-                                p.yolk_text
-                            } else {
-                                p.text_faint
-                            }),
-                        );
-                        ui.end_row();
-                        label(ui, "Database");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut e.draft.database).desired_width(300.0),
-                        );
-                        ui.end_row();
-                        label(ui, "SSL");
-                        ui.horizontal(|ui| {
-                            for m in SslMode::ALL {
-                                ui.selectable_value(&mut e.draft.ssl, m, m.label())
-                                    .on_hover_text(match m {
-                                        SslMode::Disable => "plain TCP",
-                                        SslMode::Prefer => "TLS when the server offers it, certificate not checked",
-                                        SslMode::Require => "TLS or fail, certificate not checked (libpq semantics)",
-                                        SslMode::VerifyFull => "TLS, certificate chain and host name checked against the system trust store",
-                                    });
                             }
                         });
                         ui.end_row();
+                        if e.draft.kind.networked() {
+                            label(ui, "Host");
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut e.draft.host).desired_width(220.0),
+                                );
+                                ui.label(RichText::new("port").color(p.text_dim));
+                                ui.add(egui::TextEdit::singleline(&mut e.port).desired_width(56.0));
+                            });
+                            ui.end_row();
+                            label(ui, "User");
+                            ui.add(egui::TextEdit::singleline(&mut e.draft.user).desired_width(300.0));
+                            ui.end_row();
+                            label(ui, "Password");
+                            let hint = if e.editing.is_some() && !e.password_changed {
+                                "unchanged (stored)"
+                            } else {
+                                ""
+                            };
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut e.password)
+                                        .password(true)
+                                        .hint_text(hint)
+                                        .desired_width(300.0),
+                                )
+                                .changed()
+                            {
+                                e.password_changed = true;
+                            }
+                            ui.end_row();
+                            ui.label("");
+                            ui.label(
+                                RichText::new(match (&secrets_note, keychain) {
+                                    (Some(n), _) => n.clone(),
+                                    (None, true) => {
+                                        "kept in the OS keychain, never in workspace.toml".into()
+                                    }
+                                    (None, false) => "kept for this session only".into(),
+                                })
+                                .size(FS_SMALL)
+                                .color(if secrets_note.is_some() && keychain {
+                                    p.yolk_text
+                                } else {
+                                    p.text_faint
+                                }),
+                            );
+                            ui.end_row();
+                            label(ui, "Database");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut e.draft.database).desired_width(300.0),
+                            );
+                            ui.end_row();
+                            label(ui, "SSL");
+                            ui.horizontal(|ui| {
+                                for m in SslMode::ALL {
+                                    ui.selectable_value(&mut e.draft.ssl, m, m.label())
+                                        .on_hover_text(match m {
+                                            SslMode::Disable => "plain TCP",
+                                            SslMode::Prefer => "TLS when the server offers it, certificate not checked",
+                                            SslMode::Require => "TLS or fail, certificate not checked (libpq semantics)",
+                                            SslMode::VerifyFull => "TLS, certificate chain and host name checked against the system trust store",
+                                        });
+                                }
+                            });
+                            ui.end_row();
+                        } else {
+                            label(ui, "File");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut e.draft.path)
+                                    .hint_text("~/data/shop.sqlite  or  :memory:")
+                                    .desired_width(300.0),
+                            );
+                            ui.end_row();
+                            ui.label("");
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button(format!("{}  Choose…", icon::FOLDER_OPEN))
+                                    .on_hover_text("pick an existing database file")
+                                    .clicked()
+                                    && let Some(f) = rfd::FileDialog::new()
+                                        .add_filter("SQLite", &["sqlite", "sqlite3", "db", "db3"])
+                                        .add_filter("All files", &["*"])
+                                        .pick_file()
+                                {
+                                    e.draft.path = f.to_string_lossy().into_owned();
+                                    if e.draft.name.trim().is_empty() {
+                                        e.draft.name = wsp::file_label(&e.draft.path);
+                                    }
+                                }
+                                if ui
+                                    .button(format!("{}  Create new…", icon::FILE_PLUS))
+                                    .on_hover_text("create an empty database file")
+                                    .clicked()
+                                    && let Some(f) = rfd::FileDialog::new()
+                                        .set_file_name("new.sqlite")
+                                        .save_file()
+                                {
+                                    let path = f.to_string_lossy().into_owned();
+                                    e.note = Some(match db::sqlite::create_file(&path) {
+                                        Ok(()) => (true, format!("created {path}")),
+                                        Err(err) => (false, err.to_string()),
+                                    });
+                                    e.draft.path = path;
+                                    if e.draft.name.trim().is_empty() {
+                                        e.draft.name = wsp::file_label(&e.draft.path);
+                                    }
+                                }
+                                if ui
+                                    .selectable_label(e.draft.path == ":memory:", "In-memory")
+                                    .on_hover_text(
+                                        "a database that lives while the app runs (shared by its consoles)",
+                                    )
+                                    .clicked()
+                                {
+                                    e.draft.path = ":memory:".into();
+                                }
+                            });
+                            ui.end_row();
+                        }
                         label(ui, "Safety");
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut e.draft.read_only, "read-only");
@@ -1047,10 +1134,12 @@ impl DataFastzApp {
                             }
                         });
                         ui.end_row();
-                        label(ui, "SSH");
-                        ui.checkbox(&mut e.use_ssh, "connect through an SSH tunnel");
-                        ui.end_row();
-                        if e.use_ssh {
+                        if e.draft.kind.networked() {
+                            label(ui, "SSH");
+                            ui.checkbox(&mut e.use_ssh, "connect through an SSH tunnel");
+                            ui.end_row();
+                        }
+                        if e.use_ssh && e.draft.kind.networked() {
                             label(ui, "  SSH host");
                             ui.horizontal(|ui| {
                                 ui.add(
@@ -1358,10 +1447,11 @@ impl DataFastzApp {
                 let glyph = if s.ds.ssh.is_some() {
                     icon::TREE_VIEW
                 } else {
-                    icon::DATABASE
+                    engine_icon(s.ds.kind)
                 };
                 let col = src_color(&s.ds);
-                ui.label(RichText::new(glyph).color(col));
+                ui.label(RichText::new(glyph).color(col))
+                    .on_hover_text(s.ds.kind.label());
                 let name = RichText::new(&s.ds.name)
                     .family(crate::ui::tokens::semibold())
                     .color(if active { p.text } else { p.text_dim });
@@ -1375,12 +1465,14 @@ impl DataFastzApp {
                             None => String::new(),
                         }
                     ));
+                w::badge(ui, s.ds.kind.short(), p.text_faint, p.surface2)
+                    .on_hover_text(s.ds.kind.label());
                 if s.ds.group != Group::None {
                     w::badge(ui, s.ds.group.label(), col, p.surface2);
                 }
                 if !s.saved {
                     w::badge(ui, "env", p.text_faint, p.surface2)
-                        .on_hover_text("from PG* variables; Edit → Save to keep it");
+                        .on_hover_text("from environment variables; Edit → Save to keep it");
                 }
                 if s.ds.guarded() {
                     ui.label(RichText::new(icon::LOCK_SIMPLE).color(p.danger).size(12.0))

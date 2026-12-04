@@ -567,9 +567,27 @@ impl DataFastzApp {
                 sources.insert(0, SourceState::new(ds, false, &ctx));
             }
         }
+        // V5: DATAFASTZ_SQLITE=<file|:memory:> adds an unsaved SQLite source.
+        if let Some(path) = std::env::var("DATAFASTZ_SQLITE")
+            .ok()
+            .filter(|p| !p.is_empty())
+        {
+            let ds = DataSource {
+                id: "env-sqlite".into(),
+                name: wsp::file_label(&path),
+                kind: wsp::Kind::Sqlite,
+                path,
+                port: 0,
+                ..Default::default()
+            };
+            let at = sources.iter().take_while(|s| !s.saved).count();
+            sources.insert(at, SourceState::new(ds, false, &ctx));
+        }
         let has = |id: &str| sources.iter().any(|s| s.ds.id == id);
         let active_source = if matches!(demo.as_deref(), Some("readonly" | "readonly-allow")) {
             "env-prod".to_owned()
+        } else if demo.as_deref() == Some("sqlite") && has("env-sqlite") {
+            "env-sqlite".to_owned()
         } else if has(&ws_file.active_source) && !env {
             ws_file.active_source.clone()
         } else {
@@ -845,6 +863,33 @@ impl DataFastzApp {
                 self.demo_force_complete = true;
                 self.demo_state = 1;
             } else if self.demo_state == 1 && self.consoles[self.active].completion.is_some() {
+                self.demo_state = 3;
+            }
+            return;
+        }
+        // V5: a SQLite source, `select * from orders` run, its ERD beside it.
+        if mode == "sqlite" {
+            let Some(si) = self.csrc(self.active) else {
+                return;
+            };
+            if self.demo_state == 0
+                && !self.sources[si].tables.is_empty()
+                && self.consoles[self.active].connected
+            {
+                self.show_log = false;
+                self.execute_at_caret();
+                let id = self.sources[si].ds.id.clone();
+                self.open_erd(
+                    &id,
+                    erd::Scope::Schema("main".into()),
+                    crate::erd::canvas::Mode::Diagram,
+                    Some("main.orders".into()),
+                );
+                self.demo_state = 1;
+            } else if self.demo_state == 1
+                && self.demo_ready_tab().is_some()
+                && self.erds.last().is_some_and(erd::ErdView::settled)
+            {
                 self.demo_state = 3;
             }
             return;
@@ -3624,6 +3669,7 @@ impl DataFastzApp {
                         "erd-light",
                         "erd-focus",
                         "graph",
+                        "sqlite",
                     ]
                     .contains(&m) =>
             {

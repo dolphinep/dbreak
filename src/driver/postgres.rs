@@ -15,6 +15,9 @@ pub struct Postgres;
 pub static PG: Postgres = Postgres;
 
 impl Dialect for Postgres {
+    fn engine(&self) -> Engine {
+        Engine::Postgres
+    }
     fn name(&self) -> &'static str {
         "PostgreSQL"
     }

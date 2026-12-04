@@ -1,6 +1,7 @@
-//! Execution plan model: parse the JSON that `EXPLAIN (FORMAT JSON)` returns
-//! into a tree of nodes the UI can draw (DataGrip's plan tab shows the same
-//! tree: node type, relation, cost, estimated / actual rows).
+//! Execution plan model: parse what an engine's EXPLAIN returns into a tree of
+//! nodes the UI can draw (DataGrip's plan tab shows the same tree: node type,
+//! relation, cost, estimated / actual rows). PostgreSQL: `EXPLAIN (FORMAT
+//! JSON)`; SQLite: the `EXPLAIN QUERY PLAN` rows (steps only, no costs).
 
 use serde_json::Value;
 
@@ -20,6 +21,8 @@ pub struct PlanNode {
     /// Extra lines shown under the node (Filter, Index Cond, Sort Key, …).
     pub extras: Vec<(String, String)>,
     pub children: Vec<PlanNode>,
+    /// Reads the whole table (highlighted: the usual suspect).
+    pub full_scan: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +30,14 @@ pub struct Plan {
     pub root: PlanNode,
     pub planning_ms: Option<f64>,
     pub execution_ms: Option<f64>,
+    /// The engine reports costs / row estimates / widths per node.
+    pub costs: bool,
+    pub widths: bool,
+    /// What the tab says about the plan when there are no costs.
+    pub note: Option<String>,
+    /// The raw plan for "Copy …" and the button's label.
+    pub raw: String,
+    pub raw_label: &'static str,
 }
 
 const EXTRA_KEYS: &[&str] = &[
@@ -108,6 +119,7 @@ fn node(v: &Value) -> PlanNode {
         .map(|a| a.iter().map(node).collect())
         .unwrap_or_default();
     PlanNode {
+        full_scan: node_type.contains("Seq Scan"),
         node_type,
         detail,
         startup_cost: num(v, "Startup Cost").unwrap_or(0.0),
@@ -132,6 +144,71 @@ pub fn parse(json: &str) -> Option<Plan> {
         root,
         planning_ms: num(top, "Planning Time"),
         execution_ms: num(top, "Execution Time"),
+        costs: true,
+        widths: true,
+        note: None,
+        raw: json.to_owned(),
+        raw_label: "Copy JSON",
+    })
+}
+
+/// A step of SQLite's plan: the detail text is the whole label.
+fn step(detail: &str) -> PlanNode {
+    PlanNode {
+        node_type: detail.to_owned(),
+        detail: String::new(),
+        startup_cost: 0.0,
+        total_cost: 0.0,
+        plan_rows: 0.0,
+        plan_width: 0.0,
+        actual_rows: None,
+        actual_ms: None,
+        loops: None,
+        extras: Vec::new(),
+        children: Vec::new(),
+        // "SCAN t" reads the table; "SCAN t USING COVERING INDEX i" does not.
+        full_scan: detail.starts_with("SCAN ") && !detail.contains(" USING "),
+    }
+}
+
+/// SQLite's `EXPLAIN QUERY PLAN` rows `(id, parent, notused, detail)` as a
+/// tree. Several top-level steps hang under one "QUERY PLAN" root.
+pub fn parse_sqlite(rows: &[(i64, i64, String)]) -> Option<Plan> {
+    if rows.is_empty() {
+        return None;
+    }
+    fn build(parent: i64, rows: &[(i64, i64, String)]) -> Vec<PlanNode> {
+        rows.iter()
+            .filter(|(id, p, _)| *p == parent && *id != parent)
+            .map(|(id, _, d)| {
+                let mut n = step(d);
+                n.children = build(*id, rows);
+                n
+            })
+            .collect()
+    }
+    let mut top = build(0, rows);
+    let root = if top.len() == 1 {
+        top.remove(0)
+    } else {
+        let mut r = step("QUERY PLAN");
+        r.children = top;
+        r
+    };
+    let raw = rows
+        .iter()
+        .map(|(id, p, d)| format!("{id}\t{p}\t{d}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(Plan {
+        root,
+        planning_ms: None,
+        execution_ms: None,
+        costs: false,
+        widths: false,
+        note: Some("SQLite EXPLAIN QUERY PLAN: the steps it takes, no costs".into()),
+        raw,
+        raw_label: "Copy plan",
     })
 }
 
@@ -143,11 +220,34 @@ pub fn from_page(page: &crate::driver::Page) -> Option<Plan> {
         let json = page.rows[0].first()?.as_deref()?;
         return parse(json);
     }
+    let names: Vec<&str> = page.columns.iter().map(|c| c.name.as_str()).collect();
+    if names == ["id", "parent", "notused", "detail"] {
+        let rows: Vec<(i64, i64, String)> = page
+            .rows
+            .iter()
+            .filter_map(|r| {
+                let n = |i: usize| r.get(i)?.as_deref()?.parse::<i64>().ok();
+                Some((n(0)?, n(1)?, r.get(3)?.clone().unwrap_or_default()))
+            })
+            .collect();
+        return parse_sqlite(&rows);
+    }
     None
 }
 
-/// `explain (…) select …` → `select …` (for the plan tab's title).
+/// `explain (…) select …` → `select …` (for the plan tab's title); also
+/// SQLite's `explain query plan …` and MySQL's `explain format=json …`.
 pub fn strip_explain(sql: &str) -> &str {
+    let lower = sql.to_ascii_lowercase();
+    for prefix in [
+        "explain query plan ",
+        "explain format=json ",
+        "explain analyze ",
+    ] {
+        if lower.starts_with(prefix) {
+            return sql[prefix.len()..].trim();
+        }
+    }
     sql.split_once(')')
         .map(|(_, rest)| rest.trim())
         .unwrap_or(sql)
@@ -206,6 +306,35 @@ mod tests {
         assert_eq!(p.root.flatten().len(), 4);
         assert_eq!(p.execution_ms, Some(5.1));
         assert!((p.root.own_cost() - 160.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sqlite_query_plan_becomes_a_tree() {
+        let rows = vec![
+            (3, 0, "SCAN o".to_owned()),
+            (
+                5,
+                0,
+                "SEARCH m USING INTEGER PRIMARY KEY (rowid=?)".to_owned(),
+            ),
+            (8, 0, "USE TEMP B-TREE FOR ORDER BY".to_owned()),
+        ];
+        let p = parse_sqlite(&rows).expect("plan");
+        assert_eq!(p.root.label(), "QUERY PLAN");
+        assert_eq!(p.root.children.len(), 3);
+        assert!(p.root.children[0].full_scan);
+        assert!(!p.root.children[1].full_scan);
+        assert!(!p.costs);
+        // Nested: a correlated subquery under its parent step.
+        let rows = vec![
+            (2, 0, "SCAN t".into()),
+            (4, 2, "CORRELATED SCALAR SUBQUERY 1".into()),
+        ];
+        let p = parse_sqlite(&rows).expect("plan");
+        assert_eq!(p.root.label(), "SCAN t");
+        assert_eq!(p.root.children[0].label(), "CORRELATED SCALAR SUBQUERY 1");
+        assert_eq!(strip_explain("EXPLAIN QUERY PLAN select 1"), "select 1");
+        assert_eq!(strip_explain("explain (format json) select 1"), "select 1");
     }
 
     #[test]

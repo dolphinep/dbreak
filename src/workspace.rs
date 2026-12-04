@@ -27,6 +27,38 @@ pub const DEFAULT_WORKSPACE: &str = "default";
 pub enum Kind {
     #[default]
     Postgres,
+    Sqlite,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 2] = [Kind::Postgres, Kind::Sqlite];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Postgres => "PostgreSQL",
+            Kind::Sqlite => "SQLite",
+        }
+    }
+
+    /// Short tag for the explorer root.
+    pub fn short(self) -> &'static str {
+        match self {
+            Kind::Postgres => "pg",
+            Kind::Sqlite => "sqlite",
+        }
+    }
+
+    /// The engine talks to a server (host, port, user, TLS, SSH).
+    pub fn networked(self) -> bool {
+        !matches!(self, Kind::Sqlite)
+    }
+
+    pub fn default_port(self) -> u16 {
+        match self {
+            Kind::Postgres => 5432,
+            Kind::Sqlite => 0,
+        }
+    }
 }
 
 /// Environment group shown in the explorer; `prod` turns the guard on.
@@ -176,8 +208,11 @@ impl DataSource {
         self.read_only || self.group == Group::Prod
     }
 
-    /// `user@host:port/db`, for the status bar and logs.
+    /// `user@host:port/db` (a file name for SQLite), for the status bar and logs.
     pub fn label(&self) -> String {
+        if !self.kind.networked() {
+            return file_label(&self.path);
+        }
         format!(
             "{}@{}:{}/{}",
             self.user, self.host, self.port, self.database
@@ -309,6 +344,18 @@ pub fn migrate_legacy(root: &Path) {
             }
         }
     }
+}
+
+/// `shop.sqlite` / `:memory:` — the last part of a database file path.
+pub fn file_label(path: &str) -> String {
+    let p = path.trim();
+    if p.is_empty() || p == ":memory:" {
+        return ":memory:".into();
+    }
+    Path::new(p)
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.to_owned())
 }
 
 /// A console name that is safe as a file stem: letters, digits, `-`, `_`, `.`.

@@ -16,6 +16,7 @@ use std::time::Instant;
 use crate::workspace::{DataSource, SshTunnel, SslMode};
 
 pub mod postgres;
+pub mod sqlite;
 
 pub use crate::workspace::Kind as Engine;
 
@@ -49,6 +50,7 @@ impl TypeKind {
 
 /// Pure, engine-specific SQL text rules. No I/O; every method is unit-tested.
 pub trait Dialect: Sync {
+    fn engine(&self) -> Engine;
     /// "PostgreSQL", "SQLite", "MySQL".
     fn name(&self) -> &'static str;
     /// Quote an identifier only when it needs it.
@@ -123,6 +125,7 @@ pub trait Dialect: Sync {
 pub fn dialect(engine: Engine) -> &'static dyn Dialect {
     match engine {
         Engine::Postgres => &postgres::PG,
+        Engine::Sqlite => &sqlite::SQLITE,
     }
 }
 
@@ -183,6 +186,7 @@ pub struct ExportJob {
 async fn connect(info: &ConnectionInfo) -> anyhow::Result<Box<dyn Driver>> {
     match info.engine {
         Engine::Postgres => Ok(Box::new(postgres::PgDriver::connect(info).await?)),
+        Engine::Sqlite => Ok(Box::new(sqlite::SqliteDriver::connect(info).await?)),
     }
 }
 
@@ -191,6 +195,7 @@ async fn connect(info: &ConnectionInfo) -> anyhow::Result<Box<dyn Driver>> {
 pub fn test_connection(info: &ConnectionInfo) -> Result<(String, u128, u128), String> {
     match info.engine {
         Engine::Postgres => postgres::test_connection(info),
+        Engine::Sqlite => sqlite::test_connection(info),
     }
 }
 
@@ -394,6 +399,9 @@ impl ConnectionInfo {
     }
 
     pub fn label(&self) -> String {
+        if !self.engine.networked() {
+            return crate::workspace::file_label(&self.path);
+        }
         format!(
             "{}@{}:{}/{}",
             self.user, self.host, self.port, self.database
@@ -719,6 +727,7 @@ fn worker(
         let response = match req {
             Request::Connect(info) => match rt.block_on(connect(&info)) {
                 Ok(driver) => {
+                    debug_assert_eq!(driver.dialect().engine(), info.engine);
                     set_cancel(driver.canceller());
                     session = Some(Session {
                         driver,
@@ -995,7 +1004,7 @@ fn error(id: Option<u64>, e: anyhow::Error) -> Response {
 
 /// "db error" alone helps nobody: each engine adds its own detail.
 pub fn describe(e: &anyhow::Error) -> String {
-    if let Some(s) = postgres::describe(e) {
+    if let Some(s) = postgres::describe(e).or_else(|| sqlite::describe(e)) {
         return s;
     }
     e.to_string()

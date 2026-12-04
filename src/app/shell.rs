@@ -322,10 +322,18 @@ impl DataFastzApp {
                 let n = find(tree, |t| matches!(t, Tab::Console(_) | Tab::Erd(_)))
                     .map(|(n, _)| n)
                     .unwrap_or(NodeIndex::root());
-                if let Some(leaf) = tree[n].get_leaf_mut() {
+                // The `sqlite` demo shows the result rows and the diagram side by side.
+                let beside = self.demo.as_deref() == Some("sqlite");
+                if beside {
+                    tree.split_right(n, 0.34, vec![Tab::Erd(v.uid)]);
+                } else if let Some(leaf) = tree[n].get_leaf_mut() {
                     leaf.append_tab(Tab::Erd(v.uid));
                 }
-                let want = if self.demo.is_some() { 0.8 } else { 0.62 };
+                let want = match self.demo.as_deref() {
+                    Some("sqlite") => 0.6,
+                    Some(_) => 0.8,
+                    None => 0.62,
+                };
                 if n.is_left()
                     && let Some(parent) = n.parent()
                     && let egui_dock::Node::Vertical(split) = &mut tree[parent]
@@ -553,7 +561,10 @@ impl DataFastzApp {
                         let col = si
                             .map(|i| sources::src_color(&self.sources[i].ds))
                             .unwrap_or(p.text_dim);
-                        ui.label(RichText::new(icon::DATABASE).color(col));
+                        let glyph = si
+                            .map(|i| sources::engine_icon(self.sources[i].ds.kind))
+                            .unwrap_or(icon::DATABASE);
+                        ui.label(RichText::new(glyph).color(col));
                         ui.label(RichText::new(label).size(12.5));
                         ui.label(
                             RichText::new(icon::CARET_DOWN)
@@ -1152,7 +1163,7 @@ impl DataFastzApp {
         for st in &self.sources {
             v.push((
                 PaletteItem {
-                    icon: icon::DATABASE,
+                    icon: sources::engine_icon(st.ds.kind),
                     label: format!("Use data source {}", st.ds.name),
                     detail: "source",
                     keys: "",

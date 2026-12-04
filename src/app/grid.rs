@@ -74,35 +74,36 @@ pub(super) fn plan_view(ui: &mut egui::Ui, t: &ResultTab, compact: bool) {
     let c = pal(ui);
     let total = p.root.total_cost.max(1e-9);
     let analyzed = p.root.actual_rows.is_some();
+    let costs = p.costs;
+    let widths = p.widths;
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(format!("{}  Execution plan", icon::TREE_STRUCTURE))
                 .family(semibold())
                 .color(c.text),
         );
-        let mut meta = format!("total cost {:.2}", p.root.total_cost);
-        if let Some(ms) = p.planning_ms {
-            meta.push_str(&format!(" · planning {ms:.2} ms"));
-        }
-        if let Some(ms) = p.execution_ms {
-            meta.push_str(&format!(" · execution {ms:.2} ms"));
-        }
-        if !analyzed {
-            meta.push_str(" · estimates only (Explain analyze for actual rows)");
-        }
+        let meta = match &p.note {
+            Some(note) => note.clone(),
+            None => {
+                let mut meta = format!("total cost {:.2}", p.root.total_cost);
+                if let Some(ms) = p.planning_ms {
+                    meta.push_str(&format!(" · planning {ms:.2} ms"));
+                }
+                if let Some(ms) = p.execution_ms {
+                    meta.push_str(&format!(" · execution {ms:.2} ms"));
+                }
+                if !analyzed {
+                    meta.push_str(" · estimates only (Explain analyze for actual rows)");
+                }
+                meta
+            }
+        };
         ui.label(RichText::new(meta).size(FS_SMALL).color(c.text_dim));
-        let json = t
-            .page
-            .as_ref()
-            .and_then(|pg| pg.rows.first())
-            .and_then(|r| r.first())
-            .cloned()
-            .flatten();
-        if let Some(json) = json
-            && w::icon_label_button(ui, true, icon::COPY, "Copy JSON", "copy the raw plan")
+        if !p.raw.is_empty()
+            && w::icon_label_button(ui, true, icon::COPY, p.raw_label, "copy the raw plan")
                 .clicked()
         {
-            ui.ctx().copy_text(json);
+            ui.ctx().copy_text(p.raw.clone());
         }
     });
     let rows = p.root.flatten();
@@ -112,10 +113,15 @@ pub(super) fn plan_view(ui: &mut egui::Ui, t: &ResultTab, compact: bool) {
         let mut table = TableBuilder::new(ui)
             .striped(true)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(TCol::remainder().at_least(260.0))
-            .column(TCol::exact(bar_w + 70.0))
-            .column(TCol::exact(90.0))
-            .column(TCol::exact(90.0));
+            .column(TCol::remainder().at_least(260.0));
+        if costs {
+            table = table
+                .column(TCol::exact(bar_w + 70.0))
+                .column(TCol::exact(90.0));
+        }
+        if widths {
+            table = table.column(TCol::exact(90.0));
+        }
         if analyzed {
             table = table.column(TCol::exact(90.0));
         }
@@ -127,9 +133,13 @@ pub(super) fn plan_view(ui: &mut egui::Ui, t: &ResultTab, compact: bool) {
         table
             .header(text_h, |mut h| {
                 head(&mut h, "node");
-                head(&mut h, "cost (own)");
-                head(&mut h, "est. rows");
-                head(&mut h, "width");
+                if costs {
+                    head(&mut h, "cost (own)");
+                    head(&mut h, "est. rows");
+                }
+                if widths {
+                    head(&mut h, "width");
+                }
                 if analyzed {
                     head(&mut h, "actual rows");
                 }
@@ -146,7 +156,7 @@ pub(super) fn plan_view(ui: &mut egui::Ui, t: &ResultTab, compact: bool) {
                                 );
                             }
                             let label = RichText::new(n.label()).monospace();
-                            let label = if n.node_type.contains("Seq Scan") {
+                            let label = if n.full_scan {
                                 label.color(c.yolk_text)
                             } else {
                                 label.color(c.text)
@@ -171,34 +181,38 @@ pub(super) fn plan_view(ui: &mut egui::Ui, t: &ResultTab, compact: bool) {
                             let _ = r;
                         });
                     });
-                    row.col(|ui| {
-                        let own = n.own_cost();
-                        let frac = (own / total) as f32;
-                        ui.horizontal(|ui| {
-                            let (rect, _) =
-                                ui.allocate_exact_size(egui::vec2(bar_w, 8.0), Sense::hover());
-                            ui.painter().rect_filled(rect, 4.0, c.surface2);
-                            let fill = egui::Rect::from_min_size(
-                                rect.min,
-                                egui::vec2(bar_w * frac.clamp(0.0, 1.0), rect.height()),
-                            );
-                            let col = if frac > 0.5 {
-                                c.danger
-                            } else if frac > 0.2 {
-                                c.yolk
-                            } else {
-                                c.accent
-                            };
-                            ui.painter().rect_filled(fill, 4.0, col);
-                            ui.monospace(format!("{own:.1}"));
+                    if costs {
+                        row.col(|ui| {
+                            let own = n.own_cost();
+                            let frac = (own / total) as f32;
+                            ui.horizontal(|ui| {
+                                let (rect, _) =
+                                    ui.allocate_exact_size(egui::vec2(bar_w, 8.0), Sense::hover());
+                                ui.painter().rect_filled(rect, 4.0, c.surface2);
+                                let fill = egui::Rect::from_min_size(
+                                    rect.min,
+                                    egui::vec2(bar_w * frac.clamp(0.0, 1.0), rect.height()),
+                                );
+                                let col = if frac > 0.5 {
+                                    c.danger
+                                } else if frac > 0.2 {
+                                    c.yolk
+                                } else {
+                                    c.accent
+                                };
+                                ui.painter().rect_filled(fill, 4.0, col);
+                                ui.monospace(format!("{own:.1}"));
+                            });
                         });
-                    });
-                    row.col(|ui| {
-                        ui.monospace(with_commas(n.plan_rows as usize));
-                    });
-                    row.col(|ui| {
-                        ui.monospace(format!("{}", n.plan_width as usize));
-                    });
+                        row.col(|ui| {
+                            ui.monospace(with_commas(n.plan_rows as usize));
+                        });
+                    }
+                    if widths {
+                        row.col(|ui| {
+                            ui.monospace(format!("{}", n.plan_width as usize));
+                        });
+                    }
                     if analyzed {
                         row.col(|ui| {
                             let a = n.actual_rows.unwrap_or(0.0) * n.loops.unwrap_or(1.0);
