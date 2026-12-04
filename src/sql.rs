@@ -326,9 +326,196 @@ pub fn bind_parameters(text: &str, values: &std::collections::BTreeMap<String, S
     out
 }
 
+/// Does a statement only read, or may it change data / schema? Used by the
+/// prod guard. Decided by the first keyword (`select`, `with`, `explain`,
+/// `show`, `values`, `table` read), refined where the first keyword lies:
+/// `select … into` creates a table, a `with` that contains a DML verb writes,
+/// and `explain analyze` runs the statement it explains. Transaction and
+/// session commands (`begin`, `commit`, `set`, …) count as reads: they
+/// change nothing on disk by themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+}
+
+pub fn classify(text: &str) -> Access {
+    classify_words(&words(text))
+}
+
+fn classify_words(w: &[String]) -> Access {
+    let Some(first) = w.first() else {
+        return Access::Read;
+    };
+    let has = |k: &[&str]| w.iter().any(|x| k.contains(&x.as_str()));
+    match first.as_str() {
+        "select" => {
+            if has(&["into"]) {
+                Access::Write
+            } else {
+                Access::Read
+            }
+        }
+        "with" => {
+            if has(&["insert", "update", "delete", "merge", "into"]) {
+                Access::Write
+            } else {
+                Access::Read
+            }
+        }
+        "values" | "table" | "show" => Access::Read,
+        "explain" => {
+            const OPTS: &[&str] = &[
+                "analyze",
+                "analyse",
+                "verbose",
+                "costs",
+                "buffers",
+                "format",
+                "json",
+                "text",
+                "xml",
+                "yaml",
+                "settings",
+                "wal",
+                "timing",
+                "summary",
+                "memory",
+                "serialize",
+                "generic_plan",
+                "true",
+                "false",
+                "on",
+                "off",
+                "1",
+                "0",
+                "none",
+                "binary",
+            ];
+            let mut analyze = false;
+            let mut i = 1;
+            while i < w.len() && OPTS.contains(&w[i].as_str()) {
+                if w[i] == "analyze" || w[i] == "analyse" {
+                    let off = w
+                        .get(i + 1)
+                        .is_some_and(|n| matches!(n.as_str(), "false" | "off" | "0"));
+                    analyze = !off;
+                }
+                i += 1;
+            }
+            if analyze {
+                classify_words(&w[i..])
+            } else {
+                Access::Read
+            }
+        }
+        "begin" | "start" | "commit" | "end" | "rollback" | "abort" | "savepoint" | "release"
+        | "set" | "reset" | "discard" | "fetch" | "move" | "close" | "declare" | "listen"
+        | "unlisten" | "deallocate" => Access::Read,
+        _ => Access::Write,
+    }
+}
+
+/// Lower-cased words of a statement outside strings, quoted identifiers and
+/// comments (numbers included, punctuation dropped).
+fn words(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < n {
+        match bytes[i] {
+            b'\'' => i = skip_quoted(bytes, i, b'\''),
+            b'"' => i = skip_quoted(bytes, i, b'"'),
+            b'$' => match dollar_tag_end(bytes, i) {
+                Some(tag_end) => {
+                    let tag = &bytes[i..=tag_end];
+                    let mut j = tag_end + 1;
+                    while j + tag.len() <= n && &bytes[j..j + tag.len()] != tag {
+                        j += 1;
+                    }
+                    i = (j + tag.len()).min(n);
+                }
+                None => i += 1,
+            },
+            b'-' if i + 1 < n && bytes[i + 1] == b'-' => {
+                while i < n && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < n && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(n);
+            }
+            c if c.is_ascii_alphanumeric() || c == b'_' => {
+                let s = i;
+                while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                out.push(text[s..i].to_ascii_lowercase());
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classify_reads() {
+        for s in [
+            "select * from menu",
+            "  (select 1)",
+            "SELECT 'insert into x' as t",
+            "with a as (select 1) select * from a",
+            "values (1), (2)",
+            "table menu",
+            "show search_path",
+            "explain select 1",
+            "explain (format json) update menu set price = 1",
+            "explain (analyze false) delete from menu",
+            "explain analyze select 1",
+            "begin",
+            "commit",
+            "set statement_timeout = 0",
+            "-- update\nselect 1",
+            "select $$delete$$",
+            "",
+        ] {
+            assert_eq!(classify(s), Access::Read, "{s}");
+        }
+    }
+
+    #[test]
+    fn classify_writes() {
+        for s in [
+            "update menu set price = 1",
+            "insert into menu values (1)",
+            "delete from menu",
+            "merge into t using s on true when matched then delete",
+            "create table x (id int)",
+            "drop table menu",
+            "alter table menu add column x int",
+            "truncate menu",
+            "grant select on menu to public",
+            "select * into backup from menu",
+            "with d as (delete from menu returning *) select * from d",
+            "explain analyze update menu set price = 1",
+            "explain (analyze, buffers, format json) insert into t values (1)",
+            "copy menu from stdin",
+            "do $$ begin end $$",
+            "call p()",
+            "vacuum menu",
+        ] {
+            assert_eq!(classify(s), Access::Write, "{s}");
+        }
+    }
 
     #[test]
     fn splits_on_semicolons_outside_strings_and_comments() {

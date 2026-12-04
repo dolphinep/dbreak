@@ -1,0 +1,1643 @@
+//! V3: data sources. Several at once, each with its own introspection
+//! session and schema model; consoles bind to one; the prod guard; the
+//! explorer roots; the connection editor.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::LazyLock;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Color32, FontId, RichText, Sense};
+
+use super::*;
+use crate::secrets::Stored;
+use crate::sql::Access;
+use crate::workspace::{self as wsp, DataSource, Group, SshTunnel, SslMode};
+
+/// How long "allow writes" lasts on a guarded source.
+pub(super) const WRITE_WINDOW: Duration = Duration::from_secs(600);
+
+/// One data source at run time.
+pub(super) struct SourceState {
+    pub ds: DataSource,
+    /// Written to workspace.toml (false for the `PG*` env source and demos).
+    pub saved: bool,
+    /// Introspection session (always read-only).
+    pub db: DbHandle,
+    /// `user@host:port/db` once connected.
+    pub connected: Option<String>,
+    pub connecting: bool,
+    /// Last connect error; stops lazy reconnects until the user retries.
+    pub failed: Option<String>,
+    pub tables: Vec<TableInfo>,
+    pub columns: HashMap<(String, String), Vec<ColumnInfo>>,
+    /// Guarded sources: writes allowed until then.
+    pub writes_until: Option<Instant>,
+}
+
+impl SourceState {
+    pub fn new(ds: DataSource, saved: bool, ctx: &egui::Context) -> Self {
+        let ctx = ctx.clone();
+        Self {
+            ds,
+            saved,
+            db: DbHandle::spawn(move || ctx.request_repaint()),
+            connected: None,
+            connecting: false,
+            failed: None,
+            tables: Vec::new(),
+            columns: HashMap::new(),
+            writes_until: None,
+        }
+    }
+
+    pub fn writes_open(&self) -> bool {
+        !self.ds.guarded() || self.writes_until.is_some_and(|t| t > Instant::now())
+    }
+}
+
+static NO_COLUMNS: LazyLock<HashMap<(String, String), Vec<ColumnInfo>>> =
+    LazyLock::new(HashMap::new);
+
+/// Columns model of source `si` (empty when there is none).
+pub(super) fn cols_in(
+    sources: &[SourceState],
+    si: Option<usize>,
+) -> &HashMap<(String, String), Vec<ColumnInfo>> {
+    si.and_then(|i| sources.get(i))
+        .map(|s| &s.columns)
+        .unwrap_or(&NO_COLUMNS)
+}
+
+pub(super) fn src_color(ds: &DataSource) -> Color32 {
+    let [r, g, b] = ds.rgb();
+    Color32::from_rgb(r, g, b)
+}
+
+/// "● name" with the dot in the source colour.
+pub(super) fn source_job(ds: &DataSource, text: Color32, size: f32) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let fmt = |c: Color32| TextFormat {
+        font_id: FontId::proportional(size),
+        color: c,
+        ..Default::default()
+    };
+    job.append("● ", 0.0, fmt(src_color(ds)));
+    job.append(&ds.name, 0.0, fmt(text));
+    job
+}
+
+/// Result of "Test connection", filled in by a background thread.
+pub(super) enum TestState {
+    Idle,
+    Running(Receiver<Result<(String, u128, u128), String>>),
+    Done(Result<(String, u128, u128), String>),
+}
+
+/// The connection editor window (replaces the V1 Connect window).
+pub(super) struct SourceEditor {
+    pub draft: DataSource,
+    /// `None`: a new source.
+    pub editing: Option<String>,
+    pub password: String,
+    pub password_changed: bool,
+    pub url: String,
+    pub note: Option<(bool, String)>,
+    pub port: String,
+    pub use_ssh: bool,
+    pub ssh: SshTunnel,
+    pub ssh_port: String,
+    pub test: TestState,
+}
+
+impl SourceEditor {
+    pub fn new(draft: DataSource, editing: Option<String>) -> Self {
+        let ssh = draft.ssh.clone().unwrap_or_default();
+        Self {
+            port: draft.port.to_string(),
+            ssh_port: ssh.port.to_string(),
+            use_ssh: draft.ssh.is_some(),
+            ssh,
+            draft,
+            editing,
+            password: String::new(),
+            password_changed: false,
+            url: String::new(),
+            note: None,
+            test: TestState::Idle,
+        }
+    }
+
+    /// The draft with the port / SSH fields folded in.
+    fn built(&self) -> Result<DataSource, String> {
+        let mut d = self.draft.clone();
+        d.name = d.name.trim().to_owned();
+        if d.name.is_empty() {
+            return Err("give the data source a name".into());
+        }
+        d.port = self
+            .port
+            .trim()
+            .parse()
+            .map_err(|_| format!("port {:?} is not a number", self.port))?;
+        d.ssh = if self.use_ssh {
+            let mut s = self.ssh.clone();
+            s.port = self
+                .ssh_port
+                .trim()
+                .parse()
+                .map_err(|_| format!("SSH port {:?} is not a number", self.ssh_port))?;
+            Some(s)
+        } else {
+            None
+        };
+        Ok(d)
+    }
+
+    fn apply_url(&mut self) {
+        match wsp::parse_url(&self.url) {
+            Ok(u) => {
+                if let Some(h) = u.host {
+                    self.draft.host = h;
+                }
+                if let Some(p) = u.port {
+                    self.port = p.to_string();
+                }
+                if let Some(x) = u.user {
+                    self.draft.user = x;
+                }
+                if let Some(d) = u.database {
+                    if self.draft.name.is_empty() {
+                        self.draft.name = d.clone();
+                    }
+                    self.draft.database = d;
+                }
+                if let Some(s) = u.ssl {
+                    self.draft.ssl = s;
+                }
+                let pw = u.password.is_some();
+                if let Some(p) = u.password {
+                    self.password = p;
+                    self.password_changed = true;
+                }
+                // Never keep a URL with a password on screen.
+                self.url.clear();
+                self.note = Some((
+                    true,
+                    if pw {
+                        "filled from the URL; the password goes to the keychain on save".into()
+                    } else {
+                        "filled from the URL".into()
+                    },
+                ));
+            }
+            Err(e) => self.note = Some((false, e)),
+        }
+    }
+}
+
+/// Things the explorer asks for while it is drawn (applied afterwards).
+pub(super) enum ExplorerAct {
+    OpenTable(usize, String, String),
+    Ddl(usize, String, String),
+    Paste(String),
+    Connect(usize),
+    Disconnect(usize),
+    Reload(usize),
+    Edit(usize),
+    Duplicate(usize),
+    Delete(usize),
+    NewConsole(usize),
+    Toggle(egui::Id),
+}
+
+impl DataFastzApp {
+    // ------------------------------------------------------------ lookups
+
+    pub(super) fn src_index(&self, id: &str) -> Option<usize> {
+        self.sources.iter().position(|s| s.ds.id == id)
+    }
+
+    /// Source index of console `ci`.
+    pub(super) fn csrc(&self, ci: usize) -> Option<usize> {
+        self.consoles
+            .get(ci)
+            .and_then(|c| self.src_index(&c.source))
+    }
+
+    /// Schema model of the active console's source.
+    pub(super) fn tables(&self) -> &[TableInfo] {
+        self.csrc(self.active)
+            .map(|i| self.sources[i].tables.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub(super) fn columns(&self) -> &HashMap<(String, String), Vec<ColumnInfo>> {
+        cols_in(&self.sources, self.csrc(self.active))
+    }
+
+    /// Name of console `ci`'s source, for tabs and history.
+    pub(super) fn source_name(&self, ci: usize) -> String {
+        self.csrc(ci)
+            .map(|i| self.sources[i].ds.name.clone())
+            .unwrap_or_default()
+    }
+
+    /// (id, name) stamped on a new result tab of console `ci`.
+    pub(super) fn tab_source(&self, ci: usize) -> (String, String) {
+        (self.consoles[ci].source.clone(), self.source_name(ci))
+    }
+
+    fn conn_info(&mut self, si: usize) -> ConnectionInfo {
+        let id = self.sources[si].ds.id.clone();
+        let pw = self.secrets.get(&id).unwrap_or_default();
+        ConnectionInfo::from_source(&self.sources[si].ds, pw)
+    }
+
+    // --------------------------------------------------------- connecting
+
+    /// Connect a source: its introspection session and every console bound
+    /// to it that has no session yet.
+    pub(super) fn connect_source(&mut self, si: usize) {
+        let s = &self.sources[si];
+        if s.connecting || s.connected.is_some() {
+            self.connect_bound_consoles(si);
+            return;
+        }
+        let info = self.conn_info(si);
+        let s = &mut self.sources[si];
+        s.connecting = true;
+        s.failed = None;
+        let via = if info.ssh.is_some() { " via SSH" } else { "" };
+        let msg = format!("connecting to {} ({}){via}…", s.ds.name, info.label());
+        let mut schema_info = info.clone();
+        // Introspection never writes.
+        schema_info.read_only = true;
+        s.db.send(Request::Connect(schema_info));
+        self.log(msg, false);
+        self.connect_bound_consoles(si);
+    }
+
+    fn connect_bound_consoles(&mut self, si: usize) {
+        let id = self.sources[si].ds.id.clone();
+        let todo: Vec<usize> = (0..self.consoles.len())
+            .filter(|&ci| {
+                let c = &self.consoles[ci];
+                c.source == id && !c.connected && !c.connecting
+            })
+            .collect();
+        if todo.is_empty() {
+            return;
+        }
+        let info = self.conn_info(si);
+        for ci in todo {
+            self.consoles[ci].connecting = true;
+            self.consoles[ci].db.send(Request::Connect(info.clone()));
+        }
+    }
+
+    pub(super) fn disconnect_source(&mut self, si: usize) {
+        let id = self.sources[si].ds.id.clone();
+        self.sources[si].db.send(Request::Disconnect);
+        self.sources[si].connecting = false;
+        for c in self.consoles.iter_mut().filter(|c| c.source == id) {
+            c.db.send(Request::Disconnect);
+            c.connecting = false;
+        }
+    }
+
+    pub(super) fn reload_schema(&mut self, si: usize) {
+        if self.sources[si].connected.is_some() {
+            self.sources[si].db.send(Request::LoadSchema);
+        } else {
+            self.connect_source(si);
+        }
+    }
+
+    /// Make sure console `ci` has (or is getting) a session.
+    pub(super) fn ensure_console(&mut self, ci: usize) {
+        let c = &self.consoles[ci];
+        if c.connected || c.connecting {
+            return;
+        }
+        if let Some(si) = self.csrc(ci) {
+            self.connect_source(si);
+        }
+    }
+
+    /// Bind console `ci` to source `id`, reconnecting its session.
+    pub(super) fn bind_console(&mut self, ci: usize, id: &str) {
+        if self.consoles[ci].source == id {
+            return;
+        }
+        let c = &mut self.consoles[ci];
+        c.source = id.to_owned();
+        c.db.send(Request::Disconnect);
+        c.connected = false;
+        c.connecting = false;
+        c.in_tx = false;
+        c.queue.clear();
+        c.chain_error = None;
+        c.chain_current = None;
+        c.guard_block = None;
+        c.completion = None;
+        self.active_source = id.to_owned();
+        if let Some(si) = self.src_index(id) {
+            let name = self.sources[si].ds.name.clone();
+            let cname = self.consoles[ci].name.clone();
+            self.log(format!("{cname}: now bound to {name}"), false);
+            self.connect_source(si);
+        }
+    }
+
+    /// A console bound to source `si`: the active one, another one, or new.
+    pub(super) fn console_for_source(&mut self, si: usize) -> usize {
+        let id = self.sources[si].ds.id.clone();
+        if self.consoles[self.active].source == id {
+            return self.active;
+        }
+        if let Some(ci) = self.consoles.iter().position(|c| c.source == id) {
+            self.active = ci;
+            self.focus_console = Some(self.consoles[ci].uid);
+            return ci;
+        }
+        self.new_console_bound(&id);
+        self.active
+    }
+
+    /// Handle what the introspection sessions said.
+    pub(super) fn drain_sources(&mut self) {
+        for si in 0..self.sources.len() {
+            while let Some(r) = self.sources[si].db.try_recv() {
+                let name = self.sources[si].ds.name.clone();
+                match r {
+                    Response::Connected(label) => {
+                        let s = &mut self.sources[si];
+                        s.connecting = false;
+                        s.failed = None;
+                        s.connected = Some(label.clone());
+                        s.db.send(Request::LoadSchema);
+                        self.log(format!("{name}: connected to {label}"), false);
+                    }
+                    Response::ConnectError(e) => {
+                        let s = &mut self.sources[si];
+                        s.connecting = false;
+                        s.failed = Some(e.clone());
+                        self.log(format!("{name}: connect failed: {e}"), true);
+                    }
+                    Response::Disconnected => {
+                        let s = &mut self.sources[si];
+                        s.connected = None;
+                        s.tables.clear();
+                        s.columns.clear();
+                        self.log(format!("{name}: disconnected"), false);
+                    }
+                    Response::Schema(t) => {
+                        let cols: usize = t.iter().map(|t| t.columns.len()).sum();
+                        self.log(
+                            format!(
+                                "{name}: {} tables/views, {cols} columns introspected",
+                                t.len()
+                            ),
+                            false,
+                        );
+                        let s = &mut self.sources[si];
+                        s.columns = t
+                            .iter()
+                            .map(|t| ((t.schema.clone(), t.name.clone()), t.columns.clone()))
+                            .collect();
+                        s.tables = t;
+                    }
+                    Response::Error { message, .. } => self.log(format!("{name}: {message}"), true),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Every frame: close expired write windows, lock result tabs whose
+    /// session is gone or read-only.
+    pub(super) fn tick_sources(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        for si in 0..self.sources.len() {
+            let Some(until) = self.sources[si].writes_until else {
+                continue;
+            };
+            if until <= now {
+                self.sources[si].writes_until = None;
+                let id = self.sources[si].ds.id.clone();
+                for c in self
+                    .consoles
+                    .iter()
+                    .filter(|c| c.source == id && c.connected)
+                {
+                    c.db.send(Request::SetReadOnly(true));
+                }
+                let name = self.sources[si].ds.name.clone();
+                self.notify(
+                    ToastKind::Info,
+                    format!("{name}: write window closed, read-only again"),
+                );
+            } else {
+                // Keep the countdown moving.
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
+        }
+        for ci in 0..self.consoles.len() {
+            let open = self
+                .csrc(ci)
+                .is_none_or(|si| self.sources[si].writes_open());
+            let c = &mut self.consoles[ci];
+            for t in &mut c.tabs {
+                t.locked = t.source_id != c.source || !open;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- the guard
+
+    /// Statements of `statements` that write, when console `ci`'s source is
+    /// guarded and closed; `None` when they may run.
+    pub(super) fn guard_check(&self, ci: usize, statements: &[sql::Statement]) -> Option<String> {
+        let si = self.csrc(ci)?;
+        let s = &self.sources[si];
+        if s.writes_open() {
+            return None;
+        }
+        let writes: Vec<&sql::Statement> = statements
+            .iter()
+            .filter(|st| sql::classify(&st.text) == Access::Write)
+            .collect();
+        let first = writes.first()?;
+        let head: String = first.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let head: String = head.chars().take(60).collect();
+        let why = if s.ds.group == Group::Prod {
+            "is a prod data source"
+        } else {
+            "is read-only"
+        };
+        Some(format!(
+            "Refused: {} {why}. {} statement{} would change data or schema: {head}{}",
+            s.ds.name,
+            writes.len(),
+            if writes.len() == 1 { "" } else { "s" },
+            if first.text.chars().count() > 60 {
+                "…"
+            } else {
+                ""
+            },
+        ))
+    }
+
+    /// Open the write window on source `si` for every console bound to it.
+    pub(super) fn allow_writes(&mut self, si: usize) {
+        self.sources[si].writes_until = Some(Instant::now() + WRITE_WINDOW);
+        let id = self.sources[si].ds.id.clone();
+        for c in self
+            .consoles
+            .iter()
+            .filter(|c| c.source == id && c.connected)
+        {
+            c.db.send(Request::SetReadOnly(false));
+        }
+        let name = self.sources[si].ds.name.clone();
+        self.log(format!("{name}: writes allowed for 10 minutes"), false);
+        self.notify(
+            ToastKind::Info,
+            format!("{name}: writes allowed for 10 minutes"),
+        );
+    }
+
+    pub(super) fn close_writes(&mut self, si: usize) {
+        if self.sources[si].writes_until.is_some() {
+            self.sources[si].writes_until = Some(Instant::now());
+        }
+    }
+
+    /// "READ-ONLY" / "WRITES 9:41" chip for a guarded source.
+    pub(super) fn guard_chip(&self, ui: &mut egui::Ui, si: usize) -> Option<egui::Response> {
+        let s = self.sources.get(si)?;
+        if !s.ds.guarded() {
+            return None;
+        }
+        let p = pal(ui);
+        Some(match s.writes_until.filter(|t| *t > Instant::now()) {
+            Some(t) => {
+                let left = t.saturating_duration_since(Instant::now()).as_secs();
+                w::chip(
+                    ui,
+                    Some(icon::LOCK_SIMPLE_OPEN),
+                    &format!("WRITES {}:{:02}", left / 60, left % 60),
+                    p.yolk_text,
+                    p.cell_modified,
+                )
+                .on_hover_text("writes allowed on this data source until the timer runs out")
+            }
+            None => w::chip(
+                ui,
+                Some(icon::LOCK_SIMPLE),
+                "READ-ONLY",
+                p.danger,
+                p.danger_bg,
+            )
+            .on_hover_text(
+                "prod / read-only: DML and DDL are refused unless you allow writes for 10 minutes",
+            ),
+        })
+    }
+
+    /// The red strip under the editor after a refused statement.
+    pub(super) fn guard_block_panel(&mut self, ui: &mut egui::Ui) {
+        let ci = self.active;
+        let Some(msg) = self.consoles[ci]
+            .guard_block
+            .as_ref()
+            .map(|b| b.message.clone())
+        else {
+            return;
+        };
+        let p = pal(ui);
+        let mut allow = false;
+        let mut dismiss = false;
+        ui.add_space(S1);
+        w::callout(ui, p.danger, p.danger_bg, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(icon::SHIELD_WARNING)
+                        .color(p.danger)
+                        .size(15.0),
+                );
+                ui.label(RichText::new(&msg).color(p.text));
+            });
+            ui.add_space(S1);
+            ui.horizontal(|ui| {
+                if ui
+                    .button(format!(
+                        "{}  Allow writes for 10 minutes…",
+                        icon::LOCK_SIMPLE_OPEN
+                    ))
+                    .clicked()
+                {
+                    allow = true;
+                }
+                if ui.button("Dismiss").clicked() {
+                    dismiss = true;
+                }
+                ui.label(
+                    RichText::new("nothing was sent to the server")
+                        .size(FS_SMALL)
+                        .color(p.text_faint),
+                );
+            });
+        });
+        if allow && let Some(si) = self.csrc(ci) {
+            self.guard_confirm = Some((si, Some(self.consoles[ci].uid)));
+        }
+        if dismiss {
+            self.consoles[ci].guard_block = None;
+        }
+    }
+
+    /// "Allow writes to <prod> for 10 minutes?" confirmation.
+    pub(super) fn guard_confirm_window(&mut self, ctx: &egui::Context) {
+        let Some((si, console_uid)) = self.guard_confirm else {
+            return;
+        };
+        let Some(s) = self.sources.get(si) else {
+            self.guard_confirm = None;
+            return;
+        };
+        let p = crate::ui::tokens::pal_ctx(ctx);
+        let name = s.ds.name.clone();
+        let label = s.ds.label();
+        let mut answer: Option<bool> = None;
+        egui::Window::new(format!("{}  Allow writes?", icon::SHIELD_WARNING))
+            .id(egui::Id::unique("guard_confirm"))
+            .fade_in(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::DATABASE).color(p.danger));
+                    ui.label(RichText::new(&name).strong().color(p.danger));
+                    ui.label(RichText::new(&label).size(FS_SMALL).color(p.text_faint));
+                });
+                ui.add_space(S2);
+                ui.label(
+                    "For the next 10 minutes, INSERT / UPDATE / DELETE and DDL from every \
+                     console bound to this data source will run, and its tables can be \
+                     edited in the grid. Then it is read-only again.",
+                );
+                ui.add_space(S3);
+                ui.horizontal(|ui| {
+                    let b = egui::Button::new(
+                        RichText::new(format!(
+                            "{}  Allow writes for 10 minutes",
+                            icon::LOCK_SIMPLE_OPEN
+                        ))
+                        .color(Color32::WHITE),
+                    )
+                    .fill(p.danger);
+                    if ui.add(b).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            answer = Some(false);
+        }
+        let Some(yes) = answer else {
+            return;
+        };
+        self.guard_confirm = None;
+        if !yes {
+            return;
+        }
+        self.allow_writes(si);
+        // Run what was refused, in the console it came from.
+        if let Some(ci) = console_uid.and_then(|u| self.find_console(u))
+            && let Some(block) = self.consoles[ci].guard_block.take()
+        {
+            let prev = self.active;
+            self.active = ci;
+            self.run_bound(block.statements);
+            self.active = if prev < self.consoles.len() { prev } else { ci };
+        }
+    }
+
+    // ----------------------------------------------------------- editing
+
+    pub(super) fn open_editor_new(&mut self) {
+        let mut d = DataSource {
+            id: wsp::new_id(),
+            ..Default::default()
+        };
+        d.name = String::new();
+        self.source_editor = Some(SourceEditor::new(d, None));
+    }
+
+    pub(super) fn open_editor(&mut self, si: usize) {
+        let ds = self.sources[si].ds.clone();
+        let id = ds.id.clone();
+        self.source_editor = Some(SourceEditor::new(ds, Some(id)));
+    }
+
+    pub(super) fn duplicate_source(&mut self, si: usize) {
+        let d = self.sources[si].ds.duplicate(wsp::new_id());
+        let pw = self.secrets.get(&self.sources[si].ds.id);
+        let mut e = SourceEditor::new(d, None);
+        if let Some(pw) = pw {
+            e.password = pw;
+            e.password_changed = true;
+        }
+        self.source_editor = Some(e);
+    }
+
+    pub(super) fn delete_source(&mut self, si: usize) {
+        let s = self.sources.remove(si);
+        s.db.send(Request::Disconnect);
+        self.secrets.delete(&s.ds.id);
+        let fallback = self
+            .sources
+            .first()
+            .map(|s| s.ds.id.clone())
+            .unwrap_or_default();
+        if self.active_source == s.ds.id {
+            self.active_source = fallback.clone();
+        }
+        for ci in 0..self.consoles.len() {
+            if self.consoles[ci].source == s.ds.id {
+                if fallback.is_empty() {
+                    self.consoles[ci].source.clear();
+                    self.consoles[ci].db.send(Request::Disconnect);
+                } else {
+                    self.bind_console(ci, &fallback.clone());
+                }
+            }
+        }
+        self.log(format!("data source {} deleted", s.ds.name), false);
+    }
+
+    /// Store the editor's draft: new source or update; returns its index.
+    fn save_editor(&mut self) -> Result<usize, String> {
+        let Some(e) = self.source_editor.as_ref() else {
+            return Err("no editor".into());
+        };
+        let mut ds = e.built()?;
+        let password = e.password.clone();
+        let password_changed = e.password_changed;
+        let editing = e.editing.clone();
+        let si = match editing.and_then(|id| self.src_index(&id)) {
+            Some(si) => {
+                let was_saved = self.sources[si].saved;
+                let old_id = self.sources[si].ds.id.clone();
+                if !was_saved {
+                    // The env / demo source becomes a saved one under a new id.
+                    ds.id = wsp::new_id();
+                    let pw = if password_changed {
+                        password.clone()
+                    } else {
+                        self.secrets.get(&old_id).unwrap_or_default()
+                    };
+                    self.store_password(&ds.id, &pw);
+                    for c in self.consoles.iter_mut().filter(|c| c.source == old_id) {
+                        c.source = ds.id.clone();
+                    }
+                    if self.active_source == old_id {
+                        self.active_source = ds.id.clone();
+                    }
+                    for c in &mut self.consoles {
+                        for t in c.tabs.iter_mut().filter(|t| t.source_id == old_id) {
+                            t.source_id = ds.id.clone();
+                        }
+                    }
+                } else if password_changed {
+                    self.store_password(&ds.id, &password);
+                }
+                let changed = {
+                    let o = &self.sources[si].ds;
+                    o.host != ds.host
+                        || o.port != ds.port
+                        || o.user != ds.user
+                        || o.database != ds.database
+                        || o.ssl != ds.ssl
+                        || o.ssh != ds.ssh
+                        || o.guarded() != ds.guarded()
+                } || password_changed;
+                self.sources[si].ds = ds;
+                self.sources[si].saved = true;
+                let live = self.sources[si].connected.is_some() || self.sources[si].connecting;
+                if changed && live {
+                    // Reconnect everything bound to it with the new settings.
+                    self.disconnect_source(si);
+                    for c in self.consoles.iter_mut() {
+                        c.connected = c.connected && c.source != self.sources[si].ds.id;
+                    }
+                    self.sources[si].connected = None;
+                    self.connect_source(si);
+                }
+                si
+            }
+            None => {
+                if password_changed || !password.is_empty() {
+                    self.store_password(&ds.id, &password);
+                }
+                let name = ds.name.clone();
+                let s = SourceState::new(ds, true, &self.ctx);
+                self.sources.push(s);
+                self.log(format!("data source {name} added"), false);
+                if self.active_source.is_empty() {
+                    self.active_source = self.sources[self.sources.len() - 1].ds.id.clone();
+                }
+                self.sources.len() - 1
+            }
+        };
+        Ok(si)
+    }
+
+    fn store_password(&mut self, id: &str, pw: &str) {
+        match self.secrets.set(id, pw) {
+            Stored::Keychain => self.log("password saved in the keychain", false),
+            Stored::Session => self.log(
+                "password kept for this session only (keychain unavailable)",
+                false,
+            ),
+            Stored::Nothing => {}
+        }
+    }
+
+    /// The connection editor window.
+    pub(super) fn source_editor_window(&mut self, ctx: &egui::Context) {
+        if self.source_editor.is_none() {
+            return;
+        }
+        // Collect a finished test.
+        if let Some(e) = self.source_editor.as_mut()
+            && let TestState::Running(rx) = &e.test
+            && let Ok(r) = rx.try_recv()
+        {
+            e.test = TestState::Done(r);
+        }
+        let p = crate::ui::tokens::pal_ctx(ctx);
+        let keychain = self.secrets.keychain_enabled();
+        let secrets_note = self.secrets.note.clone();
+        let mut open = true;
+        let mut do_test = false;
+        let mut do_save = false;
+        let mut do_connect = false;
+        let Some(e) = self.source_editor.as_mut() else {
+            return;
+        };
+        let title = if e.editing.is_some() {
+            "Edit data source"
+        } else {
+            "New data source"
+        };
+        egui::Window::new(format!("{}  {title}", icon::DATABASE))
+            .id(egui::Id::unique("source_editor"))
+            .fade_in(false)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+                let label = |ui: &mut egui::Ui, t: &str| {
+                    ui.label(RichText::new(t).color(p.text_dim));
+                };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::LINK_SIMPLE).color(p.text_faint));
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut e.url)
+                            .hint_text("paste postgres://user:pw@host:5432/db?sslmode=require")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if r.changed() && e.url.trim_end().len() > "postgres://".len() {
+                        // Fill as soon as it parses; a half-typed URL just waits.
+                        if wsp::parse_url(&e.url).is_ok() {
+                            e.apply_url();
+                        }
+                    }
+                    if r.lost_focus() && !e.url.trim().is_empty() {
+                        e.apply_url();
+                    }
+                });
+                if let Some((ok, n)) = &e.note {
+                    ui.label(
+                        RichText::new(n)
+                            .size(FS_SMALL)
+                            .color(if *ok { p.text_faint } else { p.danger }),
+                    );
+                }
+                ui.add_space(S2);
+                egui::Grid::new("source_grid")
+                    .num_columns(2)
+                    .spacing([S3, S2])
+                    .show(ui, |ui| {
+                        label(ui, "Name");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut e.draft.name)
+                                .hint_text("shop-dev")
+                                .desired_width(300.0),
+                        );
+                        ui.end_row();
+                        label(ui, "Group");
+                        ui.horizontal(|ui| {
+                            for g in Group::ALL {
+                                ui.selectable_value(&mut e.draft.group, g, g.label());
+                            }
+                        });
+                        ui.end_row();
+                        label(ui, "Colour");
+                        ui.horizontal(|ui| {
+                            for (hex, c) in [
+                                ("", None),
+                                ("#5FD49A", Some(Color32::from_rgb(0x5F, 0xD4, 0x9A))),
+                                ("#6DA8F2", Some(Color32::from_rgb(0x6D, 0xA8, 0xF2))),
+                                ("#C792EA", Some(Color32::from_rgb(0xC7, 0x92, 0xEA))),
+                                ("#FFC800", Some(Color32::from_rgb(0xFF, 0xC8, 0x00))),
+                                ("#F5B97A", Some(Color32::from_rgb(0xF5, 0xB9, 0x7A))),
+                            ] {
+                                let on = e.draft.color.eq_ignore_ascii_case(hex);
+                                let (rect, r) =
+                                    ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::click());
+                                let fill = c.unwrap_or(src_color(&DataSource {
+                                    color: String::new(),
+                                    ..e.draft.clone()
+                                }));
+                                ui.painter().circle_filled(rect.center(), 7.0, fill);
+                                if on {
+                                    ui.painter().circle_stroke(
+                                        rect.center(),
+                                        8.5,
+                                        egui::Stroke::new(1.5, p.text),
+                                    );
+                                }
+                                let r = r.on_hover_text(if hex.is_empty() {
+                                    "group colour"
+                                } else {
+                                    hex
+                                });
+                                if r.clicked() {
+                                    e.draft.color = hex.to_owned();
+                                }
+                            }
+                            if e.draft.group == Group::Prod {
+                                ui.label(
+                                    RichText::new("prod is always red")
+                                        .size(FS_SMALL)
+                                        .color(p.text_faint),
+                                );
+                            }
+                        });
+                        ui.end_row();
+                        label(ui, "Type");
+                        ui.label("PostgreSQL");
+                        ui.end_row();
+                        label(ui, "Host");
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut e.draft.host).desired_width(220.0),
+                            );
+                            ui.label(RichText::new("port").color(p.text_dim));
+                            ui.add(egui::TextEdit::singleline(&mut e.port).desired_width(56.0));
+                        });
+                        ui.end_row();
+                        label(ui, "User");
+                        ui.add(egui::TextEdit::singleline(&mut e.draft.user).desired_width(300.0));
+                        ui.end_row();
+                        label(ui, "Password");
+                        let hint = if e.editing.is_some() && !e.password_changed {
+                            "unchanged (stored)"
+                        } else {
+                            ""
+                        };
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut e.password)
+                                    .password(true)
+                                    .hint_text(hint)
+                                    .desired_width(300.0),
+                            )
+                            .changed()
+                        {
+                            e.password_changed = true;
+                        }
+                        ui.end_row();
+                        ui.label("");
+                        ui.label(
+                            RichText::new(match (&secrets_note, keychain) {
+                                (Some(n), _) => n.clone(),
+                                (None, true) => {
+                                    "kept in the OS keychain, never in workspace.toml".into()
+                                }
+                                (None, false) => "kept for this session only".into(),
+                            })
+                            .size(FS_SMALL)
+                            .color(if secrets_note.is_some() && keychain {
+                                p.yolk_text
+                            } else {
+                                p.text_faint
+                            }),
+                        );
+                        ui.end_row();
+                        label(ui, "Database");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut e.draft.database).desired_width(300.0),
+                        );
+                        ui.end_row();
+                        label(ui, "SSL");
+                        ui.horizontal(|ui| {
+                            for m in SslMode::ALL {
+                                ui.selectable_value(&mut e.draft.ssl, m, m.label())
+                                    .on_hover_text(match m {
+                                        SslMode::Disable => "plain TCP",
+                                        SslMode::Prefer => "TLS when the server offers it, certificate not checked",
+                                        SslMode::Require => "TLS or fail, certificate not checked (libpq semantics)",
+                                        SslMode::VerifyFull => "TLS, certificate chain and host name checked against the system trust store",
+                                    });
+                            }
+                        });
+                        ui.end_row();
+                        label(ui, "Safety");
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut e.draft.read_only, "read-only");
+                            if e.draft.guarded() {
+                                ui.label(
+                                    RichText::new("writes need a confirmation")
+                                        .size(FS_SMALL)
+                                        .color(p.danger),
+                                );
+                            }
+                        });
+                        ui.end_row();
+                        label(ui, "SSH");
+                        ui.checkbox(&mut e.use_ssh, "connect through an SSH tunnel");
+                        ui.end_row();
+                        if e.use_ssh {
+                            label(ui, "  SSH host");
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut e.ssh.host)
+                                        .hint_text("bastion.example.com")
+                                        .desired_width(220.0),
+                                );
+                                ui.label(RichText::new("port").color(p.text_dim));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut e.ssh_port).desired_width(56.0),
+                                );
+                            });
+                            ui.end_row();
+                            label(ui, "  SSH user");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut e.ssh.user).desired_width(300.0),
+                            );
+                            ui.end_row();
+                            label(ui, "  Key file");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut e.ssh.key_path)
+                                    .hint_text("~/.ssh/id_ed25519 — empty: ssh-agent")
+                                    .desired_width(300.0),
+                            );
+                            ui.end_row();
+                            ui.label("");
+                            ui.label(
+                                RichText::new(
+                                    "host key must be in ~/.ssh/known_hosts; DB host/port are as seen from the SSH server",
+                                )
+                                .size(FS_SMALL)
+                                .color(p.text_faint),
+                            );
+                            ui.end_row();
+                        }
+                    });
+                ui.add_space(S2);
+                match &e.test {
+                    TestState::Idle => {}
+                    TestState::Running(_) => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new("testing…").color(p.text_dim));
+                        });
+                    }
+                    TestState::Done(Ok((version, connect_ms, ping_ms))) => {
+                        w::callout(ui, p.success, p.row_inserted, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(icon::CHECK_CIRCLE).color(p.success));
+                                ui.label(RichText::new(format!("Connected · {version}")).strong());
+                                ui.label(
+                                    RichText::new(format!(
+                                        "connect {connect_ms} ms · round trip {ping_ms} ms"
+                                    ))
+                                    .color(p.text_dim),
+                                );
+                            });
+                        });
+                    }
+                    TestState::Done(Err(err)) => {
+                        w::callout(ui, p.danger, p.danger_bg, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(icon::WARNING_CIRCLE).color(p.danger));
+                                ui.label(clip_error(err));
+                            });
+                        });
+                    }
+                }
+                ui.add_space(S2);
+                ui.horizontal(|ui| {
+                    let testing = matches!(e.test, TestState::Running(_));
+                    if ui
+                        .add_enabled(
+                            !testing,
+                            egui::Button::new(format!("{}  Test connection", icon::PLUGS_CONNECTED)),
+                        )
+                        .clicked()
+                    {
+                        do_test = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if w::primary_button(ui, true, icon::PLUGS_CONNECTED, "Save & connect")
+                            .clicked()
+                        {
+                            do_save = true;
+                            do_connect = true;
+                        }
+                        if ui.button(format!("{}  Save", icon::FLOPPY_DISK)).clicked() {
+                            do_save = true;
+                        }
+                    });
+                });
+            });
+        if do_test {
+            self.start_test();
+        }
+        if do_save {
+            match self.save_editor() {
+                Ok(si) => {
+                    self.source_editor = None;
+                    if do_connect {
+                        self.connect_source(si);
+                        let id = self.sources[si].ds.id.clone();
+                        let ci = self.active;
+                        if self.consoles[ci].source.is_empty()
+                            || self.src_index(&self.consoles[ci].source).is_none()
+                        {
+                            self.bind_console(ci, &id);
+                        }
+                    }
+                    return;
+                }
+                Err(err) => {
+                    if let Some(e) = self.source_editor.as_mut() {
+                        e.note = Some((false, err));
+                    }
+                }
+            }
+        }
+        if !open {
+            self.source_editor = None;
+        }
+    }
+
+    /// Run "Test connection" for the editor's draft on a background thread.
+    pub(super) fn start_test(&mut self) {
+        let Some(e) = self.source_editor.as_ref() else {
+            return;
+        };
+        let ds = match e.built() {
+            Ok(d) => d,
+            Err(err) => {
+                if let Some(e) = self.source_editor.as_mut() {
+                    e.test = TestState::Done(Err(err));
+                }
+                return;
+            }
+        };
+        let pw = if e.password_changed {
+            e.password.clone()
+        } else {
+            let id = e.editing.clone().unwrap_or_default();
+            self.secrets.get(&id).unwrap_or_default()
+        };
+        let mut info = ConnectionInfo::from_source(&ds, pw);
+        info.read_only = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(db::test_connection(&info));
+            ctx.request_repaint();
+        });
+        if let Some(e) = self.source_editor.as_mut() {
+            e.test = TestState::Running(rx);
+        }
+    }
+
+    /// Delete confirmation.
+    pub(super) fn delete_confirm_window(&mut self, ctx: &egui::Context) {
+        let Some(si) = self.delete_confirm else {
+            return;
+        };
+        let Some(name) = self.sources.get(si).map(|s| s.ds.name.clone()) else {
+            self.delete_confirm = None;
+            return;
+        };
+        let mut answer = None;
+        egui::Window::new(format!("{}  Delete data source?", icon::TRASH))
+            .id(egui::Id::unique("delete_source"))
+            .fade_in(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "Remove {name} from this workspace and its password from the keychain? \
+                     The database itself is not touched."
+                ));
+                ui.add_space(S2);
+                ui.horizontal(|ui| {
+                    if ui.button(format!("{}  Delete", icon::TRASH)).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        if let Some(yes) = answer {
+            self.delete_confirm = None;
+            if yes {
+                self.delete_source(si);
+            }
+        }
+    }
+
+    // ----------------------------------------------------------- explorer
+
+    pub(super) fn schema_tree(&mut self, ui: &mut egui::Ui) {
+        let p = pal(ui);
+        let mut acts: Vec<ExplorerAct> = Vec::new();
+        let mut new_source = false;
+        let total: usize = self.sources.iter().map(|s| s.tables.len()).sum();
+        w::panel_header(ui, "Explorer", |ui| {
+            if w::icon_button(ui, icon::PLUS, "New data source").clicked() {
+                new_source = true;
+            }
+            if total > 0 {
+                w::badge(ui, &total.to_string(), p.text_dim, p.surface2);
+            }
+        });
+        search_box(ui, &mut self.explorer_filter, "Filter tables…");
+        ui.add_space(S1);
+        if self.sources.is_empty() {
+            w::empty_state(
+                ui,
+                icon::PLUGS,
+                "No data sources",
+                "Add one to browse schemas and tables.",
+                &[],
+            );
+            ui.vertical_centered(|ui| {
+                if w::primary_button(ui, true, icon::PLUS, "New data source…").clicked() {
+                    new_source = true;
+                }
+            });
+        } else {
+            let filter = self.explorer_filter.trim().to_ascii_lowercase();
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for si in 0..self.sources.len() {
+                        self.source_node(ui, si, &filter, &mut acts);
+                    }
+                });
+        }
+        if new_source {
+            self.open_editor_new();
+        }
+        for a in acts {
+            match a {
+                ExplorerAct::OpenTable(si, s, n) => {
+                    self.console_for_source(si);
+                    self.open_table(s, n);
+                }
+                ExplorerAct::Ddl(si, s, n) => {
+                    self.console_for_source(si);
+                    self.open_ddl(&s, &n);
+                }
+                ExplorerAct::Paste(name) => {
+                    let c = &mut self.consoles[self.active];
+                    let at = c.cursor.as_ref().map(|r| r.end).unwrap_or(c.editor.len());
+                    let at = at.min(c.editor.len());
+                    c.editor.insert_str(at, &name);
+                }
+                ExplorerAct::Connect(si) => {
+                    self.sources[si].failed = None;
+                    self.connect_source(si);
+                }
+                ExplorerAct::Disconnect(si) => self.disconnect_source(si),
+                ExplorerAct::Reload(si) => self.reload_schema(si),
+                ExplorerAct::Edit(si) => self.open_editor(si),
+                ExplorerAct::Duplicate(si) => self.duplicate_source(si),
+                ExplorerAct::Delete(si) => self.delete_confirm = Some(si),
+                ExplorerAct::NewConsole(si) => {
+                    let id = self.sources[si].ds.id.clone();
+                    self.new_console_bound(&id);
+                }
+                ExplorerAct::Toggle(id) => {
+                    let mut st = egui::collapsing_header::CollapsingState::load_with_default_open(
+                        ui.ctx(),
+                        id,
+                        false,
+                    );
+                    st.toggle(ui);
+                    st.store(ui.ctx());
+                }
+            }
+        }
+    }
+
+    /// One data source root: header row, then schemas → tables.
+    fn source_node(&self, ui: &mut egui::Ui, si: usize, filter: &str, acts: &mut Vec<ExplorerAct>) {
+        let p = pal(ui);
+        let s = &self.sources[si];
+        let id = ui.make_persistent_id(("source", &s.ds.id));
+        // Unsaved (env / demo) sources start open; saved ones connect when
+        // you open them.
+        let state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            id,
+            !s.saved,
+        );
+        if state.is_open() && s.connected.is_none() && !s.connecting && s.failed.is_none() {
+            acts.push(ExplorerAct::Connect(si));
+        }
+        let active = self.consoles[self.active].source == s.ds.id;
+        let (_, header, _) = state
+            .show_header(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = S1 + 2.0;
+                let glyph = if s.ds.ssh.is_some() {
+                    icon::TREE_VIEW
+                } else {
+                    icon::DATABASE
+                };
+                let col = src_color(&s.ds);
+                ui.label(RichText::new(glyph).color(col));
+                let name = RichText::new(&s.ds.name)
+                    .family(crate::ui::tokens::semibold())
+                    .color(if active { p.text } else { p.text_dim });
+                let r = ui
+                    .add(egui::Label::new(name).sense(Sense::click()))
+                    .on_hover_text(format!(
+                        "{}{}\ndouble-click: open · right-click: more",
+                        s.ds.label(),
+                        match &s.failed {
+                            Some(e) => format!("\n{}", clip_error(e)),
+                            None => String::new(),
+                        }
+                    ));
+                if s.ds.group != Group::None {
+                    w::badge(ui, s.ds.group.label(), col, p.surface2);
+                }
+                if !s.saved {
+                    w::badge(ui, "env", p.text_faint, p.surface2)
+                        .on_hover_text("from PG* variables; Edit → Save to keep it");
+                }
+                if s.ds.guarded() {
+                    ui.label(RichText::new(icon::LOCK_SIMPLE).color(p.danger).size(12.0))
+                        .on_hover_text("read-only: writes need a confirmation");
+                }
+                if s.connecting {
+                    ui.add(egui::Spinner::new().size(11.0));
+                } else if s.connected.is_some() {
+                    w::dot(ui, p.success);
+                } else if s.failed.is_some() {
+                    ui.label(
+                        RichText::new(icon::WARNING_CIRCLE)
+                            .color(p.danger)
+                            .size(12.0),
+                    );
+                }
+                r
+            })
+            .body(|ui| self.source_body(ui, si, filter, acts));
+        let r = header.inner;
+        if r.double_clicked() {
+            acts.push(ExplorerAct::Toggle(id));
+        }
+        r.context_menu(|ui| {
+            let connected = s.connected.is_some() || s.connecting;
+            if connected {
+                if ui.button(format!("{}  Disconnect", icon::PLUGS)).clicked() {
+                    acts.push(ExplorerAct::Disconnect(si));
+                    ui.close();
+                }
+            } else if ui
+                .button(format!("{}  Connect", icon::PLUGS_CONNECTED))
+                .clicked()
+            {
+                acts.push(ExplorerAct::Connect(si));
+                ui.close();
+            }
+            if ui
+                .button(format!("{}  New console here", icon::FILE_SQL))
+                .clicked()
+            {
+                acts.push(ExplorerAct::NewConsole(si));
+                ui.close();
+            }
+            if ui
+                .button(format!("{}  Reload schema", icon::ARROWS_CLOCKWISE))
+                .clicked()
+            {
+                acts.push(ExplorerAct::Reload(si));
+                ui.close();
+            }
+            ui.separator();
+            if ui
+                .button(format!("{}  Edit…", icon::PENCIL_SIMPLE))
+                .clicked()
+            {
+                acts.push(ExplorerAct::Edit(si));
+                ui.close();
+            }
+            if ui
+                .button(format!("{}  Duplicate…", icon::COPY_SIMPLE))
+                .clicked()
+            {
+                acts.push(ExplorerAct::Duplicate(si));
+                ui.close();
+            }
+            if ui.button(format!("{}  Delete…", icon::TRASH)).clicked() {
+                acts.push(ExplorerAct::Delete(si));
+                ui.close();
+            }
+        });
+    }
+
+    fn source_body(&self, ui: &mut egui::Ui, si: usize, filter: &str, acts: &mut Vec<ExplorerAct>) {
+        let p = pal(ui);
+        let s = &self.sources[si];
+        if s.connecting {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("connecting…").color(p.text_faint));
+            });
+            return;
+        }
+        if let Some(e) = &s.failed {
+            ui.label(RichText::new(clip_error(e)).size(FS_SMALL).color(p.danger));
+            ui.horizontal(|ui| {
+                if ui.small_button("Retry").clicked() {
+                    acts.push(ExplorerAct::Connect(si));
+                }
+                if ui.small_button("Edit…").clicked() {
+                    acts.push(ExplorerAct::Edit(si));
+                }
+            });
+            return;
+        }
+        if s.connected.is_none() {
+            ui.label(RichText::new("not connected").color(p.text_faint));
+            return;
+        }
+        if s.tables.is_empty() {
+            ui.label(RichText::new("no tables yet").color(p.text_faint));
+            return;
+        }
+        let mut by_schema: BTreeMap<&str, Vec<&TableInfo>> = BTreeMap::new();
+        for t in &s.tables {
+            if filter.is_empty() || t.name.to_ascii_lowercase().contains(filter) {
+                by_schema.entry(t.schema.as_str()).or_default().push(t);
+            }
+        }
+        let sid = s.ds.id.as_str();
+        let dim = |t: String| RichText::new(t).size(FS_SMALL).color(p.text_faint);
+        for (schema, tables) in by_schema {
+            egui::CollapsingHeader::new(
+                RichText::new(format!("{}  {schema}", icon::FOLDER_SIMPLE))
+                    .family(crate::ui::tokens::semibold()),
+            )
+            .id_salt(("schema", sid, schema))
+            .default_open(schema == "public" || !filter.is_empty())
+            .show(ui, |ui| {
+                for t in tables {
+                    let key = (t.schema.clone(), t.name.clone());
+                    let fks = grid::fk_columns(t);
+                    let glyph = shell::table_icon(&t.kind);
+                    let header = egui::CollapsingHeader::new(
+                        RichText::new(format!("{glyph}  {}", t.name)).color(p.text),
+                    )
+                    .id_salt((sid, &key))
+                    .show(ui, |ui| {
+                        egui::CollapsingHeader::new(
+                            RichText::new(format!("columns  {}", t.columns.len()))
+                                .color(p.text_dim),
+                        )
+                        .id_salt((sid, &key, "cols"))
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for c in &t.columns {
+                                let fk = fks.contains(&c.name);
+                                let r = ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = S1 + 2.0;
+                                    let (g, col) = if c.is_pk {
+                                        (icon::KEY, p.yolk_text)
+                                    } else if fk {
+                                        (icon::LINK, p.accent_text)
+                                    } else {
+                                        (icon::COLUMNS, p.text_faint)
+                                    };
+                                    ui.label(RichText::new(g).color(col));
+                                    ui.label(RichText::new(&c.name).color(p.text));
+                                    let null = if c.nullable { "" } else { " not null" };
+                                    ui.label(dim(format!("{}{null}", c.data_type)));
+                                });
+                                let mut tip = String::new();
+                                if let Some(d) = &c.default {
+                                    tip.push_str(&format!("default {d}\n"));
+                                }
+                                if let Some(cm) = &c.comment {
+                                    tip.push_str(cm);
+                                }
+                                if !tip.is_empty() {
+                                    r.response.on_hover_text(tip);
+                                }
+                            }
+                        });
+                        if !t.constraints.is_empty() {
+                            egui::CollapsingHeader::new(
+                                RichText::new(format!("keys  {}", t.constraints.len()))
+                                    .color(p.text_dim),
+                            )
+                            .id_salt((sid, &key, "keys"))
+                            .show(ui, |ui| {
+                                for k in &t.constraints {
+                                    let (g, kind) = match k.kind.as_str() {
+                                        "p" => (icon::KEY, "PK"),
+                                        "f" => (icon::LINK, "FK"),
+                                        "u" => (icon::FINGERPRINT, "UQ"),
+                                        "c" => (icon::CHECK_SQUARE, "CK"),
+                                        _ => (icon::DOT_OUTLINE, ""),
+                                    };
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(g).color(p.text_dim));
+                                        ui.label(&k.name);
+                                        ui.label(dim(kind.to_owned()));
+                                    })
+                                    .response
+                                    .on_hover_text(&k.definition);
+                                }
+                            });
+                        }
+                        if !t.indexes.is_empty() {
+                            egui::CollapsingHeader::new(
+                                RichText::new(format!("indexes  {}", t.indexes.len()))
+                                    .color(p.text_dim),
+                            )
+                            .id_salt((sid, &key, "idx"))
+                            .show(ui, |ui| {
+                                for i in &t.indexes {
+                                    let kind = if i.primary {
+                                        "primary"
+                                    } else if i.unique {
+                                        "unique"
+                                    } else {
+                                        ""
+                                    };
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(icon::LIST_MAGNIFYING_GLASS)
+                                                .color(p.text_dim),
+                                        );
+                                        ui.label(&i.name);
+                                        ui.label(dim(kind.to_owned()));
+                                    })
+                                    .response
+                                    .on_hover_text(&i.definition);
+                                }
+                            });
+                        }
+                    });
+                    let hr = header.header_response;
+                    if hr.double_clicked() {
+                        acts.push(ExplorerAct::OpenTable(si, key.0.clone(), key.1.clone()));
+                    }
+                    let hr = hr.on_hover_text(match &t.comment {
+                        Some(c) => format!("{c}\ndouble-click: open · right-click: more"),
+                        None => "double-click: open · right-click: more".to_owned(),
+                    });
+                    hr.context_menu(|ui| {
+                        if ui.button(format!("{}  Open table", icon::TABLE)).clicked() {
+                            acts.push(ExplorerAct::OpenTable(si, key.0.clone(), key.1.clone()));
+                            ui.close();
+                        }
+                        if ui.button(format!("{}  Show DDL", icon::CODE)).clicked() {
+                            acts.push(ExplorerAct::Ddl(si, key.0.clone(), key.1.clone()));
+                            ui.close();
+                        }
+                        if ui
+                            .button(format!("{}  Paste name into console", icon::CLIPBOARD_TEXT))
+                            .clicked()
+                        {
+                            acts.push(ExplorerAct::Paste(format!(
+                                "{}.{}",
+                                quote_ident(&key.0),
+                                quote_ident(&key.1)
+                            )));
+                            ui.close();
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    /// Source dropdown (console header, top bar). Returns the picked id.
+    pub(super) fn source_combo(
+        &self,
+        ui: &mut egui::Ui,
+        salt: impl std::hash::Hash + std::fmt::Debug,
+        current: &str,
+    ) -> Option<String> {
+        let p = pal(ui);
+        let cur = self.src_index(current);
+        let text: egui::WidgetText = match cur {
+            Some(si) => source_job(&self.sources[si].ds, p.text, 12.5).into(),
+            None => RichText::new("no data source").color(p.text_faint).into(),
+        };
+        let mut picked = None;
+        egui::ComboBox::from_id_salt(salt)
+            .selected_text(text)
+            .width(150.0)
+            .show_ui(ui, |ui| {
+                for s in &self.sources {
+                    let mut job = source_job(&s.ds, p.text, 13.0);
+                    if s.ds.group != Group::None {
+                        job.append(
+                            &format!("  {}", s.ds.group.label()),
+                            0.0,
+                            TextFormat {
+                                font_id: FontId::proportional(11.0),
+                                color: p.text_faint,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    if ui
+                        .selectable_label(s.ds.id == current, job)
+                        .on_hover_text(s.ds.label())
+                        .clicked()
+                    {
+                        picked = Some(s.ds.id.clone());
+                    }
+                }
+            });
+        picked.filter(|id| id != current)
+    }
+}

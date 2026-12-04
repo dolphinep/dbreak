@@ -11,16 +11,35 @@ use std::time::Instant;
 use tokio_postgres::types::Type;
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 
+use crate::tunnel::Tunnel;
+use crate::workspace::{DataSource, SshTunnel, SslMode};
+
 /// Default page size (same default a DataGrip user sees).
 pub const DEFAULT_PAGE_SIZE: usize = 500;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ConnectionInfo {
     pub host: String,
     pub port: u16,
     pub user: String,
     pub password: String,
     pub database: String,
+    pub ssl: SslMode,
+    /// Open every session with `default_transaction_read_only = on`.
+    pub read_only: bool,
+    pub ssh: Option<SshTunnel>,
+}
+
+// Never print the password (logs, panics, debug output).
+impl std::fmt::Debug for ConnectionInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionInfo")
+            .field("target", &self.label())
+            .field("ssl", &self.ssl)
+            .field("read_only", &self.read_only)
+            .field("ssh", &self.ssh.as_ref().map(|s| &s.host))
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for ConnectionInfo {
@@ -31,12 +50,16 @@ impl Default for ConnectionInfo {
             user: "postgres".into(),
             password: String::new(),
             database: "postgres".into(),
+            ssl: SslMode::Prefer,
+            read_only: false,
+            ssh: None,
         }
     }
 }
 
 impl ConnectionInfo {
-    /// Read libpq-style `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`.
+    /// Read libpq-style `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`,
+    /// `PGDATABASE`, `PGSSLMODE`.
     pub fn from_env() -> Self {
         let mut c = Self::default();
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
@@ -55,7 +78,23 @@ impl ConnectionInfo {
         if let Some(d) = var("PGDATABASE") {
             c.database = d;
         }
+        if let Some(m) = var("PGSSLMODE").and_then(|m| SslMode::parse(&m)) {
+            c.ssl = m;
+        }
         c
+    }
+
+    pub fn from_source(ds: &DataSource, password: String) -> Self {
+        Self {
+            host: ds.host.clone(),
+            port: ds.port,
+            user: ds.user.clone(),
+            password,
+            database: ds.database.clone(),
+            ssl: ds.ssl,
+            read_only: ds.guarded(),
+            ssh: ds.ssh.clone(),
+        }
     }
 
     pub fn label(&self) -> String {
@@ -114,6 +153,9 @@ pub enum Request {
     },
     Commit,
     Rollback,
+    /// Turn `default_transaction_read_only` on / off for this session (prod
+    /// guard: the "allow writes for 10 minutes" window).
+    SetReadOnly(bool),
     /// Write the whole result of `sql` to `path`, `fetch` rows at a time,
     /// reporting progress; `cancel` stops it between batches.
     Export {
@@ -271,6 +313,8 @@ impl DbHandle {
 
 struct Session {
     client: Client,
+    /// Keeps the SSH port forward alive while the session lives.
+    _tunnel: Option<Tunnel>,
     /// An explicit transaction is open (manual mode, or a submit in progress).
     in_tx: bool,
 }
@@ -288,9 +332,10 @@ fn worker(rx: Receiver<Request>, tx: Sender<Response>, repaint: impl Fn()) {
         let mut extra: Vec<Response> = Vec::new();
         let response = match req {
             Request::Connect(info) => match rt.block_on(connect(&info)) {
-                Ok(client) => {
+                Ok((client, tunnel)) => {
                     session = Some(Session {
                         client,
+                        _tunnel: tunnel,
                         in_tx: false,
                     });
                     Response::Connected(info.label())
@@ -440,6 +485,29 @@ fn worker(rx: Receiver<Request>, tx: Sender<Response>, repaint: impl Fn()) {
                 }
                 None => not_connected(Some(id)),
             },
+            Request::SetReadOnly(on) => match &mut session {
+                Some(s) => {
+                    let sql = format!(
+                        "set default_transaction_read_only = {}",
+                        if on { "on" } else { "off" }
+                    );
+                    match rt.block_on(s.client.simple_query(&sql)) {
+                        Ok(_) => Response::Tx {
+                            in_tx: s.in_tx,
+                            note: if on {
+                                "session is read-only again".into()
+                            } else {
+                                "writes allowed on this session".into()
+                            },
+                        },
+                        Err(e) => error(None, e.into()),
+                    }
+                }
+                None => Response::Tx {
+                    in_tx: false,
+                    note: String::new(),
+                },
+            },
             Request::Commit | Request::Rollback => match &mut session {
                 Some(s) => {
                     let verb = if matches!(req, Request::Commit) {
@@ -531,23 +599,93 @@ fn not_connected(id: Option<u64>) -> Response {
     }
 }
 
-async fn connect(info: &ConnectionInfo) -> anyhow::Result<Client> {
+async fn connect(info: &ConnectionInfo) -> anyhow::Result<(Client, Option<Tunnel>)> {
+    let tunnel = match &info.ssh {
+        Some(ssh) => Some(crate::tunnel::open(ssh, &info.host, info.port).await?),
+        None => None,
+    };
+    let (host, port) = match &tunnel {
+        Some(t) => ("127.0.0.1".to_owned(), t.local_port),
+        None => (info.host.clone(), info.port),
+    };
     let mut config = tokio_postgres::Config::new();
     config
-        .host(&info.host)
-        .port(info.port)
+        .host(&host)
+        .port(port)
         .user(&info.user)
         .password(&info.password)
         .dbname(&info.database)
         .application_name("datafastz")
         .connect_timeout(std::time::Duration::from_secs(10));
-    let (client, connection) = config.connect(NoTls).await?;
+    if info.read_only {
+        config.options("-c default_transaction_read_only=on");
+    }
+    let client = match info.ssl {
+        SslMode::Disable => {
+            config.ssl_mode(tokio_postgres::config::SslMode::Disable);
+            let (client, connection) = config.connect(NoTls).await?;
+            spawn_connection(connection);
+            client
+        }
+        mode => {
+            config.ssl_mode(if mode == SslMode::Prefer {
+                tokio_postgres::config::SslMode::Prefer
+            } else {
+                tokio_postgres::config::SslMode::Require
+            });
+            let mut b = native_tls::TlsConnector::builder();
+            if mode != SslMode::VerifyFull {
+                // libpq semantics: prefer / require encrypt but do not verify.
+                b.danger_accept_invalid_certs(true)
+                    .danger_accept_invalid_hostnames(true);
+            } else if tunnel.is_some() {
+                // Through a tunnel the TLS peer is 127.0.0.1; check the chain
+                // but not the name.
+                b.danger_accept_invalid_hostnames(true);
+            }
+            let tls = postgres_native_tls::MakeTlsConnector::new(b.build()?);
+            let (client, connection) = config.connect(tls).await?;
+            spawn_connection(connection);
+            client
+        }
+    };
+    Ok((client, tunnel))
+}
+
+fn spawn_connection<F>(connection: F)
+where
+    F: std::future::Future<Output = Result<(), tokio_postgres::Error>> + Send + 'static,
+{
     tokio::spawn(async move {
         if let Err(e) = connection.await {
             log::error!("connection closed: {e}");
         }
     });
-    Ok(client)
+}
+
+/// "Test connection": a throw-away session that reports the server version
+/// and the round trip of one query. Blocking; call it off the UI thread.
+pub fn test_connection(info: &ConnectionInfo) -> Result<(String, u128, u128), String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    rt.block_on(async {
+        let started = Instant::now();
+        let (client, _tunnel) = connect(info).await.map_err(|e| describe(&e))?;
+        let connect_ms = started.elapsed().as_millis();
+        let t = Instant::now();
+        let row = client
+            .query_one("select version()", &[])
+            .await
+            .map_err(|e| describe(&e.into()))?;
+        let ping_ms = t.elapsed().as_millis();
+        let v: String = row.get(0);
+        // "PostgreSQL 17.2 (Debian …) on x86_64…" → "PostgreSQL 17.2"
+        let short = v.split(" on ").next().unwrap_or(&v);
+        let short = short.split(" (").next().unwrap_or(short).to_owned();
+        Ok((short, connect_ms, ping_ms))
+    })
 }
 
 async fn load_schema(client: &Client) -> anyhow::Result<Vec<TableInfo>> {
@@ -1006,5 +1144,35 @@ async fn export(
     match result {
         Err(e) if !own_tx => Err(e),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    /// Manual check of the SSH tunnel against a real server (needs a network,
+    /// so it is ignored by default). `DATAFASTZ_TEST_SSH=user@host:port`,
+    /// `DATAFASTZ_TEST_SSH_KEY=<key file>` (empty: ssh-agent), the `PG*`
+    /// variables describe the database as seen from the SSH server, and
+    /// `DATAFASTZ_KNOWN_HOSTS` may point at a known_hosts file. Run with
+    /// `cargo test ssh_tunnel_live -- --ignored`.
+    #[test]
+    #[ignore]
+    fn ssh_tunnel_live() {
+        let target = std::env::var("DATAFASTZ_TEST_SSH").expect("DATAFASTZ_TEST_SSH");
+        let (user, hostport) = target.split_once('@').expect("user@host:port");
+        let (host, port) = hostport.rsplit_once(':').unwrap_or((hostport, "22"));
+        let mut info = ConnectionInfo::from_env();
+        info.ssl = SslMode::Disable;
+        info.ssh = Some(SshTunnel {
+            host: host.into(),
+            port: port.parse().expect("ssh port"),
+            user: user.into(),
+            key_path: std::env::var("DATAFASTZ_TEST_SSH_KEY").unwrap_or_default(),
+        });
+        let (version, connect_ms, _) = test_connection(&info).expect("tunnel");
+        assert!(version.starts_with("PostgreSQL"), "{version}");
+        eprintln!("through the tunnel: {version} in {connect_ms} ms");
     }
 }

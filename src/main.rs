@@ -10,9 +10,12 @@ mod db;
 mod ddl;
 mod export;
 mod plan;
+mod secrets;
 mod sql;
+mod tunnel;
 mod ui;
 mod view;
+mod workspace;
 
 /// The DataFastz mark (docs/logo.png), decoded at start for the window icon.
 fn window_icon() -> egui::IconData {
@@ -31,11 +34,46 @@ fn window_icon() -> egui::IconData {
     }
 }
 
+/// `--workspace <name>` (or `--workspace=<name>`); `default` otherwise.
+fn workspace_arg() -> Result<String, String> {
+    let mut args = std::env::args().skip(1);
+    let mut name = workspace::DEFAULT_WORKSPACE.to_owned();
+    while let Some(a) = args.next() {
+        if a == "--workspace" || a == "-w" {
+            name = args.next().ok_or("--workspace needs a name")?;
+        } else if let Some(v) = a.strip_prefix("--workspace=") {
+            name = v.to_owned();
+        } else if a == "--help" || a == "-h" {
+            println!("usage: datafastz [--workspace <name>]");
+            std::process::exit(0);
+        } else {
+            return Err(format!("unknown argument {a:?} (try --help)"));
+        }
+    }
+    if !workspace::valid_name(&name) {
+        return Err(format!(
+            "workspace name {name:?}: use letters, digits, - and _ only"
+        ));
+    }
+    Ok(name)
+}
+
 fn main() -> eframe::Result {
     env_logger::init();
+    let ws = match workspace_arg() {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("datafastz: {e}");
+            std::process::exit(2);
+        }
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("DataFastz")
+            .with_title(if ws == workspace::DEFAULT_WORKSPACE {
+                "DataFastz".to_owned()
+            } else {
+                format!("DataFastz — {ws}")
+            })
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([900.0, 600.0])
             .with_icon(window_icon()),
@@ -44,6 +82,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "DataFastz",
         options,
-        Box::new(|cc| Ok(Box::new(app::DataFastzApp::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(app::DataFastzApp::new(cc, ws)))),
     )
 }

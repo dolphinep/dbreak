@@ -88,31 +88,22 @@ pub(super) struct ColPrefs {
     pub hidden: std::collections::BTreeSet<String>,
 }
 
+/// A file directly under `~/.config/datafastz` (shared by all workspaces).
 pub(super) fn config_path(file: &str) -> Option<std::path::PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(
-        std::path::PathBuf::from(home)
-            .join(".config")
-            .join("datafastz")
-            .join(file),
-    )
+    Some(crate::workspace::config_root()?.join(file))
 }
 
-pub(super) fn load_settings() -> Settings {
-    config_path("settings.json")
-        .and_then(|p| std::fs::read_to_string(p).ok())
+/// `settings.json` of a workspace.
+pub(super) fn load_settings(dir: &std::path::Path) -> Settings {
+    std::fs::read_to_string(dir.join("settings.json"))
+        .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
 
-fn write_config(file: &str, body: &str) {
-    let Some(p) = config_path(file) else {
-        return;
-    };
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Err(e) = std::fs::write(&p, body) {
+fn write_config(dir: &std::path::Path, file: &str, body: &str) {
+    let _ = std::fs::create_dir_all(dir);
+    if let Err(e) = std::fs::write(dir.join(file), body) {
         log::warn!("{file} not saved: {e}");
     }
 }
@@ -126,18 +117,23 @@ pub(super) fn default_dock(first_console: u64) -> DockState<Tab> {
     d
 }
 
-/// The saved layout, with result tabs folded into the placeholder and only
-/// one console (the first one of a fresh start).
-pub(super) fn load_layout(first_console: u64) -> Option<DockState<Tab>> {
-    let text = std::fs::read_to_string(config_path("layout.json")?).ok()?;
+/// The saved layout of a workspace, with result tabs folded into the
+/// placeholder and only the consoles that were restored (`uids`).
+pub(super) fn load_layout(dir: &std::path::Path, uids: &[u64]) -> Option<DockState<Tab>> {
+    let text = std::fs::read_to_string(dir.join("layout.json")).ok()?;
     let mut d: DockState<Tab> = serde_json::from_str(&text).ok()?;
-    let (mut console, mut results, mut history, mut output, mut record) =
-        (false, false, false, false, false);
+    let (mut results, mut history, mut output, mut record) = (false, false, false, false);
+    let mut consoles: HashSet<u64> = HashSet::new();
+    let mut fresh = false;
     d.retain_tabs(|t| {
         let seen = match t {
             Tab::Console(u) => {
-                *u = first_console;
-                &mut console
+                // A layout from before V3 names console 1 only.
+                if !uids.contains(u) {
+                    *u = uids[0];
+                }
+                fresh = !consoles.insert(*u);
+                &mut fresh
             }
             Tab::Result(_) | Tab::Results => {
                 *t = Tab::Results;
@@ -149,12 +145,19 @@ pub(super) fn load_layout(first_console: u64) -> Option<DockState<Tab>> {
         };
         !std::mem::replace(seen, true)
     });
-    console.then_some(d)
+    (!consoles.is_empty()).then_some(d)
 }
 
+/// Restored consoles keep their uids; new uids start above them.
+pub(super) fn reserve_uids(max: u64) {
+    let next = (max + 1).max(100);
+    UID.fetch_max(next, std::sync::atomic::Ordering::Relaxed);
+}
+
+static UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(100);
+
 fn uid_counter() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(100);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A fresh uid for a console or a result tab.
@@ -304,6 +307,12 @@ impl DataFastzApp {
             }
         }
 
+        if let Some(uid) = self.focus_console.take()
+            && let Some(at) = tree.find_tab(&Tab::Console(uid))
+        {
+            let _ = tree.set_active_tab(at.0, at.1);
+        }
+
         // Bring a console's newly active result to the front once.
         for c in &mut self.consoles {
             let uid = c.tabs.get(c.active_tab).map(|t| t.uid);
@@ -323,6 +332,9 @@ impl DataFastzApp {
         if !self.persist {
             return;
         }
+        let Some(dir) = self.ws_dir.clone() else {
+            return;
+        };
         let Some(json) = self
             .dock
             .as_ref()
@@ -335,7 +347,8 @@ impl DataFastzApp {
             side: self.side,
             grid: self.grid_prefs.persistent(),
         };
-        if json == self.layout_saved && settings == self.settings_saved {
+        let ws_changed = self.workspace_file().to_toml() != self.ws_saved;
+        if json == self.layout_saved && settings == self.settings_saved && !ws_changed {
             return;
         }
         let now = ctx.input(|i| i.time);
@@ -348,14 +361,17 @@ impl DataFastzApp {
         }
         self.layout_checked_at = now;
         if json != self.layout_saved {
-            write_config("layout.json", &json);
+            write_config(&dir, "layout.json", &json);
             self.layout_saved = json;
         }
         if settings != self.settings_saved {
             if let Ok(body) = serde_json::to_string_pretty(&settings) {
-                write_config("settings.json", &body);
+                write_config(&dir, "settings.json", &body);
             }
             self.settings_saved = settings;
+        }
+        if ws_changed {
+            self.save_workspace_if_changed();
         }
     }
 
@@ -427,7 +443,7 @@ impl DataFastzApp {
                 )
                 .show(ui, |ui| match view {
                     SideView::Explorer => self.schema_tree(ui),
-                    SideView::Queries => self.history_panel(ui),
+                    SideView::Queries => self.queries_panel(ui),
                     SideView::Settings => self.settings_view(ui),
                 });
         }
@@ -469,22 +485,41 @@ impl DataFastzApp {
             ui.label(RichText::new("DataFastz").family(semibold()).size(14.5));
             ui.add_space(S2);
 
-            // Connection chip: click for connect / disconnect.
-            let (dot, label) = match &self.connected {
-                Some(l) => (p.success, l.clone()),
-                None if self.connecting => (p.yolk, "connecting…".to_owned()),
-                None => (p.text_faint, "Not connected".to_owned()),
+            // Data source chip: switch the active console's source, connect,
+            // add / edit sources.
+            let si = self.csrc(self.active);
+            let (dot, label, sub) = match si {
+                Some(i) => {
+                    let st = &self.sources[i];
+                    let state = if st.connected.is_some() {
+                        p.success
+                    } else if st.connecting {
+                        p.yolk
+                    } else {
+                        p.text_faint
+                    };
+                    (state, st.ds.name.clone(), st.ds.label())
+                }
+                None => (p.text_faint, "No data source".to_owned(), String::new()),
             };
             let chip = Frame::new()
                 .fill(p.surface2)
-                .stroke(Stroke::new(1.0, p.border))
+                .stroke(Stroke::new(
+                    1.0,
+                    si.filter(|&i| self.sources[i].ds.guarded())
+                        .map(|_| p.danger)
+                        .unwrap_or(p.border),
+                ))
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::symmetric(S2 as i8 + 2, 3))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = S1;
                         w::dot(ui, dot);
-                        ui.label(RichText::new(icon::DATABASE).color(p.text_dim));
+                        let col = si
+                            .map(|i| sources::src_color(&self.sources[i].ds))
+                            .unwrap_or(p.text_dim);
+                        ui.label(RichText::new(icon::DATABASE).color(col));
                         ui.label(RichText::new(label).size(12.5));
                         ui.label(
                             RichText::new(icon::CARET_DOWN)
@@ -495,28 +530,83 @@ impl DataFastzApp {
                 })
                 .response
                 .interact(Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(if sub.is_empty() {
+                    "pick or add a data source".to_owned()
+                } else {
+                    format!("{sub}\nclick: switch this console's data source")
+                });
+            let mut pick: Option<String> = None;
+            let mut act: Option<Action> = None;
             egui::Popup::menu(&chip).show(|ui| {
-                if self.connected.is_some() {
+                ui.set_min_width(220.0);
+                let current = self.consoles[self.active].source.clone();
+                for st in &self.sources {
+                    let mut job = sources::source_job(&st.ds, p.text, 13.0);
+                    if st.ds.group != Group::None {
+                        job.append(
+                            &format!("  {}", st.ds.group.label()),
+                            0.0,
+                            egui::text::TextFormat {
+                                font_id: egui::FontId::proportional(11.0),
+                                color: p.text_faint,
+                                ..Default::default()
+                            },
+                        );
+                    }
                     if ui
-                        .button(format!("{}  Reload schema", icon::ARROWS_CLOCKWISE))
+                        .selectable_label(st.ds.id == current, job)
+                        .on_hover_text(st.ds.label())
                         .clicked()
                     {
-                        self.schema_db.send(Request::LoadSchema);
+                        pick = Some(st.ds.id.clone());
                     }
-                    if ui.button(format!("{}  Disconnect", icon::PLUGS)).clicked() {
-                        self.disconnect_all();
+                }
+                if !self.sources.is_empty() {
+                    ui.separator();
+                }
+                if let Some(i) = si {
+                    let st = &self.sources[i];
+                    if st.connected.is_some() {
+                        if ui
+                            .button(format!("{}  Reload schema", icon::ARROWS_CLOCKWISE))
+                            .clicked()
+                        {
+                            act = Some(Action::ReloadSchema);
+                        }
+                        if ui.button(format!("{}  Disconnect", icon::PLUGS)).clicked() {
+                            act = Some(Action::Disconnect);
+                        }
+                    } else if ui
+                        .button(format!("{}  Connect", icon::PLUGS_CONNECTED))
+                        .clicked()
+                    {
+                        act = Some(Action::Connect);
                     }
-                } else if ui
-                    .button(format!("{}  Connect…", icon::PLUGS_CONNECTED))
+                    if ui
+                        .button(format!("{}  Edit {}…", icon::PENCIL_SIMPLE, st.ds.name))
+                        .clicked()
+                    {
+                        act = Some(Action::EditSource);
+                    }
+                }
+                if ui
+                    .button(format!("{}  New data source…", icon::PLUS))
                     .clicked()
                 {
-                    self.show_connect = true;
+                    act = Some(Action::NewSource);
                 }
             });
+            if let Some(id) = pick {
+                self.bind_console(self.active, &id);
+            }
+            if let Some(a) = act {
+                let ctx = ui.ctx().clone();
+                self.run_action(&ctx, a);
+            }
             w::vsep(ui);
 
-            let can = self.connected.is_some();
+            let can = self.csrc(self.active).is_some();
             if w::primary_button(ui, can, icon::PLAY, "Run")
                 .on_hover_text("run the statement at the caret, or the selection (⌘↵)")
                 .clicked()
@@ -711,7 +801,7 @@ impl DataFastzApp {
             &mut self.side,
             SideView::Queries,
             icon::FILE_SQL,
-            "Queries — history for now",
+            "Queries: saved consoles and snippets",
         );
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
             item(
@@ -757,9 +847,16 @@ impl DataFastzApp {
             });
         ui.add_space(S3);
         ui.label(
-            RichText::new("Connections, keymap and fonts move here in V3.")
-                .size(tokens::FS_SMALL)
-                .color(p.text_faint),
+            RichText::new(match &self.ws_dir {
+                Some(d) => format!(
+                    "workspace {} · {}",
+                    self.ws_name,
+                    d.file_name().and_then(|n| n.to_str()).unwrap_or("")
+                ),
+                None => "demo run: nothing is saved".to_owned(),
+            })
+            .size(tokens::FS_SMALL)
+            .color(p.text_faint),
         );
     }
 
@@ -768,14 +865,34 @@ impl DataFastzApp {
         let small = |t: String, c: Color32| RichText::new(t).size(tokens::FS_SMALL + 0.5).color(c);
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = S2;
-            match &self.connected {
-                Some(l) => {
-                    w::dot(ui, p.success);
-                    ui.label(small(l.clone(), p.text_dim));
+            match self.csrc(self.active) {
+                Some(si) => {
+                    let st = &self.sources[si];
+                    ui.label(small("●".into(), sources::src_color(&st.ds)));
+                    ui.label(small(st.ds.name.clone(), p.text));
+                    let (c, t) = match &st.connected {
+                        Some(l) => (p.text_dim, l.clone()),
+                        None if st.connecting => (p.yolk_text, "connecting…".into()),
+                        None => (p.text_faint, "offline".into()),
+                    };
+                    ui.label(small(t, c));
+                    if st.ds.guarded() {
+                        let ro = st
+                            .writes_until
+                            .is_none_or(|t| t <= std::time::Instant::now());
+                        ui.label(small(
+                            if ro {
+                                format!("{}  READ-ONLY", icon::LOCK_SIMPLE)
+                            } else {
+                                format!("{}  writes open", icon::LOCK_SIMPLE_OPEN)
+                            },
+                            if ro { p.danger } else { p.yolk_text },
+                        ));
+                    }
                 }
                 None => {
                     w::dot(ui, p.text_faint);
-                    ui.label(small("offline".into(), p.text_faint));
+                    ui.label(small("no data source".into(), p.text_faint));
                 }
             }
             w::vsep(ui);
@@ -826,6 +943,13 @@ impl DataFastzApp {
                 ui.label(small(format!("Ln {line}, Col {col}"), p.text_dim));
                 w::vsep(ui);
                 ui.label(small(c.name.clone(), p.text_faint));
+                if self.ws_name != crate::workspace::DEFAULT_WORKSPACE {
+                    w::vsep(ui);
+                    ui.label(small(
+                        format!("{}  {}", icon::FOLDER_SIMPLE, self.ws_name),
+                        p.text_faint,
+                    ));
+                }
             });
         });
     }
@@ -934,10 +1058,73 @@ impl DataFastzApp {
                 Action::Tx(TxMode::Manual),
             ),
         ];
-        if self.connected.is_some() {
+        let si = self.csrc(self.active);
+        if si.is_some_and(|i| self.sources[i].connected.is_some()) {
             v.push(cmd(icon::PLUGS, "Disconnect", "", Action::Disconnect));
-        } else {
-            v.push(cmd(icon::PLUGS_CONNECTED, "Connect…", "", Action::Connect));
+        } else if si.is_some() {
+            v.push(cmd(icon::PLUGS_CONNECTED, "Connect", "", Action::Connect));
+        }
+        v.push(cmd(icon::PLUS, "New data source…", "", Action::NewSource));
+        if si.is_some() {
+            v.push(cmd(
+                icon::PENCIL_SIMPLE,
+                "Edit data source…",
+                "",
+                Action::EditSource,
+            ));
+        }
+        if let Some(i) = si.filter(|&i| self.sources[i].ds.guarded()) {
+            if self.sources[i].writes_open() {
+                v.push(cmd(
+                    icon::LOCK_SIMPLE,
+                    "Make read-only again",
+                    "",
+                    Action::CloseWrites,
+                ));
+            } else {
+                v.push(cmd(
+                    icon::LOCK_SIMPLE_OPEN,
+                    "Allow writes for 10 minutes…",
+                    "",
+                    Action::AllowWrites,
+                ));
+            }
+        }
+        for st in &self.sources {
+            v.push((
+                PaletteItem {
+                    icon: icon::DATABASE,
+                    label: format!("Use data source {}", st.ds.name),
+                    detail: "source",
+                    keys: "",
+                },
+                Action::UseSource(st.ds.id.clone()),
+            ));
+        }
+        v.push(cmd(
+            icon::FOLDER_SIMPLE,
+            "Switch workspace…",
+            "",
+            Action::PickWorkspace,
+        ));
+        v.push(cmd(
+            icon::FOLDER_SIMPLE,
+            "New workspace…",
+            "",
+            Action::NewWorkspace,
+        ));
+        for name in self.workspaces() {
+            if name != self.ws_name {
+                v.push((
+                    PaletteItem {
+                        icon: icon::FOLDER_SIMPLE,
+                        label: format!("workspace: {name}"),
+                        detail: "workspace",
+                        keys: "",
+                    },
+                    Action::Workspace(name),
+                ));
+            }
         }
         if self.consoles[self.active].in_tx {
             v.push(cmd(icon::CHECK, "Commit", "", Action::Commit));
@@ -948,7 +1135,7 @@ impl DataFastzApp {
                 Action::Rollback,
             ));
         }
-        for t in &self.tables {
+        for t in self.tables() {
             let name = format!("{}.{}", t.schema, t.name);
             v.push((
                 PaletteItem {
@@ -1006,10 +1193,44 @@ impl DataFastzApp {
                 self.set_theme(ctx, t);
             }
             Action::ToggleNotebook => self.results_in_editor = !self.results_in_editor,
-            Action::ReloadSchema => self.schema_db.send(Request::LoadSchema),
+            Action::ReloadSchema => {
+                if let Some(si) = self.csrc(self.active) {
+                    self.reload_schema(si);
+                }
+            }
             Action::Tx(m) => self.tx_mode = m,
-            Action::Connect => self.show_connect = true,
-            Action::Disconnect => self.disconnect_all(),
+            Action::Connect => match self.csrc(self.active) {
+                Some(si) => {
+                    self.sources[si].failed = None;
+                    self.connect_source(si);
+                }
+                None => self.open_editor_new(),
+            },
+            Action::Disconnect => {
+                if let Some(si) = self.csrc(self.active) {
+                    self.disconnect_source(si);
+                }
+            }
+            Action::NewSource => self.open_editor_new(),
+            Action::EditSource => {
+                if let Some(si) = self.csrc(self.active) {
+                    self.open_editor(si);
+                }
+            }
+            Action::UseSource(id) => self.bind_console(self.active, &id),
+            Action::AllowWrites => {
+                if let Some(si) = self.csrc(self.active) {
+                    self.guard_confirm = Some((si, None));
+                }
+            }
+            Action::CloseWrites => {
+                if let Some(si) = self.csrc(self.active) {
+                    self.close_writes(si);
+                }
+            }
+            Action::PickWorkspace => self.palette.open_with("workspace: "),
+            Action::NewWorkspace => self.new_workspace = Some(String::new()),
+            Action::Workspace(name) => self.switch_workspace(ctx, &name, false),
             Action::Commit => self.consoles[self.active].db.send(Request::Commit),
             Action::Rollback => self.consoles[self.active].db.send(Request::Rollback),
             Action::OpenTable(s, n) => self.open_table(s, n),
@@ -1058,6 +1279,14 @@ pub(super) enum Action {
     Tx(TxMode),
     Connect,
     Disconnect,
+    NewSource,
+    EditSource,
+    UseSource(String),
+    AllowWrites,
+    CloseWrites,
+    PickWorkspace,
+    NewWorkspace,
+    Workspace(String),
     Commit,
     Rollback,
     OpenTable(String, String),
@@ -1162,7 +1391,34 @@ impl TabViewer for Viewer<'_> {
                 Some(ci) => {
                     let c = &app.consoles[ci];
                     let tx = if c.in_tx { "  ●" } else { "" };
-                    format!("{}  {}{tx}", icon::FILE_SQL, c.name)
+                    let text = format!("{}  {}{tx}", icon::FILE_SQL, c.name);
+                    // With several data sources, a dot in the source colour.
+                    if app.sources.len() > 1
+                        && let Some(si) = app.csrc(ci)
+                    {
+                        let mut job = egui::text::LayoutJob::default();
+                        let font = egui::FontId::proportional(13.0);
+                        job.append(
+                            &text,
+                            0.0,
+                            egui::text::TextFormat {
+                                font_id: font.clone(),
+                                color: Color32::PLACEHOLDER,
+                                ..Default::default()
+                            },
+                        );
+                        job.append(
+                            "  ●",
+                            0.0,
+                            egui::text::TextFormat {
+                                font_id: font,
+                                color: sources::src_color(&app.sources[si].ds),
+                                ..Default::default()
+                            },
+                        );
+                        return job.into();
+                    }
+                    text
                 }
                 None => "console".to_owned(),
             },
@@ -1244,6 +1500,17 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
+        if let Tab::Result(uid) = *tab
+            && response.hovered()
+            && let Some((ci, ti)) = self.app.find_result(uid)
+        {
+            let t = &self.app.consoles[ci].tabs[ti];
+            if !t.source_name.is_empty() {
+                response
+                    .clone()
+                    .on_hover_text(format!("from {}", t.source_name));
+            }
+        }
         if !response.clicked() {
             return;
         }

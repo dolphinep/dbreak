@@ -1,0 +1,602 @@
+//! V3: the workspace on disk — `workspace.toml`, consoles as `.sql` files
+//! (auto-saved), the Queries panel, snippets, switching workspaces.
+
+use std::path::{Path, PathBuf};
+
+use egui::{RichText, Sense};
+
+use super::*;
+use crate::workspace::{self as wsp, ConsoleEntry, Snippet, SnippetsFile, WorkspaceFile};
+
+/// Auto-save a console this long after the last keystroke.
+const AUTOSAVE_SECS: f64 = 1.0;
+
+pub(super) fn read_workspace(dir: &Path) -> WorkspaceFile {
+    let path = dir.join("workspace.toml");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return WorkspaceFile::default();
+    };
+    match WorkspaceFile::from_toml(&text) {
+        Ok(w) => w,
+        Err(e) => {
+            // Keep the broken file around instead of overwriting it.
+            let bad = dir.join("workspace.toml.bad");
+            let _ = std::fs::copy(&path, &bad);
+            log::error!("workspace.toml unreadable ({e}); copied to workspace.toml.bad");
+            WorkspaceFile::default()
+        }
+    }
+}
+
+/// `snippets.toml` of the workspace; written with the defaults on first use.
+pub(super) fn load_snippets(dir: Option<&Path>) -> Vec<Snippet> {
+    let Some(dir) = dir else {
+        return wsp::default_snippets();
+    };
+    let path = dir.join("snippets.toml");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match toml::from_str::<SnippetsFile>(&text) {
+            Ok(f) => f.snippets,
+            Err(e) => {
+                log::warn!("snippets.toml unreadable: {e}");
+                wsp::default_snippets()
+            }
+        },
+        Err(_) => {
+            let f = SnippetsFile {
+                snippets: wsp::default_snippets(),
+            };
+            if let Ok(body) = toml::to_string_pretty(&f) {
+                let body = format!(
+                    "# Snippets: type the abbreviation in a console and press Tab.\n\n{body}"
+                );
+                let _ = std::fs::write(&path, body);
+            }
+            f.snippets
+        }
+    }
+}
+
+impl DataFastzApp {
+    pub(super) fn queries_dir(&self) -> Option<PathBuf> {
+        self.ws_dir.as_ref().map(|d| d.join("queries"))
+    }
+
+    /// What `workspace.toml` should say now.
+    pub(super) fn workspace_file(&self) -> WorkspaceFile {
+        let saved = |id: &str| self.sources.iter().any(|s| s.saved && s.ds.id == id);
+        WorkspaceFile {
+            active_source: if saved(&self.active_source) {
+                self.active_source.clone()
+            } else {
+                String::new()
+            },
+            sources: self
+                .sources
+                .iter()
+                .filter(|s| s.saved)
+                .map(|s| s.ds.clone())
+                .collect(),
+            consoles: self
+                .consoles
+                .iter()
+                .filter_map(|c| {
+                    Some(ConsoleEntry {
+                        uid: c.uid,
+                        file: c.file.clone()?,
+                        source: if saved(&c.source) {
+                            c.source.clone()
+                        } else {
+                            String::new()
+                        },
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    pub(super) fn save_workspace_if_changed(&mut self) {
+        let Some(dir) = self.ws_dir.clone() else {
+            return;
+        };
+        let body = self.workspace_file().to_toml();
+        if body == self.ws_saved {
+            return;
+        }
+        let _ = std::fs::create_dir_all(&dir);
+        let text = format!(
+            "# DataFastz workspace. Passwords are in the OS keychain, never here.\n\n{body}"
+        );
+        match std::fs::write(dir.join("workspace.toml"), text) {
+            Ok(()) => self.ws_saved = body,
+            Err(e) => log::warn!("workspace.toml not saved: {e}"),
+        }
+    }
+
+    /// Write consoles whose text changed more than a second ago.
+    pub(super) fn autosave_consoles(&mut self, ctx: &egui::Context, force: bool) {
+        let Some(dir) = self.queries_dir() else {
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        for c in &mut self.consoles {
+            let Some(file) = c.file.clone() else {
+                continue;
+            };
+            if c.editor == c.saved_text {
+                c.changed_at = None;
+                continue;
+            }
+            let since = *c.changed_at.get_or_insert(now);
+            let wait = AUTOSAVE_SECS - (now - since);
+            if wait > 0.0 && !force {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+                continue;
+            }
+            let _ = std::fs::create_dir_all(&dir);
+            match std::fs::write(dir.join(&file), &c.editor) {
+                Ok(()) => {
+                    c.saved_text = c.editor.clone();
+                    c.changed_at = None;
+                }
+                Err(e) => log::warn!("{file} not saved: {e}"),
+            }
+        }
+    }
+
+    /// `console_N` that is neither open nor on disk.
+    fn unique_console_name(&mut self) -> String {
+        let dir = self.queries_dir();
+        loop {
+            let name = format!("console_{}", self.next_console);
+            self.next_console += 1;
+            let open = self.consoles.iter().any(|c| c.name == name);
+            let on_disk = dir
+                .as_ref()
+                .is_some_and(|d| d.join(format!("{name}.sql")).exists());
+            if !open && !on_disk {
+                return name;
+            }
+        }
+    }
+
+    /// A new console bound to source `id`, with its own file.
+    pub(super) fn new_console_bound(&mut self, id: &str) {
+        let name = self.unique_console_name();
+        self.push_console(name, String::new(), id.to_owned());
+    }
+
+    /// Add a console (file `<name>.sql` when the workspace is on disk) and
+    /// make it active; connects it when its source is live.
+    pub(super) fn push_console(&mut self, name: String, text: String, source: String) {
+        let mut c = Console::new(shell::new_uid(), name.clone(), self.ctx.clone(), text);
+        c.source = source;
+        if let Some(dir) = self.queries_dir() {
+            let file = format!("{name}.sql");
+            let path = dir.join(&file);
+            if !path.exists() {
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::write(&path, &c.editor);
+            }
+            c.saved_text = c.editor.clone();
+            c.file = Some(file);
+            self.query_scan_at = f64::NEG_INFINITY;
+        }
+        self.consoles.push(c);
+        self.active = self.consoles.len() - 1;
+        self.focus_console = Some(self.consoles[self.active].uid);
+        let ci = self.active;
+        if let Some(si) = self.csrc(ci)
+            && (self.sources[si].connected.is_some() || self.sources[si].connecting)
+        {
+            self.ensure_console(ci);
+            self.connect_source(si);
+        }
+    }
+
+    /// Open `queries/<file>` (or focus the console that has it).
+    pub(super) fn open_query(&mut self, file: &str) {
+        if let Some(ci) = self
+            .consoles
+            .iter()
+            .position(|c| c.file.as_deref() == Some(file))
+        {
+            self.active = ci;
+            self.focus_console = Some(self.consoles[ci].uid);
+            return;
+        }
+        let Some(dir) = self.queries_dir() else {
+            return;
+        };
+        let text = std::fs::read_to_string(dir.join(file)).unwrap_or_default();
+        let name = file.trim_end_matches(".sql").to_owned();
+        let source = self.active_source.clone();
+        self.push_console(name, text, source);
+    }
+
+    pub(super) fn rename_query(&mut self, old: &str, new_name: &str) -> Result<(), String> {
+        let dir = self.queries_dir().ok_or("no workspace on disk")?;
+        let stem = wsp::file_stem(new_name);
+        let new_file = format!("{stem}.sql");
+        if new_file == old {
+            return Ok(());
+        }
+        if dir.join(&new_file).exists() {
+            return Err(format!("{new_file} already exists"));
+        }
+        // Save pending text first so nothing is lost in the move.
+        if let Some(c) = self
+            .consoles
+            .iter()
+            .find(|c| c.file.as_deref() == Some(old))
+        {
+            let _ = std::fs::write(dir.join(old), &c.editor);
+        }
+        std::fs::rename(dir.join(old), dir.join(&new_file)).map_err(|e| e.to_string())?;
+        for c in self
+            .consoles
+            .iter_mut()
+            .filter(|c| c.file.as_deref() == Some(old))
+        {
+            c.file = Some(new_file.clone());
+            c.name = stem.clone();
+            c.saved_text = c.editor.clone();
+        }
+        self.query_scan_at = f64::NEG_INFINITY;
+        Ok(())
+    }
+
+    pub(super) fn delete_query(&mut self, file: &str) {
+        let Some(dir) = self.queries_dir() else {
+            return;
+        };
+        if let Some(ci) = self
+            .consoles
+            .iter()
+            .position(|c| c.file.as_deref() == Some(file))
+        {
+            if self.consoles.len() <= 1 {
+                self.notify(ToastKind::Error, "keep at least one console open");
+                return;
+            }
+            self.close_console(ci);
+        }
+        if let Err(e) = std::fs::remove_file(dir.join(file)) {
+            self.log(format!("{file} not deleted: {e}"), true);
+        }
+        self.query_scan_at = f64::NEG_INFINITY;
+    }
+
+    fn scan_queries(&mut self, now: f64) {
+        if now - self.query_scan_at < 2.0 {
+            return;
+        }
+        self.query_scan_at = now;
+        let Some(dir) = self.queries_dir() else {
+            return;
+        };
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .filter(|n| n.ends_with(".sql"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort_by_key(|n| n.to_lowercase());
+        self.query_files = v;
+    }
+
+    /// Side panel "Queries": console files, then snippets.
+    pub(super) fn queries_panel(&mut self, ui: &mut egui::Ui) {
+        let p = pal(ui);
+        let now = ui.input(|i| i.time);
+        self.scan_queries(now);
+        let on_disk = self.ws_dir.is_some();
+        let files: Vec<String> = if on_disk {
+            self.query_files.clone()
+        } else {
+            self.consoles.iter().map(|c| c.name.clone()).collect()
+        };
+        let mut new = false;
+        w::panel_header(ui, "Queries", |ui| {
+            if w::icon_button(ui, icon::FILE_PLUS, "New console (⌘T)").clicked() {
+                new = true;
+            }
+            w::badge(ui, &files.len().to_string(), p.text_dim, p.surface2);
+        });
+        ui.label(
+            RichText::new(match &self.ws_dir {
+                Some(_) => format!("workspace {} · queries/*.sql", self.ws_name),
+                None => "demo run: consoles are not saved".to_owned(),
+            })
+            .size(FS_SMALL)
+            .color(p.text_faint),
+        );
+        ui.add_space(S1);
+        let mut open: Option<String> = None;
+        let mut delete: Option<String> = None;
+        let mut start_rename: Option<String> = None;
+        let mut finish_rename: Option<(String, String)> = None;
+        egui::ScrollArea::vertical()
+            .id_salt("queries_list")
+            .max_height((ui.available_height() - 150.0).max(120.0))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for f in &files {
+                    let console = self.consoles.iter().position(|c| {
+                        if on_disk {
+                            c.file.as_deref() == Some(f.as_str())
+                        } else {
+                            &c.name == f
+                        }
+                    });
+                    if let Some((old, buf)) = &mut self.renaming
+                        && old == f
+                    {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(buf)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("new name"),
+                        );
+                        r.request_focus();
+                        if ui.input(|i| i.key_pressed(Key::Enter)) {
+                            finish_rename = Some((old.clone(), buf.clone()));
+                        } else if ui.input(|i| i.key_pressed(Key::Escape)) || r.lost_focus() {
+                            finish_rename = Some((old.clone(), String::new()));
+                        }
+                        continue;
+                    }
+                    let active = console == Some(self.active);
+                    let r = ui
+                        .horizontal(|ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new(icon::FILE_SQL).color(if console.is_some() {
+                                p.accent_text
+                            } else {
+                                p.text_faint
+                            }));
+                            ui.label(RichText::new(f.trim_end_matches(".sql")).color(if active {
+                                p.text
+                            } else {
+                                p.text_dim
+                            }));
+                            if let Some(ci) = console {
+                                if let Some(si) = self.csrc(ci) {
+                                    ui.label(
+                                        RichText::new("●")
+                                            .size(FS_SMALL)
+                                            .color(sources::src_color(&self.sources[si].ds)),
+                                    );
+                                }
+                                if self.consoles[ci].editor != self.consoles[ci].saved_text
+                                    && on_disk
+                                {
+                                    ui.label(RichText::new("•").color(p.yolk_text));
+                                }
+                            }
+                        })
+                        .response
+                        .interact(Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if r.hovered() {
+                        ui.painter().rect_filled(
+                            r.rect,
+                            crate::ui::tokens::RADIUS,
+                            p.row_selected.gamma_multiply(0.5),
+                        );
+                    }
+                    if r.clicked() {
+                        open = Some(f.clone());
+                    }
+                    if on_disk {
+                        r.context_menu(|ui| {
+                            if ui.button(format!("{}  Open", icon::FILE_SQL)).clicked() {
+                                open = Some(f.clone());
+                                ui.close();
+                            }
+                            if ui
+                                .button(format!("{}  Rename…", icon::PENCIL_SIMPLE))
+                                .clicked()
+                            {
+                                start_rename = Some(f.clone());
+                                ui.close();
+                            }
+                            if ui.button(format!("{}  Delete", icon::TRASH)).clicked() {
+                                delete = Some(f.clone());
+                                ui.close();
+                            }
+                        });
+                    }
+                }
+                if files.is_empty() {
+                    ui.label(RichText::new("No saved consoles yet.").color(p.text_faint));
+                }
+            });
+        ui.add_space(S2);
+        ui.separator();
+        w::panel_header(ui, "Snippets", |_| {});
+        for s in &self.snippets {
+            ui.horizontal(|ui| {
+                w::key_hint(ui, &s.abbr);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(s.text.trim_end())
+                            .monospace()
+                            .size(FS_SMALL + 0.5)
+                            .color(p.text_dim),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&s.description);
+            });
+        }
+        ui.label(
+            RichText::new("type the abbreviation, then Tab · edit snippets.toml")
+                .size(FS_SMALL)
+                .color(p.text_faint),
+        );
+
+        if new {
+            let id = self.consoles[self.active].source.clone();
+            self.new_console_bound(&id);
+        }
+        if let Some(f) = open {
+            if on_disk {
+                self.open_query(&f);
+            } else if let Some(ci) = self.consoles.iter().position(|c| c.name == f) {
+                self.active = ci;
+                self.focus_console = Some(self.consoles[ci].uid);
+            }
+        }
+        if let Some(f) = start_rename {
+            self.renaming = Some((f.clone(), f.trim_end_matches(".sql").to_owned()));
+        }
+        if let Some((old, new_name)) = finish_rename {
+            self.renaming = None;
+            if !new_name.trim().is_empty()
+                && let Err(e) = self.rename_query(&old, &new_name)
+            {
+                self.notify(ToastKind::Error, e);
+            }
+        }
+        if let Some(f) = delete {
+            self.delete_query(&f);
+        }
+    }
+
+    // ---------------------------------------------------------- snippets
+
+    /// Tab in the editor: expand a snippet abbreviation before the caret.
+    /// Returns true when it did (the key is consumed).
+    pub(super) fn try_expand_snippet(&mut self, ctx: &egui::Context, editor_id: egui::Id) -> bool {
+        let c = &self.consoles[self.active];
+        let caret = c
+            .cursor
+            .as_ref()
+            .filter(|r| r.start == r.end)
+            .map(|r| r.end)
+            .unwrap_or(usize::MAX);
+        let Some((range, text)) = wsp::expand_at(&c.editor, caret, &self.snippets) else {
+            return false;
+        };
+        let text = text.to_owned();
+        if !ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
+            return false;
+        }
+        let c = &mut self.consoles[self.active];
+        c.editor.replace_range(range.clone(), &text);
+        let new_caret = range.start + text.len();
+        c.cursor = Some(new_caret..new_caret);
+        c.completion = None;
+        let mut state = egui::text_edit::TextEditState::load(ctx, editor_id).unwrap_or_default();
+        let chars = c.editor[..new_caret].chars().count();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(chars),
+            )));
+        state.store(ctx, editor_id);
+        true
+    }
+
+    // -------------------------------------------------------- workspaces
+
+    pub(super) fn workspaces(&self) -> Vec<String> {
+        let mut v = wsp::config_root()
+            .map(|r| wsp::list_workspaces(&r))
+            .unwrap_or_default();
+        if !v.contains(&self.ws_name) {
+            v.push(self.ws_name.clone());
+            v.sort();
+        }
+        v
+    }
+
+    /// Start DataFastz on workspace `name` in a new window; close this one
+    /// unless `keep` (the new process reads what we flush now).
+    pub(super) fn switch_workspace(&mut self, ctx: &egui::Context, name: &str, keep: bool) {
+        if !wsp::valid_name(name) {
+            self.notify(
+                ToastKind::Error,
+                "workspace names: letters, digits, - and _",
+            );
+            return;
+        }
+        self.autosave_consoles(ctx, true);
+        self.save_workspace_if_changed();
+        let exe = match std::env::current_exe() {
+            Ok(e) => e,
+            Err(e) => {
+                self.log(format!("cannot find the app binary: {e}"), true);
+                return;
+            }
+        };
+        match std::process::Command::new(exe)
+            .arg("--workspace")
+            .arg(name)
+            .spawn()
+        {
+            Ok(_) => {
+                self.log(format!("opened workspace {name}"), false);
+                if !keep {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            Err(e) => self.log(format!("could not start workspace {name}: {e}"), true),
+        }
+    }
+
+    /// Small window: name a new workspace.
+    pub(super) fn new_workspace_window(&mut self, ctx: &egui::Context) {
+        let Some(mut name) = self.new_workspace.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut go = false;
+        egui::Window::new(format!("{}  New workspace", icon::FOLDER_SIMPLE))
+            .id(egui::Id::unique("new_workspace"))
+            .fade_in(false)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut name)
+                        .hint_text("client-a")
+                        .desired_width(260.0),
+                );
+                r.request_focus();
+                ui.label(
+                    RichText::new(
+                        "its own data sources, layout and queries; opens in a new window",
+                    )
+                    .size(FS_SMALL)
+                    .color(pal(ui).text_faint),
+                );
+                ui.add_space(S2);
+                if w::primary_button(
+                    ui,
+                    wsp::valid_name(&name),
+                    icon::FOLDER_SIMPLE,
+                    "Create & open",
+                )
+                .clicked()
+                    || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
+                {
+                    go = true;
+                }
+            });
+        if go && wsp::valid_name(&name) {
+            if let Some(root) = wsp::config_root() {
+                let _ = std::fs::create_dir_all(wsp::workspace_dir(&root, &name).join("queries"));
+            }
+            self.switch_workspace(ctx, &name.clone(), true);
+            return;
+        }
+        if open && !ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.new_workspace = Some(name);
+        }
+    }
+}
