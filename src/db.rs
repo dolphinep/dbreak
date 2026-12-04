@@ -153,7 +153,7 @@ impl DbHandle {
         let (req_tx, req_rx) = mpsc::channel::<Request>();
         let (res_tx, res_rx) = mpsc::channel::<Response>();
         thread::Builder::new()
-            .name("skillet-db".into())
+            .name("datafastz-db".into())
             .spawn(move || worker(req_rx, res_tx, repaint))
             .expect("spawn db worker");
         Self {
@@ -272,7 +272,7 @@ async fn connect(info: &ConnectionInfo) -> anyhow::Result<Client> {
         .user(&info.user)
         .password(&info.password)
         .dbname(&info.database)
-        .application_name("skillet")
+        .application_name("datafastz")
         .connect_timeout(std::time::Duration::from_secs(10));
     let (client, connection) = config.connect(NoTls).await?;
     tokio::spawn(async move {

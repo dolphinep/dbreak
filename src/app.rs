@@ -28,7 +28,7 @@ struct LogLine {
     is_error: bool,
 }
 
-pub struct SkilletApp {
+pub struct DataFastzApp {
     db: DbHandle,
     conn: ConnectionInfo,
     connected: Option<String>,
@@ -51,12 +51,12 @@ pub struct SkilletApp {
     log: Vec<LogLine>,
     show_log: bool,
     autorun: bool,
-    /// SKILLET_SCREENSHOT=<path.png>: save a frame once results are in, then quit.
+    /// DATAFASTZ_SCREENSHOT=<path.png>: save a frame once results are in, then quit.
     screenshot_path: Option<String>,
     screenshot_requested: bool,
 }
 
-impl SkilletApp {
+impl DataFastzApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_fonts(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
@@ -86,8 +86,8 @@ impl SkilletApp {
             pending: HashMap::new(),
             log: Vec::new(),
             show_log: true,
-            autorun: std::env::var_os("SKILLET_AUTORUN").is_some(),
-            screenshot_path: std::env::var("SKILLET_SCREENSHOT").ok(),
+            autorun: std::env::var_os("DATAFASTZ_AUTORUN").is_some(),
+            screenshot_path: std::env::var("DATAFASTZ_SCREENSHOT").ok(),
             screenshot_requested: false,
         }
     }
@@ -110,7 +110,7 @@ impl SkilletApp {
                     self.log(format!("connected to {label}"), false);
                     self.connected = Some(label);
                     self.db.send(Request::LoadSchema);
-                    // SKILLET_AUTORUN=1 runs the console once after the first connect
+                    // DATAFASTZ_AUTORUN=1 runs the console once after the first connect
                     // (handy for demos and screenshots).
                     if std::mem::take(&mut self.autorun) {
                         self.execute_at_caret();
@@ -268,7 +268,7 @@ impl SkilletApp {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.heading(RichText::new("Skillet").strong());
+            ui.heading(RichText::new("DataFastz").strong());
             ui.separator();
             match &self.connected {
                 Some(label) => {
@@ -634,7 +634,7 @@ impl SkilletApp {
     }
 }
 
-impl eframe::App for SkilletApp {
+impl eframe::App for DataFastzApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_responses();
 
@@ -662,7 +662,7 @@ impl eframe::App for SkilletApp {
     }
 }
 
-impl SkilletApp {
+impl DataFastzApp {
     fn maybe_screenshot(&mut self, ctx: &egui::Context) {
         let Some(path) = self.screenshot_path.clone() else {
             return;

@@ -1,14 +1,14 @@
-# Skillet
+# DataFastz
 
 A database IDE written in Rust, built as a learning project: we studied how
 DataGrip behaves (clean-room, by observing the running product and reading its
 shipped bytecode for *behaviour*, never copying code) and rebuilt the parts we
-like one release at a time. "Skillet" is a working name.
+like one release at a time. Named after the channel, breakfastz.
 
-> Skillet is not affiliated with or endorsed by JetBrains. DataGrip is a
+> DataFastz is not affiliated with or endorsed by JetBrains. DataGrip is a
 > trademark of JetBrains s.r.o. No JetBrains code, assets or text are included.
 
-![Skillet R1: schema tree, SQL console and a paged result grid](docs/screenshots/r1-console.png)
+![DataFastz R1: schema tree, SQL console and a paged result grid](docs/screenshots/r1-console.png)
 
 ## Status — R1 "console"
 
@@ -32,8 +32,8 @@ Connection settings can be prefilled with the usual libpq variables; setting
 PGHOST=localhost PGPORT=5432 PGUSER=me PGPASSWORD=secret PGDATABASE=mydb cargo run --release
 ```
 
-Developer switches: `SKILLET_AUTORUN=1` runs the console once after connecting,
-`SKILLET_SCREENSHOT=path.png` saves a frame once results arrive and quits
+Developer switches: `DATAFASTZ_AUTORUN=1` runs the console once after connecting,
+`DATAFASTZ_SCREENSHOT=path.png` saves a frame once results arrive and quits
 (used for the screenshots in `docs/`).
 
 ## Roadmap
