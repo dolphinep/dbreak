@@ -2251,15 +2251,35 @@ impl DataFastzApp {
                             p.cell_modified,
                         );
                     }
+                    // Key hints on the right, only when they fit next to the
+                    // source picker and chips; otherwise one `?` with a tooltip.
+                    // Their width is measured when drawn and kept for the next frame.
+                    let width_id = egui::Id::unique("console_hint_width");
+                    let need: f32 = ui
+                        .ctx()
+                        .data(|d| d.get_temp(width_id))
+                        .unwrap_or(260.0);
+                    let room = ui.available_width();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let hint = |ui: &mut egui::Ui, k: &str, what: &str| {
-                            ui.label(RichText::new(what).size(FS_SMALL).color(p.text_faint));
-                            w::key_hint(ui, k);
-                            ui.add_space(S1);
-                        };
-                        hint(ui, ":name", "parameter");
-                        hint(ui, "⌃Space", "complete");
-                        hint(ui, "⌘↵", "run");
+                        if room >= need + S2 {
+                            let start = ui.cursor().right();
+                            let hint = |ui: &mut egui::Ui, k: &str, what: &str| {
+                                ui.label(RichText::new(what).size(FS_SMALL).color(p.text_faint));
+                                w::key_hint(ui, k);
+                                ui.add_space(S1);
+                            };
+                            hint(ui, ":name", "parameter");
+                            hint(ui, "⌃Space", "complete");
+                            hint(ui, "⌘↵", "run");
+                            let used = start - ui.cursor().right();
+                            ui.ctx().data_mut(|d| d.insert_temp(width_id, used));
+                        } else if room >= 24.0 {
+                            w::icon_button(
+                                ui,
+                                icon::QUESTION,
+                                "⌘↵ run · ⌃Space complete · :name parameter",
+                            );
+                        }
                     });
                 });
             });
