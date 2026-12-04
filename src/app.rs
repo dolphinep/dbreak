@@ -1,6 +1,6 @@
 //! The window: schema tree (left), SQL editor (top), results + log (bottom).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
 
 use egui::{Color32, Key, Modifiers, RichText, Sense, TextStyle};
@@ -10,7 +10,7 @@ use crate::db::{
     self, ColumnInfo, ConnectionInfo, DbHandle, Dml, Page, Request, Response, RunMode, TableInfo,
 };
 use crate::sql::{self, quote_ident};
-use crate::{complete, ddl, export};
+use crate::{complete, ddl, export, plan};
 
 const NULL_TEXT: &str = "<null>";
 const DEFAULT_TEXT: &str = "<default>";
@@ -83,6 +83,14 @@ struct ResultTab {
     clear_on_load: bool,
     /// A DDL tab instead of a result (generated from the catalog model).
     ddl: Option<String>,
+    /// Where the statement sits in the console text (for results-in-editor).
+    range: Option<Range<usize>>,
+    /// Parsed `EXPLAIN (FORMAT JSON)` output, drawn as a tree instead of a grid.
+    plan: Option<plan::Plan>,
+    /// Hidden from the in-editor results list (the tab stays).
+    inline_hidden: bool,
+    /// Column statistics panel open.
+    show_stats: bool,
 }
 
 impl ResultTab {
@@ -143,6 +151,13 @@ struct Console {
     active_tab: usize,
     /// request id -> tab index
     pending: HashMap<u64, usize>,
+    /// Statements waiting their turn: one runs at a time so an error can
+    /// stop the chain (DataGrip asks Stop / Retry / Ignore inline).
+    queue: VecDeque<sql::Statement>,
+    chain_id: Option<u64>,
+    chain_current: Option<sql::Statement>,
+    chain_error: Option<String>,
+    ignore_errors: bool,
 }
 
 impl Console {
@@ -160,6 +175,11 @@ impl Console {
             tabs: Vec::new(),
             active_tab: 0,
             pending: HashMap::new(),
+            queue: VecDeque::new(),
+            chain_id: None,
+            chain_current: None,
+            chain_error: None,
+            ignore_errors: false,
         }
     }
 }
@@ -200,6 +220,8 @@ pub struct DataFastzApp {
     /// Statements waiting for `:name` values, and the remembered values.
     param_prompt: Option<Vec<sql::Statement>>,
     param_values: std::collections::BTreeMap<String, String>,
+    /// Show each statement's result under the editor (notebook-like) as well.
+    results_in_editor: bool,
     log: Vec<LogLine>,
     show_log: bool,
     autorun: bool,
@@ -253,6 +275,7 @@ impl DataFastzApp {
             history_filter: String::new(),
             param_prompt: None,
             param_values: std::collections::BTreeMap::new(),
+            results_in_editor: false,
             log: Vec::new(),
             show_log: true,
             autorun: std::env::var_os("DATAFASTZ_AUTORUN").is_some(),
@@ -338,6 +361,39 @@ impl DataFastzApp {
                     "select * from menu where price > :min_price order by price".into();
                 self.run_statements(sql::split(&self.consoles[self.active].editor));
                 self.param_values.insert("min_price".into(), "80".into());
+                self.demo_state = 3;
+            }
+            return;
+        }
+        // "plan": explain analyze a join, screenshot the plan tab.
+        if mode == "plan" {
+            if self.demo_state == 0 && !self.tables.is_empty() {
+                self.consoles[self.active].editor =
+                    "select m.name, count(*) from orders o join menu m on m.id = o.menu_id where o.qty > 1 group by m.name order by 2 desc".into();
+                self.consoles[self.active].cursor = Some(5..5);
+                self.explain_at_caret(true);
+                self.demo_state = 1;
+            } else if self.demo_state == 1
+                && self.consoles[self.active]
+                    .tabs
+                    .last()
+                    .is_some_and(|t| t.plan.is_some())
+            {
+                self.demo_state = 3;
+            }
+            return;
+        }
+        // "chain": three statements, the second fails → Stop/Retry/Ignore prompt,
+        // results shown under the editor.
+        if mode == "chain" {
+            if self.demo_state == 0 && !self.tables.is_empty() {
+                self.results_in_editor = true;
+                self.consoles[self.active].editor =
+                    "select id, name, price from menu order by price desc limit 5;\nselect * from no_such_table;\nselect count(*) from orders;".into();
+                let st = sql::split(&self.consoles[self.active].editor);
+                self.run_statements(st);
+                self.demo_state = 1;
+            } else if self.demo_state == 1 && self.consoles[self.active].chain_error.is_some() {
                 self.demo_state = 3;
             }
             return;
@@ -528,6 +584,22 @@ impl DataFastzApp {
                         false,
                     );
                     if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
+                        // EXPLAIN (FORMAT JSON) comes back as one QUERY PLAN cell.
+                        if page.columns.len() == 1
+                            && page.columns[0].name == "QUERY PLAN"
+                            && page.rows.len() == 1
+                            && let Some(Some(json)) = page.rows[0].first()
+                            && let Some(p) = plan::parse(json)
+                        {
+                            t.plan = Some(p);
+                            // "explain (…) select …" → "plan: select …"
+                            let inner = t
+                                .sql
+                                .split_once(')')
+                                .map(|(_, rest)| rest.trim())
+                                .unwrap_or(&t.sql);
+                            t.title = format!("plan: {}", tab_title(inner));
+                        }
                         t.page = Some(page);
                         t.error = None;
                         t.affected = None;
@@ -539,6 +611,7 @@ impl DataFastzApp {
                         }
                     }
                 }
+                self.chain_done(ci, id, None);
             }
             Response::Affected {
                 id,
@@ -555,6 +628,7 @@ impl DataFastzApp {
                         t.running = false;
                     }
                 }
+                self.chain_done(ci, id, None);
             }
             Response::Submitted {
                 id,
@@ -601,9 +675,12 @@ impl DataFastzApp {
                     .and_then(|id| self.consoles[ci].pending.remove(&id))
                     .and_then(|tab| self.consoles[ci].tabs.get_mut(tab))
                 {
-                    t.error = Some(message);
+                    t.error = Some(message.clone());
                     t.elapsed_ms = elapsed_ms;
                     t.running = false;
+                }
+                if let Some(id) = id {
+                    self.chain_done(ci, id, Some(message));
                 }
             }
         }
@@ -651,46 +728,101 @@ impl DataFastzApp {
     }
 
     fn run_bound(&mut self, statements: Vec<sql::Statement>) {
-        for st in statements {
-            let title = tab_title(&st.text);
-            let source = match sql::simple_table(&st.text) {
-                Some((schema, name)) => Source::Table {
-                    schema: self.resolve_schema(schema, &name),
-                    name,
-                    from_console: true,
-                    order: None,
-                    filter: String::new(),
-                },
-                None => Source::Console,
-            };
-            self.consoles[self.active].tabs.push(ResultTab {
-                title,
-                sql: st.text.clone(),
-                running: true,
-                source,
-                ..Default::default()
-            });
-            let tab = self.consoles[self.active].tabs.len() - 1;
-            self.consoles[self.active].active_tab = tab;
-            let id = self.new_request(tab);
-            let short = st
-                .text
-                .lines()
-                .next()
-                .unwrap_or("")
-                .chars()
-                .take(60)
-                .collect::<String>();
-            self.log(format!("> {short}"), false);
-            self.push_history(&st.text);
-            self.consoles[self.active].db.send(Request::Run {
-                id,
-                sql: st.text,
-                offset: 0,
-                page_size: self.page_size,
-                mode: RunMode::Console,
-            });
+        let c = &mut self.consoles[self.active];
+        c.queue.extend(statements);
+        c.chain_error = None;
+        self.advance_chain(self.active);
+    }
+
+    /// Send the next queued statement of console `ci`, if none is in flight.
+    fn advance_chain(&mut self, ci: usize) {
+        if self.consoles[ci].chain_id.is_some() || self.consoles[ci].chain_error.is_some() {
+            return;
         }
+        let Some(st) = self.consoles[ci].queue.pop_front() else {
+            self.consoles[ci].ignore_errors = false;
+            self.consoles[ci].chain_current = None;
+            return;
+        };
+        let title = tab_title(&st.text);
+        let source = match sql::simple_table(&st.text) {
+            Some((schema, name)) => Source::Table {
+                schema: self.resolve_schema(schema, &name),
+                name,
+                from_console: true,
+                order: None,
+                filter: String::new(),
+            },
+            None => Source::Console,
+        };
+        self.consoles[ci].tabs.push(ResultTab {
+            title,
+            sql: st.text.clone(),
+            running: true,
+            source,
+            range: Some(st.range.clone()),
+            ..Default::default()
+        });
+        let tab = self.consoles[ci].tabs.len() - 1;
+        self.consoles[ci].active_tab = tab;
+        let id = self.next_id;
+        self.next_id += 1;
+        self.consoles[ci].pending.insert(id, tab);
+        self.consoles[ci].chain_id = Some(id);
+        let short = st
+            .text
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(60)
+            .collect::<String>();
+        self.log(format!("> {short}"), false);
+        self.push_history(&st.text);
+        self.consoles[ci].chain_current = Some(st.clone());
+        self.consoles[ci].db.send(Request::Run {
+            id,
+            sql: st.text,
+            offset: 0,
+            page_size: self.page_size,
+            mode: RunMode::Console,
+        });
+    }
+
+    /// A chained request finished (ok or not): move on, or hold for the prompt.
+    fn chain_done(&mut self, ci: usize, id: u64, error: Option<String>) {
+        if self.consoles[ci].chain_id != Some(id) {
+            return;
+        }
+        self.consoles[ci].chain_id = None;
+        match error {
+            Some(e) if !self.consoles[ci].ignore_errors && !self.consoles[ci].queue.is_empty() => {
+                self.consoles[ci].chain_error = Some(e);
+            }
+            _ => self.advance_chain(ci),
+        }
+    }
+
+    /// `EXPLAIN (FORMAT JSON[, ANALYZE])` for the statement at the caret.
+    fn explain_at_caret(&mut self, analyze: bool) {
+        let c = &self.consoles[self.active];
+        let caret = c.cursor.as_ref().map(|r| r.end).unwrap_or(c.editor.len());
+        let selection = c.cursor.clone().filter(|r| r.start != r.end);
+        let statements = sql::select_to_run(&c.editor, caret, selection);
+        let Some(st) = statements.into_iter().next() else {
+            self.log("nothing to explain", true);
+            return;
+        };
+        let opts = if analyze {
+            "analyze, buffers, format json"
+        } else {
+            "format json"
+        };
+        let wrapped = sql::Statement {
+            range: st.range,
+            text: format!("explain ({opts}) {}", st.text),
+        };
+        self.run_statements(vec![wrapped]);
     }
 
     /// Open a table from the explorer: `select t.* from s.t t … offset limit`.
@@ -1347,6 +1479,24 @@ impl DataFastzApp {
     fn editor(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             self.console_tabs(ui);
+            ui.separator();
+            let can = self.connected.is_some();
+            if ui
+                .add_enabled(can, egui::Button::new("Explain"))
+                .on_hover_text("EXPLAIN (FORMAT JSON) the statement at the caret (Cmd+Shift+E)")
+                .clicked()
+            {
+                self.explain_at_caret(false);
+            }
+            if ui
+                .add_enabled(can, egui::Button::new("Explain analyze"))
+                .on_hover_text("runs the statement! EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)")
+                .clicked()
+            {
+                self.explain_at_caret(true);
+            }
+            ui.toggle_value(&mut self.results_in_editor, "Results in editor")
+                .on_hover_text("show each statement's result under the editor, 8 rows each");
             ui.weak("Cmd+Enter runs · Ctrl+Space completes · :name = parameter");
         });
         let editor_id = ui.make_persistent_id(("console_editor", self.active));
@@ -1441,7 +1591,7 @@ impl DataFastzApp {
             .id(editor_id)
             .code_editor()
             .desired_width(f32::INFINITY)
-            .desired_rows(10)
+            .desired_rows(if self.results_in_editor { 5 } else { 10 })
             .lock_focus(true)
             .layouter(&mut layouter)
             .show(ui);
@@ -1464,6 +1614,11 @@ impl DataFastzApp {
         if wants_run {
             self.consoles[self.active].completion = None;
             self.execute_at_caret();
+        }
+
+        self.chain_error_panel(ui);
+        if self.results_in_editor {
+            self.inline_results(ui);
         }
 
         // Recompute candidates when the user typed (text or caret changed).
@@ -1574,6 +1729,144 @@ impl DataFastzApp {
         }
     }
 
+    /// Inline prompt when a statement in a chain failed and more are queued.
+    fn chain_error_panel(&mut self, ui: &mut egui::Ui) {
+        let ci = self.active;
+        let Some(err) = self.consoles[ci].chain_error.clone() else {
+            return;
+        };
+        let left = self.consoles[ci].queue.len();
+        let mut action: Option<&str> = None;
+        egui::Frame::new()
+            .fill(Color32::from_rgb(90, 40, 40))
+            .inner_margin(8.0)
+            .corner_radius(4.0)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(Color32::from_rgb(255, 150, 150), "error");
+                    ui.label(clip_error(&err));
+                });
+                ui.horizontal(|ui| {
+                    ui.weak(format!("{left} statement(s) still waiting"));
+                    for b in ["Stop", "Retry", "Ignore", "Ignore all"] {
+                        if ui.button(b).clicked() {
+                            action = Some(b);
+                        }
+                    }
+                    if ui.input(|i| i.key_pressed(Key::Escape)) {
+                        action = Some("Stop");
+                    }
+                });
+            });
+        let Some(a) = action else {
+            return;
+        };
+        let c = &mut self.consoles[ci];
+        c.chain_error = None;
+        match a {
+            "Stop" => {
+                let n = c.queue.len();
+                c.queue.clear();
+                c.chain_current = None;
+                self.log(format!("stopped; {n} statement(s) skipped"), false);
+            }
+            "Retry" => {
+                if let Some(st) = c.chain_current.take() {
+                    c.queue.push_front(st);
+                }
+                self.advance_chain(ci);
+            }
+            "Ignore" => self.advance_chain(ci),
+            _ => {
+                c.ignore_errors = true;
+                self.advance_chain(ci);
+            }
+        }
+    }
+
+    /// Results-in-editor: every console statement's result under the text,
+    /// in statement order, 8 rows each (DataGrip's notebook mode draws them as
+    /// inlays inside the editor; egui cannot embed widgets in a TextEdit, so
+    /// they stack below it).
+    fn inline_results(&mut self, ui: &mut egui::Ui) {
+        let ci = self.active;
+        let mut order: Vec<(usize, usize)> = self.consoles[ci]
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.range.is_some() && !t.inline_hidden && t.ddl.is_none())
+            .map(|(i, t)| (t.range.as_ref().map(|r| r.start).unwrap_or(0), i))
+            .collect();
+        order.sort_unstable();
+        if order.is_empty() {
+            return;
+        }
+        let row_h = ui.text_style_height(&TextStyle::Monospace) + 6.0;
+        let mut hide: Option<usize> = None;
+        let mut focus: Option<usize> = None;
+        egui::ScrollArea::vertical()
+            .id_salt("inline_results")
+            .max_height(ui.available_height())
+            .show(ui, |ui| {
+                for (_, i) in order {
+                    let t = &mut self.consoles[ci].tabs[i];
+                    let first = t
+                        .sql
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(70)
+                        .collect::<String>();
+                    let status = if t.running {
+                        "running…".to_owned()
+                    } else if let Some(e) = &t.error {
+                        format!("error: {}", e.lines().next().unwrap_or(""))
+                    } else if let Some(n) = t.affected {
+                        format!("{n} rows affected · {} ms", t.elapsed_ms)
+                    } else if let Some(p) = &t.page {
+                        format!("{} rows · {} ms", p.rows.len(), t.elapsed_ms)
+                    } else {
+                        String::new()
+                    };
+                    ui.horizontal(|ui| {
+                        if ui
+                            .small_button("hide")
+                            .on_hover_text("hide this result (Delete in DataGrip)")
+                            .clicked()
+                        {
+                            hide = Some(i);
+                        }
+                        if ui
+                            .selectable_label(false, RichText::new(first).monospace())
+                            .clicked()
+                        {
+                            focus = Some(i);
+                        }
+                        ui.weak(status);
+                    });
+                    if t.plan.is_some() {
+                        plan_view(ui, t, true);
+                    } else if t.page.is_some() {
+                        let hidden = t.hidden_col();
+                        egui::ScrollArea::both()
+                            .id_salt(("inline_grid", i))
+                            .max_height(row_h * 9.0)
+                            .show(ui, |ui| {
+                                let _ = grid(ui, t, false, hidden);
+                            });
+                    }
+                    ui.separator();
+                }
+            });
+        if let Some(i) = hide {
+            self.consoles[ci].tabs[i].inline_hidden = true;
+        }
+        if let Some(i) = focus {
+            self.consoles[ci].active_tab = i;
+        }
+    }
+
     fn results(&mut self, ui: &mut egui::Ui) {
         if self.consoles[self.active].tabs.is_empty() {
             ui.centered_and_justified(|ui| ui.weak("run a query to see results here"));
@@ -1666,6 +1959,11 @@ impl DataFastzApp {
             });
             return;
         }
+        if self.consoles[self.active].tabs[active].plan.is_some() {
+            let t = &mut self.consoles[self.active].tabs[active];
+            plan_view(ui, t, false);
+            return;
+        }
         {
             let t = &mut self.consoles[self.active].tabs[active];
             if let Some(err) = &t.error {
@@ -1712,6 +2010,7 @@ impl DataFastzApp {
                         ..
                     }
                 );
+                let mut stats_open = t.show_stats;
                 // Cloned so the toolbar closure does not hold the tab borrow.
                 let page_for_export = page.clone();
                 ui.horizontal(|ui| {
@@ -1757,6 +2056,8 @@ impl DataFastzApp {
                     if ui.button("reload").on_hover_text("reload page").clicked() {
                         nav = Some(Nav::Offset(cur_offset));
                     }
+                    ui.toggle_value(&mut stats_open, "Stats")
+                        .on_hover_text("statistics of the selected column over this page");
                     ui.menu_button("Export", |ui| {
                         ui.weak("current page");
                         if ui.button("Copy as CSV").clicked() {
@@ -1857,6 +2158,10 @@ impl DataFastzApp {
                             });
                             ui.add(egui::Label::new(RichText::new(p).monospace()).selectable(true));
                         });
+                }
+                t.show_stats = stats_open;
+                if t.show_stats {
+                    stats_panel(ui, t);
                 }
                 let hidden = t.hidden_col();
                 let action = grid(ui, t, editable, hidden);
@@ -1985,9 +2290,15 @@ impl eframe::App for DataFastzApp {
                 .default_size(300.0)
                 .show(ui, |ui| self.history_panel(ui));
         }
-        egui::Panel::top("editor")
+        // Two panel ids so each mode keeps its own remembered height.
+        let (id, size) = if self.results_in_editor {
+            ("editor_notebook", 620.0)
+        } else {
+            ("editor", 220.0)
+        };
+        egui::Panel::top(id)
             .resizable(true)
-            .default_size(220.0)
+            .default_size(size)
             .show(ui, |ui| self.editor(ui));
         egui::CentralPanel::default().show(ui, |ui| self.results(ui));
 
@@ -2026,6 +2337,9 @@ impl DataFastzApp {
         if ctx.input_mut(|i| i.consume_key(cmd_shift, Key::H)) {
             self.show_history = !self.show_history;
         }
+        if ctx.input_mut(|i| i.consume_key(cmd_shift, Key::E)) {
+            self.explain_at_caret(false);
+        }
         if ctx.input_mut(|i| i.consume_key(cmd_shift, Key::O)) {
             self.show_log = !self.show_log;
         }
@@ -2052,7 +2366,9 @@ impl DataFastzApp {
                 if m.starts_with("table:")
                     || m.starts_with("ddl:")
                     || m == "complete"
-                    || m == "history" =>
+                    || m == "history"
+                    || m == "plan"
+                    || m == "chain" =>
             {
                 self.demo_state == 3
             }
@@ -2375,6 +2691,247 @@ fn build_dml(
 #[derive(Default)]
 struct GridAction {
     sort: Option<usize>,
+}
+
+/// Draw a parsed execution plan as an indented tree with cost / rows bars.
+fn plan_view(ui: &mut egui::Ui, t: &ResultTab, compact: bool) {
+    let Some(p) = &t.plan else {
+        return;
+    };
+    let total = p.root.total_cost.max(1e-9);
+    let analyzed = p.root.actual_rows.is_some();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Execution plan").strong());
+        ui.weak(format!("total cost {:.2}", p.root.total_cost));
+        if let Some(ms) = p.planning_ms {
+            ui.weak(format!("· planning {ms:.2} ms"));
+        }
+        if let Some(ms) = p.execution_ms {
+            ui.weak(format!("· execution {ms:.2} ms"));
+        }
+        if !analyzed {
+            ui.weak("· estimates only (use Explain analyze for actual rows)");
+        }
+        let json = t
+            .page
+            .as_ref()
+            .and_then(|pg| pg.rows.first())
+            .and_then(|r| r.first())
+            .cloned()
+            .flatten();
+        if let Some(json) = json
+            && ui.small_button("Copy JSON").clicked()
+        {
+            ui.ctx().copy_text(json);
+        }
+    });
+    let rows = p.root.flatten();
+    let text_h = ui.text_style_height(&TextStyle::Monospace) + 6.0;
+    let bar_w = 120.0;
+    let body = |ui: &mut egui::Ui| {
+        let mut table = TableBuilder::new(ui)
+            .striped(true)
+            .column(TCol::remainder().at_least(260.0))
+            .column(TCol::exact(bar_w + 70.0))
+            .column(TCol::exact(90.0))
+            .column(TCol::exact(90.0));
+        if analyzed {
+            table = table.column(TCol::exact(90.0));
+        }
+        table
+            .header(text_h, |mut h| {
+                h.col(|ui| {
+                    ui.strong("node");
+                });
+                h.col(|ui| {
+                    ui.strong("cost (own)");
+                });
+                h.col(|ui| {
+                    ui.strong("est. rows");
+                });
+                h.col(|ui| {
+                    ui.strong("width");
+                });
+                if analyzed {
+                    h.col(|ui| {
+                        ui.strong("actual rows");
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(text_h, rows.len(), |mut row| {
+                    let (depth, n) = rows[row.index()];
+                    row.col(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_space(depth as f32 * 18.0);
+                            let label = RichText::new(n.label()).monospace();
+                            let label = if n.node_type.contains("Seq Scan") {
+                                label.color(Color32::from_rgb(240, 170, 90))
+                            } else {
+                                label
+                            };
+                            let mut r = ui.label(label);
+                            if !n.extras.is_empty() {
+                                let tip = n
+                                    .extras
+                                    .iter()
+                                    .map(|(k, v)| format!("{k}: {v}"))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                r = r.on_hover_text(tip);
+                            }
+                            if !compact && let Some((k, v)) = n.extras.first() {
+                                ui.weak(format!("{k}: {v}"));
+                            }
+                            let _ = r;
+                        });
+                    });
+                    row.col(|ui| {
+                        let own = n.own_cost();
+                        let frac = (own / total) as f32;
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(bar_w, text_h - 8.0),
+                                Sense::hover(),
+                            );
+                            ui.painter().rect_filled(rect, 2.0, Color32::from_gray(60));
+                            let fill = egui::Rect::from_min_size(
+                                rect.min,
+                                egui::vec2(bar_w * frac.clamp(0.0, 1.0), rect.height()),
+                            );
+                            let col = if frac > 0.5 {
+                                Color32::from_rgb(220, 90, 80)
+                            } else if frac > 0.2 {
+                                Color32::from_rgb(230, 170, 60)
+                            } else {
+                                Color32::from_rgb(90, 160, 110)
+                            };
+                            ui.painter().rect_filled(fill, 2.0, col);
+                            ui.monospace(format!("{own:.1}"));
+                        });
+                    });
+                    row.col(|ui| {
+                        ui.monospace(with_commas(n.plan_rows as usize));
+                    });
+                    row.col(|ui| {
+                        ui.monospace(format!("{}", n.plan_width as usize));
+                    });
+                    if analyzed {
+                        row.col(|ui| {
+                            let a = n.actual_rows.unwrap_or(0.0) * n.loops.unwrap_or(1.0);
+                            let mut txt = RichText::new(with_commas(a as usize)).monospace();
+                            let est = n.plan_rows.max(1.0);
+                            if a / est > 10.0 || est / a.max(1.0) > 10.0 {
+                                txt = txt.color(Color32::from_rgb(255, 150, 150));
+                            }
+                            ui.label(txt).on_hover_text(format!(
+                                "{:.3} ms × {} loops",
+                                n.actual_ms.unwrap_or(0.0),
+                                n.loops.unwrap_or(1.0)
+                            ));
+                        });
+                    }
+                });
+            });
+    };
+    if compact {
+        egui::ScrollArea::both()
+            .id_salt(("plan", t.title.clone()))
+            .max_height(text_h * 9.0)
+            .show(ui, body);
+    } else {
+        egui::ScrollArea::both().show(ui, body);
+    }
+}
+
+/// Count / nulls / distinct / min / max (/ avg) of the selected column over
+/// the loaded page — client-side, no query.
+fn stats_panel(ui: &mut egui::Ui, t: &ResultTab) {
+    let Some(page) = &t.page else {
+        return;
+    };
+    let Some((_, col)) = t.selected else {
+        ui.weak("select a cell to see its column's statistics");
+        return;
+    };
+    let Some(c) = page.columns.get(col) else {
+        return;
+    };
+    let values: Vec<Option<&str>> = page
+        .rows
+        .iter()
+        .map(|r| r.get(col).and_then(|v| v.as_deref()))
+        .collect();
+    let n = values.len();
+    let nulls = values.iter().filter(|v| v.is_none()).count();
+    let present: Vec<&str> = values.iter().flatten().copied().collect();
+    let distinct = present.iter().collect::<BTreeSet<_>>().len();
+    let numeric = is_numeric(&c.type_name);
+    let (min, max, avg) = if numeric {
+        let nums: Vec<f64> = present
+            .iter()
+            .filter_map(|v| v.parse::<f64>().ok())
+            .collect();
+        let min = nums.iter().cloned().fold(f64::INFINITY, f64::min);
+        let max = nums.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let avg = if nums.is_empty() {
+            None
+        } else {
+            Some(nums.iter().sum::<f64>() / nums.len() as f64)
+        };
+        (
+            if nums.is_empty() {
+                "-".to_owned()
+            } else {
+                trim_float(min)
+            },
+            if nums.is_empty() {
+                "-".to_owned()
+            } else {
+                trim_float(max)
+            },
+            avg.map(trim_float),
+        )
+    } else {
+        (
+            present
+                .iter()
+                .min()
+                .map(|v| (*v).to_owned())
+                .unwrap_or_else(|| "-".into()),
+            present
+                .iter()
+                .max()
+                .map(|v| (*v).to_owned())
+                .unwrap_or_else(|| "-".into()),
+            None,
+        )
+    };
+    egui::Frame::new()
+        .fill(ui.visuals().faint_bg_color)
+        .inner_margin(6.0)
+        .corner_radius(4.0)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&c.name).strong().monospace());
+                ui.weak(&c.type_name);
+                ui.separator();
+                ui.monospace(format!("rows {n}"));
+                ui.monospace(format!("nulls {nulls}"));
+                ui.monospace(format!("distinct {distinct}"));
+                ui.monospace(format!("min {}", min.chars().take(40).collect::<String>()));
+                ui.monospace(format!("max {}", max.chars().take(40).collect::<String>()));
+                if let Some(a) = avg {
+                    ui.monospace(format!("avg {a}"));
+                }
+                ui.weak("(this page only)");
+            });
+        });
+}
+
+fn trim_float(v: f64) -> String {
+    let s = format!("{v:.4}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 enum CellAction {

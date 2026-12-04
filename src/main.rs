@@ -9,6 +9,7 @@ mod complete;
 mod db;
 mod ddl;
 mod export;
+mod plan;
 mod sql;
 
 /// The DataFastz mark (docs/logo.png), decoded at start for the window icon.

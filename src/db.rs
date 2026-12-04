@@ -426,7 +426,11 @@ fn describe(e: &anyhow::Error) -> String {
                 s.push_str(&format!("\nHint: {h}"));
             }
             if let Some(p) = db.position() {
-                s.push_str(&format!("\nPosition: {p:?}"));
+                let at = match p {
+                    tokio_postgres::error::ErrorPosition::Original(n) => *n,
+                    tokio_postgres::error::ErrorPosition::Internal { position, .. } => *position,
+                };
+                s.push_str(&format!("\nPosition: {at}"));
             }
             return s;
         }

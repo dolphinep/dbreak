@@ -12,9 +12,34 @@ like one release at a time. Named after the channel, breakfastz.
 
 ![DataFastz R2: staged grid edits with the DML preview](docs/screenshots/r2-staged.png)
 
-## Status — R4 "sessions, history, export"
+## Status — R5 "as close as we get"
 
-New in R4:
+New in R5:
+
+- **execution plan**: Explain / Explain analyze (Cmd+Shift+E) run
+  `EXPLAIN (FORMAT JSON)` on the statement at the caret and draw the tree:
+  node, own cost with a bar, estimated rows, width, actual rows when
+  analyzed (red when off by more than 10×), Filter / Index Cond / Sort Key on
+  hover, Copy JSON
+- **error prompt in a chain**: statements run one at a time; when one fails
+  and more are queued the panel under the editor asks **Stop / Retry /
+  Ignore / Ignore all** (DataGrip has no "stop on error" setting either — it
+  asks every time)
+- **results in editor** (notebook-like): each statement's result under the
+  text in statement order, 8 rows each, `hide` per result; egui cannot embed
+  widgets inside a text box, so they stack below it instead of inline
+- **column statistics** (Stats in the result toolbar): rows, nulls,
+  distinct, min, max, avg of the selected column over the page, client side
+- error messages now say `Position: 15` instead of a debug dump
+
+Not done, on purpose: other dialects (SQLite / MySQL) — `db.rs` is Postgres
+only and a dialect layer is its own project; compare-two-results; our own
+redesign of the look (next series).
+
+![DataFastz R5: explain analyze plan](docs/screenshots/r5-plan.png)
+![DataFastz R5: a failing statement in a chain, results under the editor](docs/screenshots/r5-chain.png)
+
+### R4 "sessions, history, export"
 
 - **several consoles**, each with its own connection and its own transaction
   (`+` or Cmd+T; a console in a manual transaction shows `[tx]`), exactly the
@@ -101,8 +126,8 @@ PGHOST=localhost PGPORT=5432 PGUSER=me PGPASSWORD=secret PGDATABASE=mydb cargo r
 Developer switches: `DATAFASTZ_AUTORUN=1` runs the console once after connecting,
 `DATAFASTZ_EDITOR="select …"` presets the console text,
 `DATAFASTZ_SCREENSHOT=path.png` saves a frame once results arrive and quits,
-`DATAFASTZ_DEMO=stage|submit|table:<name>|ddl:<name>|complete|history` scripts grid
-edits / an explorer-opened table / a DDL tab / the completion popup / a second console with the history panel and a parameter prompt (used for the screenshots in `docs/` and smoke tests).
+`DATAFASTZ_DEMO=stage|submit|table:<name>|ddl:<name>|complete|history|plan|chain` scripts grid
+edits / an explorer-opened table / a DDL tab / the completion popup / a second console with the history panel and a parameter prompt / an explain-analyze plan / a failing chain with results in editor (used for the screenshots in `docs/` and smoke tests).
 
 ## Roadmap
 
@@ -111,8 +136,9 @@ edits / an explorer-opened table / a DDL tab / the completion popup / a second c
 | R1 | connect, run, paged grid |
 | R2 | data grid editing: staged cell edits, submit / revert, DELETE → UPDATE → INSERT, transactions |
 | R3 | schema explorer with DDL and completion |
-| R4 | sessions, query history, export, `:name` parameters, keymap (this one) |
-| R5 | in-editor results, explain plan, more dialects, our own redesign |
+| R4 | sessions, query history, export, `:name` parameters, keymap |
+| R5 | explain plan, error chain prompt, results in editor, column stats (this one) |
+| next | our own redesign; dialects if the series continues |
 
 ## Fonts
 
