@@ -26,17 +26,25 @@ demo/up.sh                                  # demo Postgres in Docker + seed
 PGHOST=127.0.0.1 PGPORT=55439 PGUSER=breakfast PGPASSWORD=breakfast PGDATABASE=breakfast cargo run --release
 ```
 Dev switches (`README.md` → Run): `DATAFASTZ_AUTORUN=1`, `DATAFASTZ_EDITOR="…"`,
-`DATAFASTZ_SCREENSHOT=path.png`, `DATAFASTZ_DEMO=stage|submit|table:<t>|ddl:<t>|complete|history|plan|chain`.
+`DATAFASTZ_SCREENSHOT=path.png`, `DATAFASTZ_THEME=light|dark`,
+`DATAFASTZ_DEMO=stage|submit|table:<t>|ddl:<t>|complete|history|plan|chain|palette`.
 Screenshots for README/docs come from these demo modes, never hand-cropped.
+`submit` writes to the demo DB: shoot it with
+`DATAFASTZ_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
+orders) and run `demo/up.sh` afterwards. Demo/screenshot runs never touch the saved
+layout (`~/.config/datafastz/`).
 
 Headless (VPS, no display): `sudo apt install xvfb mesa-utils libgl1-mesa-dri` then
 `xvfb-run -a -s "-screen 0 2560x1640x24" env LIBGL_ALWAYS_SOFTWARE=1 ./target/release/datafastz`.
 eframe needs a GL context; without Xvfb it exits at start.
 
 ## Layout
-`src/main.rs` (window, icon) · `src/app.rs` (all UI: consoles, result tabs, grid, explorer,
-history, plan view, demo driver) · `src/db.rs` (tokio-postgres worker, requests/responses,
+`src/main.rs` (window, icon) · `src/ui/` (design system: `tokens.rs` colours/spacing/themes,
+`fonts.rs`, `widgets.rs`, `toast.rs`, `palette.rs` command palette) · `src/app/mod.rs` (app state,
+consoles, result view, explorer, history, demo driver) · `src/app/shell.rs` (top/activity/status
+bars, egui_dock layout + persistence, palette actions) · `src/app/grid.rs` (data grid, plan view,
+stats) · `src/db.rs` (tokio-postgres worker, requests/responses,
 introspection, paging, submit) · `src/sql.rs` (split, select-to-run, identifiers, `:name`
 parameters) · `src/complete.rs` · `src/ddl.rs` · `src/export.rs` · `src/plan.rs` ·
-`assets/fonts/` (IBM Plex Sans Thai Looped, OFL) · `docs/` (logo, screenshots, plan) ·
+`assets/fonts/` (Inter subset without PUA, IBM Plex Mono, IBM Plex Sans Thai Looped; OFL) · `docs/` (logo, screenshots, plan, devlog) ·
 `demo/` (seed + up script).

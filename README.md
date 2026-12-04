@@ -10,9 +10,49 @@ like one release at a time. Named after the channel, breakfastz.
 > DataFastz is not affiliated with or endorsed by JetBrains. DataGrip is a
 > trademark of JetBrains s.r.o. No JetBrains code, assets or text are included.
 
-![DataFastz R2: staged grid edits with the DML preview](docs/screenshots/r2-staged.png)
+![DataFastz V1: the new shell, connected, a console with a result and the explorer open](docs/screenshots/v1-shell.png)
 
-## Status — R5 "as close as we get"
+## V1 — new shell
+
+R1–R5 rebuilt the behaviour; V1 rebuilds the look. Same features, new frame:
+a VS Code / Zed style IDE on our own small design system, still pure egui.
+
+- **design system** (`src/ui/`): tokens for a dark base (#0F1117, surfaces
+  #161922 / #1E2230, 1 px borders, radius 6), mint accent #A6E6D9, yolk #FFC800
+  for staged edits and keys, red for errors; a matching light theme. Inter for
+  the UI, IBM Plex Mono for code and data, IBM Plex Sans Thai Looped as the
+  fallback of both. Phosphor icons everywhere, each with a tooltip.
+- **shell**: top bar (connection chip with its menu, Run, Explain / analyze,
+  Auto/Manual, tx state), activity bar (Explorer, Queries, Settings; click
+  again to hide the side panel, Cmd+B), status bar (connection, tx mode,
+  rows · ms, caret line:col, theme).
+- **dock** (egui_dock): consoles as tabs on top, every result its own tab
+  below; History and Output dock too. Drag tabs to split or move them. The
+  layout is saved to `~/.config/datafastz/layout.json`, theme and side panel to
+  `settings.json`.
+- **command palette** (Cmd+K or Cmd+Shift+P): fuzzy search over commands and
+  "go to table" / "show DDL" for every table.
+- **toasts** bottom-right for errors, submits and copies; they hide by
+  themselves (errors stay longer).
+- **grid**: column type under the name, key icons for PK / FK, soft stripes,
+  NULL in dim italics, numbers right-aligned in mono and text proportional,
+  staged cells with a yolk border, a tinted selected row.
+- **result toolbar** in groups: paging · reload + filter · +row / −row / revert
+  / preview / **Submit** with an "N changes" badge (flat and faint when there is
+  nothing to submit) · stats / export.
+- **light theme**: the sun/moon button in the top bar, the palette, or
+  `DATAFASTZ_THEME=light`.
+
+| | |
+|---|---|
+| ![light theme](docs/screenshots/v1-light.png) | ![command palette](docs/screenshots/v1-palette.png) |
+| light theme | command palette, typing `men` |
+
+What we did and what broke on the way: [`docs/devlog.md`](docs/devlog.md).
+
+## Release history
+
+### R5 "as close as we get"
 
 New in R5:
 
@@ -126,8 +166,11 @@ PGHOST=localhost PGPORT=5432 PGUSER=me PGPASSWORD=secret PGDATABASE=mydb cargo r
 Developer switches: `DATAFASTZ_AUTORUN=1` runs the console once after connecting,
 `DATAFASTZ_EDITOR="select …"` presets the console text,
 `DATAFASTZ_SCREENSHOT=path.png` saves a frame once results arrive and quits,
-`DATAFASTZ_DEMO=stage|submit|table:<name>|ddl:<name>|complete|history|plan|chain` scripts grid
-edits / an explorer-opened table / a DDL tab / the completion popup / a second console with the history panel and a parameter prompt / an explain-analyze plan / a failing chain with results in editor (used for the screenshots in `docs/` and smoke tests).
+`DATAFASTZ_THEME=light|dark` overrides the saved theme,
+`DATAFASTZ_DEMO=stage|submit|table:<name>|ddl:<name>|complete|history|plan|chain|palette` scripts grid
+edits / an explorer-opened table / a DDL tab / the completion popup / a second console with the history panel and a parameter prompt / an explain-analyze plan / a failing chain with results in editor / the command palette (used for the screenshots in `docs/` and smoke tests). Demo and screenshot runs never read or write the saved layout and settings.
+
+Keys: Cmd+Enter run · Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close result · Cmd+Shift+H history · Cmd+Shift+E explain · Cmd+Shift+O output · Ctrl+Space complete.
 
 ## Roadmap
 
@@ -137,13 +180,21 @@ edits / an explorer-opened table / a DDL tab / the completion popup / a second c
 | R2 | data grid editing: staged cell edits, submit / revert, DELETE → UPDATE → INSERT, transactions |
 | R3 | schema explorer with DDL and completion |
 | R4 | sessions, query history, export, `:name` parameters, keymap |
-| R5 | explain plan, error chain prompt, results in editor, column stats (this one) |
-| next | our own redesign; dialects if the series continues |
+| R5 | explain plan, error chain prompt, results in editor, column stats |
+| V1 | new shell: design system, dock, command palette, toasts, light theme (this one) |
+| next | see `docs/PLAN.md`; dialects if the series continues |
 
 ## Fonts
 
-Bundles IBM Plex Sans Thai Looped (SIL Open Font License 1.1,
-`assets/fonts/OFL-IBM-Plex.txt`) so Thai text renders.
+All under the SIL Open Font License 1.1, licence files next to the fonts:
+
+- Inter 4.1 Regular and SemiBold (`assets/fonts/OFL-Inter.txt`), UI text.
+  Subset with fontTools to drop its private-use glyphs (U+E000–F8FF), which
+  would otherwise shadow the icon font; no other change.
+- IBM Plex Mono Regular and IBM Plex Sans Thai Looped
+  (`assets/fonts/OFL-IBM-Plex.txt`), code / data and the Thai fallback.
+
+Icons: Phosphor (regular) via the `egui-phosphor` crate, MIT.
 
 ## License
 
