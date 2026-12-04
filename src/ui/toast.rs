@@ -28,6 +28,11 @@ pub struct Toasts {
 const MAX_SHOWN: usize = 4;
 
 impl Toasts {
+    /// Drop every toast (demo shots that show the same message elsewhere).
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
     pub fn push(&mut self, kind: ToastKind, text: impl Into<String>) {
         let text = text.into();
         // Same message again: restart its timer instead of stacking copies.

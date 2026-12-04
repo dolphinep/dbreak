@@ -1,0 +1,330 @@
+//! V6 assistant: chat providers behind one trait, the context sent with each
+//! turn, and SQL extraction from replies.
+//!
+//! A request runs on its own thread (with a small tokio runtime) and streams
+//! [`AiEvent`]s back over a channel, so the UI never blocks. Providers never
+//! see connection details: only the dialect, the schema summary and the text
+//! the user chose to share ([`context`]). API keys are never logged and never
+//! appear in errors.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+pub mod claude;
+pub mod context;
+pub mod fake;
+pub mod ollama;
+
+/// Keychain account of the Anthropic API key (service `datafastz`).
+pub const ANTHROPIC_KEY_ID: &str = "ai-anthropic-api-key";
+pub const DEFAULT_CLAUDE_MODEL: &str = "claude-sonnet-5-5";
+pub const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
+
+/// Which backend answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderKind {
+    #[default]
+    Claude,
+    Ollama,
+}
+
+/// Assistant settings, saved in the workspace's `settings.json` (never the key).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiSettings {
+    pub provider: ProviderKind,
+    pub claude_model: String,
+    pub ollama_url: String,
+    pub ollama_model: String,
+    /// Replaces the built-in system prompt when not empty.
+    pub system_prompt: String,
+    /// Send the current result's column names + first 5 rows.
+    pub share_sample_rows: bool,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            provider: ProviderKind::Claude,
+            claude_model: DEFAULT_CLAUDE_MODEL.into(),
+            ollama_url: DEFAULT_OLLAMA_URL.into(),
+            ollama_model: String::new(),
+            system_prompt: String::new(),
+            share_sample_rows: false,
+        }
+    }
+}
+
+/// The built-in system prompt; `{dialect}` is filled in.
+pub const DEFAULT_SYSTEM: &str = "You are the assistant inside DataFastz, a database IDE. \
+The user works in a {dialect} database. Answer briefly and concretely. \
+When you propose SQL, write it for the {dialect} dialect, put each statement in its own \
+```sql block, and prefer read-only queries with a LIMIT. You cannot run anything: the user \
+reviews each statement and runs it with a click. Use only tables and columns from the schema \
+below; if something is missing, say so instead of guessing.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+impl Role {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Turn {
+    pub role: Role,
+    pub text: String,
+}
+
+/// One request: system prompt (instructions + context) and the conversation.
+#[derive(Debug, Clone)]
+pub struct ChatRequest {
+    pub system: String,
+    pub turns: Vec<Turn>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AiEvent {
+    /// More reply text.
+    Delta(String),
+    /// Something worth showing under the reply (stop reason, fallback).
+    Note(String),
+    Done {
+        usage: Usage,
+        ms: u128,
+    },
+    Error(String),
+}
+
+pub type ChatFuture<'a> = Pin<Box<dyn Future<Output = Result<Usage, String>> + Send + 'a>>;
+
+/// A chat backend. `stream` reports text through `on` as it arrives and
+/// returns the token usage; it stops early when `cancel` is set.
+pub trait AiProvider: Send + Sync {
+    /// "claude-sonnet-5-5", "ollama · llama3.2", "demo".
+    fn label(&self) -> String;
+    fn stream<'a>(
+        &'a self,
+        req: &'a ChatRequest,
+        on: &'a (dyn Fn(AiEvent) + Send + Sync),
+        cancel: &'a AtomicBool,
+    ) -> ChatFuture<'a>;
+}
+
+/// A running request.
+pub struct AiJob {
+    pub rx: Receiver<AiEvent>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl AiJob {
+    pub fn stop(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Run `req` on `provider` on a background thread.
+pub fn spawn(
+    provider: Box<dyn AiProvider>,
+    req: ChatRequest,
+    repaint: impl Fn() + Send + Sync + 'static,
+) -> AiJob {
+    let (tx, rx) = mpsc::channel::<AiEvent>();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stop = cancel.clone();
+    std::thread::Builder::new()
+        .name("datafastz-ai".into())
+        .spawn(move || {
+            let started = Instant::now();
+            let send = |e: AiEvent| {
+                let _ = tx.send(e);
+                repaint();
+            };
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    send(AiEvent::Error(format!("runtime: {e}")));
+                    return;
+                }
+            };
+            match rt.block_on(provider.stream(&req, &send, &stop)) {
+                Ok(usage) => send(AiEvent::Done {
+                    usage,
+                    ms: started.elapsed().as_millis(),
+                }),
+                Err(e) => send(AiEvent::Error(e)),
+            }
+        })
+        .expect("spawn ai thread");
+    AiJob { rx, cancel }
+}
+
+/// HTTP client shared by the providers: no proxy surprises, bounded connect.
+pub(crate) fn http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("http client: {e}"))
+}
+
+/// Splits a byte stream into complete lines (UTF-8 safe across chunks).
+#[derive(Default)]
+pub(crate) struct LineBuffer {
+    buf: Vec<u8>,
+}
+
+impl LineBuffer {
+    pub fn push(&mut self, chunk: &[u8]) -> Vec<String> {
+        self.buf.extend_from_slice(chunk);
+        let mut out = Vec::new();
+        while let Some(i) = self.buf.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.buf.drain(..=i).collect();
+            let text = String::from_utf8_lossy(&line[..line.len() - 1]);
+            out.push(text.trim_end_matches('\r').to_owned());
+        }
+        out
+    }
+
+    /// What is left after the stream ended without a final newline.
+    pub fn finish(&mut self) -> Option<String> {
+        let rest = std::mem::take(&mut self.buf);
+        let text = String::from_utf8_lossy(&rest).trim().to_owned();
+        (!text.is_empty()).then_some(text)
+    }
+}
+
+/// SQL statements proposed in a reply: the bodies of ```sql blocks, or of
+/// plain ``` blocks that look like SQL. Joined with blank lines.
+pub fn extract_sql(text: &str) -> Option<String> {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut lines = text.lines();
+    while let Some(l) = lines.next() {
+        let t = l.trim_start();
+        let Some(lang) = t.strip_prefix("```") else {
+            continue;
+        };
+        let lang = lang.trim().to_ascii_lowercase();
+        let mut body = Vec::new();
+        for l in lines.by_ref() {
+            if l.trim_start().starts_with("```") {
+                break;
+            }
+            body.push(l);
+        }
+        let body = body.join("\n").trim().to_owned();
+        let sqlish = matches!(
+            lang.as_str(),
+            "sql" | "postgresql" | "postgres" | "mysql" | "sqlite"
+        ) || (lang.is_empty() && crate::sql::looks_like_query(&body));
+        if sqlish && !body.is_empty() {
+            blocks.push(body);
+        }
+    }
+    (!blocks.is_empty()).then(|| blocks.join("\n\n"))
+}
+
+/// Reply text split into prose and code blocks, for drawing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Segment {
+    Text(String),
+    Code { lang: String, body: String },
+}
+
+pub fn segments(text: &str) -> Vec<Segment> {
+    let mut out = Vec::new();
+    let mut prose: Vec<&str> = Vec::new();
+    let mut lines = text.lines();
+    let flush = |prose: &mut Vec<&str>, out: &mut Vec<Segment>| {
+        let t = prose.join("\n").trim().to_owned();
+        if !t.is_empty() {
+            out.push(Segment::Text(t));
+        }
+        prose.clear();
+    };
+    while let Some(l) = lines.next() {
+        if let Some(lang) = l.trim_start().strip_prefix("```") {
+            flush(&mut prose, &mut out);
+            let mut body = Vec::new();
+            for l in lines.by_ref() {
+                if l.trim_start().starts_with("```") {
+                    break;
+                }
+                body.push(l);
+            }
+            out.push(Segment::Code {
+                lang: lang.trim().to_owned(),
+                body: body.join("\n"),
+            });
+        } else {
+            prose.push(l);
+        }
+    }
+    flush(&mut prose, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_sql_blocks_only() {
+        let r = "Try this:\n\n```sql\nselect 1;\n```\n\nand\n```\nselect * from t\n```\n```python\nprint(1)\n```";
+        assert_eq!(
+            extract_sql(r).as_deref(),
+            Some("select 1;\n\nselect * from t")
+        );
+        assert_eq!(extract_sql("no code here"), None);
+        // An unterminated block (still streaming) counts as far as it goes.
+        assert_eq!(extract_sql("```sql\nselect 2").as_deref(), Some("select 2"));
+    }
+
+    #[test]
+    fn segments_split_prose_and_code() {
+        let s = segments("Hi\n```sql\nselect 1\n```\nBye");
+        assert_eq!(
+            s,
+            vec![
+                Segment::Text("Hi".into()),
+                Segment::Code {
+                    lang: "sql".into(),
+                    body: "select 1".into()
+                },
+                Segment::Text("Bye".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn line_buffer_handles_split_utf8_and_crlf() {
+        let mut b = LineBuffer::default();
+        let bytes = "ก\r\nb".as_bytes();
+        assert!(b.push(&bytes[..2]).is_empty());
+        assert_eq!(b.push(&bytes[2..]), vec!["ก".to_owned()]);
+        assert_eq!(b.finish().as_deref(), Some("b"));
+    }
+}

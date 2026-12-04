@@ -26,6 +26,8 @@ pub(super) enum Tab {
     Record,
     /// An ER diagram / relationship graph (V4); the view lives in `erds`.
     Erd(u64),
+    /// The AI chat (V6).
+    Assistant,
 }
 
 /// Left side panel views (activity bar).
@@ -47,6 +49,9 @@ pub(super) struct Settings {
     /// Preferred terminal app for "Open terminal here" (V6; "" = default).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub terminal: String,
+    /// Assistant provider, model, prompt (V6; never the API key).
+    #[serde(default)]
+    pub ai: crate::ai::AiSettings,
 }
 
 impl Default for Settings {
@@ -56,6 +61,7 @@ impl Default for Settings {
             side: Some(SideView::Explorer),
             grid: GridPrefs::default(),
             terminal: String::new(),
+            ai: crate::ai::AiSettings::default(),
         }
     }
 }
@@ -128,7 +134,8 @@ pub(super) fn default_dock(first_console: u64) -> DockState<Tab> {
 pub(super) fn load_layout(dir: &std::path::Path, uids: &[u64]) -> Option<DockState<Tab>> {
     let text = std::fs::read_to_string(dir.join("layout.json")).ok()?;
     let mut d: DockState<Tab> = serde_json::from_str(&text).ok()?;
-    let (mut results, mut history, mut output, mut record) = (false, false, false, false);
+    let (mut results, mut history, mut output, mut record, mut assistant) =
+        (false, false, false, false, false);
     let mut consoles: HashSet<u64> = HashSet::new();
     let mut fresh = false;
     d.retain_tabs(|t| {
@@ -152,6 +159,7 @@ pub(super) fn load_layout(dir: &std::path::Path, uids: &[u64]) -> Option<DockSta
             Tab::History => &mut history,
             Tab::Output => &mut output,
             Tab::Record => &mut record,
+            Tab::Assistant => &mut assistant,
             Tab::Erd(_) => unreachable!(),
         };
         !std::mem::replace(seen, true)
@@ -307,6 +315,16 @@ impl DataFastzApp {
             (false, true) => remove(tree, Tab::Record),
             _ => {}
         }
+        match (
+            self.show_assistant,
+            tree.find_tab(&Tab::Assistant).is_some(),
+        ) {
+            (true, false) => {
+                tree.split_right(NodeIndex::root(), 0.66, vec![Tab::Assistant]);
+            }
+            (false, true) => remove(tree, Tab::Assistant),
+            _ => {}
+        }
 
         // Notebook mode needs a taller console pane; give it back when off.
         if self.results_in_editor != self.notebook_applied {
@@ -346,6 +364,11 @@ impl DataFastzApp {
                     split.fraction = want;
                 }
             }
+        }
+        if std::mem::take(&mut self.focus_assistant)
+            && let Some(at) = tree.find_tab(&Tab::Assistant)
+        {
+            let _ = tree.set_active_tab(at.0, at.1);
         }
         if let Some(uid) = self.focus_erd.take()
             && let Some(at) = tree.find_tab(&Tab::Erd(uid))
@@ -393,6 +416,7 @@ impl DataFastzApp {
             side: self.side,
             grid: self.grid_prefs.persistent(),
             terminal: self.terminal_app.clone(),
+            ai: self.ai.clone(),
         };
         let ws_changed = self.workspace_file().to_toml() != self.ws_saved;
         if json == self.layout_saved && settings == self.settings_saved && !ws_changed {
@@ -491,7 +515,11 @@ impl DataFastzApp {
                 .show(ui, |ui| match view {
                     SideView::Explorer => self.schema_tree(ui),
                     SideView::Queries => self.queries_panel(ui),
-                    SideView::Settings => self.settings_view(ui),
+                    SideView::Settings => {
+                        egui::ScrollArea::vertical()
+                            .id_salt("settings_scroll")
+                            .show(ui, |ui| self.settings_view(ui));
+                    }
                 });
         }
 
@@ -517,6 +545,7 @@ impl DataFastzApp {
         self.show_history = tree.find_tab(&Tab::History).is_some();
         self.show_log = tree.find_tab(&Tab::Output).is_some();
         self.show_record = tree.find_tab(&Tab::Record).is_some();
+        self.show_assistant = tree.find_tab(&Tab::Assistant).is_some();
         self.dock = Some(dock);
 
         self.toasts.show(&ctx);
@@ -872,6 +901,34 @@ impl DataFastzApp {
             self.run_action(&ctx, Action::ShowErd);
         }
         self.terminal_button(ui);
+        let (rect, r) = ui.allocate_exact_size(vec2(ACTIVITY_BAR_W, 40.0), Sense::click());
+        let r = r.on_hover_text("Assistant (⌘I writes a query)");
+        if r.hovered() {
+            ui.painter()
+                .rect_filled(rect.shrink2(vec2(6.0, 2.0)), 6.0, p.surface2);
+        }
+        if self.show_assistant {
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(rect.left_top() + vec2(0.0, 8.0), vec2(2.0, 24.0)),
+                1.0,
+                p.accent,
+            );
+        }
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon::SPARKLE,
+            egui::FontId::proportional(20.0),
+            if r.hovered() || self.show_assistant {
+                p.text
+            } else {
+                p.text_faint
+            },
+        );
+        if r.clicked() {
+            self.show_assistant = !self.show_assistant;
+            self.focus_assistant = self.show_assistant;
+        }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
             item(
                 ui,
@@ -940,6 +997,15 @@ impl DataFastzApp {
                 );
                 ui.end_row();
             });
+        ui.add_space(S3);
+        ui.separator();
+        ui.label(
+            RichText::new(format!("{}  Assistant", icon::SPARKLE))
+                .family(semibold())
+                .color(p.text),
+        );
+        ui.add_space(S1);
+        self.assistant_settings(ui);
         ui.add_space(S3);
         ui.label(
             RichText::new(match &self.ws_dir {
@@ -1141,6 +1207,30 @@ impl DataFastzApp {
                 Action::ReloadSchema,
             ),
             cmd(icon::GRAPH, "Show ERD", "", Action::ShowErd),
+            cmd(
+                icon::SPARKLE,
+                "Write query… (assistant)",
+                "⌘I",
+                Action::Ask(Ask::WriteQuery),
+            ),
+            cmd(
+                icon::SPARKLE,
+                "Explain the last error (assistant)",
+                "",
+                Action::Ask(Ask::ExplainError),
+            ),
+            cmd(
+                icon::WRENCH,
+                "Fix the last error (assistant)",
+                "",
+                Action::Ask(Ask::FixError),
+            ),
+            cmd(
+                icon::CHAT_CIRCLE_TEXT,
+                "Toggle assistant",
+                "",
+                Action::ToggleAssistant,
+            ),
             cmd(
                 icon::TERMINAL_WINDOW,
                 "Open terminal here",
@@ -1393,6 +1483,8 @@ impl DataFastzApp {
             }
             Action::ToggleCompact => self.grid_prefs.compact = !self.grid_prefs.compact,
             Action::OpenTerminal => self.open_terminal(),
+            Action::ToggleAssistant => self.show_assistant = !self.show_assistant,
+            Action::Ask(a) => self.ask(a),
             Action::CopyConnCommand => self.copy_connection_command(ctx),
             Action::ToggleFreeze => {
                 self.grid_prefs.freeze_first = !self.grid_prefs.freeze_first;
@@ -1414,6 +1506,8 @@ impl DataFastzApp {
 #[derive(Clone)]
 pub(super) enum Action {
     Run,
+    ToggleAssistant,
+    Ask(Ask),
     Explain(bool),
     NewConsole,
     CloseResult,
@@ -1600,6 +1694,7 @@ impl TabViewer for Viewer<'_> {
             Tab::History => format!("{}  History", icon::CLOCK_COUNTER_CLOCKWISE),
             Tab::Output => format!("{}  Output", icon::TERMINAL_WINDOW),
             Tab::Record => format!("{}  Record", icon::SIDEBAR_SIMPLE),
+            Tab::Assistant => format!("{}  Assistant", icon::SPARKLE),
             Tab::Erd(uid) => match app.find_erd(uid) {
                 Some(vi) => app.erds[vi].title(),
                 None => "ERD".to_owned(),
@@ -1653,6 +1748,7 @@ impl TabViewer for Viewer<'_> {
             }
             Tab::Output => app.output_log(ui),
             Tab::Record => app.record_panel(ui),
+            Tab::Assistant => app.assistant_tab(ui),
             Tab::Erd(uid) => app.erd_tab(ui, uid),
         }
     }
@@ -1715,7 +1811,7 @@ impl TabViewer for Viewer<'_> {
                 OnCloseResponse::Close
             }
             Tab::Results => OnCloseResponse::Ignore,
-            Tab::History | Tab::Output | Tab::Record => OnCloseResponse::Close,
+            Tab::History | Tab::Output | Tab::Record | Tab::Assistant => OnCloseResponse::Close,
             Tab::Erd(uid) => {
                 app.erds.retain(|v| v.uid != uid);
                 OnCloseResponse::Close

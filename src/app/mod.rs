@@ -21,6 +21,7 @@ use crate::ui::tokens::{FS_SMALL, S1, S2, S3};
 use crate::ui::widgets as w;
 use crate::ui::{CommandPalette, Palette, PaletteItem, Theme, ToastKind, Toasts, icon, pal};
 
+mod assistant;
 mod erd;
 mod files;
 mod grid;
@@ -28,6 +29,7 @@ mod shell;
 mod sources;
 mod table;
 mod terminal;
+use assistant::{Ask, Assistant};
 use grid::{KeyMark, grid, plan_view, stats_panel};
 use shell::{Settings, SideView, Tab};
 use sources::{SourceEditor, SourceState};
@@ -112,6 +114,8 @@ struct ResultOut {
     delete_rows: bool,
     find: bool,
     grid: Option<grid::GridAction>,
+    /// Explain / Fix from the error banner (V6).
+    ai: Option<Ask>,
 }
 
 struct Editing {
@@ -494,6 +498,13 @@ pub struct DataFastzApp {
     terminal_button_hovered: bool,
     /// Preferred terminal app ("" = the platform default).
     terminal_app: String,
+
+    // ---- V6 assistant
+    assistant: Assistant,
+    show_assistant: bool,
+    /// Bring the Assistant tab to the front once.
+    focus_assistant: bool,
+    ai: crate::ai::AiSettings,
 }
 
 impl DataFastzApp {
@@ -530,6 +541,7 @@ impl DataFastzApp {
         let ctx = cc.egui_ctx.clone();
         let demo = std::env::var("DATAFASTZ_DEMO").ok();
         let settings_terminal = settings.terminal.clone();
+        let settings_ai = settings.ai.clone();
 
         // ---- data sources: saved ones, plus an unsaved one from PG* vars.
         let ws_file = ws_dir
@@ -763,6 +775,10 @@ impl DataFastzApp {
             terminal_menu: None,
             terminal_button_hovered: false,
             terminal_app: settings_terminal,
+            assistant: Assistant::default(),
+            show_assistant: false,
+            focus_assistant: false,
+            ai: settings_ai,
         };
         // Sources from the environment (PG*, DATAFASTZ_SQLITE / _MYSQL)
         // connect at once (demos); saved sources connect when opened in the
@@ -862,6 +878,12 @@ impl DataFastzApp {
                 self.param_values.insert("min_price".into(), "80".into());
                 self.demo_state = 3;
             }
+            return;
+        }
+        // V6 "assistant" / "ai-error" / "settings-ai": the chat with canned
+        // replies (FakeProvider: no network, no key).
+        if matches!(mode.as_str(), "assistant" | "ai-error" | "settings-ai") {
+            self.assistant_demo(&mode);
             return;
         }
         // "plan": explain analyze a join, screenshot the plan tab.
@@ -2921,9 +2943,22 @@ impl DataFastzApp {
         }
         if self.consoles[self.active].tabs[active].plan.is_some() {
             let t = &mut self.consoles[self.active].tabs[active];
+            let mut explain = false;
             egui::Frame::new()
                 .inner_margin(Margin::same(S2 as i8))
-                .show(ui, |ui| plan_view(ui, t, false));
+                .show(ui, |ui| {
+                    if ui
+                        .small_button(format!("{}  Explain plan", icon::SPARKLE))
+                        .on_hover_text("ask the assistant where the time goes")
+                        .clicked()
+                    {
+                        explain = true;
+                    }
+                    plan_view(ui, t, false)
+                });
+            if explain {
+                self.ask(Ask::ExplainPlan);
+            }
             return;
         }
         let uid = self.consoles[self.active].tabs[active].uid;
@@ -2963,6 +2998,26 @@ impl DataFastzApp {
                                     .color(p.danger),
                             );
                             ui.label(RichText::new(clip_error(err)).monospace().color(p.text));
+                        });
+                        ui.horizontal(|ui| {
+                            if ui
+                                .small_button(format!("{}  Explain this error", icon::SPARKLE))
+                                .on_hover_text(
+                                    "ask the assistant (sends the error, schema and console)",
+                                )
+                                .clicked()
+                            {
+                                o.ai = Some(Ask::ExplainError);
+                            }
+                            if ui
+                                .small_button(format!("{}  Fix it", icon::WRENCH))
+                                .on_hover_text(
+                                    "the assistant proposes a corrected statement; nothing runs",
+                                )
+                                .clicked()
+                            {
+                                o.ai = Some(Ask::FixError);
+                            }
                         });
                     });
                     ui.add_space(S1);
@@ -3482,6 +3537,9 @@ impl DataFastzApp {
         if o.toggle_freeze {
             self.grid_prefs.freeze_first = !self.grid_prefs.freeze_first;
         }
+        if let Some(a) = o.ai.take() {
+            self.ask(a);
+        }
         if let Some(m) = o.blocked {
             self.log(m, true);
         }
@@ -3684,6 +3742,7 @@ impl DataFastzApp {
 impl eframe::App for DataFastzApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_responses();
+        self.ai_poll();
         let ctx = ui.ctx().clone();
         self.tick_sources(&ctx);
         self.tick_erds();
@@ -3728,6 +3787,9 @@ impl DataFastzApp {
         }
         if ctx.input_mut(|i| i.consume_key(cmd, Key::W)) {
             self.run_action(ctx, shell::Action::CloseResult);
+        }
+        if ctx.input_mut(|i| i.consume_key(cmd, Key::I)) {
+            self.ask(Ask::WriteQuery);
         }
         if ctx.input_mut(|i| i.consume_key(cmd_shift, Key::H)) {
             self.show_history = !self.show_history;
@@ -3786,6 +3848,9 @@ impl DataFastzApp {
                         "sqlite",
                         "mysql",
                         "engines",
+                        "assistant",
+                        "ai-error",
+                        "settings-ai",
                     ]
                     .contains(&m) =>
             {

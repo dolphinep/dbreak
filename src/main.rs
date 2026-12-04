@@ -4,6 +4,7 @@
 //! a SQL console with completion, an editable paged grid and DDL views,
 //! talking to PostgreSQL.
 
+mod ai;
 mod app;
 mod complete;
 mod ddl;

@@ -1,0 +1,1019 @@
+//! V6: the Assistant dock tab — a chat that sees the active data source's
+//! schema, the console and the last error, and proposes SQL the user inserts
+//! or runs with a click. It never runs anything on its own; Run goes through
+//! the normal console path, so the prod guard still applies.
+
+use std::sync::mpsc::Receiver;
+
+use egui::{Frame, Margin, RichText, Stroke};
+
+use super::*;
+use crate::ai::{self, AiEvent, AiProvider, ProviderKind, Role, Turn, Usage};
+use crate::ui::tokens::{self, semibold};
+
+/// One message in the chat.
+pub(super) struct Msg {
+    pub role: Role,
+    pub text: String,
+    /// What the bubble shows when it differs from the prompt sent (quick asks).
+    pub shown: Option<String>,
+    /// SQL found in an assistant reply (```sql blocks), once complete.
+    pub sql: Option<String>,
+    pub usage: Option<Usage>,
+    pub ms: Option<u128>,
+    /// What was sent along (assistant replies): the context chip.
+    pub chip: Option<String>,
+    pub notes: Vec<String>,
+    pub error: Option<String>,
+    pub model: String,
+    pub streaming: bool,
+}
+
+impl Msg {
+    fn user(text: String) -> Self {
+        Self {
+            role: Role::User,
+            text,
+            shown: None,
+            sql: None,
+            usage: None,
+            ms: None,
+            chip: None,
+            notes: Vec::new(),
+            error: None,
+            model: String::new(),
+            streaming: false,
+        }
+    }
+}
+
+/// Chat state (kept for the session, never written to disk).
+#[derive(Default)]
+pub(super) struct Assistant {
+    pub messages: Vec<Msg>,
+    pub input: String,
+    pub job: Option<ai::AiJob>,
+    pub focus_input: bool,
+    /// Settings: a new API key being typed (masked), and the last outcome.
+    pub key_draft: String,
+    pub key_note: Option<String>,
+    pub models: Vec<String>,
+    pub models_rx: Option<Receiver<Result<Vec<String>, String>>>,
+    pub models_note: Option<String>,
+}
+
+/// Quick questions from elsewhere in the app.
+#[derive(Clone, Debug)]
+pub(super) enum Ask {
+    ExplainError,
+    FixError,
+    ExplainPlan,
+    WriteQuery,
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_owned()
+    } else {
+        let mut t: String = s.chars().take(n).collect();
+        t.push_str(" …");
+        t
+    }
+}
+
+impl DataFastzApp {
+    /// Demo and screenshot runs never reach the network.
+    fn ai_offline_demo(&self) -> bool {
+        self.demo.is_some() || self.screenshot_path.is_some()
+    }
+
+    fn ai_provider(&mut self) -> Result<Box<dyn AiProvider>, String> {
+        if self.ai_offline_demo() {
+            return Ok(Box::new(ai::fake::FakeProvider));
+        }
+        match self.ai.provider {
+            ProviderKind::Claude => {
+                let key = self
+                    .secrets
+                    .get(ai::ANTHROPIC_KEY_ID)
+                    .or_else(|| {
+                        std::env::var("ANTHROPIC_API_KEY")
+                            .ok()
+                            .filter(|k| !k.trim().is_empty())
+                    })
+                    .ok_or("no Anthropic API key: add one in Settings → Assistant, or set ANTHROPIC_API_KEY")?;
+                let model = if self.ai.claude_model.trim().is_empty() {
+                    ai::DEFAULT_CLAUDE_MODEL.to_owned()
+                } else {
+                    self.ai.claude_model.trim().to_owned()
+                };
+                Ok(Box::new(ai::claude::Claude {
+                    key,
+                    model,
+                    base_url: ai::claude::API_URL.into(),
+                }))
+            }
+            ProviderKind::Ollama => Ok(Box::new(ai::ollama::Ollama {
+                url: self.ai.ollama_url.trim().to_owned(),
+                model: self.ai.ollama_model.trim().to_owned(),
+            })),
+        }
+    }
+
+    /// Model shown in the header before anything is sent.
+    fn ai_model_label(&self) -> String {
+        if self.ai_offline_demo() {
+            return "demo (offline)".into();
+        }
+        match self.ai.provider {
+            ProviderKind::Claude => self.ai.claude_model.clone(),
+            ProviderKind::Ollama => format!("ollama · {}", self.ai.ollama_model),
+        }
+    }
+
+    /// The last error of the active console (result tab or statement chain).
+    fn last_error(&self) -> Option<(String, String)> {
+        let c = &self.consoles[self.active];
+        c.tabs
+            .get(c.active_tab)
+            .and_then(|t| t.error.clone().map(|e| (e, t.sql.clone())))
+            .or_else(|| {
+                c.tabs
+                    .iter()
+                    .rev()
+                    .find_map(|t| t.error.clone().map(|e| (e, t.sql.clone())))
+            })
+            .or_else(|| {
+                c.chain_error.clone().map(|e| {
+                    (
+                        e,
+                        c.chain_current
+                            .as_ref()
+                            .map(|s| s.text.clone())
+                            .unwrap_or_default(),
+                    )
+                })
+            })
+    }
+
+    /// System prompt + context for the next turn.
+    fn ai_context(&self) -> (String, ai::context::Built) {
+        let dialect = self.dialect().name();
+        let c = &self.consoles[self.active];
+        let selection = c
+            .cursor
+            .clone()
+            .filter(|r| r.start < r.end && r.end <= c.editor.len())
+            .map(|r| c.editor[r].to_owned());
+        let err = self.last_error().map(|(e, _)| e);
+        let (cols, rows): (Vec<String>, Vec<Vec<Option<String>>>) = if self.ai.share_sample_rows {
+            c.tabs
+                .get(c.active_tab)
+                .and_then(|t| t.page.as_ref())
+                .map(|p| {
+                    (
+                        p.columns.iter().map(|c| c.name.clone()).collect(),
+                        p.rows.iter().take(5).cloned().collect(),
+                    )
+                })
+                .unwrap_or_default()
+        } else {
+            Default::default()
+        };
+        let built = ai::context::build(&ai::context::Input {
+            dialect,
+            source: &self.source_name(self.active),
+            tables: self.tables(),
+            console: &c.editor,
+            selection: selection.as_deref(),
+            last_error: err.as_deref(),
+            sample: (!cols.is_empty()).then_some(ai::context::Sample {
+                columns: &cols,
+                rows: &rows,
+            }),
+            budget_tokens: ai::context::DEFAULT_BUDGET,
+        });
+        let base = if self.ai.system_prompt.trim().is_empty() {
+            ai::DEFAULT_SYSTEM.to_owned()
+        } else {
+            self.ai.system_prompt.clone()
+        };
+        let system = format!(
+            "{}\n\n--- context from DataFastz ---\n{}",
+            base.replace("{dialect}", dialect),
+            built.text
+        );
+        (system, built)
+    }
+
+    /// Send `prompt` as the next user turn.
+    pub(super) fn ai_send(&mut self, prompt: String) {
+        self.ai_send_as(prompt, None);
+    }
+
+    /// Send `prompt`, showing `shown` in the chat instead (quick asks).
+    fn ai_send_as(&mut self, prompt: String, shown: Option<String>) {
+        let prompt = prompt.trim().to_owned();
+        if prompt.is_empty() || self.assistant.job.is_some() {
+            return;
+        }
+        self.show_assistant = true;
+        self.focus_assistant = true;
+        let mut m = Msg::user(prompt);
+        m.shown = shown;
+        self.assistant.messages.push(m);
+        let (system, built) = self.ai_context();
+        let turns: Vec<Turn> = self
+            .assistant
+            .messages
+            .iter()
+            .filter(|m| m.error.is_none() && !m.text.is_empty())
+            .map(|m| Turn {
+                role: m.role,
+                text: m.text.clone(),
+            })
+            .collect();
+        let provider = self.ai_provider();
+        let mut reply = Msg {
+            role: Role::Assistant,
+            text: String::new(),
+            shown: None,
+            sql: None,
+            usage: None,
+            ms: None,
+            chip: Some(built.chip()),
+            notes: Vec::new(),
+            error: None,
+            model: String::new(),
+            streaming: true,
+        };
+        match provider {
+            Ok(p) => {
+                reply.model = p.label();
+                let ctx = self.ctx.clone();
+                self.assistant.job =
+                    Some(ai::spawn(p, ai::ChatRequest { system, turns }, move || {
+                        ctx.request_repaint()
+                    }));
+                self.log(
+                    format!("assistant: asked {} ({})", reply.model, built.chip()),
+                    false,
+                );
+            }
+            Err(e) => {
+                reply.streaming = false;
+                reply.error = Some(e);
+            }
+        }
+        self.assistant.messages.push(reply);
+    }
+
+    /// Collect streamed events (every frame).
+    pub(super) fn ai_poll(&mut self) {
+        let Some(job) = &self.assistant.job else {
+            return;
+        };
+        let mut finished = false;
+        let mut events = Vec::new();
+        while let Ok(e) = job.rx.try_recv() {
+            events.push(e);
+        }
+        let Some(m) = self.assistant.messages.last_mut() else {
+            return;
+        };
+        for e in events {
+            match e {
+                AiEvent::Delta(t) => m.text.push_str(&t),
+                AiEvent::Note(n) => m.notes.push(n),
+                AiEvent::Done { usage, ms } => {
+                    m.usage = Some(usage);
+                    m.ms = Some(ms);
+                    finished = true;
+                }
+                AiEvent::Error(err) => {
+                    m.error = Some(err);
+                    finished = true;
+                }
+            }
+        }
+        if finished {
+            m.streaming = false;
+            m.sql = ai::extract_sql(&m.text);
+            let line = match (&m.error, m.usage, m.ms) {
+                (Some(e), _, _) => format!("assistant: {e}"),
+                (None, Some(u), Some(ms)) => format!(
+                    "assistant: reply · {} in / {} out tokens · {ms} ms",
+                    u.input_tokens, u.output_tokens
+                ),
+                _ => "assistant: reply".into(),
+            };
+            let is_err = m.error.is_some();
+            self.assistant.job = None;
+            self.log(line, is_err);
+        }
+    }
+
+    /// Quick questions from the error banner, the plan tab and the palette.
+    pub(super) fn ask(&mut self, a: Ask) {
+        self.show_assistant = true;
+        self.focus_assistant = true;
+        match a {
+            Ask::WriteQuery => {
+                if self.assistant.input.trim().is_empty() {
+                    self.assistant.input = "Write a query that ".into();
+                }
+                self.assistant.focus_input = true;
+            }
+            Ask::ExplainError | Ask::FixError => {
+                let Some((err, stmt)) = self.last_error() else {
+                    self.notify(ToastKind::Info, "no error in this console");
+                    return;
+                };
+                let first = err.lines().next().unwrap_or("").to_owned();
+                let shown = if matches!(a, Ask::ExplainError) {
+                    format!("Explain this error: {}", clip(&first, 120))
+                } else {
+                    format!("Fix it: {}", clip(&first, 120))
+                };
+                let prompt = if matches!(a, Ask::ExplainError) {
+                    format!(
+                        "Explain this error in plain words and what caused it:\n{}",
+                        clip(&err, 1500)
+                    )
+                } else {
+                    format!(
+                        "Fix this statement so the error goes away. Reply with the corrected SQL.\n\
+                         ```sql\n{}\n```\nError:\n{}",
+                        clip(&stmt, 3000),
+                        clip(&err, 1500)
+                    )
+                };
+                self.ai_send_as(prompt, Some(shown));
+            }
+            Ask::ExplainPlan => {
+                let c = &self.consoles[self.active];
+                let Some((raw, sql)) = c
+                    .tabs
+                    .get(c.active_tab)
+                    .and_then(|t| t.plan.as_ref().map(|p| (p.raw.clone(), t.sql.clone())))
+                else {
+                    self.notify(ToastKind::Info, "open a plan first (Explain)");
+                    return;
+                };
+                self.ai_send_as(format!(
+                    "Explain this execution plan: where the time goes and whether an index or a rewrite would help.\n\
+                     Statement:\n```sql\n{}\n```\nPlan:\n```\n{}\n```",
+                    clip(&sql, 3000),
+                    clip(&raw, 6000)
+                ), Some("Explain this plan".into()));
+            }
+        }
+    }
+
+    /// Why Run is not allowed for `sql` here (writes on a guarded source).
+    fn ai_run_blocked(&self, sql: &str) -> Option<String> {
+        let si = self.csrc(self.active)?;
+        let s = &self.sources[si];
+        run_blocked(&s.ds, s.writes_open(), sql)
+    }
+
+    /// Put `sql` into the active console: at the caret, replacing the
+    /// selection, or (for Run) appended at the end. Returns its byte offset.
+    fn ai_insert(&mut self, sql: &str, mode: InsertMode) -> usize {
+        let ci = self.active;
+        let c = &mut self.consoles[ci];
+        let len = c.editor.len();
+        let range = match mode {
+            InsertMode::Caret => {
+                let at = c.cursor.as_ref().map(|r| r.end).unwrap_or(len).min(len);
+                at..at
+            }
+            InsertMode::Replace => c
+                .cursor
+                .clone()
+                .filter(|r| r.start < r.end && r.end <= len)
+                .unwrap_or(len..len),
+            InsertMode::End => len..len,
+        };
+        let mut text = sql.trim().to_owned();
+        let before = &c.editor[..range.start];
+        if mode != InsertMode::Replace && !before.is_empty() && !before.ends_with("\n\n") {
+            text = if before.ends_with('\n') {
+                format!("\n{text}")
+            } else {
+                format!("\n\n{text}")
+            };
+        }
+        if mode != InsertMode::Replace && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let start = range.start;
+        c.editor.replace_range(range, &text);
+        let lead = text.len() - text.trim_start().len();
+        let at = start + lead;
+        let end = start + text.trim_end().len();
+        c.cursor = Some(at..end);
+        let uid = c.uid;
+        let editor_id = egui::Id::unique(("console_editor", uid));
+        if let Some(mut state) = egui::text_edit::TextEditState::load(&self.ctx, editor_id) {
+            let e = &self.consoles[ci].editor;
+            let (a, b) = (e[..at].chars().count(), e[..end].chars().count());
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(a),
+                    egui::text::CCursor::new(b),
+                )));
+            state.store(&self.ctx, editor_id);
+        }
+        self.focus_console = Some(uid);
+        at
+    }
+
+    /// Run a proposed statement through the normal console path.
+    fn ai_run(&mut self, sql: &str) {
+        if let Some(why) = self.ai_run_blocked(sql) {
+            self.notify(ToastKind::Error, why);
+            return;
+        }
+        let at = self.ai_insert(sql, InsertMode::End);
+        let mut statements = crate::sql::split(sql.trim());
+        for st in &mut statements {
+            st.range = st.range.start + at..st.range.end + at;
+        }
+        self.run_statements(statements);
+    }
+
+    // ------------------------------------------------------------ demos
+
+    /// `assistant`: ask for a query, run the proposal, show its result.
+    /// `ai-error`: a typo fails, then "Fix it". `settings-ai`: the settings.
+    pub(super) fn assistant_demo(&mut self, mode: &str) {
+        if self.tables().is_empty() {
+            return;
+        }
+        let reply_done =
+            |a: &Assistant| a.job.is_none() && a.messages.last().is_some_and(|m| m.sql.is_some());
+        match (mode, self.demo_state) {
+            ("assistant", 0) => {
+                self.consoles[self.active].editor = "-- this week's best sellers\n".into();
+                self.ai_send(
+                    "Top 5 menu items by quantity sold in the last 7 days, with revenue".into(),
+                );
+                self.demo_state = 1;
+            }
+            ("assistant", 1) if reply_done(&self.assistant) => {
+                if let Some(sql) = self.assistant.messages.last().and_then(|m| m.sql.clone()) {
+                    self.ai_run(&sql);
+                }
+                self.demo_state = 2;
+            }
+            ("assistant", 2) => {
+                let c = &self.consoles[self.active];
+                if c.tabs
+                    .iter()
+                    .any(|t| !t.running && (t.page.is_some() || t.error.is_some()))
+                {
+                    self.demo_state = 3;
+                }
+            }
+            ("ai-error", 0) => {
+                let c = &mut self.consoles[self.active];
+                c.editor = "select nme, price from menu where calories > 300".into();
+                c.cursor = Some(3..3);
+                self.execute_at_caret();
+                self.demo_state = 1;
+            }
+            ("ai-error", 1) => {
+                let c = &self.consoles[self.active];
+                if c.tabs.iter().any(|t| t.error.is_some()) {
+                    self.ask(Ask::FixError);
+                    // The error is on screen already; keep the shot clean.
+                    self.toasts.clear();
+                    self.demo_state = 2;
+                }
+            }
+            ("ai-error", 2) if reply_done(&self.assistant) => self.demo_state = 3,
+            ("settings-ai", 0) => {
+                self.side = Some(SideView::Settings);
+                self.show_assistant = true;
+                self.assistant.key_note = Some("demo run: nothing is stored, no network".into());
+                self.demo_state = 3;
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------ the tab
+
+    pub(super) fn assistant_tab(&mut self, ui: &mut egui::Ui) {
+        let p = pal(ui);
+        let mut send: Option<String> = None;
+        let mut insert: Option<(String, InsertMode)> = None;
+        let mut run: Option<String> = None;
+        let mut clear = false;
+        let mut stop = false;
+
+        // Header: provider, sample toggle, clear.
+        Frame::new()
+            .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::SPARKLE).color(p.accent_text));
+                    ui.label(RichText::new("Assistant").family(semibold()));
+                    w::chip(ui, None, &self.ai_model_label(), p.text_dim, p.surface2)
+                        .on_hover_text("provider and model: Settings → Assistant");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if w::icon_button(ui, icon::TRASH, "clear the conversation").clicked() {
+                            clear = true;
+                        }
+                        w::icon_toggle(
+                            ui,
+                            &mut self.ai.share_sample_rows,
+                            icon::ROWS,
+                            "share sample rows: send the current result's columns and first 5 rows (off by default)",
+                        );
+                    });
+                });
+            });
+        let line_y = ui.min_rect().bottom();
+        ui.painter()
+            .hline(ui.max_rect().x_range(), line_y, Stroke::new(1.0, p.border));
+
+        let input_h = 104.0;
+        let blocked: Vec<Option<String>> = self
+            .assistant
+            .messages
+            .iter()
+            .map(|m| m.sql.as_deref().and_then(|s| self.ai_run_blocked(s)))
+            .collect();
+        let has_selection = self.consoles[self.active]
+            .cursor
+            .as_ref()
+            .is_some_and(|r| r.start < r.end);
+        egui::ScrollArea::vertical()
+            .id_salt("assistant_scroll")
+            .max_height((ui.available_height() - input_h).max(80.0))
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                Frame::new()
+                    .inner_margin(Margin::symmetric(S3 as i8, S2 as i8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if self.assistant.messages.is_empty() {
+                            w::empty_state(
+                                ui,
+                                icon::SPARKLE,
+                                "Ask about this database",
+                                "It sees the schema, the console and the last error — never your passwords. Nothing runs until you click.",
+                                &[("⌘I", "write a query"), ("⌘↵", "send")],
+                            );
+                        }
+                        for (i, m) in self.assistant.messages.iter().enumerate() {
+                            message(
+                                ui,
+                                m,
+                                blocked.get(i).cloned().flatten(),
+                                has_selection,
+                                &mut insert,
+                                &mut run,
+                            );
+                            ui.add_space(S3);
+                        }
+                    });
+            });
+
+        // Input.
+        let running = self.assistant.job.is_some();
+        Frame::new()
+            .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
+            .show(ui, |ui| {
+                let id = egui::Id::unique("assistant_input");
+                let r = Frame::new()
+                    .fill(p.surface2)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(egui::CornerRadius::same(tokens::RADIUS))
+                    .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.assistant.input)
+                                .id(id)
+                                .frame(Frame::NONE)
+                                .hint_text("Ask, or describe a query (⌘↵ sends)")
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY),
+                        )
+                    })
+                    .inner;
+                if self.assistant.focus_input {
+                    r.request_focus();
+                    if let Some(mut st) = egui::text_edit::TextEditState::load(ui.ctx(), id) {
+                        let n = self.assistant.input.chars().count();
+                        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                            egui::text::CCursor::new(n),
+                        )));
+                        st.store(ui.ctx(), id);
+                    }
+                    self.assistant.focus_input = false;
+                }
+                let enter = r.has_focus()
+                    && ui.input_mut(|i| {
+                        i.consume_key(Modifiers::COMMAND, Key::Enter)
+                            || i.consume_key(Modifiers::CTRL, Key::Enter)
+                    });
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{}  sends schema + console of {}",
+                            icon::LOCK_SIMPLE,
+                            self.source_name(self.active)
+                        ))
+                        .size(FS_SMALL)
+                        .color(p.text_faint),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if running {
+                            if ui.button(format!("{}  Stop", icon::STOP)).clicked() {
+                                stop = true;
+                            }
+                            ui.spinner();
+                        } else if w::primary_button(
+                            ui,
+                            !self.assistant.input.trim().is_empty(),
+                            icon::PAPER_PLANE_RIGHT,
+                            "Send",
+                        )
+                        .clicked()
+                            || enter
+                        {
+                            send = Some(std::mem::take(&mut self.assistant.input));
+                        }
+                    });
+                });
+            });
+
+        if clear && !running {
+            self.assistant.messages.clear();
+        }
+        if stop && let Some(j) = &self.assistant.job {
+            j.stop();
+        }
+        if let Some(s) = send {
+            self.ai_send(s);
+        }
+        if let Some((s, mode)) = insert {
+            self.ai_insert(&s, mode);
+        }
+        if let Some(s) = run {
+            self.ai_run(&s);
+        }
+    }
+
+    // ------------------------------------------------------------ settings
+
+    pub(super) fn assistant_settings(&mut self, ui: &mut egui::Ui) {
+        let p = pal(ui);
+        if let Some(rx) = &self.assistant.models_rx
+            && let Ok(r) = rx.try_recv()
+        {
+            match r {
+                Ok(m) => {
+                    self.assistant.models_note = Some(format!("{} models", m.len()));
+                    if self.ai.ollama_model.is_empty()
+                        && let Some(first) = m.first()
+                    {
+                        self.ai.ollama_model = first.clone();
+                    }
+                    self.assistant.models = m;
+                }
+                Err(e) => self.assistant.models_note = Some(e),
+            }
+            self.assistant.models_rx = None;
+        }
+        let dim = |t: &str| RichText::new(t).color(p.text_dim);
+        let small = |t: &str| RichText::new(t).size(FS_SMALL).color(p.text_faint);
+        ui.label(dim("Provider"));
+        ui.horizontal(|ui| {
+            ui.selectable_value(
+                &mut self.ai.provider,
+                ProviderKind::Claude,
+                format!("{}  Claude API", icon::SPARKLE),
+            );
+            ui.selectable_value(
+                &mut self.ai.provider,
+                ProviderKind::Ollama,
+                format!("{}  Ollama (local)", icon::ROBOT),
+            );
+        });
+        ui.add_space(S1);
+        match self.ai.provider {
+            ProviderKind::Claude => {
+                ui.label(dim("Model"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.ai.claude_model)
+                        .hint_text(ai::DEFAULT_CLAUDE_MODEL)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label(small("e.g. claude-sonnet-5-5 (default), claude-opus-5-5"));
+                ui.add_space(S1);
+                ui.label(dim("API key"));
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.assistant.key_draft)
+                            .password(true)
+                            .hint_text("sk-ant-…  (stored in the keychain)")
+                            .desired_width(ui.available_width() - 60.0),
+                    );
+                    if ui
+                        .add_enabled(
+                            !self.assistant.key_draft.trim().is_empty(),
+                            egui::Button::new("Save"),
+                        )
+                        .clicked()
+                    {
+                        let key = std::mem::take(&mut self.assistant.key_draft);
+                        let where_ = self.secrets.set(ai::ANTHROPIC_KEY_ID, key.trim());
+                        self.assistant.key_note = Some(match where_ {
+                            crate::secrets::Stored::Keychain => "saved in the OS keychain".into(),
+                            crate::secrets::Stored::Session => {
+                                "kept for this session only (no keychain)".into()
+                            }
+                            crate::secrets::Stored::Nothing => "removed".into(),
+                        });
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(small(self.assistant.key_note.as_deref().unwrap_or(
+                        "never written to settings; falls back to ANTHROPIC_API_KEY",
+                    )));
+                    if ui
+                        .add(egui::Button::new(small("remove")).frame(false))
+                        .on_hover_text("delete the stored key")
+                        .clicked()
+                    {
+                        self.secrets.delete(ai::ANTHROPIC_KEY_ID);
+                        self.assistant.key_note = Some("removed".into());
+                    }
+                });
+            }
+            ProviderKind::Ollama => {
+                ui.label(dim("Ollama URL"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.ai.ollama_url)
+                        .hint_text(ai::DEFAULT_OLLAMA_URL)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label(dim("Model"));
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("ollama_model")
+                        .selected_text(if self.ai.ollama_model.is_empty() {
+                            "pick a model".to_owned()
+                        } else {
+                            self.ai.ollama_model.clone()
+                        })
+                        .width(ui.available_width() - 40.0)
+                        .show_ui(ui, |ui| {
+                            for m in &self.assistant.models {
+                                ui.selectable_value(&mut self.ai.ollama_model, m.clone(), m);
+                            }
+                        });
+                    let busy = self.assistant.models_rx.is_some();
+                    if w::icon_button_enabled(
+                        ui,
+                        !busy && !self.ai_offline_demo(),
+                        icon::ARROWS_CLOCKWISE,
+                        "list installed models (/api/tags)",
+                    )
+                    .clicked()
+                    {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let url = self.ai.ollama_url.clone();
+                        let ctx = ui.ctx().clone();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(ai::ollama::list_models_blocking(&url));
+                            ctx.request_repaint();
+                        });
+                        self.assistant.models_rx = Some(rx);
+                    }
+                });
+                ui.label(small(
+                    self.assistant
+                        .models_note
+                        .as_deref()
+                        .unwrap_or("runs on this machine; works offline"),
+                ));
+            }
+        }
+        ui.add_space(S1);
+        ui.label(dim("System prompt (empty = built-in)"));
+        ui.add(
+            egui::TextEdit::multiline(&mut self.ai.system_prompt)
+                .hint_text(clip(ai::DEFAULT_SYSTEM, 110))
+                .desired_rows(3)
+                .desired_width(f32::INFINITY),
+        );
+        ui.checkbox(
+            &mut self.ai.share_sample_rows,
+            "share sample rows (columns + first 5 rows)",
+        );
+        ui.label(small(
+            "Sent each turn: dialect, schema summary, console text or selection, last error. Never host, user or password.",
+        ));
+    }
+}
+
+/// Why the assistant's Run is disabled for `sql` on `ds`: any write
+/// statement while the source is guarded (prod / read-only) and writes are
+/// not allowed for now.
+fn run_blocked(ds: &DataSource, writes_open: bool, sql: &str) -> Option<String> {
+    if writes_open {
+        return None;
+    }
+    let d = db::dialect(ds.kind);
+    let writes = crate::sql::split(sql).iter().any(|st| !d.is_read(&st.text));
+    writes.then(|| {
+        format!(
+            "{} is {}: write statements cannot be run from the assistant. Insert it into the console and allow writes there if you mean it.",
+            ds.name,
+            if ds.group == Group::Prod {
+                "prod"
+            } else {
+                "read-only"
+            }
+        )
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum InsertMode {
+    Caret,
+    Replace,
+    End,
+}
+
+/// One chat message, with the actions of a reply that proposes SQL.
+fn message(
+    ui: &mut egui::Ui,
+    m: &Msg,
+    run_blocked: Option<String>,
+    has_selection: bool,
+    insert: &mut Option<(String, InsertMode)>,
+    run: &mut Option<String>,
+) {
+    let p = pal(ui);
+    match m.role {
+        Role::User => {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                Frame::new()
+                    .fill(p.surface2)
+                    .corner_radius(egui::CornerRadius::same(tokens::RADIUS))
+                    .inner_margin(Margin::symmetric(S3 as i8, S2 as i8))
+                    .show(ui, |ui| {
+                        ui.set_max_width(ui.available_width() * 0.85);
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                            let t = m.shown.as_deref().unwrap_or(&m.text);
+                            ui.add(egui::Label::new(RichText::new(t).color(p.text)).wrap());
+                        });
+                    });
+            });
+        }
+        Role::Assistant => {
+            if let Some(chip) = &m.chip {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{}  {chip}", icon::DATABASE))
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
+                    )
+                    .on_hover_text("what was sent with this question");
+                });
+            }
+            for seg in ai::segments(&m.text) {
+                match seg {
+                    ai::Segment::Text(t) => {
+                        ui.label(RichText::new(t).color(p.text));
+                    }
+                    ai::Segment::Code { body, .. } => {
+                        Frame::new()
+                            .fill(p.bg)
+                            .stroke(Stroke::new(1.0, p.border))
+                            .corner_radius(egui::CornerRadius::same(tokens::RADIUS))
+                            .inner_margin(Margin::symmetric(S3 as i8, S2 as i8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                let font = egui::TextStyle::Monospace.resolve(ui.style());
+                                let mut job = highlight(&body, font, p);
+                                // Wrap long lines instead of widening the chat.
+                                job.wrap.max_width = ui.available_width();
+                                job.wrap.break_anywhere = true;
+                                ui.add(egui::Label::new(job).selectable(true).wrap());
+                            });
+                    }
+                }
+            }
+            if m.streaming {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new("thinking…")
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
+                    );
+                });
+            }
+            if let Some(e) = &m.error {
+                w::callout(ui, p.danger, p.danger_bg, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(e).color(p.text));
+                });
+            }
+            if let Some(sql) = &m.sql {
+                ui.add_space(S1);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(format!("{}  Insert into console", icon::ARROW_SQUARE_IN))
+                        .on_hover_text("at the caret; nothing runs")
+                        .clicked()
+                    {
+                        *insert = Some((sql.clone(), InsertMode::Caret));
+                    }
+                    if ui
+                        .add_enabled(
+                            has_selection,
+                            egui::Button::new(format!("{}  Replace selection", icon::SWAP)),
+                        )
+                        .on_disabled_hover_text("select text in the console first")
+                        .clicked()
+                    {
+                        *insert = Some((sql.clone(), InsertMode::Replace));
+                    }
+                    let can_run = run_blocked.is_none();
+                    let r = w::primary_button(ui, can_run, icon::PLAY, "Run");
+                    let r = match &run_blocked {
+                        Some(why) => r.on_disabled_hover_text(why),
+                        None => r.on_hover_text(
+                            "adds it to the console and runs it there (prod guard applies)",
+                        ),
+                    };
+                    if r.clicked() && can_run {
+                        *run = Some(sql.clone());
+                    }
+                });
+                if let Some(why) = &run_blocked {
+                    ui.label(
+                        RichText::new(format!("{}  {why}", icon::LOCK_SIMPLE))
+                            .size(FS_SMALL)
+                            .color(p.danger),
+                    );
+                }
+            }
+            let mut foot = Vec::new();
+            if let Some(u) = m.usage {
+                foot.push(format!(
+                    "{} in · {} out tokens",
+                    with_commas(u.input_tokens as usize),
+                    with_commas(u.output_tokens as usize)
+                ));
+            }
+            if let Some(ms) = m.ms {
+                foot.push(if ms >= 1000 {
+                    format!("{:.1} s", ms as f64 / 1000.0)
+                } else {
+                    format!("{ms} ms")
+                });
+            }
+            if !m.model.is_empty() {
+                foot.push(m.model.clone());
+            }
+            foot.extend(m.notes.iter().cloned());
+            if !foot.is_empty() {
+                ui.label(
+                    RichText::new(foot.join(" · "))
+                        .size(FS_SMALL)
+                        .color(p.text_faint),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_is_blocked_only_for_writes_on_guarded_sources() {
+        let ds = DataSource {
+            name: "shop-prod".into(),
+            group: Group::Prod,
+            ..Default::default()
+        };
+        assert!(run_blocked(&ds, false, "select * from menu limit 5;").is_none());
+        let why = run_blocked(&ds, false, "create index i on orders (menu_id);").unwrap();
+        assert!(why.contains("shop-prod is prod"));
+        assert!(run_blocked(&ds, false, "select 1; delete from orders;").is_some());
+        // Writes allowed for a while (the guard's "allow writes"): not blocked.
+        assert!(run_blocked(&ds, true, "delete from orders;").is_none());
+    }
+}
