@@ -486,7 +486,7 @@ fn classify_words(w: &[String]) -> Access {
 
 /// Lower-cased words of a statement outside strings, quoted identifiers and
 /// comments (numbers included, punctuation dropped).
-fn words(text: &str) -> Vec<String> {
+pub(crate) fn words(text: &str) -> Vec<String> {
     let bytes = text.as_bytes();
     let n = bytes.len();
     let mut out = Vec::new();

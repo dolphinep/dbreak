@@ -52,6 +52,9 @@ pub(super) struct Settings {
     /// Assistant provider, model, prompt (V6; never the API key).
     #[serde(default)]
     pub ai: crate::ai::AiSettings,
+    /// In-app MCP server (V6; HTTP off by default).
+    #[serde(default)]
+    pub mcp: super::mcp::McpSettings,
 }
 
 impl Default for Settings {
@@ -62,6 +65,7 @@ impl Default for Settings {
             grid: GridPrefs::default(),
             terminal: String::new(),
             ai: crate::ai::AiSettings::default(),
+            mcp: Default::default(),
         }
     }
 }
@@ -417,6 +421,7 @@ impl DataFastzApp {
             grid: self.grid_prefs.persistent(),
             terminal: self.terminal_app.clone(),
             ai: self.ai.clone(),
+            mcp: self.mcp.settings.clone(),
         };
         let ws_changed = self.workspace_file().to_toml() != self.ws_saved;
         if json == self.layout_saved && settings == self.settings_saved && !ws_changed {
@@ -1007,6 +1012,15 @@ impl DataFastzApp {
         ui.add_space(S1);
         self.assistant_settings(ui);
         ui.add_space(S3);
+        ui.separator();
+        ui.label(
+            RichText::new(format!("{}  MCP server", icon::PLUGS))
+                .family(semibold())
+                .color(p.text),
+        );
+        ui.add_space(S1);
+        self.mcp_settings(ui);
+        ui.add_space(S3);
         ui.label(
             RichText::new(match &self.ws_dir {
                 Some(d) => format!(
@@ -1090,6 +1104,21 @@ impl DataFastzApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(small(format!("{}  ⌘K", icon::COMMAND), p.text_faint));
+                if let Some(h) = &self.mcp.http {
+                    w::vsep(ui);
+                    w::chip(
+                        ui,
+                        Some(icon::PLUGS_CONNECTED),
+                        "MCP",
+                        p.accent_text,
+                        p.surface2,
+                    )
+                    .on_hover_text(format!(
+                        "MCP server at {} (read-only) · {} calls",
+                        h.url(),
+                        self.mcp.calls
+                    ));
+                }
                 w::vsep(ui);
                 let glyph = match self.theme {
                     Theme::Dark => icon::MOON,

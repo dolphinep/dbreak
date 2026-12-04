@@ -672,6 +672,11 @@ impl DbHandle {
         self.rx.try_recv().ok()
     }
 
+    /// Wait up to `t` for the next response (MCP calls, off the UI thread).
+    pub fn recv_timeout(&self, t: std::time::Duration) -> Option<Response> {
+        self.rx.recv_timeout(t).ok()
+    }
+
     /// Ask the server to stop the statement running now (out of band: the
     /// worker is busy with it). Returns false when the engine cannot.
     pub fn cancel(&self) -> bool {

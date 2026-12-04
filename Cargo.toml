@@ -35,6 +35,10 @@ mysql_async = { version = "0.37", default-features = false, features = ["minimal
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 # V6 assistant: Claude Messages API + Ollama over HTTP (rustls, chunked reads).
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# V6 MCP server: stdio + Streamable HTTP (served with hyper on 127.0.0.1).
+rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
 
 [profile.release]
 opt-level = 3

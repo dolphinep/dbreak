@@ -1,0 +1,182 @@
+//! [`Db`] over the real drivers: one read-only session per data source,
+//! opened on first use and kept for the life of the server. Calls are
+//! serialised per server (one statement at a time, like a console).
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use super::tools::{Db, SourceInfo};
+use crate::driver::{
+    self as db, ConnectionInfo, DbHandle, Dialect, Page, Request, Response, RunMode, TableInfo,
+};
+use crate::workspace::{DataSource, Group};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const QUERY_TIMEOUT: Duration = Duration::from_secs(60);
+
+struct Session {
+    db: DbHandle,
+    tables: Option<Vec<TableInfo>>,
+}
+
+/// A data source with the password it connects with (kept in memory only,
+/// never sent to an MCP client or logged).
+pub struct Source {
+    pub ds: DataSource,
+    pub password: String,
+}
+
+pub struct DbBackend {
+    sources: Vec<Source>,
+    sessions: Mutex<HashMap<String, Session>>,
+    next_id: Mutex<u64>,
+}
+
+impl DbBackend {
+    pub fn new(sources: Vec<Source>) -> Self {
+        Self {
+            sources,
+            sessions: Mutex::new(HashMap::new()),
+            next_id: Mutex::new(1),
+        }
+    }
+
+    fn source(&self, name: &str) -> Result<&Source, String> {
+        self.sources
+            .iter()
+            .find(|s| s.ds.name == name)
+            .or_else(|| {
+                self.sources
+                    .iter()
+                    .find(|s| s.ds.name.eq_ignore_ascii_case(name))
+            })
+            .ok_or_else(|| {
+                let names: Vec<&str> = self.sources.iter().map(|s| s.ds.name.as_str()).collect();
+                format!("no data source `{name}` (have: {})", names.join(", "))
+            })
+    }
+
+    /// Run `f` with the (connected) session of `name`.
+    fn with_session<T>(
+        &self,
+        name: &str,
+        f: impl FnOnce(&mut Session) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let src = self.source(name)?;
+        let mut sessions = self.sessions.lock().map_err(|_| "session lock poisoned")?;
+        if !sessions.contains_key(&src.ds.id) {
+            let handle = DbHandle::spawn(|| {});
+            let mut info = ConnectionInfo::from_source(&src.ds, src.password.clone());
+            // MCP never writes: the session itself is read-only.
+            info.read_only = true;
+            handle.send(Request::Connect(info));
+            loop {
+                match handle.recv_timeout(CONNECT_TIMEOUT) {
+                    Some(Response::Connected(_)) => break,
+                    Some(Response::ConnectError(e)) => {
+                        return Err(format!("{}: cannot connect: {e}", src.ds.name));
+                    }
+                    Some(_) => continue,
+                    None => return Err(format!("{}: connect timed out", src.ds.name)),
+                }
+            }
+            sessions.insert(
+                src.ds.id.clone(),
+                Session {
+                    db: handle,
+                    tables: None,
+                },
+            );
+        }
+        let s = sessions.get_mut(&src.ds.id).expect("session just inserted");
+        f(s)
+    }
+
+    fn id(&self) -> u64 {
+        let mut n = self.next_id.lock().unwrap_or_else(|e| e.into_inner());
+        *n += 1;
+        *n
+    }
+}
+
+impl Db for DbBackend {
+    fn sources(&self) -> Vec<SourceInfo> {
+        self.sources
+            .iter()
+            .map(|s| SourceInfo {
+                name: s.ds.name.clone(),
+                engine: s.ds.kind.label(),
+                database: if s.ds.kind.networked() {
+                    s.ds.database.clone()
+                } else {
+                    crate::workspace::file_label(&s.ds.path)
+                },
+                group: match s.ds.group {
+                    Group::None => String::new(),
+                    g => g.label().to_owned(),
+                },
+                read_only: s.ds.read_only,
+            })
+            .collect()
+    }
+
+    fn dialect(&self, source: &str) -> Result<&'static dyn Dialect, String> {
+        Ok(db::dialect(self.source(source)?.ds.kind))
+    }
+
+    fn tables(&self, source: &str) -> Result<Vec<TableInfo>, String> {
+        self.with_session(source, |s| {
+            if let Some(t) = &s.tables {
+                return Ok(t.clone());
+            }
+            s.db.send(Request::LoadSchema);
+            loop {
+                match s.db.recv_timeout(QUERY_TIMEOUT) {
+                    Some(Response::Schema(t)) => {
+                        s.tables = Some(t.clone());
+                        return Ok(t);
+                    }
+                    Some(Response::Error { message, .. }) => return Err(message),
+                    Some(_) => continue,
+                    None => return Err("schema load timed out".into()),
+                }
+            }
+        })
+    }
+
+    fn query(&self, source: &str, sql: &str, limit: usize) -> Result<Page, String> {
+        let id = self.id();
+        self.with_session(source, |s| {
+            s.db.send(Request::Run {
+                id,
+                sql: sql.to_owned(),
+                params: Vec::new(),
+                offset: 0,
+                page_size: limit,
+                mode: RunMode::Console,
+            });
+            loop {
+                match s.db.recv_timeout(QUERY_TIMEOUT) {
+                    Some(Response::Rows { id: i, page, .. }) if i == id => return Ok(page),
+                    Some(Response::Affected { id: i, .. }) if i == id => {
+                        return Err("the statement returned no rows".into());
+                    }
+                    Some(Response::Error {
+                        id: Some(i),
+                        message,
+                        ..
+                    }) if i == id => return Err(message),
+                    Some(Response::Error {
+                        id: None, message, ..
+                    }) => return Err(message),
+                    Some(_) => continue,
+                    None => {
+                        s.db.cancel();
+                        return Err(format!("timed out after {} s", QUERY_TIMEOUT.as_secs()));
+                    }
+                }
+            }
+        })
+    }
+}

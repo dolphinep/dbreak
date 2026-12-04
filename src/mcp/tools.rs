@@ -1,0 +1,693 @@
+//! The MCP tools, independent of the transport: their JSON schemas, the
+//! strict read-only check, and dispatch over a [`Db`] (real drivers in
+//! `backend.rs`, a fake in the tests).
+//!
+//! Every statement an MCP client sends must be one read-only statement:
+//! the allowlist below, the dialect's read classifier, and on top of that
+//! the sessions themselves are opened read-only.
+
+use serde_json::{Map, Value, json};
+
+use crate::driver::{Dialect, Page, TableInfo};
+
+pub const DEFAULT_LIMIT: usize = 100;
+pub const MAX_LIMIT: usize = 1000;
+const CELL_CHARS: usize = 500;
+
+/// One data source as MCP clients see it (never host, user or password).
+#[derive(Debug, Clone)]
+pub struct SourceInfo {
+    pub name: String,
+    pub engine: &'static str,
+    pub database: String,
+    /// `prod`, `dev`, … or empty.
+    pub group: String,
+    pub read_only: bool,
+}
+
+/// What the tools need from the databases.
+pub trait Db: Send + Sync {
+    fn sources(&self) -> Vec<SourceInfo>;
+    fn dialect(&self, source: &str) -> Result<&'static dyn Dialect, String>;
+    fn tables(&self, source: &str) -> Result<Vec<TableInfo>, String>;
+    /// Run one statement already checked by [`check_read_only`].
+    fn query(&self, source: &str, sql: &str, limit: usize) -> Result<Page, String>;
+}
+
+/// Name, description, input schema, read-only hint.
+pub struct ToolDef {
+    pub name: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub schema: Value,
+}
+
+pub fn tool_defs() -> Vec<ToolDef> {
+    let source = json!({"type": "string", "description": "Data source name (from list_sources)"});
+    vec![
+        ToolDef {
+            name: "list_sources",
+            title: "List data sources",
+            description: "Data sources configured in DataFastz: name, engine, database, group (prod/dev/…) and whether it is read-only.",
+            schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        },
+        ToolDef {
+            name: "list_tables",
+            title: "List tables",
+            description: "Tables and views of a data source with their row estimates, optionally only one schema.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "source": source,
+                    "schema": {"type": "string", "description": "Only this schema (e.g. public)"}
+                },
+                "required": ["source"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDef {
+            name: "describe_table",
+            title: "Describe table",
+            description: "Columns (type, nullable, default, primary key), foreign keys, indexes and constraints of one table. `table` may be `schema.table`.",
+            schema: json!({
+                "type": "object",
+                "properties": {"source": source, "table": {"type": "string"}},
+                "required": ["source", "table"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDef {
+            name: "run_query",
+            title: "Run a read-only query",
+            description: "Run ONE read-only statement (SELECT / WITH / VALUES / TABLE / SHOW / EXPLAIN without ANALYZE / DESCRIBE) and return up to `limit` rows as JSON. Writes, DDL and multiple statements are refused; the session is read-only as well.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "source": source,
+                    "sql": {"type": "string"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": DEFAULT_LIMIT}
+                },
+                "required": ["source", "sql"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDef {
+            name: "explain",
+            title: "Explain a query",
+            description: "The execution plan of one read-only statement (EXPLAIN without ANALYZE: nothing runs).",
+            schema: json!({
+                "type": "object",
+                "properties": {"source": source, "sql": {"type": "string"}},
+                "required": ["source", "sql"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDef {
+            name: "get_erd",
+            title: "ER model",
+            description: "The ER model of a schema as JSON: tables with columns (pk, fk, unique) and relations with cardinality and on-delete rules.",
+            schema: json!({
+                "type": "object",
+                "properties": {"source": source, "schema": {"type": "string", "description": "Defaults to the main schema (public / the database)"}},
+                "required": ["source"],
+                "additionalProperties": false
+            }),
+        },
+    ]
+}
+
+/// First words allowed in an MCP query.
+const READ_STARTS: &[&str] = &[
+    "select", "with", "values", "table", "show", "explain", "describe", "desc",
+];
+/// Words that never appear in an MCP query (outside strings and comments):
+/// writes, DDL, locking reads, session and transaction control.
+const FORBIDDEN: &[&str] = &[
+    "insert",
+    "update",
+    "delete",
+    "merge",
+    "upsert",
+    "replace",
+    "into",
+    "truncate",
+    "drop",
+    "create",
+    "alter",
+    "grant",
+    "revoke",
+    "copy",
+    "call",
+    "do",
+    "lock",
+    "vacuum",
+    "analyze",
+    "analyse",
+    "set",
+    "reset",
+    "begin",
+    "commit",
+    "rollback",
+    "savepoint",
+    "pragma",
+    "attach",
+    "detach",
+    "load",
+    "handler",
+    "refresh",
+    "reindex",
+    "cluster",
+    "comment",
+    "notify",
+];
+
+/// The statement to run when `sql` is exactly one read-only statement.
+pub fn check_read_only(d: &dyn Dialect, sql: &str) -> Result<String, String> {
+    let statements = crate::sql::split(sql);
+    let statements: Vec<_> = statements
+        .iter()
+        .filter(|s| !crate::sql::words(&s.text).is_empty())
+        .collect();
+    let st = match statements.as_slice() {
+        [] => return Err("empty statement".into()),
+        [one] => one.text.trim().to_owned(),
+        _ => return Err("one statement per call".into()),
+    };
+    let words = crate::sql::words(&st);
+    let first = words.first().map(String::as_str).unwrap_or("");
+    if !READ_STARTS.contains(&first) {
+        return Err(format!(
+            "refused: `{first}` is not a read-only statement (DataFastz MCP runs SELECT / WITH / VALUES / SHOW / EXPLAIN only)"
+        ));
+    }
+    if let Some(w) = words.iter().find(|w| FORBIDDEN.contains(&w.as_str())) {
+        return Err(format!(
+            "refused: `{w}` may write or change the session; DataFastz MCP is read-only"
+        ));
+    }
+    if !d.is_read(&st) {
+        return Err("refused: not a read-only statement".into());
+    }
+    Ok(st)
+}
+
+fn arg<'a>(args: &'a Map<String, Value>, k: &str) -> Result<&'a str, String> {
+    args.get(k)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| format!("missing argument `{k}`"))
+}
+
+fn clip(s: &str) -> String {
+    if s.chars().count() <= CELL_CHARS {
+        s.to_owned()
+    } else {
+        let mut t: String = s.chars().take(CELL_CHARS).collect();
+        t.push('…');
+        t
+    }
+}
+
+fn page_json(p: &Page, limit: usize) -> Value {
+    let rows: Vec<Value> = p
+        .rows
+        .iter()
+        .take(limit)
+        .map(|r| {
+            Value::Array(
+                r.iter()
+                    .map(|c| {
+                        c.as_deref()
+                            .map(|s| Value::String(clip(s)))
+                            .unwrap_or(Value::Null)
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    let truncated = p.rows.len() > limit || p.total > limit || !p.precise;
+    json!({
+        "columns": p.columns.iter().map(|c| json!({"name": c.name, "type": c.type_name})).collect::<Vec<_>>(),
+        "rows": rows,
+        "row_count": rows.len(),
+        "truncated": truncated,
+    })
+}
+
+fn find_table<'a>(tables: &'a [TableInfo], name: &str) -> Option<&'a TableInfo> {
+    let (schema, table) = match name.rsplit_once('.') {
+        Some((s, t)) => (Some(s), t),
+        None => (None, name),
+    };
+    let unq = |s: &str| s.trim_matches('"').trim_matches('`').to_owned();
+    let table = unq(table);
+    let schema = schema.map(unq);
+    tables
+        .iter()
+        .filter(|t| t.name.eq_ignore_ascii_case(&table))
+        .find(|t| {
+            schema
+                .as_deref()
+                .is_none_or(|s| t.schema.eq_ignore_ascii_case(s))
+        })
+}
+
+fn describe(t: &TableInfo) -> Value {
+    json!({
+        "schema": t.schema,
+        "name": t.name,
+        "kind": t.kind,
+        "comment": t.comment,
+        "row_estimate": t.row_estimate,
+        "columns": t.columns.iter().map(|c| json!({
+            "name": c.name,
+            "type": c.data_type,
+            "nullable": c.nullable,
+            "default": c.default,
+            "primary_key": c.is_pk,
+            "comment": c.comment,
+        })).collect::<Vec<_>>(),
+        "constraints": t.constraints.iter().map(|k| json!({
+            "name": k.name,
+            "kind": match k.kind.as_str() { "p" => "primary key", "f" => "foreign key", "u" => "unique", "c" => "check", other => other },
+            "columns": k.columns,
+            "references": k.ref_table.as_ref().map(|(s, n)| format!("{s}.{n}")),
+            "ref_columns": k.ref_columns,
+            "definition": k.definition,
+        })).collect::<Vec<_>>(),
+        "indexes": t.indexes.iter().map(|i| json!({
+            "name": i.name,
+            "definition": i.definition,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// The ER model of `schema` as JSON.
+pub fn erd_json(tables: &[TableInfo], schema: Option<&str>) -> Value {
+    let m = crate::erd::model::Model::build(tables, schema);
+    json!({
+        "tables": m.tables.iter().map(|t| json!({
+            "name": format!("{}.{}", t.schema, t.name),
+            "kind": t.kind,
+            "rows": t.rows,
+            "columns": t.columns.iter().map(|c| {
+                let mut v = json!({"name": c.name, "type": c.data_type, "nullable": c.nullable});
+                if c.pk { v["pk"] = json!(true); }
+                if c.unique { v["unique"] = json!(true); }
+                if let Some((t, col)) = &c.fk { v["fk"] = json!(format!("{t}.{col}")); }
+                v
+            }).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+        "relations": m.relations.iter().map(|r| json!({
+            "name": r.name,
+            "from": format!("{}.{}", m.tables[r.from].schema, m.tables[r.from].name),
+            "from_columns": r.from_cols,
+            "to": format!("{}.{}", m.tables[r.to].schema, m.tables[r.to].name),
+            "to_columns": r.to_cols,
+            "cardinality": match r.cardinality {
+                crate::erd::model::Cardinality::OneToOne => "one-to-one",
+                crate::erd::model::Cardinality::OneToMany => "many-to-one",
+            },
+            "optional": r.optional,
+            "on_delete": r.on_delete,
+            "on_update": r.on_update,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// The main schema of a source: `public` when there is one, else the first.
+fn main_schema(tables: &[TableInfo]) -> Option<String> {
+    if tables.iter().any(|t| t.schema == "public") {
+        return Some("public".into());
+    }
+    tables.first().map(|t| t.schema.clone())
+}
+
+/// A short DDL-like summary of a source (the `schema://<source>` resource).
+pub fn schema_text(source: &str, tables: &[TableInfo]) -> String {
+    let mut out = format!("-- {source}: {} tables\n", tables.len());
+    for t in tables {
+        out.push_str(&crate::ai::context::table_line(t, false));
+        out.push('\n');
+    }
+    out
+}
+
+/// Run tool `name`. `Ok` is the text result, `Err` a tool error the client sees.
+pub fn call(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<String, String> {
+    let pretty = |v: Value| serde_json::to_string_pretty(&v).unwrap_or_default();
+    match name {
+        "list_sources" => Ok(pretty(Value::Array(
+            db.sources()
+                .into_iter()
+                .map(|s| {
+                    json!({
+                        "name": s.name,
+                        "engine": s.engine,
+                        "database": s.database,
+                        "group": s.group,
+                        "read_only": s.read_only,
+                    })
+                })
+                .collect(),
+        ))),
+        "list_tables" => {
+            let source = arg(args, "source")?;
+            let schema = args.get("schema").and_then(Value::as_str);
+            let tables = db.tables(source)?;
+            Ok(pretty(Value::Array(
+                tables
+                    .iter()
+                    .filter(|t| schema.is_none_or(|s| t.schema.eq_ignore_ascii_case(s)))
+                    .map(|t| {
+                        json!({
+                            "schema": t.schema,
+                            "name": t.name,
+                            "kind": t.kind,
+                            "row_estimate": t.row_estimate,
+                            "columns": t.columns.len(),
+                        })
+                    })
+                    .collect(),
+            )))
+        }
+        "describe_table" => {
+            let source = arg(args, "source")?;
+            let table = arg(args, "table")?;
+            let tables = db.tables(source)?;
+            let t = find_table(&tables, table)
+                .ok_or_else(|| format!("no table `{table}` in {source}"))?;
+            Ok(pretty(describe(t)))
+        }
+        "run_query" => {
+            let source = arg(args, "source")?;
+            let sql = arg(args, "sql")?;
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| (n as usize).clamp(1, MAX_LIMIT))
+                .unwrap_or(DEFAULT_LIMIT);
+            let st = check_read_only(db.dialect(source)?, sql)?;
+            let page = db.query(source, &st, limit)?;
+            // Compact: rows can be many.
+            Ok(page_json(&page, limit).to_string())
+        }
+        "explain" => {
+            let source = arg(args, "source")?;
+            let sql = arg(args, "sql")?;
+            let d = db.dialect(source)?;
+            let st = check_read_only(d, sql)?;
+            let plan_sql = d
+                .explain(&st, false)
+                .ok_or_else(|| format!("{} has no EXPLAIN here", d.name()))?;
+            let page = db.query(source, &plan_sql, MAX_LIMIT)?;
+            let text: Vec<String> = page
+                .rows
+                .iter()
+                .map(|r| {
+                    r.iter()
+                        .map(|c| c.clone().unwrap_or_else(|| "NULL".into()))
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                })
+                .collect();
+            Ok(text.join("\n"))
+        }
+        "get_erd" => {
+            let source = arg(args, "source")?;
+            let tables = db.tables(source)?;
+            let schema = args
+                .get("schema")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| main_schema(&tables));
+            Ok(pretty(erd_json(&tables, schema.as_deref())))
+        }
+        other => Err(format!("unknown tool `{other}`")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::driver::{Column, ColumnInfo, ConstraintInfo};
+    use std::sync::Mutex;
+
+    /// A fake database that records what it was asked to run.
+    struct Fake {
+        ran: Mutex<Vec<String>>,
+    }
+
+    fn menu() -> Vec<TableInfo> {
+        let col = |n: &str, t: &str, pk: bool| ColumnInfo {
+            name: n.into(),
+            data_type: t.into(),
+            is_pk: pk,
+            ..Default::default()
+        };
+        vec![
+            TableInfo {
+                schema: "public".into(),
+                name: "menu".into(),
+                kind: "TABLE".into(),
+                columns: vec![col("id", "integer", true), col("name", "text", false)],
+                constraints: vec![ConstraintInfo {
+                    name: "menu_pkey".into(),
+                    kind: "p".into(),
+                    columns: vec!["id".into()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            TableInfo {
+                schema: "public".into(),
+                name: "orders".into(),
+                kind: "TABLE".into(),
+                columns: vec![col("id", "integer", true), col("menu_id", "integer", false)],
+                constraints: vec![ConstraintInfo {
+                    name: "orders_menu_id_fkey".into(),
+                    kind: "f".into(),
+                    columns: vec!["menu_id".into()],
+                    ref_table: Some(("public".into(), "menu".into())),
+                    ref_columns: vec!["id".into()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ]
+    }
+
+    impl Db for Fake {
+        fn sources(&self) -> Vec<SourceInfo> {
+            vec![SourceInfo {
+                name: "shop".into(),
+                engine: "PostgreSQL",
+                database: "shop".into(),
+                group: "prod".into(),
+                read_only: true,
+            }]
+        }
+        fn dialect(&self, source: &str) -> Result<&'static dyn Dialect, String> {
+            if source == "shop" {
+                Ok(crate::driver::dialect(crate::workspace::Kind::Postgres))
+            } else {
+                Err(format!("no data source `{source}`"))
+            }
+        }
+        fn tables(&self, _source: &str) -> Result<Vec<TableInfo>, String> {
+            Ok(menu())
+        }
+        fn query(&self, _source: &str, sql: &str, limit: usize) -> Result<Page, String> {
+            self.ran.lock().unwrap().push(sql.to_owned());
+            let d = crate::driver::dialect(crate::workspace::Kind::Postgres);
+            let rows: Vec<Vec<Option<String>>> = (0..limit + 1)
+                .map(|i| {
+                    vec![
+                        Some(i.to_string()),
+                        if i == 0 { None } else { Some("x".into()) },
+                    ]
+                })
+                .collect();
+            Ok(Page {
+                columns: vec![Column::new("id", "int4", d), Column::new("name", "text", d)],
+                total: rows.len(),
+                rows,
+                offset: 0,
+                page_size: limit,
+                precise: true,
+            })
+        }
+    }
+
+    fn fake() -> Fake {
+        Fake {
+            ran: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn args(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn tool_schemas_are_objects_with_required_fields() {
+        let defs = tool_defs();
+        let names: Vec<&str> = defs.iter().map(|d| d.name).collect();
+        assert_eq!(
+            names,
+            [
+                "list_sources",
+                "list_tables",
+                "describe_table",
+                "run_query",
+                "explain",
+                "get_erd"
+            ]
+        );
+        for d in &defs {
+            assert_eq!(d.schema["type"], "object", "{}", d.name);
+            let props = d.schema["properties"].as_object().unwrap();
+            for r in d.schema["required"].as_array().into_iter().flatten() {
+                assert!(props.contains_key(r.as_str().unwrap()), "{}: {r}", d.name);
+            }
+            if d.name != "list_sources" {
+                assert!(props.contains_key("source"), "{}", d.name);
+            }
+        }
+        let rq = defs.iter().find(|d| d.name == "run_query").unwrap();
+        assert_eq!(rq.schema["properties"]["limit"]["default"], DEFAULT_LIMIT);
+    }
+
+    #[test]
+    fn read_only_check_allows_reads_only() {
+        let d = crate::driver::dialect(crate::workspace::Kind::Postgres);
+        for ok in [
+            "select * from menu",
+            "  with t as (select 1) select * from t;",
+            "explain select * from orders",
+            "select 'please delete me' as note",
+            "-- just looking\nselect 1",
+            "values (1), (2)",
+            "show search_path",
+        ] {
+            assert!(check_read_only(d, ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "delete from orders",
+            "update menu set price = 0",
+            "insert into menu (name) values ('x')",
+            "drop table menu",
+            "select 1; delete from orders",
+            "with gone as (delete from orders returning *) select * from gone",
+            "select * into backup from menu",
+            "select * from menu for update",
+            "explain analyze delete from orders",
+            "explain analyze select 1",
+            "/* select */ truncate orders",
+            "set default_transaction_read_only = off",
+            "begin",
+            "",
+            "  ;  ",
+        ] {
+            assert!(
+                check_read_only(d, bad).is_err(),
+                "{bad:?} should be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn run_query_refuses_writes_before_reaching_the_database() {
+        let db = fake();
+        let e = call(
+            &db,
+            "run_query",
+            &args(json!({"source": "shop", "sql": "delete from orders"})),
+        )
+        .unwrap_err();
+        assert!(e.starts_with("refused"), "{e}");
+        let e = call(
+            &db,
+            "run_query",
+            &args(json!({"source": "shop", "sql": "select 1; drop table menu"})),
+        )
+        .unwrap_err();
+        assert_eq!(e, "one statement per call");
+        assert!(db.ran.lock().unwrap().is_empty(), "nothing ran");
+
+        let out = call(
+            &db,
+            "run_query",
+            &args(json!({"source": "shop", "sql": "select id, name from menu", "limit": 3})),
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["row_count"], 3);
+        assert_eq!(v["truncated"], true);
+        assert_eq!(v["rows"][0][1], Value::Null);
+        assert_eq!(v["columns"][1]["name"], "name");
+        assert_eq!(
+            db.ran.lock().unwrap().as_slice(),
+            ["select id, name from menu"]
+        );
+    }
+
+    #[test]
+    fn describe_erd_and_errors() {
+        let db = fake();
+        let v: Value = serde_json::from_str(
+            &call(
+                &db,
+                "describe_table",
+                &args(json!({"source": "shop", "table": "public.orders"})),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(v["constraints"][0]["references"], "public.menu");
+        assert_eq!(v["columns"][0]["primary_key"], true);
+        let v: Value =
+            serde_json::from_str(&call(&db, "get_erd", &args(json!({"source": "shop"}))).unwrap())
+                .unwrap();
+        assert_eq!(v["relations"][0]["from"], "public.orders");
+        assert_eq!(v["relations"][0]["to"], "public.menu");
+        assert_eq!(v["relations"][0]["cardinality"], "many-to-one");
+        let v: Value =
+            serde_json::from_str(&call(&db, "list_sources", &Map::new()).unwrap()).unwrap();
+        assert_eq!(v[0]["group"], "prod");
+        assert!(
+            call(
+                &db,
+                "describe_table",
+                &args(json!({"source": "shop", "table": "nope"}))
+            )
+            .is_err()
+        );
+        assert!(
+            call(
+                &db,
+                "run_query",
+                &args(json!({"source": "other", "sql": "select 1"}))
+            )
+            .is_err()
+        );
+        assert!(
+            call(&db, "list_tables", &Map::new())
+                .unwrap_err()
+                .contains("`source`")
+        );
+        assert!(call(&db, "drop_everything", &Map::new()).is_err());
+        let text = call(
+            &db,
+            "explain",
+            &args(json!({"source": "shop", "sql": "select * from menu"})),
+        )
+        .unwrap();
+        assert!(!text.is_empty());
+        assert!(
+            db.ran.lock().unwrap()[0]
+                .to_ascii_lowercase()
+                .starts_with("explain")
+        );
+    }
+}

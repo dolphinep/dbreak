@@ -11,6 +11,7 @@ mod ddl;
 mod driver;
 mod erd;
 mod export;
+mod mcp;
 mod plan;
 mod secrets;
 mod sql;
@@ -37,16 +38,22 @@ fn window_icon() -> egui::IconData {
 }
 
 /// `--workspace <name>` (or `--workspace=<name>`); `default` otherwise.
-fn workspace_arg() -> Result<String, String> {
+/// `--mcp`: run the MCP server on stdio instead of the window.
+fn workspace_arg() -> Result<(String, bool), String> {
     let mut args = std::env::args().skip(1);
     let mut name = workspace::DEFAULT_WORKSPACE.to_owned();
+    let mut mcp = false;
     while let Some(a) = args.next() {
-        if a == "--workspace" || a == "-w" {
+        if a == "--mcp" {
+            mcp = true;
+        } else if a == "--workspace" || a == "-w" {
             name = args.next().ok_or("--workspace needs a name")?;
         } else if let Some(v) = a.strip_prefix("--workspace=") {
             name = v.to_owned();
         } else if a == "--help" || a == "-h" {
-            println!("usage: datafastz [--workspace <name>]");
+            println!(
+                "usage: datafastz [--workspace <name>] [--mcp]\n  --mcp  serve the workspace's data sources read-only over MCP (stdio), no window"
+            );
             std::process::exit(0);
         } else {
             return Err(format!("unknown argument {a:?} (try --help)"));
@@ -57,13 +64,20 @@ fn workspace_arg() -> Result<String, String> {
             "workspace name {name:?}: use letters, digits, - and _ only"
         ));
     }
-    Ok(name)
+    Ok((name, mcp))
 }
 
 fn main() -> eframe::Result {
     env_logger::init();
     let ws = match workspace_arg() {
-        Ok(n) => n,
+        Ok((n, false)) => n,
+        Ok((n, true)) => {
+            if let Err(e) = mcp::run_headless(&n) {
+                eprintln!("datafastz mcp: {e}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
         Err(e) => {
             eprintln!("datafastz: {e}");
             std::process::exit(2);

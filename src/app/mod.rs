@@ -25,6 +25,7 @@ mod assistant;
 mod erd;
 mod files;
 mod grid;
+mod mcp;
 mod shell;
 mod sources;
 mod table;
@@ -505,6 +506,9 @@ pub struct DataFastzApp {
     /// Bring the Assistant tab to the front once.
     focus_assistant: bool,
     ai: crate::ai::AiSettings,
+
+    // ---- V6 MCP server
+    mcp: mcp::McpState,
 }
 
 impl DataFastzApp {
@@ -542,6 +546,7 @@ impl DataFastzApp {
         let demo = std::env::var("DATAFASTZ_DEMO").ok();
         let settings_terminal = settings.terminal.clone();
         let settings_ai = settings.ai.clone();
+        let settings_mcp = settings.mcp.clone();
 
         // ---- data sources: saved ones, plus an unsaved one from PG* vars.
         let ws_file = ws_dir
@@ -779,6 +784,7 @@ impl DataFastzApp {
             show_assistant: false,
             focus_assistant: false,
             ai: settings_ai,
+            mcp: mcp::McpState::new(settings_mcp),
         };
         // Sources from the environment (PG*, DATAFASTZ_SQLITE / _MYSQL)
         // connect at once (demos); saved sources connect when opened in the
@@ -3743,6 +3749,7 @@ impl eframe::App for DataFastzApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_responses();
         self.ai_poll();
+        self.tick_mcp();
         let ctx = ui.ctx().clone();
         self.tick_sources(&ctx);
         self.tick_erds();

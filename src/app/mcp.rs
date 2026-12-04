@@ -1,0 +1,207 @@
+//! V6: the in-app MCP server (Streamable HTTP on 127.0.0.1, off by default)
+//! and the Settings → MCP section with setup snippets for Claude Code /
+//! Claude Desktop. The headless stdio server is `datafastz --mcp`.
+
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender};
+
+use egui::RichText;
+
+use super::*;
+use crate::mcp;
+
+/// Saved in `settings.json`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct McpSettings {
+    /// Serve over HTTP while the app runs.
+    pub http: bool,
+    pub port: u16,
+}
+
+impl Default for McpSettings {
+    fn default() -> Self {
+        Self {
+            http: false,
+            port: mcp::DEFAULT_PORT,
+        }
+    }
+}
+
+pub(super) struct McpState {
+    pub settings: McpSettings,
+    pub http: Option<mcp::server::HttpServer>,
+    pub error: Option<String>,
+    pub log_tx: Sender<String>,
+    pub log_rx: Receiver<String>,
+    pub calls: usize,
+}
+
+impl McpState {
+    pub fn new(settings: McpSettings) -> Self {
+        let (log_tx, log_rx) = std::sync::mpsc::channel();
+        Self {
+            settings,
+            http: None,
+            error: None,
+            log_tx,
+            log_rx,
+            calls: 0,
+        }
+    }
+}
+
+impl DataFastzApp {
+    /// Start / stop the HTTP server to match the setting; move MCP log
+    /// lines into the Output panel. Every frame.
+    pub(super) fn tick_mcp(&mut self) {
+        while let Ok(line) = self.mcp.log_rx.try_recv() {
+            self.mcp.calls += 1;
+            let err = line.contains("refused") || line.contains(" · error");
+            self.log(line, err);
+        }
+        // Demo and screenshot runs never listen on a port.
+        let want = self.mcp.settings.http && self.demo.is_none() && self.screenshot_path.is_none();
+        match (want, self.mcp.http.is_some()) {
+            (true, false) if self.mcp.error.is_none() => self.start_mcp(),
+            (false, true) => {
+                if let Some(mut h) = self.mcp.http.take() {
+                    h.stop();
+                }
+                self.log("mcp: HTTP server stopped", false);
+            }
+            _ => {}
+        }
+    }
+
+    fn start_mcp(&mut self) {
+        let mut sources = Vec::new();
+        for s in &self.sources {
+            let password = if s.ds.kind.networked() {
+                self.secrets.get(&s.ds.id).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            sources.push(mcp::backend::Source {
+                ds: s.ds.clone(),
+                password,
+            });
+        }
+        let db: Arc<dyn mcp::tools::Db> = Arc::new(mcp::backend::DbBackend::new(sources));
+        let tx = self.mcp.log_tx.clone();
+        let ctx = self.ctx.clone();
+        let log: mcp::server::LogFn = Arc::new(move |l| {
+            let _ = tx.send(l);
+            ctx.request_repaint();
+        });
+        match mcp::server::HttpServer::start(db, self.mcp.settings.port, log) {
+            Ok(h) => {
+                self.log(
+                    format!(
+                        "mcp: serving {} sources read-only at {}",
+                        self.sources.len(),
+                        h.url()
+                    ),
+                    false,
+                );
+                self.mcp.http = Some(h);
+            }
+            Err(e) => {
+                self.log(format!("mcp: cannot listen: {e}"), true);
+                self.mcp.error = Some(e);
+            }
+        }
+    }
+
+    /// Restart after the sources changed (new passwords / sources).
+    fn restart_mcp(&mut self) {
+        if let Some(mut h) = self.mcp.http.take() {
+            h.stop();
+        }
+        self.mcp.error = None;
+    }
+
+    pub(super) fn mcp_settings(&mut self, ui: &mut egui::Ui) {
+        let p = pal(ui);
+        let small = |t: &str| RichText::new(t).size(FS_SMALL).color(p.text_faint);
+        ui.horizontal(|ui| {
+            if ui
+                .checkbox(&mut self.mcp.settings.http, "HTTP server on 127.0.0.1:")
+                .changed()
+            {
+                self.mcp.error = None;
+            }
+            let mut port = self.mcp.settings.port.to_string();
+            let r = ui.add(egui::TextEdit::singleline(&mut port).desired_width(52.0));
+            if r.changed()
+                && let Ok(n) = port.parse::<u16>()
+            {
+                self.mcp.settings.port = n;
+            }
+            if r.lost_focus()
+                && self
+                    .mcp
+                    .http
+                    .as_ref()
+                    .is_some_and(|h| h.port != self.mcp.settings.port)
+            {
+                self.restart_mcp();
+            }
+        });
+        let status = match (&self.mcp.http, &self.mcp.error) {
+            (Some(h), _) => format!(
+                "{}  running at {} · {} calls",
+                icon::PLUGS_CONNECTED,
+                h.url(),
+                self.mcp.calls
+            ),
+            (None, Some(e)) => format!("{}  {e}", icon::WARNING_CIRCLE),
+            (None, None) => "off: only loopback, browser origins refused".into(),
+        };
+        ui.label(small(&status));
+        if self.mcp.http.is_some()
+            && ui
+                .add(egui::Button::new(small("restart (pick up new sources)")).frame(false))
+                .clicked()
+        {
+            self.restart_mcp();
+        }
+        ui.add_space(S1);
+        ui.label(small(
+            "Read-only tools: list_sources, list_tables, describe_table, run_query, explain, get_erd; resource schema://<source>. Every call shows in Output.",
+        ));
+        let exe = if self.demo.is_some() || self.screenshot_path.is_some() {
+            "datafastz".to_owned()
+        } else {
+            std::env::current_exe()
+                .ok()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "datafastz".into())
+        };
+        let url = self.mcp.http.as_ref().map(|h| h.url());
+        let mut copied = None;
+        for (label, text) in mcp::setup_snippets(&exe, &self.ws_name, url.as_deref()) {
+            ui.add_space(S1);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(label).size(FS_SMALL).color(p.text_dim));
+                if w::icon_button(ui, icon::COPY, "copy").clicked() {
+                    copied = Some(text.clone());
+                }
+            });
+            egui::Frame::new()
+                .fill(p.bg)
+                .corner_radius(egui::CornerRadius::same(4))
+                .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(
+                        egui::Label::new(RichText::new(&text).monospace().size(FS_SMALL)).wrap(),
+                    );
+                });
+        }
+        if let Some(t) = copied {
+            ui.ctx().copy_text(t);
+            self.notify(ToastKind::Success, "copied");
+        }
+    }
+}
