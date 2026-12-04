@@ -10,9 +10,27 @@ like one release at a time. Named after the channel, breakfastz.
 
 ![DataFastz R2: staged grid edits with the DML preview](docs/screenshots/r2-staged.png)
 
-## Status — R2 "data grid"
+## Status — R3 "schema explorer"
 
-New in R2 (editing works for any result that is a plain `select * from table`,
+New in R3:
+
+- the whole schema is introspected at connect time from `pg_catalog`
+  (tables, views, materialized / partitioned / foreign tables, columns with
+  defaults / identity / generated / comments, constraints, indexes, view
+  definitions) — five queries, no per-table round trips; `reload` re-reads it
+- explorer: filter box, per-table `columns` / `keys` / `indexes` nodes with
+  definitions on hover, right-click → Open table / Show DDL / Paste name
+- **Show DDL** generates `create table … (columns, constraints); create index …;
+  comment on …` or `create or replace view … as …` from the model, in a tab
+  you can copy or paste into the console
+- **completion** in the console: type two letters, or Ctrl+Space; `alias.` /
+  `table.` lists that table's columns, `schema.` its tables, otherwise columns
+  of the tables in the statement, then tables, schemas and keywords;
+  Up/Down, Tab/Enter, Esc
+
+![DataFastz R3: completion after an alias](docs/screenshots/r3-complete.png)
+
+R2 (editing works for any result that is a plain `select * from table`,
 or a table opened from the explorer):
 
 - edits are **staged** in the grid first: double-click a cell to edit, `<null>`
@@ -60,16 +78,16 @@ PGHOST=localhost PGPORT=5432 PGUSER=me PGPASSWORD=secret PGDATABASE=mydb cargo r
 Developer switches: `DATAFASTZ_AUTORUN=1` runs the console once after connecting,
 `DATAFASTZ_EDITOR="select …"` presets the console text,
 `DATAFASTZ_SCREENSHOT=path.png` saves a frame once results arrive and quits,
-`DATAFASTZ_DEMO=stage|submit|table:<name>` scripts a few grid edits / an
-explorer-opened table (used for the screenshots in `docs/` and smoke tests).
+`DATAFASTZ_DEMO=stage|submit|table:<name>|ddl:<name>|complete` scripts grid
+edits / an explorer-opened table / a DDL tab / the completion popup (used for the screenshots in `docs/` and smoke tests).
 
 ## Roadmap
 
 | Release | Scope |
 |---|---|
 | R1 | connect, run, paged grid |
-| R2 | data grid editing: staged cell edits, submit / revert, DELETE → UPDATE → INSERT, transactions (this one) |
-| R3 | schema explorer with DDL and completion |
+| R2 | data grid editing: staged cell edits, submit / revert, DELETE → UPDATE → INSERT, transactions |
+| R3 | schema explorer with DDL and completion (this one) |
 | R4 | sessions, query history, export, keymap |
 | R5 | in-editor results, explain plan, more dialects, our own redesign |
 

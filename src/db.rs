@@ -97,10 +97,6 @@ pub enum Request {
     Connect(ConnectionInfo),
     Disconnect,
     LoadSchema,
-    LoadColumns {
-        schema: String,
-        table: String,
-    },
     /// Run a statement and return one page of rows (plus a one-row look-ahead).
     Run {
         id: u64,
@@ -138,11 +134,21 @@ pub struct Page {
     pub precise: bool,
 }
 
+/// One table / view / materialized view with everything the explorer, the
+/// DDL generator and completion need. Loaded in one go at connect time
+/// (five catalog queries), the way DataGrip introspects up front.
 #[derive(Debug, Clone)]
 pub struct TableInfo {
+    pub oid: u32,
     pub schema: String,
     pub name: String,
+    /// `TABLE`, `VIEW`, `MATERIALIZED VIEW`, `PARTITIONED TABLE`, `FOREIGN TABLE`
     pub kind: String,
+    pub comment: Option<String>,
+    pub columns: Vec<ColumnInfo>,
+    pub constraints: Vec<ConstraintInfo>,
+    pub indexes: Vec<IndexInfo>,
+    pub view_def: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -153,6 +159,27 @@ pub struct ColumnInfo {
     pub is_pk: bool,
     /// The column has a DEFAULT (serial, now(), …), so new rows may omit it.
     pub has_default: bool,
+    pub default: Option<String>,
+    /// `a` always / `d` by default (identity) or `s` stored (generated).
+    pub identity: String,
+    pub generated: String,
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConstraintInfo {
+    pub name: String,
+    /// `p` primary key, `f` foreign key, `u` unique, `c` check, `x` exclusion
+    pub kind: String,
+    pub definition: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct IndexInfo {
+    pub name: String,
+    pub definition: String,
+    pub primary: bool,
+    pub unique: bool,
 }
 
 #[derive(Debug)]
@@ -161,11 +188,6 @@ pub enum Response {
     Disconnected,
     ConnectError(String),
     Schema(Vec<TableInfo>),
-    Columns {
-        schema: String,
-        table: String,
-        columns: Vec<ColumnInfo>,
-    },
     Rows {
         id: u64,
         page: Page,
@@ -257,17 +279,6 @@ fn worker(rx: Receiver<Request>, tx: Sender<Response>, repaint: impl Fn()) {
             Request::LoadSchema => match &session {
                 Some(s) => match rt.block_on(load_schema(&s.client)) {
                     Ok(t) => Response::Schema(t),
-                    Err(e) => error(None, e),
-                },
-                None => not_connected(None),
-            },
-            Request::LoadColumns { schema, table } => match &session {
-                Some(s) => match rt.block_on(load_columns(&s.client, &schema, &table)) {
-                    Ok(columns) => Response::Columns {
-                        schema,
-                        table,
-                        columns,
-                    },
                     Err(e) => error(None, e),
                 },
                 None => not_connected(None),
@@ -454,58 +465,153 @@ async fn connect(info: &ConnectionInfo) -> anyhow::Result<Client> {
 }
 
 async fn load_schema(client: &Client) -> anyhow::Result<Vec<TableInfo>> {
+    const RELS: &str = "c.relkind in ('r', 'v', 'm', 'p', 'f') \
+        and n.nspname not in ('pg_catalog', 'information_schema') \
+        and n.nspname not like 'pg_toast%'";
     let rows = client
         .query(
-            "select table_schema, table_name, table_type \
-             from information_schema.tables \
-             where table_schema not in ('pg_catalog', 'information_schema') \
-             order by table_schema, table_name",
+            &format!(
+                "select c.oid, n.nspname, c.relname, c.relkind::text, \
+                        obj_description(c.oid, 'pg_class') \
+                 from pg_class c join pg_namespace n on n.oid = c.relnamespace \
+                 where {RELS} order by n.nspname, c.relname"
+            ),
             &[],
         )
         .await?;
-    Ok(rows
+    let mut tables: Vec<TableInfo> = rows
         .iter()
         .map(|r| TableInfo {
-            schema: r.get(0),
-            name: r.get(1),
-            kind: r.get::<_, String>(2),
+            oid: r.get(0),
+            schema: r.get(1),
+            name: r.get(2),
+            kind: match r.get::<_, String>(3).as_str() {
+                "v" => "VIEW",
+                "m" => "MATERIALIZED VIEW",
+                "p" => "PARTITIONED TABLE",
+                "f" => "FOREIGN TABLE",
+                _ => "TABLE",
+            }
+            .into(),
+            comment: r.get(4),
+            columns: Vec::new(),
+            constraints: Vec::new(),
+            indexes: Vec::new(),
+            view_def: None,
         })
-        .collect())
-}
+        .collect();
+    let index_of = |oid: u32, tables: &[TableInfo]| tables.iter().position(|t| t.oid == oid);
 
-async fn load_columns(
-    client: &Client,
-    schema: &str,
-    table: &str,
-) -> anyhow::Result<Vec<ColumnInfo>> {
-    let rows = client
+    // Primary-key members first, so columns can be flagged while loading.
+    let cons = client
         .query(
-            "select c.column_name, c.data_type, c.is_nullable = 'YES', \
-                    c.column_default is not null or c.is_identity = 'YES', \
-                    exists (select 1 from information_schema.table_constraints tc \
-                            join information_schema.key_column_usage k \
-                              on k.constraint_name = tc.constraint_name \
-                             and k.table_schema = tc.table_schema \
-                            where tc.table_schema = c.table_schema \
-                              and tc.table_name = c.table_name \
-                              and tc.constraint_type = 'PRIMARY KEY' \
-                              and k.column_name = c.column_name) \
-             from information_schema.columns c \
-             where c.table_schema = $1 and c.table_name = $2 \
-             order by c.ordinal_position",
-            &[&schema, &table],
+            &format!(
+                "select k.conrelid, k.conname, k.contype::text, \
+                        pg_get_constraintdef(k.oid, true), k.conkey \
+                 from pg_constraint k \
+                 join pg_class c on c.oid = k.conrelid \
+                 join pg_namespace n on n.oid = c.relnamespace \
+                 where {RELS} order by k.contype, k.conname"
+            ),
+            &[],
         )
         .await?;
-    Ok(rows
-        .iter()
-        .map(|r| ColumnInfo {
-            name: r.get(0),
-            data_type: r.get(1),
-            nullable: r.get(2),
-            has_default: r.get(3),
-            is_pk: r.get(4),
-        })
-        .collect())
+    let mut pk_cols: std::collections::HashMap<u32, Vec<i16>> = std::collections::HashMap::new();
+    for r in &cons {
+        let oid: u32 = r.get(0);
+        let kind: String = r.get(2);
+        if kind == "p" {
+            pk_cols.insert(oid, r.get::<_, Option<Vec<i16>>>(4).unwrap_or_default());
+        }
+        if let Some(i) = index_of(oid, &tables) {
+            tables[i].constraints.push(ConstraintInfo {
+                name: r.get(1),
+                kind,
+                definition: r.get(3),
+            });
+        }
+    }
+
+    let cols = client
+        .query(
+            &format!(
+                "select a.attrelid, a.attnum, a.attname, \
+                        format_type(a.atttypid, a.atttypmod), a.attnotnull, \
+                        pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, \
+                        a.attgenerated::text, col_description(a.attrelid, a.attnum) \
+                 from pg_attribute a \
+                 join pg_class c on c.oid = a.attrelid \
+                 join pg_namespace n on n.oid = c.relnamespace \
+                 left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum \
+                 where a.attnum > 0 and not a.attisdropped and {RELS} \
+                 order by a.attrelid, a.attnum"
+            ),
+            &[],
+        )
+        .await?;
+    for r in &cols {
+        let oid: u32 = r.get(0);
+        let attnum: i16 = r.get(1);
+        let Some(i) = index_of(oid, &tables) else {
+            continue;
+        };
+        let default: Option<String> = r.get(5);
+        let identity: String = r.get(6);
+        let generated: String = r.get(7);
+        tables[i].columns.push(ColumnInfo {
+            name: r.get(2),
+            data_type: r.get(3),
+            nullable: !r.get::<_, bool>(4),
+            is_pk: pk_cols.get(&oid).is_some_and(|k| k.contains(&attnum)),
+            has_default: default.is_some() || !identity.is_empty() || !generated.is_empty(),
+            default,
+            identity,
+            generated,
+            comment: r.get(8),
+        });
+    }
+
+    let idx = client
+        .query(
+            &format!(
+                "select i.indrelid, ic.relname, pg_get_indexdef(i.indexrelid), \
+                        i.indisprimary, i.indisunique \
+                 from pg_index i \
+                 join pg_class ic on ic.oid = i.indexrelid \
+                 join pg_class c on c.oid = i.indrelid \
+                 join pg_namespace n on n.oid = c.relnamespace \
+                 where {RELS} order by ic.relname"
+            ),
+            &[],
+        )
+        .await?;
+    for r in &idx {
+        if let Some(i) = index_of(r.get(0), &tables) {
+            tables[i].indexes.push(IndexInfo {
+                name: r.get(1),
+                definition: r.get(2),
+                primary: r.get(3),
+                unique: r.get(4),
+            });
+        }
+    }
+
+    let views = client
+        .query(
+            &format!(
+                "select c.oid, pg_get_viewdef(c.oid, true) \
+                 from pg_class c join pg_namespace n on n.oid = c.relnamespace \
+                 where c.relkind in ('v', 'm') and {RELS}"
+            ),
+            &[],
+        )
+        .await?;
+    for r in &views {
+        if let Some(i) = index_of(r.get(0), &tables) {
+            tables[i].view_def = r.get(1);
+        }
+    }
+    Ok(tables)
 }
 
 enum RunOutcome {

@@ -1,10 +1,13 @@
 //! DataFastz — a database IDE in Rust .
 //!
-//! Release R1 of the "rebuild DataGrip in Rust" series: one window with a
-//! schema tree, a SQL editor and a paged result grid, talking to PostgreSQL.
+//! The "rebuild DataGrip in Rust" series: one window with a schema explorer,
+//! a SQL console with completion, an editable paged grid and DDL views,
+//! talking to PostgreSQL.
 
 mod app;
+mod complete;
 mod db;
+mod ddl;
 mod sql;
 
 fn main() -> eframe::Result {
