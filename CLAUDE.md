@@ -33,6 +33,10 @@ V2: `sort|newrow|transpose|record|viewer|viewer-image|filter|export|fk`;
 V3: `sources|readonly|readonly-allow|editor` (the `v3-*.png` shots); `--workspace <name>`;
 V4: `erd|erd-light|erd-focus|graph` (the `v4-*.png` shots, need `demo/seed-erd.sql`) and
 `erd-export` (writes `docs/screenshots/v4-erd.svg`, or `$DATAFASTZ_ERD_OUT`, then quits);
+V5: `DATAFASTZ_SQLITE=demo/shop.sqlite` and `DATAFASTZ_MYSQL=mysql://breakfast:breakfast@127.0.0.1:33069/breakfast`
+add unsaved sources (connected at start, password in memory); demos `sqlite` (with
+`DATAFASTZ_EDITOR="select * from orders"`), `mysql`, `engines` (PG* + both) → the `v5-*.png` shots.
+Live engine tests are `#[ignore]`: `DATAFASTZ_TEST_MYSQL=mysql://… DATAFASTZ_TEST_PG=postgres://… cargo test live -- --ignored`;
 `DATAFASTZ_KEEP_STATE=1` lets demo/screenshot runs persist (only with a throwaway `HOME`);
 `DATAFASTZ_KNOWN_HOSTS=file` for SSH host keys. Demo/screenshot runs and tests never touch
 the OS keychain (passwords stay in memory) — keep it that way, a prompt blocks unattended runs.
@@ -57,9 +61,13 @@ editor) · `src/app/files.rs` (consoles as .sql files, Queries panel, snippets, 
 `src/app/erd.rs` (ERD dock tab: toolbar, side pane, positions in `<ws>/erd/<source>.json`, export, demos) ·
 `src/erd/` (V4, pure + tested: `model.rs` schema → tables + relations, `layout.rs` layered auto-layout,
 `geom.rs` cards / edges / crow's feet, `graph.rs` force layout, `svg.rs`, `png.rs` via resvg; `canvas.rs` egui painter) ·
-`src/view.rs` (sort comparator, filter chips → WHERE) · `src/db.rs` (tokio-postgres worker, requests/responses,
-introspection, paging, submit, TLS, read-only sessions) · `src/workspace.rs` (DataSource, workspace.toml,
+`src/view.rs` (sort comparator, filter chips → WHERE) · `src/driver/` (V5: `mod.rs` = the `Driver` /
+`Dialect` traits, request/response protocol, worker thread, `PageBuilder`, generic submit; `postgres.rs`
+tokio-postgres; `sqlite.rs` rusqlite on spawn_blocking; `mysql.rs` mysql_async — each: dialect, connect,
+introspection, run, export, cancel, read-only; new engine = a new `Kind` + one file here) · `src/workspace.rs` (DataSource, workspace.toml,
 URL parser, paths, snippets) · `src/secrets.rs` (keychain + session memory) · `src/tunnel.rs` (russh port forward) · `src/sql.rs` (split, select-to-run, identifiers, `:name`
 parameters, read/write classifier) · `src/complete.rs` · `src/ddl.rs` · `src/export.rs` · `src/plan.rs` ·
 `assets/fonts/` (Inter subset without PUA, IBM Plex Mono, IBM Plex Sans Thai Looped; OFL) · `docs/` (logo, screenshots, plan, devlog) ·
-`demo/` (seed, `seed-erd.sql` shop schema, up script).
+`demo/` (seed, `seed-erd.sql` shop schema, up script; V5: `sqlite.sh` → `demo/shop.sqlite` (git-ignored)
+from `seed-sqlite.sql`, `mysql.sh` → `bfz-datagrip-mysql` (mysql:8, 127.0.0.1:33069, breakfast/breakfast) +
+`seed-mysql.sql`). MongoDB is out of scope.

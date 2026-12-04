@@ -12,6 +12,57 @@ like one release at a time. Named after the channel, breakfastz.
 
 ![DataFastz V1: the new shell, connected, a console with a result and the explorer open](docs/screenshots/v1-shell.png)
 
+## V5 — dialects
+
+V4 drew one engine; V5 speaks three. A `Driver` trait (one session: run,
+page, submit, export, cancel, read-only) and a `Dialect` trait (pure SQL-text
+rules: quoting, literals, placeholders, paging, type kinds, EXPLAIN, the
+read/write classifier) sit under the same UI. PostgreSQL moved behind them
+unchanged; SQLite and MySQL / MariaDB are new. The editor's **Type** selector
+switches the fields (SQLite: a file, "Create new…" or "In-memory"; the others:
+host, port, TLS, SSH), and `mysql://` / `mariadb://` URLs fill it in.
+
+![V5: a SQLite file (demo/shop.sqlite): select * from orders in the console, its ER diagram beside it](docs/screenshots/v5-sqlite.png)
+
+![V5: MySQL 8: the orders table open and the EXPLAIN FORMAT=JSON plan of a join as a tree, the full table scan highlighted](docs/screenshots/v5-mysql.png)
+
+![V5: three engines in one explorer — PostgreSQL, SQLite and MySQL, each with its glyph and badge](docs/screenshots/v5-engines.png)
+
+| | PostgreSQL | SQLite | MySQL / MariaDB |
+|---|---|---|---|
+| connect | host · TLS (native-tls) · SSH tunnel | file or `:memory:` (shared per source) | host · TLS (native-tls, `prefer` falls back) · same SSH tunnel |
+| introspection | `pg_catalog`, all schemas | `sqlite_master` + `pragma_*`, schema `main` | `information_schema`, the chosen database (or all user schemas) |
+| row-count badge | `reltuples` estimate | `count(*)` capped at 1,000,000 | `table_rows` estimate |
+| DDL view | generated from the catalog | the stored `CREATE` text + its indexes | `SHOW CREATE TABLE / VIEW` |
+| table paging | `offset … limit 501` | `limit 501 offset …` | `limit 501 offset …` |
+| `:name` parameters | inlined as literals | bound (`?1`, `?2`) | bound (`?`, binary protocol) |
+| edit rows (submit) | by primary key, else `ctid` | by primary key, else `rowid` | by primary key; no key = read-only grid |
+| explain | JSON tree (+ ANALYZE) | `EXPLAIN QUERY PLAN` steps (no costs) | `FORMAT=JSON` tree; ANALYZE = the indented tree with actual rows |
+| cancel | cancel request | `sqlite3_interrupt` | `KILL QUERY` from a 2nd connection |
+| read-only session | `default_transaction_read_only` | `SQLITE_OPEN_READ_ONLY` (file) / `query_only` (memory) | `SET SESSION TRANSACTION READ ONLY` |
+| prod guard (app side) | ✓ | ✓ (`pragma x = y` counts as a write) | ✓ (`SET GLOBAL` counts as a write) |
+| export (whole result) | server-side cursor | one pass on the blocking pool | streamed result |
+| ERD / graph | ✓ | ✓ | ✓ |
+| completion | PostgreSQL keywords | SQLite keywords | MySQL keywords |
+
+Missing pieces are hidden, not errors: an engine without a plan we can draw
+gets a "Plan not available" tab, a grid without a row identity stays
+read-only, SSH / TLS fields disappear for SQLite.
+
+Try it:
+
+```sh
+demo/sqlite.sh                       # builds demo/shop.sqlite (git-ignored)
+demo/mysql.sh                        # MySQL 8 in Docker on 127.0.0.1:33069
+DATAFASTZ_SQLITE=demo/shop.sqlite \
+DATAFASTZ_MYSQL=mysql://breakfast:breakfast@127.0.0.1:33069/breakfast \
+  cargo run --release                # both appear in the explorer, unsaved
+```
+
+Screenshots: `DATAFASTZ_DEMO=sqlite` (with `DATAFASTZ_EDITOR="select * from orders"`),
+`mysql`, `engines` (all three sources set). Live tests:
+`DATAFASTZ_TEST_MYSQL=mysql://… DATAFASTZ_TEST_PG=postgres://… cargo test live -- --ignored`.
+
 ## V4 — ERD
 
 V3 put many databases side by side; V4 draws them. Every data source gets an

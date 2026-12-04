@@ -1,5 +1,139 @@
 # DataFastz devlog
 
+## V5 — dialects: SQLite + MySQL (Dec 2026)
+
+**Goal.** PLAN D21–D22: the same tree / grid / DDL / explain / ERD on more
+than one engine. PostgreSQL moves behind a trait with zero behaviour change,
+then SQLite and MySQL / MariaDB plug in. MongoDB is cut.
+
+### Trait design
+
+Two traits, split by whether they do I/O:
+
+- **`Dialect`** (`&'static dyn`, `Sync`, pure, unit-tested): `quote_ident`,
+  `literal`, `placeholder(n)` + `placeholders(sql)` (`:name` → `$n` / `?n` /
+  `?`), `param_cast`, `paging(offset, limit)`, `kind_of(type) → TypeKind`,
+  `keywords`, `is_read` (the prod guard), `explain(sql, analyze) → Option`,
+  `row_id` (`ctid` / `rowid` / none), `error_aborts_tx`, `default_keyword`,
+  `distinct_from`, `text_like`, `comparable`, `binds_parameters`, `ddl_note`.
+  Everything the app used to hard-code as PostgreSQL text (`$1::int4`, `ctid`,
+  `is distinct from`, `::text ilike`) now asks the source's dialect.
+- **`Driver`** (one session): `load_schema`, `run` (one page), `batch`,
+  `execute_dml`, `set_read_only`, `export`, `canceller`. Methods return
+  `Pin<Box<dyn Future + 'a>>` *without* `Send`: the worker thread owns the
+  session and `block_on`s one request at a time, so the futures never move
+  threads and the trait stays object-safe without `async_trait`.
+
+What stayed generic in the worker: the request/response protocol, transaction
+bookkeeping (`in_tx`), the submit loop (BEGIN → each DML compared with its
+expected row count → COMMIT / ROLLBACK) and `PageBuilder` (console = stream and
+count all; table = 501-row look-ahead → "500+"; last page = ring buffer), so
+the 501 boundary behaves identically on every engine and is tested once per
+engine. `Column` now carries a `TypeKind` (Number / Text / Date / Json / Bool /
+Bytes) from the dialect, and the grid, sort, stats, viewer and export use the
+kind instead of matching PostgreSQL type names.
+
+Refactor check: `stage`, `sort`, `fk`, `plan`, `export` and `erd` re-shot and
+compared by pixel diff against the V1–V4 shots: ERD identical, the rest differ
+only in timings. Two deliberate changes came later: views no longer get a
+row id appended (a PostgreSQL view without a key used to fail on `ctid`), and
+explorer roots show an engine badge.
+
+### What differed per engine
+
+| | PostgreSQL | SQLite | MySQL |
+|---|---|---|---|
+| client | tokio-postgres (async) | rusqlite bundled (blocking) | mysql_async (async) |
+| parameters | values inlined as literals | `?1` bound | `?` bound (binary protocol) |
+| row identity | `ctid` | `rowid` | none → no-PK grids read-only |
+| a failed statement | aborts the transaction (auto rollback) | does not | does not |
+| `DEFAULT` in VALUES | yes | no (`default values` / omit the column) | yes |
+| UPDATE row count | rows matched | rows matched | rows *changed* unless `CLIENT_FOUND_ROWS` — we set it |
+| cancel | cancel request on a new socket | `interrupt()` handle | `KILL QUERY <id>` on a new connection |
+
+- **PostgreSQL keeps inlining** `:name` values: binding them as text breaks
+  `int = text` comparisons, and the old behaviour is what V1–V4 shipped.
+- **SQLite**: a `:memory:` source is a shared-cache URI named after the source
+  id, so the introspection session and every console see the same tables.
+  Read-only = reopen the file with `SQLITE_OPEN_READ_ONLY`; a memory database
+  uses `pragma query_only`. `foreign_keys = on` and a 5 s busy timeout on
+  every open. Expression columns have no declared type, so the type comes from
+  the first value's storage class. Blobs print as `\x…` like bytea. A foreign
+  key that names no columns points at the parent's primary key — resolved
+  after all tables are read. Row counts are a real `count(*)` capped at 1M.
+  `sqlite_master` upper-cases the leading `CREATE INDEX` of stored SQL
+  (a test caught us expecting the text as typed).
+- **MySQL**: `prefer_socket(false)` or `127.0.0.1` quietly goes to a unix
+  socket; TLS `prefer` tries TLS (MySQL 8 ships a self-signed cert) and falls
+  back. Plain statements use the text protocol so the server's own formatting
+  reaches the grid; bound parameters come back typed and are formatted the
+  same way. Wire type + flags give the column type (`enum`/`set` arrive as
+  `STRING` with a flag; binary charset 63 splits `varchar`/`varbinary` and
+  `text`/`blob`). Literals double backslashes (default `sql_mode`).
+  `information_schema` gives keys in five queries; the DDL view is the
+  server's `SHOW CREATE`, one round trip per object (capped at 300 objects).
+  The SSH tunnel needed no change: it was already a plain local port forward.
+
+### Blocking vs async
+
+rusqlite is blocking. Each call runs on `tokio::task::spawn_blocking` with the
+connection behind `Arc<Mutex<_>>`; the worker's shape (one session, one request
+at a time, `block_on`) did not change. The interrupt handle is cloned out
+beforehand so the UI thread can stop a long query while the mutex is held.
+Export runs the whole pass on the blocking pool and sends progress back over a
+tokio channel that the worker `select!`s on.
+
+### Plan parsing
+
+- PostgreSQL: unchanged (`EXPLAIN (FORMAT JSON)`).
+- SQLite: `EXPLAIN QUERY PLAN` rows `(id, parent, notused, detail)` → a tree by
+  parent id; no costs, so the plan tab hides the cost/rows columns and says so.
+  `SCAN t` without `USING` is flagged as a full scan.
+- MySQL: `EXPLAIN FORMAT=JSON` walks `query_block` → `ordering_operation` /
+  `grouping_operation` / `nested_loop` / `table` / `union_result` / subqueries.
+  Cost per table = `read_cost + eval_cost` (`prefix_cost` is cumulative along
+  the join and double-counted); `access_type` becomes words ("Full table scan",
+  "Unique key lookup"), `ALL` is the highlighted full scan. ANALYZE returns the
+  indented `->` tree; it is parsed by indentation with `cost= rows=` and
+  `actual time=a..b rows= loops=`. A plain `explain` stays a normal result tab.
+  `plan::from_page` recognises all three by their column names.
+
+### Build times (incremental, touch `src/main.rs`, M-series Mac)
+
+| | before V5 | after V5 |
+|---|---|---|
+| `cargo build` (debug) | ~2.1 s | ~2.4–4.5 s |
+| `cargo build --release` | ~16.7 s | ~21.2 s |
+
+Kept small on purpose: rusqlite with `bundled` + `column_decltype` only (no
+default features), mysql_async with `minimal-rust` + `native-tls-tls` (no
+`derive`, no `binlog`, no zlib C library, reuses the native-tls we already
+link for PostgreSQL). The one-off clean build grows by bundled SQLite's C
+compile and mysql_common.
+
+### Tests
+
+- Dialect unit tests for all three (quoting, literals, paging, read
+  classifier, type kinds, placeholder conversion, explain text).
+- SQLite on `:memory:` through the real worker: introspection (composite PK,
+  FK to an implicit PK, on delete cascade, indexes, views, ERD model), the 501
+  boundary, submit by `rowid` + rollback on a wrong row count, read-only
+  refusal (file + memory) and the write window, bound parameters, plan tree.
+- MySQL and PostgreSQL live tests are `#[ignore]` and opt in with
+  `DATAFASTZ_TEST_MYSQL` / `DATAFASTZ_TEST_PG` (both green against the demo
+  containers: introspection, paging, binary-protocol parameters, submit +
+  rollback, `ERROR 1792` / `25006` read-only refusal, plan tree).
+
+### Left out
+
+- MongoDB (cut in the plan).
+- SQLite `ATTACH`ed databases (only `main` is introspected) and EXPLAIN costs
+  (SQLite has none).
+- MySQL grids without a primary key are read-only (no row id to aim at);
+  binary columns are shown as hex but edits would write the hex text.
+- More than 300 MySQL objects: the DDL view falls back to the generated
+  (PostgreSQL-flavoured) text.
+
 ## V4 — ERD + relationship graph (Dec 2026)
 
 **Goal.** PLAN §3-C items 18–19: a Liam-style ER diagram (zoom / pan, key
