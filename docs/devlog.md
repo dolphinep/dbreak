@@ -1,5 +1,105 @@
 # DataFastz devlog
 
+## V3 — workspace + many connections (Dec 2026)
+
+**Goal.** PLAN §3-B items 11, 14, 15, §3-D item 22 and §3-G: open two databases
+at once, move consoles between them, close and reopen the app and get the
+layout and the console files back. Guard prod.
+
+### What we built
+
+- `src/workspace.rs` (pure, tested): `DataSource` (group, colour, SSL mode,
+  read-only, SSH), `WorkspaceFile` ↔ TOML, `postgres://` URL parser
+  (percent-decoding, IPv6 hosts, `sslmode` / `host` / `port` / … query params),
+  workspace paths and the one-time migration, snippets and Tab expansion.
+- `src/sql.rs`: `classify` → `Access::{Read, Write}` by the first keyword, with
+  strings, comments and dollar quotes skipped; `select … into`, a `with` that
+  contains a write, and `explain analyze` of DML are writes; transaction and
+  session commands are reads.
+- `src/secrets.rs`: keychain through `keyring`, session memory first and as the
+  fallback; nothing ever logs a password.
+- `src/tunnel.rs`: SSH local port forward through `russh`.
+- `src/db.rs`: `ConnectionInfo::from_source`, TLS, tunnel per session,
+  read-only sessions, `Request::SetReadOnly`, `test_connection` (version,
+  connect ms, round trip ms). Its `Debug` hides the password.
+- `src/app/sources.rs`: source state (one introspection worker per source),
+  explorer roots and their context menu, console ↔ source binding, the guard
+  (refusal panel, confirm window, 10-minute write window), the connection
+  editor window.
+- `src/app/files.rs`: consoles as `.sql` files with a 1 s debounced autosave,
+  the Queries panel, snippets, workspace switching / creation.
+- Shell: the top-bar chip is a source switcher, the status bar shows the source
+  and READ-ONLY, palette actions for sources, writes and workspaces,
+  `--workspace <name>` on the command line.
+- Demo modes `sources`, `readonly`, `readonly-allow`, `editor` and the
+  `v3-*.png` shots.
+
+### Decisions
+
+- **Keychain: `keyring` 4 with its default backends** (macOS Keychain, Windows
+  Credential Manager, Secret Service over zbus). A password read once is kept
+  in memory for the session, so the keychain asks at most once. If the keychain
+  errors, passwords stay in memory and the editor shows why. Demo, screenshot
+  and test runs never touch the keychain (`DATAFASTZ_DEMO` / `SCREENSHOT` set →
+  memory only), so nothing prompts during unattended runs.
+- **TLS: `postgres-native-tls` + `native-tls`.** It uses the platform's TLS
+  and trust store (Security.framework, SChannel, OpenSSL on Linux), so company
+  CAs installed in the system just work, and it needs no extra C toolchain on
+  macOS / Windows. `prefer` and `require` encrypt without verifying (what libpq
+  does); `verify-full` checks the chain and the host name. `verify-ca` is not a
+  separate mode: use `verify-full`. Through an SSH tunnel the TLS peer is
+  `127.0.0.1`, so `verify-full` checks the chain but not the host name there.
+- **SSH: `russh` with the `ring` backend** (`default-features = false`), which
+  avoids building aws-lc. Host keys must already be in known_hosts — an unknown
+  or changed key is refused with the `ssh` command to run, never trusted on
+  first use. Auth: key file without passphrase, or every key the agent offers.
+  One tunnel per session (each console and the introspection worker has its
+  own); simple, and a dropped tunnel only affects one session.
+- **Defence in depth for prod.** The client-side classifier refuses writes
+  before sending, and guarded sessions also start with
+  `-c default_transaction_read_only=on`. "Allow writes for 10 minutes" flips it
+  with `Request::SetReadOnly(false)` on that source's sessions and back when the
+  window ends, so a statement the classifier misses still fails on the server.
+- **Everything per workspace**: `~/.config/datafastz/workspaces/<ws>/` holds
+  `workspace.toml`, `layout.json`, `settings.json`, `snippets.toml` and
+  `queries/*.sql`. The old root `layout.json` / `settings.json` move into
+  `default/` once. Query history stays global (`history.jsonl`) and records the
+  source name.
+- **Switching workspace starts a new process** (`current_exe --workspace x`)
+  and closes this window, instead of tearing down and rebuilding every worker
+  in place. Simpler, and nothing leaks between workspaces.
+- **Console tabs keep their uid in `workspace.toml`**, so the saved dock layout
+  still matches after a restart; unknown uids fall back to the first console.
+- **Saved sources connect lazily** (on expand, on run, on picking them in a
+  console); only the unsaved `env` source connects at start.
+
+### What broke
+
+- `workspace.toml` was not written on the first start: the "last saved" copy
+  was initialised to the current state, so nothing looked changed. It now
+  starts empty.
+- Screenshot runs never fired when the app was idle: egui stops repainting.
+  The screenshot driver now asks for a repaint every 250 ms until it is ready.
+- A restored workspace made a different console active than the one in front
+  of the dock. The active console now comes from the dock's front tab.
+- Borrow-checker fights when grid editing (insert row, build DML) needed the
+  source's columns while a result tab was borrowed: the source index is
+  computed first and the columns are read through a free function.
+- Testing the agent login added a throwaway key to the developer's own agent
+  (a too-long `ssh-agent -a` socket path made `ssh-add` fall back to the
+  default agent); it was removed with `ssh-add -d`. Use a short socket path.
+
+### Left out
+
+- No password prompt dialog: a source without a stored password connects
+  without one (fine for trust / peer auth); set it in the editor.
+- SSH keys with a passphrase: load them into the ssh-agent instead.
+- `verify-ca` (same as `verify-full`), client certificates, host-name
+  checking through an SSH tunnel.
+- No shared tunnel across sessions.
+- Query files closed in the Queries panel do not remember their source when
+  reopened; they bind to the active source.
+
 ## V2 — data table (Dec 2026)
 
 **Goal.** PLAN §3-A items 1–10: do the four things from the owner's clip (sort,

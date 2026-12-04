@@ -12,6 +12,72 @@ like one release at a time. Named after the channel, breakfastz.
 
 ![DataFastz V1: the new shell, connected, a console with a result and the explorer open](docs/screenshots/v1-shell.png)
 
+## V3 — workspace
+
+V2 made one database pleasant; V3 puts several of them side by side. A
+workspace holds data sources, consoles saved as files and the layout, so
+closing the app and opening it again brings everything back.
+
+![V3: a dev and a prod source in the explorer, a console bound to dev, the source switcher in the top bar](docs/screenshots/v3-sources.png)
+
+- **data sources** live in `workspace.toml`: name, group (dev / staging / prod),
+  colour, host, port, user, database, SSL mode, read-only, SSH tunnel.
+  Passwords never go in the file: they go to the OS keychain (service
+  `datafastz`, account = the source id) through the `keyring` crate (macOS
+  Keychain, Windows Credential Manager, Secret Service on Linux). If the
+  keychain refuses, the password is kept for the session only and the editor
+  says so. `PG*` variables still work: they add an unsaved `env` source.
+  macOS may ask again for keychain access after a rebuild, because the binary
+  is unsigned and its signature changes.
+- **explorer with many roots**: each source is a root with its colour dot,
+  group label and a lock when it is guarded; expanding a root connects it
+  lazily. Right-click: Connect, Disconnect, Edit, Duplicate, Delete,
+  New console here, Reload schema. Schema, DDL and completion come from the
+  console's own source.
+- **consoles are bound to a source**: a dropdown in the console header switches
+  it (the session reconnects), `+` and "New console here" make new ones, result
+  tabs remember where they came from ("from breakfast-prod" on hover) and
+  history rows show the source name.
+- **prod guard**: a source in the `prod` group, or one marked read-only, is
+  red, shows READ-ONLY in the console header and the status bar, and has grid
+  editing off. Statements are classified by their first keyword (strings,
+  comments and `$$` bodies skipped; `select … into`, a `with` that writes and
+  `explain analyze` of DML count as writes). Writes are refused before anything
+  reaches the server, with "Allow writes for 10 minutes…" behind a confirm. The
+  session itself also runs with `default_transaction_read_only=on`, switched off
+  only during that window, so the server enforces the guard too.
+
+![V3: an UPDATE on the prod source is refused before it reaches the server](docs/screenshots/v3-readonly.png)
+
+- **connection editor**: paste a `postgres://user:pw@host:5432/db?sslmode=require`
+  URL and the fields fill in (the password goes to the keychain); Test
+  connection reports the server version, connect time and a round trip; Save,
+  or Save & connect.
+- **TLS** through `native-tls` (system trust store): `disable`, `prefer`,
+  `require` (encrypt, do not verify, like libpq) and `verify-full` (chain and
+  host name; chain only through an SSH tunnel).
+- **SSH tunnel** through `russh`: a local port forwarded to the database as seen
+  from the SSH host. Auth with a key file without passphrase, or the ssh-agent.
+  Host keys are checked against `~/.ssh/known_hosts`; an unknown host is
+  refused (ssh to it once from a terminal first).
+
+![V3: the connection editor after Test connection](docs/screenshots/v3-editor.png)
+
+- **consoles are files**: each console is
+  `workspaces/<ws>/queries/<name>.sql`, saved one second after you stop typing
+  (and on exit). The Queries panel (SQL icon on the left) opens, renames,
+  deletes and creates them.
+- **snippets**: `snippets.toml` in the workspace (`sel`, `cnt`, `lim`, `exa`
+  to start with); type the abbreviation and press Tab.
+- **status bar**: source dot and name, READ-ONLY / writes open, transaction
+  mode, rows · ms, caret, theme. The top-bar chip is now a source switcher.
+- **workspaces**: `~/.config/datafastz/workspaces/<name>/` with
+  `workspace.toml`, `layout.json`, `settings.json`, `snippets.toml` and
+  `queries/`. Palette → "Switch workspace…" / "New workspace…", or start with
+  `--workspace <name>` (default `default`). Switching opens a new window
+  process for that workspace. The old `layout.json` / `settings.json` move into
+  `workspaces/default/` once.
+
 ## V2 — data table
 
 V1 rebuilt the look; V2 makes the result grid something to work in every day:
@@ -208,8 +274,9 @@ R1:
 cargo run --release
 ```
 
-Connection settings can be prefilled with the usual libpq variables; setting
-`PGHOST` also connects at start:
+The first start opens the connection editor; add a data source there. The
+usual libpq variables still work: setting `PGHOST` adds an unsaved `env` source
+and connects it at start:
 
 ```sh
 PGHOST=localhost PGPORT=5432 PGUSER=me PGPASSWORD=secret PGDATABASE=mydb cargo run --release
@@ -222,7 +289,15 @@ Developer switches: `DATAFASTZ_AUTORUN=1` runs the console once after connecting
 `DATAFASTZ_DEMO=stage|submit|table:<name>|ddl:<name>|complete|history|plan|chain|palette` scripts grid
 edits / an explorer-opened table / a DDL tab / the completion popup / a second console with the history panel and a parameter prompt / an explain-analyze plan / a failing chain with results in editor / the command palette (used for the screenshots in `docs/` and smoke tests).
 V2 adds `sort|newrow|transpose|record|viewer|viewer-image|filter|export|fk` (the `v2-*.png` shots; `fk` tries a delete that a foreign key refuses, and is rolled back),
-and `DATAFASTZ_EXPORT_DIR=dir` changes where whole-result exports are written. Demo and screenshot runs never read or write the saved layout and settings.
+and `DATAFASTZ_EXPORT_DIR=dir` changes where whole-result exports are written.
+V3 adds `sources` (a dev and a prod copy of the env source), `readonly` (an UPDATE refused on prod), `readonly-allow` (the same, then writes allowed and the statement rerun) and `editor` (the connection editor after Test connection) — the `v3-*.png` shots.
+Demo and screenshot runs never read or write the saved workspace and never touch the keychain (passwords stay in memory);
+`DATAFASTZ_KEEP_STATE=1` makes them persist anyway (use it with a throwaway `HOME`).
+`DATAFASTZ_KNOWN_HOSTS=file` checks SSH host keys against another known_hosts file.
+`--workspace <name>` (or `-w`) opens a workspace other than `default`.
+
+The SSH tunnel has a live test that is ignored by default:
+`DATAFASTZ_TEST_SSH=user@host:port DATAFASTZ_TEST_SSH_KEY=path PG…=… cargo test ssh_tunnel_live -- --ignored`.
 
 Keys: Cmd+Enter run (in a result: Submit) · Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close result · Cmd+Shift+H history · Cmd+Shift+E explain · Cmd+Shift+O output · Ctrl+Space complete.
 In a result: Cmd+F find · Cmd+C copy as TSV · Cmd+A select all · Enter cell viewer · Cmd+N new row · Cmd+Delete delete rows · arrows / Shift+arrows move / extend.
@@ -237,7 +312,8 @@ In a result: Cmd+F find · Cmd+C copy as TSV · Cmd+A select all · Enter cell v
 | R4 | sessions, query history, export, `:name` parameters, keymap |
 | R5 | explain plan, error chain prompt, results in editor, column stats |
 | V1 | new shell: design system, dock, command palette, toasts, light theme |
-| V2 | data table: sort, pagination bar, new rows, transpose / record, cell viewer, filter chips + find, copy as / streamed export, error banner, column prefs (this one) |
+| V2 | data table: sort, pagination bar, new rows, transpose / record, cell viewer, filter chips + find, copy as / streamed export, error banner, column prefs |
+| V3 | workspace: many data sources, keychain, prod guard, connection editor, TLS, SSH tunnel, consoles as files, snippets, workspaces (this one) |
 | next | see `docs/PLAN.md`; dialects if the series continues |
 
 ## Fonts

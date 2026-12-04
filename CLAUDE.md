@@ -30,11 +30,15 @@ Dev switches (`README.md` → Run): `DATAFASTZ_AUTORUN=1`, `DATAFASTZ_EDITOR="�
 `DATAFASTZ_DEMO=stage|submit|table:<t>|ddl:<t>|complete|history|plan|chain|palette`,
 V2: `sort|newrow|transpose|record|viewer|viewer-image|filter|export|fk`;
 `DATAFASTZ_EXPORT_DIR=dir` for whole-result exports (shoot `export` with it).
+V3: `sources|readonly|readonly-allow|editor` (the `v3-*.png` shots); `--workspace <name>`;
+`DATAFASTZ_KEEP_STATE=1` lets demo/screenshot runs persist (only with a throwaway `HOME`);
+`DATAFASTZ_KNOWN_HOSTS=file` for SSH host keys. Demo/screenshot runs and tests never touch
+the OS keychain (passwords stay in memory) — keep it that way, a prompt blocks unattended runs.
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DATAFASTZ_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
 orders) and run `demo/up.sh` afterwards. Demo/screenshot runs never touch the saved
-layout (`~/.config/datafastz/`).
+workspace (`~/.config/datafastz/workspaces/<ws>/`).
 
 Headless (VPS, no display): `sudo apt install xvfb mesa-utils libgl1-mesa-dri` then
 `xvfb-run -a -s "-screen 0 2560x1640x24" env LIBGL_ALWAYS_SOFTWARE=1 ./target/release/datafastz`.
@@ -46,8 +50,11 @@ eframe needs a GL context; without Xvfb it exits at start.
 consoles, result view, explorer, history, demo driver) · `src/app/shell.rs` (top/activity/status
 bars, egui_dock layout + persistence, palette actions) · `src/app/grid.rs` (data grid, plan view,
 stats) · `src/app/table.rs` (filter bar, find, pager, banner, cell viewer, record form) ·
+`src/app/sources.rs` (data sources: explorer roots, console binding, prod guard, connection
+editor) · `src/app/files.rs` (consoles as .sql files, Queries panel, snippets, workspace switch) ·
 `src/view.rs` (sort comparator, filter chips → WHERE) · `src/db.rs` (tokio-postgres worker, requests/responses,
-introspection, paging, submit) · `src/sql.rs` (split, select-to-run, identifiers, `:name`
-parameters) · `src/complete.rs` · `src/ddl.rs` · `src/export.rs` · `src/plan.rs` ·
+introspection, paging, submit, TLS, read-only sessions) · `src/workspace.rs` (DataSource, workspace.toml,
+URL parser, paths, snippets) · `src/secrets.rs` (keychain + session memory) · `src/tunnel.rs` (russh port forward) · `src/sql.rs` (split, select-to-run, identifiers, `:name`
+parameters, read/write classifier) · `src/complete.rs` · `src/ddl.rs` · `src/export.rs` · `src/plan.rs` ·
 `assets/fonts/` (Inter subset without PUA, IBM Plex Mono, IBM Plex Sans Thai Looped; OFL) · `docs/` (logo, screenshots, plan, devlog) ·
 `demo/` (seed + up script).
