@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" alt="DataFastz" width="96" align="right">
+
 # DataFastz
 
 A database IDE written in Rust, built as a learning project: we studied how

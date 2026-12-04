@@ -11,13 +11,31 @@ mod ddl;
 mod export;
 mod sql;
 
+/// The DataFastz mark (docs/logo.png), decoded at start for the window icon.
+fn window_icon() -> egui::IconData {
+    let bytes = include_bytes!("../docs/logo.png");
+    match image::load_from_memory(bytes) {
+        Ok(img) => {
+            let img = img.into_rgba8();
+            let (width, height) = img.dimensions();
+            egui::IconData {
+                rgba: img.into_raw(),
+                width,
+                height,
+            }
+        }
+        Err(_) => egui::IconData::default(),
+    }
+}
+
 fn main() -> eframe::Result {
     env_logger::init();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("DataFastz")
             .with_inner_size([1280.0, 820.0])
-            .with_min_inner_size([900.0, 600.0]),
+            .with_min_inner_size([900.0, 600.0])
+            .with_icon(window_icon()),
         ..Default::default()
     };
     eframe::run_native(
