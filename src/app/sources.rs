@@ -1131,6 +1131,16 @@ impl DataFastzApp {
                             });
                             ui.end_row();
                         }
+                        label(ui, "Pre-connect");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut e.draft.pre_connect)
+                                .hint_text("cloud-sql-proxy my-project:region:db --port 5433")
+                                .desired_width(300.0),
+                        )
+                        .on_hover_text(
+                            "a command \"Open terminal here\" starts first, in the background (a proxy or ssh -L)",
+                        );
+                        ui.end_row();
                         label(ui, "Safety");
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut e.draft.read_only, "read-only");

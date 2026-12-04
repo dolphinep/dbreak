@@ -27,6 +27,7 @@ mod grid;
 mod shell;
 mod sources;
 mod table;
+mod terminal;
 use grid::{KeyMark, grid, plan_view, stats_panel};
 use shell::{Settings, SideView, Tab};
 use sources::{SourceEditor, SourceState};
@@ -486,6 +487,13 @@ pub struct DataFastzApp {
     /// Bring this ERD tab to the front once.
     focus_erd: Option<u64>,
     erd_png: Option<erd::PngJob>,
+
+    // ---- V6 terminal
+    /// The terminal popup is open, at this y (the activity-bar button's top).
+    terminal_menu: Option<f32>,
+    terminal_button_hovered: bool,
+    /// Preferred terminal app ("" = the platform default).
+    terminal_app: String,
 }
 
 impl DataFastzApp {
@@ -521,6 +529,7 @@ impl DataFastzApp {
         crate::ui::tokens::apply(&cc.egui_ctx, theme);
         let ctx = cc.egui_ctx.clone();
         let demo = std::env::var("DATAFASTZ_DEMO").ok();
+        let settings_terminal = settings.terminal.clone();
 
         // ---- data sources: saved ones, plus an unsaved one from PG* vars.
         let ws_file = ws_dir
@@ -564,6 +573,13 @@ impl DataFastzApp {
                 sources.insert(0, SourceState::new(prod, false, &ctx));
                 sources.insert(0, SourceState::new(dev, false, &ctx));
             } else {
+                let mut ds = ds;
+                if demo.as_deref() == Some("terminal") {
+                    ds.name = format!("{}-prod", info.database);
+                    ds.group = Group::Prod;
+                    ds.pre_connect =
+                        "cloud-sql-proxy shop-prod:asia-southeast1:shop --port 55439".into();
+                }
                 sources.insert(0, SourceState::new(ds, false, &ctx));
             }
         }
@@ -744,6 +760,9 @@ impl DataFastzApp {
             erds: Vec::new(),
             focus_erd: None,
             erd_png: None,
+            terminal_menu: None,
+            terminal_button_hovered: false,
+            terminal_app: settings_terminal,
         };
         // Sources from the environment (PG*, DATAFASTZ_SQLITE / _MYSQL)
         // connect at once (demos); saved sources connect when opened in the
@@ -3674,6 +3693,7 @@ impl eframe::App for DataFastzApp {
             self.run_demo(&ctx, active);
         }
         self.shell(ui);
+        self.terminal_popup(&ctx);
         self.source_editor_window(&ctx);
         self.guard_confirm_window(&ctx);
         self.delete_confirm_window(&ctx);

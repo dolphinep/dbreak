@@ -44,6 +44,9 @@ pub(super) struct Settings {
     /// Data table preferences (V2); absent in older files.
     #[serde(default)]
     pub grid: GridPrefs,
+    /// Preferred terminal app for "Open terminal here" (V6; "" = default).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub terminal: String,
 }
 
 impl Default for Settings {
@@ -52,6 +55,7 @@ impl Default for Settings {
             theme: Theme::Dark,
             side: Some(SideView::Explorer),
             grid: GridPrefs::default(),
+            terminal: String::new(),
         }
     }
 }
@@ -388,6 +392,7 @@ impl DataFastzApp {
             theme: self.theme,
             side: self.side,
             grid: self.grid_prefs.persistent(),
+            terminal: self.terminal_app.clone(),
         };
         let ws_changed = self.workspace_file().to_toml() != self.ws_saved;
         if json == self.layout_saved && settings == self.settings_saved && !ws_changed {
@@ -866,6 +871,7 @@ impl DataFastzApp {
             let ctx = ui.ctx().clone();
             self.run_action(&ctx, Action::ShowErd);
         }
+        self.terminal_button(ui);
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
             item(
                 ui,
@@ -906,6 +912,32 @@ impl DataFastzApp {
                 ui.end_row();
                 ui.label(RichText::new("Results").color(p.text_dim));
                 ui.checkbox(&mut self.results_in_editor, "also under the editor");
+                ui.end_row();
+                ui.label(RichText::new("Terminal").color(p.text_dim));
+                let choices = terminal::terminal_choices();
+                let shown = choices
+                    .iter()
+                    .find(|(k, _)| *k == self.terminal_app)
+                    .map(|(_, l)| (*l).to_owned())
+                    .unwrap_or_else(|| self.terminal_app.clone());
+                egui::ComboBox::from_id_salt("terminal_app")
+                    .selected_text(shown)
+                    .show_ui(ui, |ui| {
+                        for (k, l) in choices {
+                            ui.selectable_value(&mut self.terminal_app, (*k).to_owned(), *l);
+                        }
+                    });
+                ui.end_row();
+                ui.label("");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.terminal_app)
+                        .hint_text(if cfg!(target_os = "macos") {
+                            "or another app name (Warp, Ghostty…)"
+                        } else {
+                            "or a terminal command"
+                        })
+                        .desired_width(180.0),
+                );
                 ui.end_row();
             });
         ui.add_space(S3);
@@ -1109,6 +1141,18 @@ impl DataFastzApp {
                 Action::ReloadSchema,
             ),
             cmd(icon::GRAPH, "Show ERD", "", Action::ShowErd),
+            cmd(
+                icon::TERMINAL_WINDOW,
+                "Open terminal here",
+                "",
+                Action::OpenTerminal,
+            ),
+            cmd(
+                icon::COPY,
+                "Copy connection command (psql / mysql / sqlite3)",
+                "",
+                Action::CopyConnCommand,
+            ),
             cmd(
                 icon::SHARE_NETWORK,
                 "Show relationship graph",
@@ -1348,6 +1392,8 @@ impl DataFastzApp {
                 }
             }
             Action::ToggleCompact => self.grid_prefs.compact = !self.grid_prefs.compact,
+            Action::OpenTerminal => self.open_terminal(),
+            Action::CopyConnCommand => self.copy_connection_command(ctx),
             Action::ToggleFreeze => {
                 self.grid_prefs.freeze_first = !self.grid_prefs.freeze_first;
             }
@@ -1401,6 +1447,8 @@ pub(super) enum Action {
     FindInResult,
     ToggleCompact,
     ToggleFreeze,
+    OpenTerminal,
+    CopyConnCommand,
 }
 
 pub(super) fn table_icon(kind: &str) -> &'static str {

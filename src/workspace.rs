@@ -185,6 +185,10 @@ pub struct DataSource {
     /// File-based engines (SQLite): the database file, or `:memory:`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
+    /// Shell command the "Open terminal" button starts first, in the
+    /// background (V6), e.g. `cloud-sql-proxy my-project:asia-southeast1:db`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pre_connect: String,
 }
 
 impl Default for DataSource {
@@ -203,6 +207,7 @@ impl Default for DataSource {
             read_only: false,
             ssh: None,
             path: String::new(),
+            pre_connect: String::new(),
         }
     }
 }
@@ -656,6 +661,7 @@ mod tests {
                         user: "ops".into(),
                         key_path: "~/.ssh/id_ed25519".into(),
                     }),
+                    pre_connect: "cloud-sql-proxy shop:asia-southeast1:db --port 5433".into(),
                     ..Default::default()
                 },
             ],
