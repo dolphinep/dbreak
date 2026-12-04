@@ -163,6 +163,70 @@ pub fn looks_like_query(text: &str) -> bool {
         || head.contains(" returning ")
 }
 
+/// `select * from [schema.]table [where …] [order by …]` → the table it reads.
+///
+/// Such a console result is editable like a table opened from the explorer
+/// (the rows come straight from one table, so every column maps to it).
+pub fn simple_table(text: &str) -> Option<(Option<String>, String)> {
+    let lower = text.trim().trim_end_matches(';').to_ascii_lowercase();
+    let mut words = lower.split_whitespace();
+    if words.next()? != "select" || words.next()? != "*" || words.next()? != "from" {
+        return None;
+    }
+    let target = words.next()?;
+    // Anything after the table name must be a WHERE / ORDER BY tail, not a join.
+    let rest: Vec<&str> = words.collect();
+    if let Some(first) = rest.first()
+        && !["where", "order", "limit", "offset"].contains(first)
+    {
+        return None;
+    }
+    if rest.contains(&"join") {
+        return None;
+    }
+    let orig = text.trim().trim_end_matches(';');
+    let target_orig = orig.split_whitespace().nth(3)?;
+    let _ = target;
+    let mut parts = target_orig.split('.').map(unquote_ident);
+    let a = parts.next()?;
+    match parts.next() {
+        Some(b) => Some((Some(a), b)),
+        None => Some((None, a)),
+    }
+}
+
+/// Quote an identifier the way the server wants it (only when needed).
+pub fn quote_ident(s: &str) -> String {
+    if s.chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && s.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+    {
+        s.to_owned()
+    } else {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    }
+}
+
+fn unquote_ident(s: &str) -> String {
+    let t = s.trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        t[1..t.len() - 1].replace("\"\"", "\"")
+    } else {
+        t.to_ascii_lowercase()
+    }
+}
+
+/// Render a text-format value as a SQL literal (for the DML preview only;
+/// the real statements always use bind parameters).
+pub fn literal(v: Option<&str>) -> String {
+    match v {
+        None => "NULL".into(),
+        Some(s) => format!("'{}'", s.replace('\'', "''")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,5 +265,19 @@ mod tests {
         let s = "select 1;\nselect 2;\nselect 3;";
         let picked = select_to_run(s, 0, Some(5..14));
         assert_eq!(picked.len(), 2);
+    }
+
+    #[test]
+    fn simple_table_detects_plain_select_star() {
+        assert_eq!(
+            simple_table("select * from menu;"),
+            Some((None, "menu".into()))
+        );
+        assert_eq!(
+            simple_table("SELECT * FROM public.\"Orders\" where id > 3"),
+            Some((Some("public".into()), "Orders".into()))
+        );
+        assert_eq!(simple_table("select id from menu"), None);
+        assert_eq!(simple_table("select * from a join b on a.id = b.id"), None);
     }
 }

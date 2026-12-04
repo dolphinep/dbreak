@@ -8,9 +8,34 @@ like one release at a time. Named after the channel, breakfastz.
 > DataFastz is not affiliated with or endorsed by JetBrains. DataGrip is a
 > trademark of JetBrains s.r.o. No JetBrains code, assets or text are included.
 
-![DataFastz R1: schema tree, SQL console and a paged result grid](docs/screenshots/r1-console.png)
+![DataFastz R2: staged grid edits with the DML preview](docs/screenshots/r2-staged.png)
 
-## Status — R1 "console"
+## Status — R2 "data grid"
+
+New in R2 (editing works for any result that is a plain `select * from table`,
+or a table opened from the explorer):
+
+- edits are **staged** in the grid first: double-click a cell to edit, `<null>`
+  / `<default>` as values, right-click for Set NULL / Set DEFAULT / Revert /
+  Delete row / Clone row; `+ row` inserts a row prefilled with the column
+  defaults; modified / deleted / inserted rows are coloured
+- **Submit** (Cmd+Enter in the grid) sends DELETE → UPDATE → INSERT in one
+  transaction, every value as a bind parameter cast to the column type, one
+  statement per row with only the changed columns, and checks that each
+  statement touched exactly one row (otherwise everything rolls back and the
+  edits stay staged); **Revert** drops them; **Preview DML** shows the
+  statements with literals before you commit
+- rows are identified by the primary key; tables without one use `ctid` when
+  opened from the explorer, or every comparable column from the console
+- transaction mode **Auto / Manual**: in Manual, submits stay uncommitted
+  until Commit / Rollback in the toolbar; any error on PostgreSQL rolls the
+  open transaction back (as DataGrip does)
+- explorer-opened tables page with `OFFSET … LIMIT page_size + 1` (the extra
+  row turns the count into `500+`), sort by clicking a column header, filter
+  with a `where` snippet, and the last page is read through a ring buffer
+- server errors show code, message, detail and hint
+
+R1:
 
 - PostgreSQL only (more dialects planned)
 - schema explorer: schemas → tables/views → columns (PK, type, nullability); double-click a table to open it
@@ -33,15 +58,17 @@ PGHOST=localhost PGPORT=5432 PGUSER=me PGPASSWORD=secret PGDATABASE=mydb cargo r
 ```
 
 Developer switches: `DATAFASTZ_AUTORUN=1` runs the console once after connecting,
-`DATAFASTZ_SCREENSHOT=path.png` saves a frame once results arrive and quits
-(used for the screenshots in `docs/`).
+`DATAFASTZ_EDITOR="select …"` presets the console text,
+`DATAFASTZ_SCREENSHOT=path.png` saves a frame once results arrive and quits,
+`DATAFASTZ_DEMO=stage|submit|table:<name>` scripts a few grid edits / an
+explorer-opened table (used for the screenshots in `docs/` and smoke tests).
 
 ## Roadmap
 
 | Release | Scope |
 |---|---|
-| R1 | connect, run, paged grid (this one) |
-| R2 | data grid editing: staged cell edits, submit / revert, DELETE → UPDATE → INSERT, transactions |
+| R1 | connect, run, paged grid |
+| R2 | data grid editing: staged cell edits, submit / revert, DELETE → UPDATE → INSERT, transactions (this one) |
 | R3 | schema explorer with DDL and completion |
 | R4 | sessions, query history, export, keymap |
 | R5 | in-editor results, explain plan, more dialects, our own redesign |
