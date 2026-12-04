@@ -12,6 +12,62 @@ like one release at a time. Named after the channel, breakfastz.
 
 ![DataFastz V1: the new shell, connected, a console with a result and the explorer open](docs/screenshots/v1-shell.png)
 
+## V6 — assistant, terminal, MCP
+
+The last phase connects DataFastz to the tools around it. Three pieces:
+
+**Assistant** — a dock tab (the sparkle in the activity bar, or **Cmd+I**
+"write a query"). It talks to the **Claude API** (Messages API, streamed; key in
+the OS keychain or `ANTHROPIC_API_KEY`) or a local **Ollama** model (works
+offline). Each turn it sends the dialect, a schema summary of the console's data
+source (tables, columns, foreign keys — cut to key columns when the schema is
+big), the console text or selection and the last error. The current result's
+first 5 rows go only when you turn on *share sample rows*. Host, user and
+password are never sent. Replies that propose SQL get **Insert into console**,
+**Replace selection** and **Run**; Run goes through the normal console path, so
+the prod guard applies, and it is disabled for write statements on prod /
+read-only sources. The assistant never runs anything by itself. Error banners
+get **Explain this error** / **Fix it**, plan tabs get **Explain plan**. Token
+usage and latency sit under each reply.
+
+![V6: the assistant proposes a query for "top 5 menu items by quantity in the last 7 days"; Run put it in the console and the result is below](docs/screenshots/v6-assistant.png)
+
+![V6: a typo (nme) fails; "Fix it" on the error banner sends the error, schema and statement, and the assistant answers with the corrected query](docs/screenshots/v6-ai-error.png)
+
+**Terminal** — "Open terminal here" (activity bar, palette) opens the OS
+terminal (Terminal.app / iTerm2 / any app name on macOS, `$TERMINAL` or
+x-terminal-emulator on Linux, Windows Terminal or cmd) in the workspace folder
+with the source's `PGHOST`/`PGPORT`/`PGUSER`/`PGDATABASE` (`MYSQL_HOST`/…,
+`DATAFASTZ_SQLITE`) set — never the password; psql / mysql ask for it or use your
+`.pgpass` / option file. A per-source **pre-connect command** (e.g.
+`cloud-sql-proxy …`) runs first. "Copy connection command" gives the matching
+`psql` / `mysql` / `sqlite3` line.
+
+![V6: the terminal popup for a prod source: environment, pre-connect command and the psql line](docs/screenshots/v6-terminal.png)
+
+**MCP server** — Claude Code, Claude Desktop or any MCP client can look at your
+data sources, read-only. Tools: `list_sources`, `list_tables`,
+`describe_table`, `run_query` (one statement, up to `limit` rows, default 100),
+`explain` (no ANALYZE), `get_erd` (the ER model as JSON); resource
+`schema://<source>`. A statement must start with a read verb, contain no
+write / session words and pass the dialect's classifier; on top of that every
+MCP session is opened read-only. Two ways to run it:
+
+```sh
+claude mcp add datafastz -- /path/to/datafastz --mcp            # stdio, no window
+claude mcp add datafastz -- /path/to/datafastz --mcp --workspace shop
+claude mcp add --transport http datafastz http://127.0.0.1:7341/mcp   # while the app runs
+```
+
+`--mcp` loads the workspace's saved sources (passwords from the keychain) plus
+`PG*` / `DATAFASTZ_SQLITE` / `DATAFASTZ_MYSQL`, logs to stderr and serves on
+stdin/stdout. The HTTP server is off by default (Settings → MCP server); it
+listens on 127.0.0.1 only, checks the `Host` header and refuses browser
+`Origin`s. Every call shows in the Output panel and a status-bar **MCP** chip
+appears while it runs. Settings → MCP server shows the exact lines to paste.
+
+![V6: Settings — assistant provider, model, masked API key, Ollama URL, system prompt, sample-rows toggle; MCP server toggle](docs/screenshots/v6-settings.png)
+
 ## V5 — dialects
 
 V4 drew one engine; V5 speaks three. A `Driver` trait (one session: run,
@@ -401,12 +457,13 @@ V4 adds `erd` (the `shop` schema with `shop.orders` selected), `erd-light`, `erd
 Demo and screenshot runs never read or write the saved workspace and never touch the keychain (passwords stay in memory);
 `DATAFASTZ_KEEP_STATE=1` makes them persist anyway (use it with a throwaway `HOME`).
 `DATAFASTZ_KNOWN_HOSTS=file` checks SSH host keys against another known_hosts file.
-`--workspace <name>` (or `-w`) opens a workspace other than `default`.
+V5 adds `sqlite`, `mysql` and `engines`; V6 adds `assistant`, `ai-error`, `settings-ai` and `terminal` (the `v6-*.png` shots; the assistant answers from canned replies, no network, no key).
+`--workspace <name>` (or `-w`) opens a workspace other than `default`; `--mcp` runs the MCP server on stdio instead of the window.
 
 The SSH tunnel has a live test that is ignored by default:
 `DATAFASTZ_TEST_SSH=user@host:port DATAFASTZ_TEST_SSH_KEY=path PG…=… cargo test ssh_tunnel_live -- --ignored`.
 
-Keys: Cmd+Enter run (in a result: Submit) · Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close result · Cmd+Shift+H history · Cmd+Shift+E explain · Cmd+Shift+O output · Ctrl+Space complete.
+Keys: Cmd+Enter run (in a result: Submit) · Cmd+I assistant: write a query · Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close result · Cmd+Shift+H history · Cmd+Shift+E explain · Cmd+Shift+O output · Ctrl+Space complete.
 In an ERD: F fit · + / - zoom · Esc clear selection · ctrl+scroll / pinch zoom · shift-click add to selection.
 In a result: Cmd+F find · Cmd+C copy as TSV · Cmd+A select all · Enter cell viewer · Cmd+N new row · Cmd+Delete delete rows · arrows / Shift+arrows move / extend.
 
@@ -422,8 +479,10 @@ In a result: Cmd+F find · Cmd+C copy as TSV · Cmd+A select all · Enter cell v
 | V1 | new shell: design system, dock, command palette, toasts, light theme |
 | V2 | data table: sort, pagination bar, new rows, transpose / record, cell viewer, filter chips + find, copy as / streamed export, error banner, column prefs |
 | V3 | workspace: many data sources, keychain, prod guard, connection editor, TLS, SSH tunnel, consoles as files, snippets, workspaces |
-| V4 | ERD + relationship graph: layered auto-layout, highlight related, side pane, focus with neighbours, minimap, SVG / PNG export (this one) |
-| next | see `docs/PLAN.md`; dialects if the series continues |
+| V4 | ERD + relationship graph: layered auto-layout, highlight related, side pane, focus with neighbours, minimap, SVG / PNG export |
+| V5 | dialects: `Driver` / `Dialect` traits, SQLite, MySQL / MariaDB |
+| V6 | assistant (Claude API / Ollama), open terminal here, MCP server (this one) |
+| next | see `docs/PLAN.md` → what's next |
 
 ## Fonts
 

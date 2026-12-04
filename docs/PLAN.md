@@ -107,7 +107,15 @@ Crate ที่ตรง egui 0.38 แล้ว: `egui_dock 0.23`, `egui-phospho
 | **V3** | Workspace + หลาย connection | B11, B14, B15, keychain, prod guard, SSH tunnel, console เป็นไฟล์, snippets | เปิด 2 DB พร้อมกัน สลับ console ระหว่างกันได้ ปิดเปิดแอปแล้ว layout+ไฟล์กลับมา |
 | **V4** ✅ | ERD + graph | C18–C20 บน painter ของ egui, auto-layout, export PNG/SVG | demo DB 3 ตาราง + DB จริงของปิง 50+ ตาราง ยังลื่น (60 fps) — **เสร็จ 5 ธ.ค. 2026** (schema `shop` 12 ตาราง + เทส layout 200 ตาราง; DB จริงของปิงยังไม่ได้ลอง) |
 | **V5** ✅ | Dialects | D21 trait + SQLite + MySQL (Mongo ตัดแล้ว), D22 | สลับ DB แล้ว tree/กริด/DDL/explain ทำงาน · เทสต่อ dialect — **เสร็จ 5 ธ.ค. 2026** (`Driver` + `Dialect` traits, PG ย้ายเข้า `src/driver/` ไม่เปลี่ยนพฤติกรรม, SQLite + MySQL 8, เทส live แบบ opt-in) |
-| **V6** | Terminal + AI + MCP | E23–24, F25–27 | เปิด cloud-sql-proxy ในแอป → ต่อ DB → ถาม AI ให้เขียน query → รัน read-only · Claude Code ต่อ MCP ของแอปได้ |
+| **V6** ✅ | Terminal + AI + MCP | E23–24, F25–27 | เปิด cloud-sql-proxy ในแอป → ต่อ DB → ถาม AI ให้เขียน query → รัน read-only · Claude Code ต่อ MCP ของแอปได้ — **เสร็จ 5 ธ.ค. 2026** (ปุ่มเปิด terminal ข้างนอก + pre-connect command, Assistant: Claude API / Ollama, MCP: `--mcp` stdio + HTTP ในแอป, read-only ทั้งหมด; terminal ในแอปเลื่อนไป) |
+
+**ต่อจากนี้ (หลัง V6):**
+1. Terminal ในแอป (PTY + render เอง หรือ crate ที่เข้ากับ egui) — แทนปุ่มเปิด terminal ข้างนอก
+2. ตอนแยก MongoDB (ไม่ใช่ SQL: tree ของ document, aggregation pipeline)
+3. ERD: เส้นแบบ orthogonal (หักมุม) + ลากจัดแล้วเส้นหลบการ์ด
+4. Assistant: ให้ AI เรียก tool เอง (describe_table / explain) ผ่าน tool use แทนการยัด schema ทั้งก้อน, cache context ที่ไม่เปลี่ยน
+5. MCP: เลือก source ที่จะเปิดให้ MCP เห็น (ตอนนี้ทุก source), token สำหรับ HTTP, รีสตาร์ทเองเมื่อ source เปลี่ยน
+6. แจกจริง: code signing / notarize บน macOS, build Linux / Windows ใน CI
 
 แต่ละเฟส: PR แยก, screenshot ใน `docs/screenshots/vN-*.png` ผ่าน `DATAFASTZ_DEMO`, README section, บันทึกสิ่งที่เรียนรู้ใน `docs/devlog.md` (ไฟล์ใหม่), เทส `cargo test` + `clippy -D warnings`, **ห้าม render/ทดสอบขนาน** (เครื่องปิงค้าง)
 

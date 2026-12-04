@@ -36,6 +36,11 @@ V4: `erd|erd-light|erd-focus|graph` (the `v4-*.png` shots, need `demo/seed-erd.s
 V5: `DATAFASTZ_SQLITE=demo/shop.sqlite` and `DATAFASTZ_MYSQL=mysql://breakfast:breakfast@127.0.0.1:33069/breakfast`
 add unsaved sources (connected at start, password in memory); demos `sqlite` (with
 `DATAFASTZ_EDITOR="select * from orders"`), `mysql`, `engines` (PG* + both) → the `v5-*.png` shots.
+V6: demos `terminal` (popup over a prod copy of the env source), `assistant`, `ai-error`, `settings-ai` → the
+`v6-*.png` shots; the assistant uses `FakeProvider` in demo/screenshot runs (never the network or a real key),
+and the MCP HTTP server never starts in them. `datafastz --mcp [--workspace <name>]` = headless MCP on stdio
+(stdout is the protocol; logs go to stderr; `DATAFASTZ_NO_KEYCHAIN=1` skips the keychain — use it with a
+throwaway `HOME` when testing). Never call the real Claude API / Ollama from tests (fixtures only).
 Live engine tests are `#[ignore]`: `DATAFASTZ_TEST_MYSQL=mysql://… DATAFASTZ_TEST_PG=postgres://… cargo test live -- --ignored`;
 `DATAFASTZ_KEEP_STATE=1` lets demo/screenshot runs persist (only with a throwaway `HOME`);
 `DATAFASTZ_KNOWN_HOSTS=file` for SSH host keys. Demo/screenshot runs and tests never touch
@@ -61,6 +66,11 @@ editor) · `src/app/files.rs` (consoles as .sql files, Queries panel, snippets, 
 `src/app/erd.rs` (ERD dock tab: toolbar, side pane, positions in `<ws>/erd/<source>.json`, export, demos) ·
 `src/erd/` (V4, pure + tested: `model.rs` schema → tables + relations, `layout.rs` layered auto-layout,
 `geom.rs` cards / edges / crow's feet, `graph.rs` force layout, `svg.rs`, `png.rs` via resvg; `canvas.rs` egui painter) ·
+`src/app/terminal.rs` (V6 open terminal here: env, pre-connect, scripts) · `src/app/assistant.rs` (V6 Assistant dock
+tab, quick asks, settings, demos) · `src/app/mcp.rs` (in-app MCP HTTP toggle, Settings → MCP) · `src/ai/` (V6: `mod.rs`
+`AiProvider` trait + job thread, `claude.rs` Messages API SSE, `ollama.rs`, `fake.rs` canned demo replies,
+`context.rs` schema summary under a token budget) · `src/mcp/` (V6: `tools.rs` pure tool layer + read-only check,
+`backend.rs` read-only driver sessions, `server.rs` rmcp handler + stdio + HTTP) ·
 `src/view.rs` (sort comparator, filter chips → WHERE) · `src/driver/` (V5: `mod.rs` = the `Driver` /
 `Dialect` traits, request/response protocol, worker thread, `PageBuilder`, generic submit; `postgres.rs`
 tokio-postgres; `sqlite.rs` rusqlite on spawn_blocking; `mysql.rs` mysql_async — each: dialect, connect,

@@ -1,5 +1,88 @@
 # DataFastz devlog
 
+## V6 — assistant, terminal, MCP (Dec 2026)
+
+The last phase of the v2 plan. Owner's calls: both Claude API and Ollama; an
+external-terminal button now, the in-app terminal later; the MCP server inside
+the app (plus a headless `--mcp`).
+
+### What was built
+
+- **UI fix first:** the console header's key hints overlapped the data-source
+  dropdown in narrow panes. They are measured each frame and fold into a `?`
+  tooltip button when there is no room (`v5-sqlite.png` re-shot).
+- **Open terminal here** (`src/app/terminal.rs`): writes a small script to the
+  temp dir (mode 700) that exports the source's `PG*` / `MYSQL_*` /
+  `DATAFASTZ_SQLITE`, unsets every password variable, runs the source's
+  *pre-connect command* (cloud-sql-proxy …) and `exec`s the user's shell. macOS
+  `open -a <app>`, Linux `$TERMINAL` / x-terminal-emulator, Windows wt / cmd.
+  A test checks the script and the copied command never contain the password.
+- **Assistant** (`src/ai/`, `src/app/assistant.rs`): an `AiProvider` trait with
+  a streaming callback; each request runs on its own thread with a
+  current-thread tokio runtime and sends `AiEvent`s over a channel the UI polls
+  every frame. Claude = raw HTTP Messages API (there is no official Rust SDK),
+  Ollama = `/api/chat` NDJSON + `/api/tags`. `FakeProvider` answers demo runs.
+- **Context builder** (`src/ai/context.rs`): dialect, source name, one line per
+  table (`schema.table (col type PK, fk_col → schema.table.col, …)`), console or
+  selection, last error, optional 5 sample rows. Over budget (~6k tokens) it
+  drops to key columns only, then lists as many tables as fit and counts the rest.
+- **MCP** (`src/mcp/`): a pure tool layer over a `Db` trait (tested with a fake),
+  a backend with one read-only session per source, and an rmcp 3.12 handler
+  served on stdio (`datafastz --mcp`) or Streamable HTTP on 127.0.0.1 (hyper).
+
+### Decisions
+
+- **`anthropic-version: 2026-10-21`**, the current API version, rather than the
+  old `2023-06-01`; no sampling parameters (current models reject them). For the
+  models that accept it the request sets `fallbacks: "default"` with the
+  `server-side-fallback-2026-07-01` beta header, so a refused turn is retried on
+  a fallback model server-side instead of failing.
+- **reqwest 0.12 with `rustls-tls` only, no `stream` feature:** `Response::chunk()`
+  in a loop is enough for SSE / NDJSON and keeps `futures-util` out. 0.13 renamed
+  the TLS features and pulls aws-lc-rs.
+- **The key lives in the keychain** (account `ai-anthropic-api-key`, same
+  service as DB passwords), `ANTHROPIC_API_KEY` as fallback. `Claude`'s `Debug`
+  hides it; errors are built from the response body, never from headers.
+- **Run from the assistant = insert at the end of the console, then the normal
+  run path.** That way the result tab, history, `:name` prompt and prod guard all
+  behave as if the user typed it. On a guarded source with writes closed, Run is
+  disabled for any write statement (tested); Insert still works.
+- **Quick asks show a short bubble** ("Fix it: [42703] column …") while the
+  full prompt (statement + error) is what gets sent.
+- **MCP read-only, three layers:** (1) one statement, first word in
+  `select/with/values/table/show/explain/describe`; (2) no write or session word
+  anywhere outside strings/comments (`insert`, `into`, `update` — also blocks
+  `for update` —, `set`, `begin`, `pragma`, `analyze`, …); (3) the dialect's
+  classifier. And the session itself is opened read-only
+  (`default_transaction_read_only`, read-only SQLite, MySQL read-only
+  transactions), so a `select` with side effects still cannot write.
+- **HTTP MCP is off by default, loopback only.** rmcp's default `Host` allowlist
+  (localhost / 127.0.0.1 / ::1) stops DNS rebinding; `enforce_origin_validation`
+  with an empty list refuses any browser `Origin` (CLI clients send none). No
+  auth token yet — anything on the machine can connect while it is on.
+- **Served with hyper directly** (`TowerToHyperService`), not axum: reqwest
+  already brings hyper 1, so the HTTP server adds little. Stopping = a oneshot
+  that ends the accept loop, then the server's own runtime is shut down.
+- **Headless `--mcp` writes only protocol to stdout**; the source list and every
+  call go to stderr. `DATAFASTZ_NO_KEYCHAIN=1` skips the keychain for tests.
+
+### Bugs met
+
+- `"\n\` line continuations in a Rust string literal eat the next line's
+  leading spaces — the canned demo SQL lost its indentation; now `concat!`.
+- The assistant's code blocks widened the whole chat (a `LayoutJob` does not
+  wrap unless `wrap.max_width` is set), pushing right-aligned bubbles off-screen.
+- User bubbles drew text right-aligned (they inherit the right-to-left layout
+  that places the bubble); the inside is now top-down / left-aligned.
+
+### Left out
+
+- In-app terminal (PTY + renderer) — next phase.
+- The assistant does not use tool calling yet: it gets a schema summary every
+  turn instead of asking for `describe_table` itself.
+- MCP exposes every source of the workspace; per-source opt-out and an HTTP
+  token are on the list. Pre-connect commands are not run by MCP.
+
 ## V5 — dialects: SQLite + MySQL (Dec 2026)
 
 **Goal.** PLAN D21–D22: the same tree / grid / DDL / explain / ERD on more
