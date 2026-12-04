@@ -135,11 +135,13 @@ mod tests {
                     name: "orders_pkey".into(),
                     kind: "p".into(),
                     definition: "PRIMARY KEY (id)".into(),
+                    ..Default::default()
                 },
                 ConstraintInfo {
                     name: "orders_menu_id_fkey".into(),
                     kind: "f".into(),
                     definition: "FOREIGN KEY (menu_id) REFERENCES menu(id)".into(),
+                    ..Default::default()
                 },
             ],
             indexes: vec![
@@ -149,6 +151,7 @@ mod tests {
                         .into(),
                     primary: true,
                     unique: true,
+                    ..Default::default()
                 },
                 IndexInfo {
                     name: "orders_menu_idx".into(),
@@ -156,9 +159,11 @@ mod tests {
                         "CREATE INDEX orders_menu_idx ON public.orders USING btree (menu_id)".into(),
                     primary: false,
                     unique: false,
+                    ..Default::default()
                 },
             ],
             view_def: None,
+            row_estimate: None,
         };
         let ddl = generate(&t);
         assert!(ddl.starts_with("create table public.orders\n(\n    id integer default nextval"));

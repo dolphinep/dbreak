@@ -1,0 +1,335 @@
+//! SVG export: the same geometry as the canvas ([`super::geom`]), written as
+//! plain shapes and text. One `<path class="rel">` per relation, one
+//! `<g class="table">` per card.
+
+use std::fmt::Write;
+
+use egui::{Color32, Pos2, Rect};
+
+use super::geom::{self, Shown};
+use super::graph;
+use super::model::Model;
+use crate::ui::tokens::Palette;
+
+const FONT: &str = "Inter, 'IBM Plex Sans Thai Looped', sans-serif";
+const MONO: &str = "'IBM Plex Mono', monospace";
+
+fn hex(c: Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+}
+
+/// `fill="#rrggbb" fill-opacity=".."` for colours with alpha.
+fn paint(attr: &str, c: Color32) -> String {
+    if c.a() == 255 {
+        format!("{attr}=\"{}\"", hex(c))
+    } else {
+        let [r, g, b, a] = c.to_srgba_unmultiplied();
+        format!(
+            "{attr}=\"#{r:02x}{g:02x}{b:02x}\" {attr}-opacity=\"{:.3}\"",
+            a as f32 / 255.0
+        )
+    }
+}
+
+pub fn escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            '\'' => o.push_str("&apos;"),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+fn open(out: &mut String, view: Rect, bg: Color32) {
+    let _ = writeln!(
+        out,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w:.0}\" height=\"{h:.0}\" \
+         viewBox=\"{x:.1} {y:.1} {w:.1} {h:.1}\" font-family=\"{FONT}\">",
+        x = view.left(),
+        y = view.top(),
+        w = view.width(),
+        h = view.height()
+    );
+    let _ = writeln!(
+        out,
+        "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" {}/>",
+        view.left(),
+        view.top(),
+        view.width(),
+        view.height(),
+        paint("fill", bg)
+    );
+}
+
+/// The ER diagram: `rects[i]` is the card of `m.tables[i]`.
+pub fn diagram(m: &Model, rects: &[Rect], shown: Shown, p: &Palette) -> String {
+    let view = geom::bounds(rects.iter().copied(), 48.0);
+    let mut s = String::new();
+    open(&mut s, view, p.bg);
+    let _ = writeln!(s, "<title>{}</title>", escape(&title(m)));
+
+    // Edges under the cards.
+    let line = p.text_faint;
+    let _ = writeln!(
+        s,
+        "<g fill=\"none\" stroke-width=\"1.4\" {}>",
+        paint("stroke", line)
+    );
+    for r in &m.relations {
+        let e = geom::edge(m, r, rects, shown);
+        let _ = writeln!(
+            s,
+            "<g class=\"relation\"><title>{}</title>\
+             <path class=\"rel\" d=\"M{:.1} {:.1} C{:.1} {:.1} {:.1} {:.1} {:.1} {:.1}\"/>",
+            escape(&r.label(m)),
+            e.from.x,
+            e.from.y,
+            e.c1.x,
+            e.c1.y,
+            e.c2.x,
+            e.c2.y,
+            e.to.x,
+            e.to.y
+        );
+        let mk = geom::marks(r, &e);
+        let mut d = String::new();
+        for [a, b] in &mk.lines {
+            let _ = write!(d, "M{:.1} {:.1} L{:.1} {:.1} ", a.x, a.y, b.x, b.y);
+        }
+        let _ = write!(s, "<path class=\"mark\" d=\"{}\"/>", d.trim_end());
+        for (c, rad) in &mk.circles {
+            let _ = write!(
+                s,
+                "<circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{rad:.1}\" {}/>",
+                c.x,
+                c.y,
+                paint("fill", p.bg)
+            );
+        }
+        let _ = writeln!(s, "</g>");
+    }
+    let _ = writeln!(s, "</g>");
+
+    for (i, t) in m.tables.iter().enumerate() {
+        let r = rects[i];
+        let _ = writeln!(
+            s,
+            "<g class=\"table\" data-name=\"{}\">",
+            escape(&t.qualified())
+        );
+        let _ = writeln!(
+            s,
+            "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"6\" {} {} stroke-width=\"1\"/>",
+            r.left(),
+            r.top(),
+            r.width(),
+            r.height(),
+            paint("fill", p.surface),
+            paint("stroke", p.border)
+        );
+        // Header band with rounded top corners.
+        let (x0, y0, x1, yh) = (r.left(), r.top(), r.right(), r.top() + geom::HEADER_H);
+        let _ = writeln!(
+            s,
+            "<path d=\"M{x0:.1} {yh:.1} V{:.1} Q{x0:.1} {y0:.1} {:.1} {y0:.1} H{:.1} Q{x1:.1} {y0:.1} {x1:.1} {:.1} V{yh:.1} Z\" {}/>",
+            y0 + 6.0,
+            x0 + 6.0,
+            x1 - 6.0,
+            y0 + 6.0,
+            paint("fill", p.surface2)
+        );
+        let _ = writeln!(
+            s,
+            "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"3\" height=\"{:.1}\" rx=\"1.5\" {}/>",
+            x0,
+            y0 + 8.0,
+            geom::HEADER_H - 16.0,
+            paint("fill", p.accent)
+        );
+        let _ = writeln!(
+            s,
+            "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"13\" font-weight=\"600\" {}>{}</text>",
+            x0 + geom::PAD_X,
+            y0 + geom::HEADER_H / 2.0 + 4.5,
+            paint("fill", p.text),
+            escape(&t.name)
+        );
+        if let Some(n) = t.rows {
+            let label = geom::rows_label(n);
+            let w = label.len() as f32 * 6.5 + 10.0;
+            let bx = x1 - geom::PAD_X - w;
+            let _ = writeln!(
+                s,
+                "<rect x=\"{bx:.1}\" y=\"{:.1}\" width=\"{w:.1}\" height=\"16\" rx=\"8\" {}/>\
+                 <text x=\"{:.1}\" y=\"{:.1}\" font-size=\"10.5\" text-anchor=\"middle\" {}>{label}</text>",
+                y0 + geom::HEADER_H / 2.0 - 8.0,
+                paint("fill", p.bg),
+                bx + w / 2.0,
+                y0 + geom::HEADER_H / 2.0 + 3.8,
+                paint("fill", p.text_dim)
+            );
+        }
+        for (k, &ci) in geom::visible(t, shown).iter().enumerate() {
+            let c = &t.columns[ci];
+            let row = geom::row_rect(r, k);
+            let base = row.center().y + 4.0;
+            let (tag, col) = if c.pk {
+                ("PK", p.yolk_text)
+            } else if c.fk.is_some() {
+                ("FK", p.accent_text)
+            } else {
+                ("", p.text_faint)
+            };
+            if !tag.is_empty() {
+                let _ = write!(
+                    s,
+                    "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"8.5\" font-weight=\"600\" {}>{tag}</text>",
+                    x0 + geom::PAD_X,
+                    base - 0.5,
+                    paint("fill", col)
+                );
+            }
+            let _ = write!(
+                s,
+                "<text x=\"{:.1}\" y=\"{base:.1}\" font-size=\"12.5\" {}>{}</text>",
+                x0 + geom::PAD_X + 20.0,
+                paint(
+                    "fill",
+                    if c.pk || c.fk.is_some() {
+                        p.text
+                    } else {
+                        p.text_dim
+                    }
+                ),
+                escape(&c.name)
+            );
+            let _ = writeln!(
+                s,
+                "<text x=\"{:.1}\" y=\"{base:.1}\" font-size=\"11\" font-family=\"{MONO}\" text-anchor=\"end\" {}>{}</text>",
+                x1 - geom::PAD_X,
+                paint("fill", p.text_faint),
+                escape(&geom::short_type(&c.data_type))
+            );
+        }
+        let _ = writeln!(s, "</g>");
+    }
+    s.push_str("</svg>\n");
+    s
+}
+
+/// The relationship graph: circles sized by rows, straight FK lines.
+pub fn graph(m: &Model, centers: &[Pos2], p: &Palette) -> String {
+    let rects: Vec<Rect> = m
+        .tables
+        .iter()
+        .zip(centers)
+        .map(|(t, c)| Rect::from_center_size(*c, egui::Vec2::splat(graph::radius(t.rows) * 2.0)))
+        .collect();
+    let view = geom::bounds(rects.iter().copied(), 64.0);
+    let mut s = String::new();
+    open(&mut s, view, p.bg);
+    let _ = writeln!(s, "<title>{}</title>", escape(&title(m)));
+    let _ = writeln!(
+        s,
+        "<g stroke-width=\"1.4\" {}>",
+        paint("stroke", p.text_faint)
+    );
+    for r in &m.relations {
+        let (a, b) = (centers[r.from], centers[r.to]);
+        let _ = writeln!(
+            s,
+            "<path class=\"rel\" d=\"M{:.1} {:.1} L{:.1} {:.1}\"><title>{}</title></path>",
+            a.x,
+            a.y,
+            b.x,
+            b.y,
+            escape(&r.label(m))
+        );
+    }
+    let _ = writeln!(s, "</g>");
+    for (i, t) in m.tables.iter().enumerate() {
+        let c = centers[i];
+        let rad = graph::radius(t.rows);
+        let _ = writeln!(
+            s,
+            "<g class=\"table\" data-name=\"{}\"><circle cx=\"{:.1}\" cy=\"{:.1}\" r=\"{rad:.1}\" {} {} stroke-width=\"1.5\"/>\
+             <text x=\"{:.1}\" y=\"{:.1}\" font-size=\"12\" text-anchor=\"middle\" {}>{}</text></g>",
+            escape(&t.qualified()),
+            c.x,
+            c.y,
+            paint("fill", p.surface2),
+            paint("stroke", p.accent_text),
+            c.x,
+            c.y + rad + 15.0,
+            paint("fill", p.text),
+            escape(&t.name)
+        );
+    }
+    s.push_str("</svg>\n");
+    s
+}
+
+fn title(m: &Model) -> String {
+    let schemas: std::collections::BTreeSet<&str> =
+        m.tables.iter().map(|t| t.schema.as_str()).collect();
+    format!(
+        "{} — {} tables, {} relations",
+        schemas.into_iter().collect::<Vec<_>>().join(", "),
+        m.tables.len(),
+        m.relations.len()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::layout::{LayoutOpts, layout};
+    use super::super::model::fixture::breakfast;
+    use super::*;
+    use crate::ui::tokens::{DARK, LIGHT};
+
+    fn rects(m: &Model) -> Vec<Rect> {
+        let r = layout(m, &LayoutOpts::default());
+        m.tables.iter().map(|t| r[&t.qualified()]).collect()
+    }
+
+    #[test]
+    fn diagram_svg_names_every_table_and_draws_one_path_per_relation() {
+        let mut tables = breakfast();
+        tables[3].name = "notes & <stuff>".into();
+        let m = Model::build(&tables, None);
+        let svg = diagram(&m, &rects(&m), Shown::All, &DARK);
+        assert!(svg.starts_with("<svg "));
+        assert!(svg.trim_end().ends_with("</svg>"));
+        for t in &m.tables {
+            assert!(
+                svg.contains(&format!(">{}</text>", escape(&t.name))),
+                "{}",
+                t.name
+            );
+        }
+        assert!(svg.contains("notes &amp; &lt;stuff&gt;"));
+        assert_eq!(svg.matches("class=\"rel\"").count(), m.relations.len());
+        assert_eq!(svg.matches("<g class=\"table\"").count(), m.tables.len());
+        assert!(svg.contains("orders.menu_id → menu.id (on delete cascade)"));
+        // Parses as XML.
+        assert!(resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).is_ok());
+        let light = diagram(&m, &rects(&m), Shown::Keys, &LIGHT);
+        assert!(light.contains(&hex(LIGHT.bg)));
+    }
+
+    #[test]
+    fn graph_svg_has_a_circle_per_table_and_a_line_per_relation() {
+        let m = Model::build(&breakfast(), None);
+        let mut sim = graph::Sim::new(&m);
+        sim.run_to_end();
+        let svg = graph(&m, &sim.pos, &DARK);
+        assert_eq!(svg.matches("<circle").count(), m.tables.len());
+        assert_eq!(svg.matches("class=\"rel\"").count(), m.relations.len());
+    }
+}

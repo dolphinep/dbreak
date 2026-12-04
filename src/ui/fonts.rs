@@ -6,6 +6,14 @@ use std::sync::Arc;
 
 use egui::{FontData, FontDefinitions, FontFamily};
 
+const INTER: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
+const INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
+const PLEX_MONO: &[u8] = include_bytes!("../../assets/fonts/IBMPlexMono-Regular.ttf");
+const PLEX_THAI: &[u8] = include_bytes!("../../assets/fonts/IBMPlexSansThaiLooped-Regular.ttf");
+
+/// The bundled text fonts, for rasterising exports (ERD PNG).
+pub const FONT_FILES: [&[u8]; 4] = [INTER, INTER_SEMIBOLD, PLEX_MONO, PLEX_THAI];
+
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let mut add = |name: &str, bytes: &'static [u8]| {
@@ -13,22 +21,10 @@ pub fn install(ctx: &egui::Context) {
             .font_data
             .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
     };
-    add(
-        "inter",
-        include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
-    );
-    add(
-        "inter-semibold",
-        include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
-    );
-    add(
-        "plex-mono",
-        include_bytes!("../../assets/fonts/IBMPlexMono-Regular.ttf"),
-    );
-    add(
-        "plex-thai",
-        include_bytes!("../../assets/fonts/IBMPlexSansThaiLooped-Regular.ttf"),
-    );
+    add("inter", INTER);
+    add("inter-semibold", INTER_SEMIBOLD);
+    add("plex-mono", PLEX_MONO);
+    add("plex-thai", PLEX_THAI);
 
     // egui's own fonts stay at the end as a last resort (emoji, symbols).
     let builtin_prop = fonts

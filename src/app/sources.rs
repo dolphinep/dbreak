@@ -34,6 +34,8 @@ pub(super) struct SourceState {
     pub columns: HashMap<(String, String), Vec<ColumnInfo>>,
     /// Guarded sources: writes allowed until then.
     pub writes_until: Option<Instant>,
+    /// Bumped on every schema load / disconnect (ERD views rebuild on change).
+    pub schema_gen: u64,
 }
 
 impl SourceState {
@@ -49,6 +51,7 @@ impl SourceState {
             tables: Vec::new(),
             columns: HashMap::new(),
             writes_until: None,
+            schema_gen: 0,
         }
     }
 
@@ -210,6 +213,8 @@ pub(super) enum ExplorerAct {
     Delete(usize),
     NewConsole(usize),
     Toggle(egui::Id),
+    /// V4: diagram of a schema, or of a table with its neighbours.
+    Erd(usize, erd::Scope, Option<String>),
 }
 
 impl DataFastzApp {
@@ -391,6 +396,7 @@ impl DataFastzApp {
                         s.connected = None;
                         s.tables.clear();
                         s.columns.clear();
+                        s.schema_gen += 1;
                         self.log(format!("{name}: disconnected"), false);
                     }
                     Response::Schema(t) => {
@@ -408,6 +414,7 @@ impl DataFastzApp {
                             .map(|t| ((t.schema.clone(), t.name.clone()), t.columns.clone()))
                             .collect();
                         s.tables = t;
+                        s.schema_gen += 1;
                     }
                     Response::Error { message, .. } => self.log(format!("{name}: {message}"), true),
                     _ => {}
@@ -1289,6 +1296,10 @@ impl DataFastzApp {
                     let id = self.sources[si].ds.id.clone();
                     self.new_console_bound(&id);
                 }
+                ExplorerAct::Erd(si, scope, select) => {
+                    let id = self.sources[si].ds.id.clone();
+                    self.open_erd(&id, scope, crate::erd::canvas::Mode::Diagram, select);
+                }
                 ExplorerAct::Toggle(id) => {
                     let mut st = egui::collapsing_header::CollapsingState::load_with_default_open(
                         ui.ctx(),
@@ -1459,7 +1470,7 @@ impl DataFastzApp {
         let sid = s.ds.id.as_str();
         let dim = |t: String| RichText::new(t).size(FS_SMALL).color(p.text_faint);
         for (schema, tables) in by_schema {
-            egui::CollapsingHeader::new(
+            let schema_header = egui::CollapsingHeader::new(
                 RichText::new(format!("{}  {schema}", icon::FOLDER_SIMPLE))
                     .family(crate::ui::tokens::semibold()),
             )
@@ -1582,6 +1593,21 @@ impl DataFastzApp {
                             ui.close();
                         }
                         if ui
+                            .button(format!("{}  Show in ERD (with neighbours)", icon::GRAPH))
+                            .clicked()
+                        {
+                            let q = format!("{}.{}", key.0, key.1);
+                            acts.push(ExplorerAct::Erd(
+                                si,
+                                erd::Scope::Focus {
+                                    table: q.clone(),
+                                    hops: 1,
+                                },
+                                Some(q),
+                            ));
+                            ui.close();
+                        }
+                        if ui
                             .button(format!("{}  Paste name into console", icon::CLIPBOARD_TEXT))
                             .clicked()
                         {
@@ -1593,6 +1619,19 @@ impl DataFastzApp {
                             ui.close();
                         }
                     });
+                }
+            });
+            schema_header.header_response.context_menu(|ui| {
+                if ui
+                    .button(format!("{}  ERD of schema", icon::GRAPH))
+                    .clicked()
+                {
+                    acts.push(ExplorerAct::Erd(
+                        si,
+                        erd::Scope::Schema(schema.to_owned()),
+                        None,
+                    ));
+                    ui.close();
                 }
             });
         }

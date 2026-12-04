@@ -295,6 +295,7 @@ mod tests {
             constraints: vec![],
             indexes: vec![],
             view_def: None,
+            row_estimate: None,
         }
     }
 

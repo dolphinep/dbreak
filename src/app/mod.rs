@@ -20,6 +20,7 @@ use crate::ui::tokens::{FS_SMALL, S1, S2, S3};
 use crate::ui::widgets as w;
 use crate::ui::{CommandPalette, Palette, PaletteItem, Theme, ToastKind, Toasts, icon, pal};
 
+mod erd;
 mod files;
 mod grid;
 mod shell;
@@ -463,6 +464,12 @@ pub struct DataFastzApp {
     new_workspace: Option<String>,
     /// Bring this console's dock tab to the front once.
     focus_console: Option<u64>,
+
+    // ---- V4 ERD
+    erds: Vec<erd::ErdView>,
+    /// Bring this ERD tab to the front once.
+    focus_erd: Option<u64>,
+    erd_png: Option<erd::PngJob>,
 }
 
 impl DataFastzApp {
@@ -667,6 +674,9 @@ impl DataFastzApp {
             renaming: None,
             new_workspace: None,
             focus_console: None,
+            erds: Vec::new(),
+            focus_erd: None,
+            erd_png: None,
         };
         // PG* variables connect at once (demos, demo/up.sh); saved sources
         // connect when opened in the explorer or used by a console.
@@ -738,6 +748,13 @@ impl DataFastzApp {
         let Some(mode) = self.demo.clone() else {
             return;
         };
+        if matches!(
+            mode.as_str(),
+            "erd" | "erd-light" | "erd-focus" | "graph" | "erd-export"
+        ) {
+            self.erd_demo(ctx, &mode);
+            return;
+        }
         // "ddl:<name>": open the DDL tab of a public table.
         if let Some(name) = mode.strip_prefix("ddl:") {
             if self.demo_state == 0 && !self.tables().is_empty() {
@@ -3451,6 +3468,7 @@ impl eframe::App for DataFastzApp {
         self.drain_responses();
         let ctx = ui.ctx().clone();
         self.tick_sources(&ctx);
+        self.tick_erds();
         self.autosave_consoles(&ctx, false);
         if self.demo.is_some() {
             let active = self.consoles[self.active].active_tab;
@@ -3542,6 +3560,10 @@ impl DataFastzApp {
                         "readonly",
                         "readonly-allow",
                         "editor",
+                        "erd",
+                        "erd-light",
+                        "erd-focus",
+                        "graph",
                     ]
                     .contains(&m) =>
             {

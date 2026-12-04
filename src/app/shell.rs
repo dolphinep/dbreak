@@ -24,6 +24,8 @@ pub(super) enum Tab {
     Output,
     /// The selected row of the focused result, vertically (V2).
     Record,
+    /// An ER diagram / relationship graph (V4); the view lives in `erds`.
+    Erd(u64),
 }
 
 /// Left side panel views (activity bar).
@@ -126,6 +128,10 @@ pub(super) fn load_layout(dir: &std::path::Path, uids: &[u64]) -> Option<DockSta
     let mut consoles: HashSet<u64> = HashSet::new();
     let mut fresh = false;
     d.retain_tabs(|t| {
+        // Diagrams are not restored (they rebuild from the schema quickly).
+        if matches!(t, Tab::Erd(_)) {
+            return false;
+        }
         let seen = match t {
             Tab::Console(u) => {
                 // A layout from before V3 names console 1 only.
@@ -142,6 +148,7 @@ pub(super) fn load_layout(dir: &std::path::Path, uids: &[u64]) -> Option<DockSta
             Tab::History => &mut history,
             Tab::Output => &mut output,
             Tab::Record => &mut record,
+            Tab::Erd(_) => unreachable!(),
         };
         !std::mem::replace(seen, true)
     });
@@ -228,9 +235,11 @@ impl DataFastzApp {
             .iter()
             .flat_map(|c| c.tabs.iter().map(|t| t.uid))
             .collect();
+        let erds: HashSet<u64> = self.erds.iter().map(|v| v.uid).collect();
         dock.retain_tabs(|t| match t {
             Tab::Console(u) => consoles.contains(u),
             Tab::Result(u) => results.contains(u),
+            Tab::Erd(u) => erds.contains(u),
             _ => true,
         });
         let tree = dock.main_surface_mut();
@@ -305,6 +314,31 @@ impl DataFastzApp {
             {
                 split.fraction = if self.results_in_editor { 0.7 } else { 0.42 };
             }
+        }
+
+        // Diagrams open next to the consoles, which get more room for them.
+        for v in &self.erds {
+            if tree.find_tab(&Tab::Erd(v.uid)).is_none() {
+                let n = find(tree, |t| matches!(t, Tab::Console(_) | Tab::Erd(_)))
+                    .map(|(n, _)| n)
+                    .unwrap_or(NodeIndex::root());
+                if let Some(leaf) = tree[n].get_leaf_mut() {
+                    leaf.append_tab(Tab::Erd(v.uid));
+                }
+                let want = if self.demo.is_some() { 0.8 } else { 0.62 };
+                if n.is_left()
+                    && let Some(parent) = n.parent()
+                    && let egui_dock::Node::Vertical(split) = &mut tree[parent]
+                    && split.fraction < want
+                {
+                    split.fraction = want;
+                }
+            }
+        }
+        if let Some(uid) = self.focus_erd.take()
+            && let Some(at) = tree.find_tab(&Tab::Erd(uid))
+        {
+            let _ = tree.set_active_tab(at.0, at.1);
         }
 
         if let Some(uid) = self.focus_console.take()
@@ -803,6 +837,24 @@ impl DataFastzApp {
             icon::FILE_SQL,
             "Queries: saved consoles and snippets",
         );
+        // Not a side view: opens the diagram of the current data source.
+        let (rect, r) = ui.allocate_exact_size(vec2(ACTIVITY_BAR_W, 40.0), Sense::click());
+        let r = r.on_hover_text("ERD of the current data source");
+        if r.hovered() {
+            ui.painter()
+                .rect_filled(rect.shrink2(vec2(6.0, 2.0)), 6.0, p.surface2);
+        }
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon::GRAPH,
+            egui::FontId::proportional(20.0),
+            if r.hovered() { p.text } else { p.text_faint },
+        );
+        if r.clicked() {
+            let ctx = ui.ctx().clone();
+            self.run_action(&ctx, Action::ShowErd);
+        }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
             item(
                 ui,
@@ -1045,6 +1097,13 @@ impl DataFastzApp {
                 "",
                 Action::ReloadSchema,
             ),
+            cmd(icon::GRAPH, "Show ERD", "", Action::ShowErd),
+            cmd(
+                icon::SHARE_NETWORK,
+                "Show relationship graph",
+                "",
+                Action::ShowGraph,
+            ),
             cmd(
                 icon::ARROWS_LEFT_RIGHT,
                 "Transaction mode: Auto",
@@ -1133,6 +1192,19 @@ impl DataFastzApp {
                 "Rollback",
                 "",
                 Action::Rollback,
+            ));
+        }
+        let schemas: std::collections::BTreeSet<&str> =
+            self.tables().iter().map(|t| t.schema.as_str()).collect();
+        for s in schemas {
+            v.push((
+                PaletteItem {
+                    icon: icon::GRAPH,
+                    label: format!("Show ERD of schema {s}"),
+                    detail: "erd",
+                    keys: "",
+                },
+                Action::ShowErdSchema(s.to_owned()),
             ));
         }
         for t in self.tables() {
@@ -1235,6 +1307,15 @@ impl DataFastzApp {
             Action::Rollback => self.consoles[self.active].db.send(Request::Rollback),
             Action::OpenTable(s, n) => self.open_table(s, n),
             Action::ShowDdl(s, n) => self.open_ddl(&s, &n),
+            Action::ShowErd => {
+                self.open_erd_here(erd::Scope::Default, crate::erd::canvas::Mode::Diagram)
+            }
+            Action::ShowGraph => {
+                self.open_erd_here(erd::Scope::Default, crate::erd::canvas::Mode::Graph)
+            }
+            Action::ShowErdSchema(s) => {
+                self.open_erd_here(erd::Scope::Schema(s), crate::erd::canvas::Mode::Diagram)
+            }
             Action::Transpose => {
                 if let Some(t) = self.focused_result_mut() {
                     t.transpose = !t.transpose;
@@ -1291,6 +1372,9 @@ pub(super) enum Action {
     Rollback,
     OpenTable(String, String),
     ShowDdl(String, String),
+    ShowErd,
+    ShowGraph,
+    ShowErdSchema(String),
     Transpose,
     ToggleRecord,
     FindInResult,
@@ -1447,6 +1531,10 @@ impl TabViewer for Viewer<'_> {
             Tab::History => format!("{}  History", icon::CLOCK_COUNTER_CLOCKWISE),
             Tab::Output => format!("{}  Output", icon::TERMINAL_WINDOW),
             Tab::Record => format!("{}  Record", icon::SIDEBAR_SIMPLE),
+            Tab::Erd(uid) => match app.find_erd(uid) {
+                Some(vi) => app.erds[vi].title(),
+                None => "ERD".to_owned(),
+            },
         };
         text.into()
     }
@@ -1496,6 +1584,7 @@ impl TabViewer for Viewer<'_> {
             }
             Tab::Output => app.output_log(ui),
             Tab::Record => app.record_panel(ui),
+            Tab::Erd(uid) => app.erd_tab(ui, uid),
         }
     }
 
@@ -1558,6 +1647,10 @@ impl TabViewer for Viewer<'_> {
             }
             Tab::Results => OnCloseResponse::Ignore,
             Tab::History | Tab::Output | Tab::Record => OnCloseResponse::Close,
+            Tab::Erd(uid) => {
+                app.erds.retain(|v| v.uid != uid);
+                OnCloseResponse::Close
+            }
         }
     }
 

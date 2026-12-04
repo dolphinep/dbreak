@@ -201,6 +201,9 @@ pub struct TableInfo {
     pub constraints: Vec<ConstraintInfo>,
     pub indexes: Vec<IndexInfo>,
     pub view_def: Option<String>,
+    /// Planner estimate of the row count (`pg_class.reltuples`); `None` when
+    /// the table was never analysed.
+    pub row_estimate: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -224,6 +227,15 @@ pub struct ConstraintInfo {
     /// `p` primary key, `f` foreign key, `u` unique, `c` check, `x` exclusion
     pub kind: String,
     pub definition: String,
+    /// Constrained columns, in key order (PK, FK, unique).
+    pub columns: Vec<String>,
+    /// Foreign keys: the referenced table (`schema`, `name`) and columns.
+    pub ref_table: Option<(String, String)>,
+    pub ref_columns: Vec<String>,
+    /// Foreign keys: `a` no action, `r` restrict, `c` cascade, `n` set null,
+    /// `d` set default (empty for other kinds).
+    pub on_delete: String,
+    pub on_update: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -232,6 +244,19 @@ pub struct IndexInfo {
     pub definition: String,
     pub primary: bool,
     pub unique: bool,
+    /// Plain key columns (expression parts are left out).
+    pub columns: Vec<String>,
+}
+
+/// SQL words of a referential action code (`pg_constraint.confdeltype`).
+pub fn fk_action(code: &str) -> &'static str {
+    match code {
+        "r" => "restrict",
+        "c" => "cascade",
+        "n" => "set null",
+        "d" => "set default",
+        _ => "no action",
+    }
 }
 
 #[derive(Debug)]
@@ -696,7 +721,7 @@ async fn load_schema(client: &Client) -> anyhow::Result<Vec<TableInfo>> {
         .query(
             &format!(
                 "select c.oid, n.nspname, c.relname, c.relkind::text, \
-                        obj_description(c.oid, 'pg_class') \
+                        obj_description(c.oid, 'pg_class'), c.reltuples::float8 \
                  from pg_class c join pg_namespace n on n.oid = c.relnamespace \
                  where {RELS} order by n.nspname, c.relname"
             ),
@@ -722,16 +747,23 @@ async fn load_schema(client: &Client) -> anyhow::Result<Vec<TableInfo>> {
             constraints: Vec::new(),
             indexes: Vec::new(),
             view_def: None,
+            // -1 (PG 14+) or 0 before the first ANALYZE: unknown.
+            row_estimate: Some(r.get::<_, f64>(5))
+                .filter(|n| *n >= 0.0)
+                .map(|n| n.round() as i64),
         })
         .collect();
     let index_of = |oid: u32, tables: &[TableInfo]| tables.iter().position(|t| t.oid == oid);
 
     // Primary-key members first, so columns can be flagged while loading.
+    // Key columns come as attribute numbers and are named once the columns
+    // are in (`keys` below).
     let cons = client
         .query(
             &format!(
                 "select k.conrelid, k.conname, k.contype::text, \
-                        pg_get_constraintdef(k.oid, true), k.conkey \
+                        pg_get_constraintdef(k.oid, true), k.conkey, \
+                        k.confrelid, k.confkey, k.confdeltype::text, k.confupdtype::text \
                  from pg_constraint k \
                  join pg_class c on c.oid = k.conrelid \
                  join pg_namespace n on n.oid = c.relnamespace \
@@ -741,18 +773,40 @@ async fn load_schema(client: &Client) -> anyhow::Result<Vec<TableInfo>> {
         )
         .await?;
     let mut pk_cols: std::collections::HashMap<u32, Vec<i16>> = std::collections::HashMap::new();
+    // (table index, constraint index, own attnums, referenced oid, its attnums)
+    type KeyRef = (usize, usize, Vec<i16>, u32, Vec<i16>);
+    let mut keys: Vec<KeyRef> = Vec::new();
     for r in &cons {
         let oid: u32 = r.get(0);
         let kind: String = r.get(2);
+        let own: Vec<i16> = r.get::<_, Option<Vec<i16>>>(4).unwrap_or_default();
         if kind == "p" {
-            pk_cols.insert(oid, r.get::<_, Option<Vec<i16>>>(4).unwrap_or_default());
+            pk_cols.insert(oid, own.clone());
         }
         if let Some(i) = index_of(oid, &tables) {
+            let fk = kind == "f";
+            let action = |k: String| {
+                if fk {
+                    k.trim().to_owned()
+                } else {
+                    String::new()
+                }
+            };
             tables[i].constraints.push(ConstraintInfo {
                 name: r.get(1),
                 kind,
                 definition: r.get(3),
+                on_delete: action(r.get(7)),
+                on_update: action(r.get(8)),
+                ..Default::default()
             });
+            keys.push((
+                i,
+                tables[i].constraints.len() - 1,
+                own,
+                r.get(5),
+                r.get::<_, Option<Vec<i16>>>(6).unwrap_or_default(),
+            ));
         }
     }
 
@@ -773,12 +827,15 @@ async fn load_schema(client: &Client) -> anyhow::Result<Vec<TableInfo>> {
             &[],
         )
         .await?;
+    let mut attnames: std::collections::HashMap<(u32, i16), String> =
+        std::collections::HashMap::new();
     for r in &cols {
         let oid: u32 = r.get(0);
         let attnum: i16 = r.get(1);
         let Some(i) = index_of(oid, &tables) else {
             continue;
         };
+        attnames.insert((oid, attnum), r.get::<_, String>(2));
         let default: Option<String> = r.get(5);
         let identity: String = r.get(6);
         let generated: String = r.get(7);
@@ -795,11 +852,29 @@ async fn load_schema(client: &Client) -> anyhow::Result<Vec<TableInfo>> {
         });
     }
 
+    let names = |oid: u32, nums: &[i16]| -> Vec<String> {
+        nums.iter()
+            .filter_map(|n| attnames.get(&(oid, *n)).cloned())
+            .collect()
+    };
+    for (ti, ki, own, ref_oid, ref_nums) in keys {
+        let oid = tables[ti].oid;
+        let cols = names(oid, &own);
+        let target =
+            index_of(ref_oid, &tables).map(|j| (tables[j].schema.clone(), tables[j].name.clone()));
+        let k = &mut tables[ti].constraints[ki];
+        k.columns = cols;
+        if k.kind == "f" {
+            k.ref_columns = names(ref_oid, &ref_nums);
+            k.ref_table = target;
+        }
+    }
+
     let idx = client
         .query(
             &format!(
                 "select i.indrelid, ic.relname, pg_get_indexdef(i.indexrelid), \
-                        i.indisprimary, i.indisunique \
+                        i.indisprimary, i.indisunique, i.indkey::int2[] \
                  from pg_index i \
                  join pg_class ic on ic.oid = i.indexrelid \
                  join pg_class c on c.oid = i.indrelid \
@@ -810,12 +885,15 @@ async fn load_schema(client: &Client) -> anyhow::Result<Vec<TableInfo>> {
         )
         .await?;
     for r in &idx {
-        if let Some(i) = index_of(r.get(0), &tables) {
+        let oid: u32 = r.get(0);
+        if let Some(i) = index_of(oid, &tables) {
+            let nums: Vec<i16> = r.get::<_, Option<Vec<i16>>>(5).unwrap_or_default();
             tables[i].indexes.push(IndexInfo {
                 name: r.get(1),
                 definition: r.get(2),
                 primary: r.get(3),
                 unique: r.get(4),
+                columns: names(oid, &nums),
             });
         }
     }

@@ -1489,6 +1489,7 @@ mod tests {
                     name: "k".into(),
                     kind: (*kind).into(),
                     definition: (*def).into(),
+                    ..Default::default()
                 })
                 .collect(),
             ..Default::default()

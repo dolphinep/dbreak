@@ -1,0 +1,668 @@
+//! The diagram / graph canvas on the egui painter: pan (drag the background,
+//! scroll), zoom to the cursor (ctrl+scroll, pinch, 10 %–400 %), drag cards,
+//! click / shift-click selection, Liam-style "highlight related" (the
+//! selection and its neighbours stay bright, the rest dims), edge tooltips,
+//! a minimap. Geometry comes from [`super::geom`] so exports match.
+
+use std::collections::BTreeSet;
+
+use egui::epaint::CubicBezierShape;
+use egui::{
+    Align2, Color32, CornerRadius, FontFamily, FontId, Key, Painter, Pos2, Rect, Sense, Shape,
+    Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+};
+
+use super::geom::{self, Shown};
+use super::graph;
+use super::model::Model;
+use crate::ui::tokens::{Palette, pal, semibold};
+use crate::ui::widgets::icon;
+
+pub const MIN_ZOOM: f32 = 0.1;
+pub const MAX_ZOOM: f32 = 4.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Mode {
+    #[default]
+    Diagram,
+    Graph,
+}
+
+/// What the canvas did this frame.
+#[derive(Default)]
+pub struct Output {
+    /// A card / node was dragged (positions changed).
+    pub moved: bool,
+    /// Drag finished: a good moment to save positions.
+    pub drag_stopped: bool,
+    pub double_clicked: Option<usize>,
+    /// A table whose context menu is opening or open (call `context_menu`).
+    pub context: Option<(usize, egui::Response)>,
+    pub selection_changed: bool,
+}
+
+pub struct Canvas {
+    /// screen = view.min + pan + world × zoom
+    pub pan: Vec2,
+    pub zoom: f32,
+    pub selected: BTreeSet<usize>,
+    /// Fit the content on the next frame (needs the canvas rect).
+    pub fit_pending: bool,
+    last_rect: Rect,
+    hovered: Option<usize>,
+    /// The view is a fit the user has not moved: refit when the canvas resizes.
+    auto_fit: bool,
+}
+
+impl Default for Canvas {
+    fn default() -> Self {
+        Self {
+            pan: Vec2::ZERO,
+            zoom: 1.0,
+            selected: BTreeSet::new(),
+            fit_pending: true,
+            last_rect: Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)),
+            hovered: None,
+            auto_fit: false,
+        }
+    }
+}
+
+impl Canvas {
+    fn to_screen(&self, p: Pos2) -> Pos2 {
+        self.last_rect.min + self.pan + p.to_vec2() * self.zoom
+    }
+
+    fn rect_to_screen(&self, r: Rect) -> Rect {
+        Rect::from_min_max(self.to_screen(r.min), self.to_screen(r.max))
+    }
+
+    fn to_world(&self, p: Pos2) -> Pos2 {
+        ((p - self.last_rect.min - self.pan) / self.zoom).to_pos2()
+    }
+
+    /// Zoom by `factor`, keeping the world point under `around` (screen) still.
+    pub fn zoom_by(&mut self, factor: f32, around: Option<Pos2>) {
+        self.auto_fit = false;
+        let at = around.unwrap_or(self.last_rect.center());
+        let world = self.to_world(at);
+        self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.pan = at - self.last_rect.min - world.to_vec2() * self.zoom;
+    }
+
+    /// 100 %, keeping the view centre.
+    pub fn reset_zoom(&mut self) {
+        let f = 1.0 / self.zoom;
+        self.zoom_by(f, None);
+    }
+
+    pub fn fit(&mut self, bounds: Rect) {
+        let r = self.last_rect.shrink(16.0);
+        if bounds.width() <= 0.0 || r.width() <= 0.0 {
+            return;
+        }
+        self.zoom = (r.width() / bounds.width())
+            .min(r.height() / bounds.height())
+            .clamp(MIN_ZOOM, 1.25);
+        self.pan = r.center() - self.last_rect.min - bounds.center().to_vec2() * self.zoom;
+        self.auto_fit = true;
+    }
+
+    /// Bring a world point to the middle of the view.
+    pub fn center_on(&mut self, world: Pos2) {
+        self.auto_fit = false;
+        self.pan = self.last_rect.center() - self.last_rect.min - world.to_vec2() * self.zoom;
+    }
+
+    /// The selection, or the hovered table when nothing is selected.
+    fn focus(&self) -> BTreeSet<usize> {
+        if self.selected.is_empty() {
+            self.hovered.into_iter().collect()
+        } else {
+            self.selected.clone()
+        }
+    }
+
+    /// Draw and handle input. `rects` (diagram) and `centers` (graph) are
+    /// indexed like `m.tables` and are moved by dragging.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        m: &Model,
+        mode: Mode,
+        shown: Shown,
+        rects: &mut [Rect],
+        centers: &mut [Pos2],
+    ) -> Output {
+        let p = pal(ui);
+        let mut out = Output::default();
+        let (rect, bg) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        if self.auto_fit && (rect.size() - self.last_rect.size()).length() > 1.0 {
+            self.fit_pending = true;
+        }
+        self.last_rect = rect;
+        let world_bounds = match mode {
+            Mode::Diagram => geom::bounds(rects.iter().copied(), 24.0),
+            Mode::Graph => geom::bounds(
+                m.tables.iter().zip(centers.iter()).map(|(t, c)| {
+                    Rect::from_center_size(*c, Vec2::splat(graph::radius(t.rows) * 2.0 + 40.0))
+                }),
+                24.0,
+            ),
+        };
+        if self.fit_pending && !m.tables.is_empty() {
+            self.fit(world_bounds);
+            self.fit_pending = false;
+        }
+
+        // ---- input: zoom, pan, keys
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        if bg.hovered() || ui.rect_contains_pointer(rect) {
+            let (zoom, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta()));
+            if zoom != 1.0 {
+                self.zoom_by(zoom, pointer);
+            } else if scroll != Vec2::ZERO {
+                self.pan += scroll;
+                self.auto_fit = false;
+            }
+            let typing = ui.ctx().memory(|mem| mem.focused().is_some());
+            if !typing {
+                let (f, plus, minus, esc) = ui.input(|i| {
+                    (
+                        i.key_pressed(Key::F) && i.modifiers.is_none(),
+                        i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals),
+                        i.key_pressed(Key::Minus),
+                        i.key_pressed(Key::Escape),
+                    )
+                });
+                if f {
+                    self.fit(world_bounds);
+                }
+                if plus {
+                    self.zoom_by(1.25, None);
+                }
+                if minus {
+                    self.zoom_by(0.8, None);
+                }
+                if esc && !self.selected.is_empty() {
+                    self.selected.clear();
+                    out.selection_changed = true;
+                }
+            }
+        }
+        if bg.dragged() {
+            self.pan += bg.drag_delta();
+            self.auto_fit = false;
+        }
+
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, p.bg);
+        self.dots(&painter, rect, p);
+
+        // ---- items (interaction first, so highlight reacts this frame)
+        let mut hovered = None;
+        let n = m.tables.len();
+        let shift = ui.input(|i| i.modifiers.shift);
+        let mut clicked_item = false;
+        for i in 0..n {
+            let item = match mode {
+                Mode::Diagram => self.rect_to_screen(rects[i]),
+                Mode::Graph => Rect::from_center_size(
+                    self.to_screen(centers[i]),
+                    Vec2::splat(graph::radius(m.tables[i].rows) * 2.0 * self.zoom),
+                ),
+            };
+            if !item.intersects(rect) {
+                continue;
+            }
+            let r = ui.interact(
+                item,
+                ui.scope_id().with(("erd_item", i)),
+                Sense::click_and_drag(),
+            );
+            if r.hovered() {
+                hovered = Some(i);
+            }
+            if r.dragged() {
+                let d = r.drag_delta() / self.zoom;
+                let group: Vec<usize> = if self.selected.contains(&i) {
+                    self.selected.iter().copied().collect()
+                } else {
+                    vec![i]
+                };
+                for j in group {
+                    match mode {
+                        Mode::Diagram => rects[j] = rects[j].translate(d),
+                        Mode::Graph => centers[j] += d,
+                    }
+                }
+                out.moved = true;
+            }
+            if r.drag_stopped() {
+                out.drag_stopped = true;
+            }
+            if r.clicked() {
+                clicked_item = true;
+                if shift {
+                    if !self.selected.remove(&i) {
+                        self.selected.insert(i);
+                    }
+                } else {
+                    self.selected = BTreeSet::from([i]);
+                }
+                out.selection_changed = true;
+            }
+            if r.double_clicked() {
+                out.double_clicked = Some(i);
+            }
+            if r.secondary_clicked() && !self.selected.contains(&i) {
+                self.selected = BTreeSet::from([i]);
+                out.selection_changed = true;
+            }
+            // Handed out every frame while its menu is open, so it stays open.
+            if r.secondary_clicked() || r.context_menu_opened() {
+                out.context = Some((i, r));
+            }
+        }
+        self.hovered = hovered;
+        if bg.clicked() && !clicked_item && !shift && !self.selected.is_empty() {
+            self.selected.clear();
+            out.selection_changed = true;
+        }
+
+        let focus = self.focus();
+        let active: BTreeSet<usize> = focus
+            .iter()
+            .flat_map(|&i| m.neighbours(i).into_iter().chain([i]))
+            .collect();
+        let lit = |i: usize| focus.is_empty() || active.contains(&i);
+
+        match mode {
+            Mode::Diagram => {
+                let tip = self.diagram(
+                    ui, &painter, m, shown, rects, &focus, &lit, hovered, pointer,
+                );
+                if let Some(t) = tip {
+                    bg.on_hover_text_at_pointer(t);
+                }
+            }
+            Mode::Graph => self.graph(ui, &painter, m, centers, &focus, &lit, hovered),
+        }
+        self.minimap(ui, &painter, rect, m, mode, rects, centers, world_bounds, p);
+        out
+    }
+
+    fn dots(&self, painter: &Painter, rect: Rect, p: &Palette) {
+        let step = 24.0 * self.zoom;
+        if step < 8.0 {
+            return;
+        }
+        let c = p.border;
+        let origin = rect.min + self.pan;
+        let x0 = origin.x + ((rect.left() - origin.x) / step).ceil() * step;
+        let y0 = origin.y + ((rect.top() - origin.y) / step).ceil() * step;
+        let mut y = y0;
+        while y < rect.bottom() {
+            let mut x = x0;
+            while x < rect.right() {
+                painter.circle_filled(pos2(x, y), 1.0, c);
+                x += step;
+            }
+            y += step;
+        }
+    }
+
+    /// Edges, then cards. Returns the tooltip of the hovered edge.
+    #[allow(clippy::too_many_arguments)]
+    fn diagram(
+        &self,
+        ui: &Ui,
+        painter: &Painter,
+        m: &Model,
+        shown: Shown,
+        rects: &[Rect],
+        focus: &BTreeSet<usize>,
+        lit: &dyn Fn(usize) -> bool,
+        hovered: Option<usize>,
+        pointer: Option<Pos2>,
+    ) -> Option<String> {
+        let p = pal(ui);
+        let z = self.zoom;
+        let view = painter.clip_rect();
+        // Columns on a lit edge get a tint.
+        let mut hot: BTreeSet<(usize, &str)> = BTreeSet::new();
+        let mut hover_edge: Option<(f32, usize)> = None;
+        let pw = pointer.map(|q| self.to_world(q));
+        for (k, r) in m.relations.iter().enumerate() {
+            let e = geom::edge(m, r, rects, shown);
+            if !self
+                .rect_to_screen(e.bounds().expand(20.0))
+                .intersects(view)
+            {
+                continue;
+            }
+            let on = focus.contains(&r.from) || focus.contains(&r.to);
+            if on {
+                for c in &r.from_cols {
+                    hot.insert((r.from, c));
+                }
+                for c in &r.to_cols {
+                    hot.insert((r.to, c));
+                }
+            }
+            if hovered.is_none()
+                && let Some(q) = pw
+            {
+                let d = e.distance(q);
+                if d * z < 6.0 && hover_edge.is_none_or(|(b, _)| d < b) {
+                    hover_edge = Some((d, k));
+                }
+            }
+            let dim = !focus.is_empty() && !on;
+            let hl = hover_edge.is_some_and(|(_, h)| h == k);
+            let (col, w) = if on || hl {
+                (p.accent_text, 2.0)
+            } else if dim {
+                (p.text_faint.gamma_multiply(0.22), 1.2)
+            } else {
+                (p.text_faint, 1.3)
+            };
+            let stroke = Stroke::new(w * z.max(0.5), col);
+            painter.add(CubicBezierShape::from_points_stroke(
+                [
+                    self.to_screen(e.from),
+                    self.to_screen(e.c1),
+                    self.to_screen(e.c2),
+                    self.to_screen(e.to),
+                ],
+                false,
+                Color32::TRANSPARENT,
+                stroke,
+            ));
+            let mk = geom::marks(r, &e);
+            let mark = Stroke::new(1.4 * z.max(0.5), col);
+            for [a, b] in mk.lines {
+                painter.line_segment([self.to_screen(a), self.to_screen(b)], mark);
+            }
+            for (c, rad) in mk.circles {
+                painter.circle(self.to_screen(c), rad * z, p.bg, mark);
+            }
+        }
+
+        for (i, t) in m.tables.iter().enumerate() {
+            let sr = self.rect_to_screen(rects[i]);
+            if !sr.intersects(view) {
+                continue;
+            }
+            let bright = lit(i);
+            let fade = |c: Color32| if bright { c } else { c.gamma_multiply(0.3) };
+            let selected = self.selected.contains(&i);
+            let rad = CornerRadius::same((6.0 * z).round().clamp(1.0, 24.0) as u8);
+            // Shadow, body, header.
+            painter.rect_filled(
+                sr.translate(vec2(0.0, 2.0 * z)),
+                rad,
+                Color32::from_black_alpha(if bright { 40 } else { 12 }),
+            );
+            painter.rect_filled(sr, rad, if bright { p.surface } else { p.bg });
+            let head = Rect::from_min_size(sr.min, vec2(sr.width(), geom::HEADER_H * z));
+            let hr = rad.nw;
+            painter.rect_filled(
+                head,
+                CornerRadius {
+                    nw: hr,
+                    ne: hr,
+                    sw: 0,
+                    se: 0,
+                },
+                fade(p.surface2),
+            );
+            painter.rect_filled(
+                Rect::from_min_size(
+                    head.min + vec2(0.0, 8.0 * z),
+                    vec2(3.0 * z, (geom::HEADER_H - 16.0) * z),
+                ),
+                1.5 * z,
+                fade(if selected { p.yolk } else { p.accent }),
+            );
+            let border = if selected {
+                Stroke::new(2.0, p.accent)
+            } else if hovered == Some(i) {
+                Stroke::new(1.5, p.accent_text)
+            } else {
+                Stroke::new(1.0, fade(p.border))
+            };
+            painter.rect_stroke(sr, rad, border, StrokeKind::Inside);
+            let clip = painter.with_clip_rect(sr.intersect(view));
+            let name_font = FontId::new(13.0 * z, semibold());
+            clip.text(
+                head.left_center() + vec2(geom::PAD_X * z, 0.0),
+                Align2::LEFT_CENTER,
+                &t.name,
+                name_font,
+                fade(p.text),
+            );
+            if let Some(n) = t.rows
+                && z > 0.3
+            {
+                let label = geom::rows_label(n);
+                let g =
+                    painter.layout_no_wrap(label, FontId::proportional(10.5 * z), fade(p.text_dim));
+                let w = g.size().x + 10.0 * z;
+                let b = Rect::from_min_size(
+                    pos2(
+                        head.right() - geom::PAD_X * z - w,
+                        head.center().y - 8.0 * z,
+                    ),
+                    vec2(w, 16.0 * z),
+                );
+                clip.rect_filled(b, 8.0 * z, fade(p.bg));
+                clip.galley(b.center() - g.size() / 2.0, g, fade(p.text_dim));
+            }
+            if z < 0.28 {
+                // Too small to read: rows as faint lines.
+                continue;
+            }
+            for (k, &ci) in geom::visible(t, shown).iter().enumerate() {
+                let c = &t.columns[ci];
+                let row = self.rect_to_screen(geom::row_rect(rects[i], k));
+                if hot.contains(&(i, c.name.as_str())) {
+                    clip.rect_filled(row.shrink2(vec2(3.0 * z, 1.0 * z)), 3.0 * z, p.row_selected);
+                }
+                let (g, gc) = if c.pk {
+                    (icon::KEY, p.yolk_text)
+                } else if c.fk.is_some() {
+                    (icon::LINK, p.accent_text)
+                } else {
+                    ("", p.text_faint)
+                };
+                if !g.is_empty() {
+                    clip.text(
+                        row.left_center() + vec2(geom::PAD_X * z, 0.0),
+                        Align2::LEFT_CENTER,
+                        g,
+                        FontId::proportional(12.0 * z),
+                        fade(gc),
+                    );
+                }
+                clip.text(
+                    row.left_center() + vec2((geom::PAD_X + 20.0) * z, 0.0),
+                    Align2::LEFT_CENTER,
+                    &c.name,
+                    FontId::proportional(12.5 * z),
+                    fade(if c.pk || c.fk.is_some() {
+                        p.text
+                    } else {
+                        p.text_dim
+                    }),
+                );
+                clip.text(
+                    row.right_center() - vec2(geom::PAD_X * z, 0.0),
+                    Align2::RIGHT_CENTER,
+                    geom::short_type(&c.data_type),
+                    FontId::new(11.0 * z, FontFamily::Monospace),
+                    fade(p.text_faint),
+                );
+            }
+        }
+        hover_edge.map(|(_, k)| m.relations[k].label(m))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn graph(
+        &self,
+        ui: &Ui,
+        painter: &Painter,
+        m: &Model,
+        centers: &[Pos2],
+        focus: &BTreeSet<usize>,
+        lit: &dyn Fn(usize) -> bool,
+        hovered: Option<usize>,
+    ) {
+        let p = pal(ui);
+        let z = self.zoom;
+        for r in &m.relations {
+            let on = focus.contains(&r.from) || focus.contains(&r.to);
+            let col = if on {
+                p.accent_text
+            } else if focus.is_empty() {
+                p.text_faint
+            } else {
+                p.text_faint.gamma_multiply(0.22)
+            };
+            let (a, b) = (
+                self.to_screen(centers[r.from]),
+                self.to_screen(centers[r.to]),
+            );
+            if r.from == r.to {
+                let rad = graph::radius(m.tables[r.from].rows) * z;
+                painter.circle_stroke(a + vec2(rad, -rad), rad * 0.6, Stroke::new(1.3, col));
+                continue;
+            }
+            painter.line_segment([a, b], Stroke::new(if on { 2.0 } else { 1.3 }, col));
+            // Arrow head at the referenced table's rim.
+            let rad = graph::radius(m.tables[r.to].rows) * z;
+            let dir = (b - a).normalized();
+            let tip = b - dir * rad;
+            let side = vec2(-dir.y, dir.x) * 4.5;
+            painter.add(Shape::convex_polygon(
+                vec![tip, tip - dir * 9.0 + side, tip - dir * 9.0 - side],
+                col,
+                Stroke::NONE,
+            ));
+        }
+        for (i, t) in m.tables.iter().enumerate() {
+            let c = self.to_screen(centers[i]);
+            let rad = graph::radius(t.rows) * z;
+            let bright = lit(i);
+            let selected = self.selected.contains(&i);
+            let fill = if selected { p.row_selected } else { p.surface2 };
+            let stroke = if selected {
+                Stroke::new(2.5, p.accent)
+            } else if hovered == Some(i) {
+                Stroke::new(2.0, p.accent_text)
+            } else {
+                Stroke::new(1.5, p.accent_text)
+            };
+            let fade = |c: Color32| if bright { c } else { c.gamma_multiply(0.25) };
+            // Opaque base first: the selected tint is translucent.
+            painter.circle_filled(c, rad, p.bg);
+            painter.circle(
+                c,
+                rad,
+                fade(fill),
+                Stroke::new(stroke.width, fade(stroke.color)),
+            );
+            if z > 0.35 || hovered == Some(i) || focus.contains(&i) {
+                painter.text(
+                    c + vec2(0.0, rad + 4.0),
+                    Align2::CENTER_TOP,
+                    &t.name,
+                    FontId::proportional((12.0 * z).max(10.0)),
+                    fade(p.text),
+                );
+            }
+        }
+        if let Some(i) = hovered {
+            let t = &m.tables[i];
+            let rows = t
+                .rows
+                .map(|n| format!(" · {} rows", geom::rows_label(n)))
+                .unwrap_or_default();
+            let links = m.neighbours(i).len();
+            egui::Tooltip::always_open(
+                ui.ctx().clone(),
+                ui.layer_id(),
+                ui.scope_id().with("graph_tip"),
+                egui::PopupAnchor::Pointer,
+            )
+            .show(|ui| {
+                ui.label(format!("{}{rows} · {links} linked tables", t.qualified()));
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn minimap(
+        &mut self,
+        ui: &mut Ui,
+        painter: &Painter,
+        rect: Rect,
+        m: &Model,
+        mode: Mode,
+        rects: &[Rect],
+        centers: &[Pos2],
+        world: Rect,
+        p: &Palette,
+    ) {
+        if m.tables.is_empty() || rect.width() < 360.0 || rect.height() < 260.0 {
+            return;
+        }
+        let size = vec2(156.0, 100.0);
+        let mm = Rect::from_min_size(rect.right_bottom() - size - vec2(12.0, 12.0), size);
+        let visible = Rect::from_min_max(self.to_world(rect.min), self.to_world(rect.max));
+        let b = world.union(visible);
+        let s = ((size.x - 8.0) / b.width()).min((size.y - 8.0) / b.height());
+        let off = mm.center() - b.center().to_vec2() * s;
+        let map = |q: Pos2| off + q.to_vec2() * s;
+        painter.rect(
+            mm,
+            6.0,
+            p.surface.gamma_multiply(0.94),
+            Stroke::new(1.0, p.border),
+            StrokeKind::Inside,
+        );
+        let mp = painter.with_clip_rect(mm.shrink(2.0));
+        for (i, t) in m.tables.iter().enumerate() {
+            let r = match mode {
+                Mode::Diagram => rects[i],
+                Mode::Graph => {
+                    Rect::from_center_size(centers[i], Vec2::splat(graph::radius(t.rows) * 2.0))
+                }
+            };
+            let col = if self.selected.contains(&i) {
+                p.accent
+            } else {
+                p.text_faint
+            };
+            mp.rect_filled(Rect::from_min_max(map(r.min), map(r.max)), 1.0, col);
+        }
+        mp.rect_stroke(
+            Rect::from_min_max(map(visible.min), map(visible.max)),
+            2.0,
+            Stroke::new(1.2, p.accent_text),
+            StrokeKind::Inside,
+        );
+        let r = ui.interact(
+            mm,
+            ui.scope_id().with("erd_minimap"),
+            Sense::click_and_drag(),
+        );
+        if (r.clicked() || r.dragged())
+            && let Some(q) = r.interact_pointer_pos()
+        {
+            let world_at = ((q - off) / s).to_pos2();
+            self.center_on(world_at);
+        }
+    }
+}

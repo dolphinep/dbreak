@@ -145,7 +145,7 @@ impl DataFastzApp {
     }
 
     /// `console_N` that is neither open nor on disk.
-    fn unique_console_name(&mut self) -> String {
+    pub(super) fn unique_console_name(&mut self) -> String {
         let dir = self.queries_dir();
         loop {
             let name = format!("console_{}", self.next_console);
