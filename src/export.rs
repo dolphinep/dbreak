@@ -2,7 +2,7 @@
 //! JSON, INSERT, Markdown) and the streamed whole-result export (CSV, JSON,
 //! SQL INSERT, SQL UPDATE) written page by page by the db worker.
 
-use crate::db::{Column, Page};
+use crate::driver::{Column, Page, TypeKind};
 use crate::sql::quote_ident;
 
 type Row = [Option<String>];
@@ -82,16 +82,16 @@ fn json_object(columns: &[Column], row: &Row) -> serde_json::Value {
     let obj: serde_json::Map<String, serde_json::Value> = columns
         .iter()
         .zip(row)
-        .map(|(c, v)| (c.name.clone(), cell(v.as_deref(), &c.type_name)))
+        .map(|(c, v)| (c.name.clone(), cell(v.as_deref(), c)))
         .collect();
     serde_json::Value::Object(obj)
 }
 
-fn cell(v: Option<&str>, type_name: &str) -> serde_json::Value {
+fn cell(v: Option<&str>, c: &Column) -> serde_json::Value {
     let Some(v) = v else {
         return serde_json::Value::Null;
     };
-    match type_name {
+    match c.type_name.as_str() {
         "int2" | "int4" | "int8" | "oid" => v
             .parse::<i64>()
             .ok()
@@ -107,7 +107,24 @@ fn cell(v: Option<&str>, type_name: &str) -> serde_json::Value {
         "json" | "jsonb" => {
             serde_json::from_str(v).unwrap_or_else(|_| serde_json::Value::String(v.to_owned()))
         }
-        _ => serde_json::Value::String(v.to_owned()),
+        // Other engines' type names: go by the dialect's kind.
+        _ => match c.kind {
+            TypeKind::Number => v
+                .parse::<i64>()
+                .ok()
+                .map(serde_json::Value::from)
+                .or_else(|| {
+                    v.parse::<f64>()
+                        .ok()
+                        .and_then(serde_json::Number::from_f64)
+                        .map(serde_json::Value::Number)
+                })
+                .unwrap_or_else(|| serde_json::Value::String(v.to_owned())),
+            TypeKind::Json => {
+                serde_json::from_str(v).unwrap_or_else(|_| serde_json::Value::String(v.to_owned()))
+            }
+            _ => serde_json::Value::String(v.to_owned()),
+        },
     }
 }
 
@@ -225,7 +242,7 @@ pub fn markdown<'a>(columns: &[Column], rows: impl Iterator<Item = &'a Row>) -> 
     }
     out.push_str("\n|");
     for c in columns {
-        let right = crate::view::kind_of(&c.type_name) == crate::view::Kind::Number;
+        let right = c.kind == TypeKind::Number;
         out.push_str(if right { " ---: |" } else { " --- |" });
     }
     out.push('\n');
@@ -402,23 +419,14 @@ pub fn save(name: &str, ext: &str, body: &str) -> std::io::Result<std::path::Pat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::Column;
+    use crate::driver::Column;
 
     fn page() -> Page {
         Page {
             columns: vec![
-                Column {
-                    name: "id".into(),
-                    type_name: "int4".into(),
-                },
-                Column {
-                    name: "name".into(),
-                    type_name: "text".into(),
-                },
-                Column {
-                    name: "tags".into(),
-                    type_name: "jsonb".into(),
-                },
+                Column::new("id", "int4", &crate::driver::postgres::PG),
+                Column::new("name", "text", &crate::driver::postgres::PG),
+                Column::new("tags", "jsonb", &crate::driver::postgres::PG),
             ],
             rows: vec![
                 vec![

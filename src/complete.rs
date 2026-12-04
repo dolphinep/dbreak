@@ -5,7 +5,7 @@
 //! lists its tables; otherwise columns of every table referenced in the
 //! script come first, then table names, then keywords.
 
-use crate::db::TableInfo;
+use crate::driver::TableInfo;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -30,7 +30,8 @@ pub struct Completion {
     pub items: Vec<Candidate>,
 }
 
-const KEYWORDS: &[&str] = &[
+/// Keywords common to the SQL engines we support (each dialect adds its own).
+pub const KEYWORDS: &[&str] = &[
     "select",
     "from",
     "where",
@@ -189,6 +190,7 @@ pub fn complete(
     text: &str,
     caret: usize,
     tables: &[TableInfo],
+    keywords: &[&str],
     forced: bool,
 ) -> Option<Completion> {
     let caret = caret.min(text.len());
@@ -247,7 +249,7 @@ pub fn complete(
                 kind: Kind::Schema,
             });
         }
-        for k in KEYWORDS {
+        for k in keywords {
             items.push(Candidate {
                 label: (*k).to_owned(),
                 detail: String::new(),
@@ -269,7 +271,7 @@ pub fn complete(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::ColumnInfo;
+    use crate::driver::ColumnInfo;
 
     fn table(schema: &str, name: &str, cols: &[&str]) -> TableInfo {
         TableInfo {
@@ -295,6 +297,7 @@ mod tests {
             constraints: vec![],
             indexes: vec![],
             view_def: None,
+            ddl: None,
             row_estimate: None,
         }
     }
@@ -306,7 +309,7 @@ mod tests {
             table("public", "orders", &["id", "menu_id"]),
         ];
         let text = "select m. from menu m join orders o on o.menu_id = m.id";
-        let c = complete(text, 9, &tables, false).expect("items");
+        let c = complete(text, 9, &tables, KEYWORDS, false).expect("items");
         let labels: Vec<&str> = c.items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels, ["id", "name", "price"]);
     }
@@ -315,7 +318,7 @@ mod tests {
     fn prefix_mixes_columns_tables_and_keywords() {
         let tables = vec![table("public", "orders", &["ordered_at"])];
         let text = "select or from orders";
-        let c = complete(text, 9, &tables, false).expect("items");
+        let c = complete(text, 9, &tables, KEYWORDS, false).expect("items");
         let kinds: Vec<Kind> = c.items.iter().map(|i| i.kind.clone()).collect();
         assert_eq!(kinds[0], Kind::Column); // ordered_at first
         assert!(kinds.contains(&Kind::Table)); // orders
@@ -326,7 +329,7 @@ mod tests {
     #[test]
     fn short_word_needs_force() {
         let tables = vec![table("public", "menu", &["id"])];
-        assert!(complete("s", 1, &tables, false).is_none());
-        assert!(complete("s", 1, &tables, true).is_some());
+        assert!(complete("s", 1, &tables, KEYWORDS, false).is_none());
+        assert!(complete("s", 1, &tables, KEYWORDS, true).is_some());
     }
 }

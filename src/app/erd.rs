@@ -497,7 +497,12 @@ impl DataFastzApp {
                 ErdAct::Select(si, s, n) => {
                     let id = self.sources[si].ds.id.clone();
                     let name = self.unique_console_name();
-                    let text = format!("select * from {}.{};\n", quote_ident(&s), quote_ident(&n));
+                    let d = db::dialect(self.sources[si].ds.kind);
+                    let text = format!(
+                        "select * from {}.{};\n",
+                        d.quote_ident(&s),
+                        d.quote_ident(&n)
+                    );
                     self.push_console(name, text.clone(), id);
                     self.run_statements(sql::split(&text));
                 }

@@ -21,7 +21,7 @@ pub const DEFAULT_WORKSPACE: &str = "default";
 
 // ------------------------------------------------------------------ model
 
-/// Database engine of a data source. Only PostgreSQL for now (V5 adds more).
+/// Database engine of a data source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -145,6 +145,9 @@ pub struct DataSource {
     pub read_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<SshTunnel>,
+    /// File-based engines (SQLite): the database file, or `:memory:`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
 }
 
 impl Default for DataSource {
@@ -162,6 +165,7 @@ impl Default for DataSource {
             ssl: SslMode::Prefer,
             read_only: false,
             ssh: None,
+            path: String::new(),
         }
     }
 }

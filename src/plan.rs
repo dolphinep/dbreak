@@ -135,6 +135,24 @@ pub fn parse(json: &str) -> Option<Plan> {
     })
 }
 
+/// A plan drawn from a result page, if the page is one: PostgreSQL's single
+/// `QUERY PLAN` cell in JSON.
+pub fn from_page(page: &crate::driver::Page) -> Option<Plan> {
+    let first = page.columns.first()?;
+    if page.columns.len() == 1 && first.name == "QUERY PLAN" && page.rows.len() == 1 {
+        let json = page.rows[0].first()?.as_deref()?;
+        return parse(json);
+    }
+    None
+}
+
+/// `explain (…) select …` → `select …` (for the plan tab's title).
+pub fn strip_explain(sql: &str) -> &str {
+    sql.split_once(')')
+        .map(|(_, rest)| rest.trim())
+        .unwrap_or(sql)
+}
+
 impl PlanNode {
     /// `Seq Scan on menu m` / `Hash Join (Inner join)` — one-line label.
     pub fn label(&self) -> String {

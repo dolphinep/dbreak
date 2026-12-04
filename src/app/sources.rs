@@ -12,7 +12,6 @@ use egui::{Color32, FontId, RichText, Sense};
 
 use super::*;
 use crate::secrets::Stored;
-use crate::sql::Access;
 use crate::workspace::{self as wsp, DataSource, Group, SshTunnel, SslMode};
 
 /// How long "allow writes" lasts on a guarded source.
@@ -240,6 +239,29 @@ impl DataFastzApp {
 
     pub(super) fn columns(&self) -> &HashMap<(String, String), Vec<ColumnInfo>> {
         cols_in(&self.sources, self.csrc(self.active))
+    }
+
+    /// `schema.name` is not a view in the active source's model (views have
+    /// no row id to append).
+    pub(super) fn is_plain_table(&self, schema: &str, name: &str) -> bool {
+        !self
+            .tables()
+            .iter()
+            .any(|t| t.schema == schema && t.name == name && t.kind == "VIEW")
+    }
+
+    /// SQL dialect of console `ci`'s source (PostgreSQL when unbound).
+    pub(super) fn dialect_of(&self, ci: usize) -> &'static dyn db::Dialect {
+        db::dialect(
+            self.csrc(ci)
+                .map(|i| self.sources[i].ds.kind)
+                .unwrap_or_default(),
+        )
+    }
+
+    /// SQL dialect of the active console.
+    pub(super) fn dialect(&self) -> &'static dyn db::Dialect {
+        self.dialect_of(self.active)
     }
 
     /// Name of console `ci`'s source, for tabs and history.
@@ -472,9 +494,10 @@ impl DataFastzApp {
         if s.writes_open() {
             return None;
         }
+        let d = db::dialect(s.ds.kind);
         let writes: Vec<&sql::Statement> = statements
             .iter()
-            .filter(|st| sql::classify(&st.text) == Access::Write)
+            .filter(|st| !d.is_read(&st.text))
             .collect();
         let first = writes.first()?;
         let head: String = first.text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1611,10 +1634,11 @@ impl DataFastzApp {
                             .button(format!("{}  Paste name into console", icon::CLIPBOARD_TEXT))
                             .clicked()
                         {
+                            let d = db::dialect(s.ds.kind);
                             acts.push(ExplorerAct::Paste(format!(
                                 "{}.{}",
-                                quote_ident(&key.0),
-                                quote_ident(&key.1)
+                                d.quote_ident(&key.0),
+                                d.quote_ident(&key.1)
                             )));
                             ui.close();
                         }

@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::ui::tokens::semibold;
-use crate::view::{self, Chip, Kind, Op};
+use crate::view::{self, Chip, Op};
 
 /// Page navigation asked for by the toolbar, the pager or a shortcut.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,7 +66,12 @@ pub(super) struct FilterOut {
 
 /// Free SQL WHERE (explorer tables) + chips `column · operator · value`.
 /// Server-side for explorer tables, client-side on the page otherwise.
-pub(super) fn filter_bar(ui: &mut egui::Ui, t: &mut ResultTab, server: bool) -> FilterOut {
+pub(super) fn filter_bar(
+    ui: &mut egui::Ui,
+    t: &mut ResultTab,
+    server: bool,
+    d: &dyn db::Dialect,
+) -> FilterOut {
     let mut out = FilterOut::default();
     let p = pal(ui);
     let Some(page) = &t.page else {
@@ -143,7 +148,7 @@ pub(super) fn filter_bar(ui: &mut egui::Ui, t: &mut ResultTab, server: bool) -> 
                     });
                 })
                 .response
-                .on_hover_text(chip.sql());
+                .on_hover_text(chip.sql_in(d));
         }
         if let Some(i) = remove {
             t.chips.remove(i);
@@ -622,14 +627,15 @@ pub(super) struct CellViewer {
     pub json: String,
     pub was_null: bool,
     pub type_name: String,
+    pub kind: TypeKind,
     bytes: Vec<u8>,
     is_image: bool,
     texture: Option<Result<egui::TextureHandle, String>>,
 }
 
 /// `\x89504e…` (bytea text output) → bytes; anything else → its UTF-8.
-pub(super) fn value_bytes(v: &str, type_name: &str) -> Vec<u8> {
-    if type_name == "bytea"
+pub(super) fn value_bytes(v: &str, kind: TypeKind) -> Vec<u8> {
+    if kind == TypeKind::Bytes
         && let Some(hex) = v.strip_prefix("\\x")
     {
         return (0..hex.len() / 2)
@@ -675,10 +681,11 @@ fn pretty_json(v: &str) -> Option<String> {
 }
 
 impl CellViewer {
-    pub fn new(row: usize, col: usize, value: Option<String>, type_name: &str) -> Self {
+    pub fn new(row: usize, col: usize, value: Option<String>, column: &db::Column) -> Self {
         let was_null = value.is_none();
         let text = value.unwrap_or_default();
-        let bytes = value_bytes(&text, type_name);
+        let kind = column.kind;
+        let bytes = value_bytes(&text, kind);
         let is_image = matches!(
             image::guess_format(&bytes),
             Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg)
@@ -686,11 +693,9 @@ impl CellViewer {
         let json = pretty_json(&text);
         let tab = if is_image {
             VTab::Image
-        } else if type_name == "bytea" {
+        } else if kind == TypeKind::Bytes {
             VTab::Hex
-        } else if json.is_some()
-            && (matches!(type_name, "json" | "jsonb") || text.starts_with(['{', '[']))
-        {
+        } else if json.is_some() && (kind == TypeKind::Json || text.starts_with(['{', '['])) {
             VTab::Json
         } else {
             VTab::Text
@@ -702,7 +707,8 @@ impl CellViewer {
             json: json.unwrap_or_else(|| text.clone()),
             text,
             was_null,
-            type_name: type_name.to_owned(),
+            type_name: column.type_name.clone(),
+            kind,
             bytes,
             is_image,
             texture: None,
@@ -796,7 +802,7 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
                     if v.was_null && v.text.is_empty() {
                         ui.label(RichText::new("NULL").italics().color(p.text_faint));
                     }
-                    if view::kind_of(&v.type_name) == Kind::Time {
+                    if v.kind == TypeKind::Date {
                         time_helper(ui, &mut v.text, editable);
                     }
                     egui::ScrollArea::vertical()
@@ -1143,7 +1149,7 @@ pub(super) fn record_form(
                             RichText::new("default").italics().color(p.accent_text)
                         }
                         Some(s) => {
-                            let shown = if matches!(col.type_name.as_str(), "json" | "jsonb") {
+                            let shown = if col.kind == TypeKind::Json {
                                 pretty_json(s).unwrap_or_else(|| s.to_owned())
                             } else {
                                 s.chars().take(4000).collect()
@@ -1225,9 +1231,9 @@ pub(super) fn record_form(
         let orig_null = cur.is_none();
         let buf = match cur {
             Some(s)
-                if t.page.as_ref().is_some_and(|pg| {
-                    matches!(pg.columns[c].type_name.as_str(), "json" | "jsonb")
-                }) =>
+                if t.page
+                    .as_ref()
+                    .is_some_and(|pg| pg.columns[c].kind == TypeKind::Json) =>
             {
                 pretty_json(&s).unwrap_or(s)
             }
@@ -1347,10 +1353,10 @@ mod tests {
     #[test]
     fn bytea_text_output_decodes_to_bytes() {
         assert_eq!(
-            value_bytes("\\x89504e47", "bytea"),
+            value_bytes("\\x89504e47", TypeKind::Bytes),
             vec![0x89, 0x50, 0x4e, 0x47]
         );
-        assert_eq!(value_bytes("\\x89", "text"), b"\\x89".to_vec());
+        assert_eq!(value_bytes("\\x89", TypeKind::Text), b"\\x89".to_vec());
     }
 
     #[test]

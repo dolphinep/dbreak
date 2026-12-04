@@ -256,7 +256,7 @@ fn grid(items: &[usize], sizes: &[Vec2], opts: &LayoutOpts, top: f32, rects: &mu
 mod tests {
     use super::super::model::fixture::*;
     use super::*;
-    use crate::db::TableInfo;
+    use crate::driver::TableInfo;
 
     fn no_overlaps(r: &HashMap<String, Rect>) {
         let v: Vec<(&String, &Rect)> = r.iter().collect();

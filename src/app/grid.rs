@@ -258,7 +258,7 @@ pub(super) fn stats_panel(ui: &mut egui::Ui, t: &ResultTab) {
     let distinct = present.iter().collect::<BTreeSet<_>>().len();
     // R5 checked the type *name* with the value test, so numeric columns were
     // compared as text; V1 checks the Postgres type.
-    let numeric = is_numeric_type(&c.type_name);
+    let numeric = is_numeric_type(c);
     let (min, max, avg) = if numeric {
         let nums: Vec<f64> = present
             .iter()
@@ -347,11 +347,7 @@ pub(super) fn display_rows(t: &ResultTab, client: bool) -> Vec<usize> {
         return Vec::new();
     };
     let n_db = page.rows.len();
-    let kinds: Vec<Kind> = page
-        .columns
-        .iter()
-        .map(|c| view::kind_of(&c.type_name))
-        .collect();
+    let kinds: Vec<Kind> = page.columns.iter().map(|c| c.kind.view()).collect();
     let mut base: Vec<usize> = if client && !t.sort.is_empty() {
         view::sorted_indices(&page.rows, &t.sort, &kinds)
     } else {
@@ -406,13 +402,14 @@ pub(super) fn visible_cols(
 }
 
 /// Default width of a column by type (until the user resizes it).
-fn default_width(type_name: &str) -> f32 {
-    match type_name {
-        "json" | "jsonb" => 230.0,
-        "timestamptz" | "timestamp" => 205.0,
-        "bool" => 70.0,
-        "int2" | "int4" | "int8" | "oid" => 104.0,
-        "numeric" | "float4" | "float8" | "money" => 110.0,
+fn default_width(c: &db::Column) -> f32 {
+    let ty = c.type_name.to_ascii_lowercase();
+    match c.kind {
+        TypeKind::Json => 230.0,
+        TypeKind::Date if ty.starts_with("timestamp") || ty.starts_with("datetime") => 205.0,
+        TypeKind::Bool => 70.0,
+        TypeKind::Number if ty.contains("int") || ty == "oid" => 104.0,
+        TypeKind::Number => 110.0,
         _ => 160.0,
     }
 }
@@ -584,8 +581,9 @@ enum HeaderAction {
 /// Values a cell longer than this open in the viewer on double-click.
 const LONG_VALUE: usize = 60;
 
-fn is_long(v: Option<&str>, type_name: &str) -> bool {
-    matches!(type_name, "json" | "jsonb" | "bytea" | "xml")
+fn is_long(v: Option<&str>, c: &db::Column) -> bool {
+    matches!(c.kind, TypeKind::Json | TypeKind::Bytes)
+        || c.type_name == "xml"
         || v.is_some_and(|v| v.chars().count() > LONG_VALUE || v.contains('\n'))
 }
 
@@ -783,7 +781,7 @@ impl Cells<'_> {
             self.actions.push(CellAction::DragOver(r, c));
         }
         if resp.double_clicked() && !is_deleted {
-            if is_long(value, type_name) || !self.editable {
+            if is_long(value, &page.columns[c]) || !self.editable {
                 self.actions.push(CellAction::Viewer(r, c));
             } else {
                 self.actions.push(CellAction::Edit(r, c));
@@ -1108,11 +1106,7 @@ pub(super) fn grid(
         .iter()
         .filter(|c| opts.prefs.hidden.contains(&c.name))
         .count();
-    let numeric: Vec<bool> = page
-        .columns
-        .iter()
-        .map(|c| is_numeric_type(&c.type_name))
-        .collect();
+    let numeric: Vec<bool> = page.columns.iter().map(is_numeric_type).collect();
     let sel = selection_rect(t, view, &vis);
     let (find, find_cur) = match &t.find {
         Some(f) => {
@@ -1134,7 +1128,7 @@ pub(super) fn grid(
                     .widths
                     .get(&col.name)
                     .copied()
-                    .unwrap_or_else(|| default_width(&col.type_name))
+                    .unwrap_or_else(|| default_width(col))
             })
             .collect()
     };
@@ -1282,7 +1276,7 @@ pub(super) fn grid(
             .widths
             .get(name)
             .copied()
-            .unwrap_or_else(|| default_width(&page.columns[c].type_name));
+            .unwrap_or_else(|| default_width(&page.columns[c]));
         if (old - wdt).abs() >= 1.0 && wdt > 0.0 {
             opts.prefs.widths.insert(name.clone(), wdt);
         }
@@ -1471,15 +1465,15 @@ pub(super) fn open_viewer(t: &mut ResultTab, r: usize, c: usize) {
         return;
     };
     let value = cell_value(t, page, r, c).map(str::to_owned);
-    let type_name = page.columns[c].type_name.clone();
+    let column = page.columns[c].clone();
     t.selected = Some((r, c));
-    t.viewer = Some(super::table::CellViewer::new(r, c, value, &type_name));
+    t.viewer = Some(super::table::CellViewer::new(r, c, value, &column));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::ConstraintInfo;
+    use crate::driver::ConstraintInfo;
 
     fn table_with(defs: &[(&str, &str)]) -> TableInfo {
         TableInfo {
@@ -1508,9 +1502,10 @@ mod tests {
 
     #[test]
     fn numeric_types_are_recognised_by_name() {
-        assert!(is_numeric_type("int4"));
-        assert!(is_numeric_type("numeric"));
-        assert!(!is_numeric_type("text"));
-        assert!(!is_numeric_type("timestamptz"));
+        let pg = |t: &str| db::Column::new("c", t, &crate::driver::postgres::PG);
+        assert!(is_numeric_type(&pg("int4")));
+        assert!(is_numeric_type(&pg("numeric")));
+        assert!(!is_numeric_type(&pg("text")));
+        assert!(!is_numeric_type(&pg("timestamptz")));
     }
 }

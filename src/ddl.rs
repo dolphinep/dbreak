@@ -2,12 +2,18 @@
 //!
 //! The output is what a user expects from "Show DDL": `CREATE TABLE` with
 //! columns, defaults, identity, generated columns, constraints, secondary
-//! indexes and comments; `CREATE OR REPLACE VIEW … AS` for views.
+//! indexes and comments; `CREATE OR REPLACE VIEW … AS` for views. SQLite and
+//! MySQL hand us their own text (`TableInfo::ddl`), shown unchanged.
 
-use crate::db::TableInfo;
+use crate::driver::TableInfo;
 use crate::sql::quote_ident;
 
 pub fn generate(t: &TableInfo) -> String {
+    // Engines that keep their own DDL text (SQLite's `sql`, MySQL's
+    // SHOW CREATE TABLE) show it as is.
+    if let Some(text) = &t.ddl {
+        return text.clone();
+    }
     let full = format!("{}.{}", quote_ident(&t.schema), quote_ident(&t.name));
     let mut out = String::new();
 
@@ -97,7 +103,7 @@ fn push_comments(out: &mut String, t: &TableInfo, full: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{ColumnInfo, ConstraintInfo, IndexInfo};
+    use crate::driver::{ColumnInfo, ConstraintInfo, IndexInfo};
 
     fn col(name: &str, ty: &str, nullable: bool, default: Option<&str>) -> ColumnInfo {
         ColumnInfo {
@@ -163,6 +169,7 @@ mod tests {
                 },
             ],
             view_def: None,
+            ddl: None,
             row_estimate: None,
         };
         let ddl = generate(&t);

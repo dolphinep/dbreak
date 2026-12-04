@@ -281,6 +281,15 @@ pub fn parameters(text: &str) -> Vec<String> {
 
 /// Replace `:name` parameters with quoted literals (same scanning rules).
 pub fn bind_parameters(text: &str, values: &std::collections::BTreeMap<String, String>) -> String {
+    bind_parameters_with(text, values, literal)
+}
+
+/// [`bind_parameters`] with the literal syntax of a dialect.
+pub fn bind_parameters_with(
+    text: &str,
+    values: &std::collections::BTreeMap<String, String>,
+    literal: impl Fn(Option<&str>) -> String,
+) -> String {
     let bytes = text.as_bytes();
     let n = bytes.len();
     let mut out = String::with_capacity(n);
@@ -324,6 +333,65 @@ pub fn bind_parameters(text: &str, values: &std::collections::BTreeMap<String, S
         out.push_str(&text[start..i]);
     }
     out
+}
+
+/// Replace `:name` parameters with bind placeholders made by `ph(n)` (n is
+/// 1-based), same scanning rules as [`bind_parameters`] plus backquoted
+/// identifiers. Returns the statement and the parameter name of each
+/// placeholder in order. Numbered styles (`$1`) reuse a number for a repeated
+/// name; positional `?` gets one entry per occurrence.
+pub fn to_placeholders(text: &str, ph: impl Fn(usize) -> String) -> (String, Vec<String>) {
+    let numbered = ph(1) != ph(2);
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut names: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let start = i;
+        match bytes[i] {
+            b'\'' => i = skip_quoted(bytes, i, b'\''),
+            b'"' => i = skip_quoted(bytes, i, b'"'),
+            b'`' => i = skip_quoted(bytes, i, b'`'),
+            b'-' if i + 1 < n && bytes[i + 1] == b'-' => {
+                while i < n && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < n && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(n);
+            }
+            b':' if i + 1 < n && bytes[i + 1] == b':' => i += 2,
+            b':' if i == 0 || bytes[i - 1] != b':' => {
+                let s = i + 1;
+                let mut j = s;
+                while j < n && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                    j += 1;
+                }
+                if j > s && (bytes[s].is_ascii_alphabetic() || bytes[s] == b'_') {
+                    let name = &text[s..j];
+                    let k = match names.iter().position(|x| x == name) {
+                        Some(k) if numbered => k + 1,
+                        _ => {
+                            names.push(name.to_owned());
+                            names.len()
+                        }
+                    };
+                    out.push_str(&ph(k));
+                    i = j;
+                    continue;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+        out.push_str(&text[start..i]);
+    }
+    (out, names)
 }
 
 /// Does a statement only read, or may it change data / schema? Used by the

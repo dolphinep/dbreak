@@ -1185,6 +1185,14 @@ impl DataFastzApp {
                 ));
             }
         }
+        if self.consoles[self.active].tabs.iter().any(|t| t.running) {
+            v.push(cmd(
+                icon::STOP_CIRCLE,
+                "Cancel running statement",
+                "ask the server to stop it",
+                Action::Cancel,
+            ));
+        }
         if self.consoles[self.active].in_tx {
             v.push(cmd(icon::CHECK, "Commit", "", Action::Commit));
             v.push(cmd(
@@ -1304,6 +1312,7 @@ impl DataFastzApp {
             Action::NewWorkspace => self.new_workspace = Some(String::new()),
             Action::Workspace(name) => self.switch_workspace(ctx, &name, false),
             Action::Commit => self.consoles[self.active].db.send(Request::Commit),
+            Action::Cancel => self.cancel_running(),
             Action::Rollback => self.consoles[self.active].db.send(Request::Rollback),
             Action::OpenTable(s, n) => self.open_table(s, n),
             Action::ShowDdl(s, n) => self.open_ddl(&s, &n),
@@ -1370,6 +1379,7 @@ pub(super) enum Action {
     Workspace(String),
     Commit,
     Rollback,
+    Cancel,
     OpenTable(String, String),
     ShowDdl(String, String),
     ShowErd,

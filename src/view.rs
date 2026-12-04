@@ -4,7 +4,7 @@
 
 use std::cmp::Ordering;
 
-use crate::sql::{literal, quote_ident};
+use crate::driver::Dialect;
 
 /// How a column's text values compare.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -16,16 +16,12 @@ pub enum Kind {
     Text,
 }
 
-/// Kind of a PostgreSQL type name (as `pg_type.typname`).
+/// Kind of a PostgreSQL type name (as `pg_type.typname`); the drivers map
+/// their own type names through their dialect (`Column::kind`).
+#[cfg(test)]
 pub fn kind_of(type_name: &str) -> Kind {
-    match type_name {
-        "int2" | "int4" | "int8" | "float4" | "float8" | "numeric" | "money" | "oid" => {
-            Kind::Number
-        }
-        "date" | "time" | "timetz" | "timestamp" | "timestamptz" => Kind::Time,
-        "bool" => Kind::Bool,
-        _ => Kind::Text,
-    }
+    use crate::driver::Dialect;
+    crate::driver::postgres::PG.kind_of(type_name).view()
 }
 
 fn parse_number(v: &str) -> Option<f64> {
@@ -332,29 +328,39 @@ fn in_list(v: &str) -> Vec<&str> {
 }
 
 impl Chip {
-    /// The chip as one SQL predicate (values are always quoted literals;
-    /// PostgreSQL coerces them to the column type).
+    /// The chip as one PostgreSQL predicate.
+    #[cfg(test)]
     pub fn sql(&self) -> String {
-        let c = quote_ident(&self.col);
+        self.sql_in(&crate::driver::postgres::PG)
+    }
+
+    /// The chip as one SQL predicate of dialect `d` (values are always quoted
+    /// literals; the engine coerces them to the column type).
+    pub fn sql_in(&self, d: &dyn Dialect) -> String {
+        let c = d.quote_ident(&self.col);
         let v = Some(self.value.as_str());
+        let literal = |v: Option<&str>| d.literal(v);
         match self.op {
             Op::Eq => format!("{c} = {}", literal(v)),
-            Op::Ne => format!("{c} is distinct from {}", literal(v)),
+            Op::Ne => d.distinct_from(&c, &literal(v)),
             Op::Gt => format!("{c} > {}", literal(v)),
             Op::Ge => format!("{c} >= {}", literal(v)),
             Op::Lt => format!("{c} < {}", literal(v)),
             Op::Le => format!("{c} <= {}", literal(v)),
-            Op::Contains => format!(
-                "{c}::text ilike {}",
-                literal(Some(&format!("%{}%", like_escape(&self.value))))
+            Op::Contains => d.text_like(
+                &c,
+                &literal(Some(&format!("%{}%", like_escape(&self.value)))),
+                false,
             ),
-            Op::NotContains => format!(
-                "{c}::text not ilike {}",
-                literal(Some(&format!("%{}%", like_escape(&self.value))))
+            Op::NotContains => d.text_like(
+                &c,
+                &literal(Some(&format!("%{}%", like_escape(&self.value)))),
+                true,
             ),
-            Op::StartsWith => format!(
-                "{c}::text ilike {}",
-                literal(Some(&format!("{}%", like_escape(&self.value))))
+            Op::StartsWith => d.text_like(
+                &c,
+                &literal(Some(&format!("{}%", like_escape(&self.value)))),
+                false,
             ),
             Op::In => {
                 let items: Vec<String> = in_list(&self.value)
@@ -410,9 +416,15 @@ impl Chip {
     }
 }
 
-/// The free-text WHERE and the chips, joined with AND; empty when neither
-/// is set.
+/// The free-text WHERE and the chips (PostgreSQL), joined with AND.
+#[cfg(test)]
 pub fn where_clause(free: &str, chips: &[Chip]) -> String {
+    where_clause_in(&crate::driver::postgres::PG, free, chips)
+}
+
+/// The free-text WHERE and the chips in dialect `d`, joined with AND; empty
+/// when neither is set.
+pub fn where_clause_in(d: &dyn Dialect, free: &str, chips: &[Chip]) -> String {
     let mut parts: Vec<String> = Vec::new();
     let free = free.trim();
     if !free.is_empty() {
@@ -422,7 +434,7 @@ pub fn where_clause(free: &str, chips: &[Chip]) -> String {
             format!("({free})")
         });
     }
-    parts.extend(chips.iter().map(Chip::sql));
+    parts.extend(chips.iter().map(|c| c.sql_in(d)));
     parts.join(" and ")
 }
 

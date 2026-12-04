@@ -8,11 +8,12 @@ use egui::{Color32, CornerRadius, Key, Margin, Modifiers, RichText, Sense, TextS
 use egui_dock::DockState;
 use egui_extras::{Column as TCol, TableBuilder};
 
-use crate::db::{
-    self, ColumnInfo, ConnectionInfo, DbHandle, Dml, Page, Request, Response, RunMode, TableInfo,
+use crate::driver::{
+    self as db, ColumnInfo, ConnectionInfo, DbHandle, Dml, Page, Request, Response, RunMode,
+    TableInfo, TypeKind,
 };
 use crate::secrets::Secrets;
-use crate::sql::{self, quote_ident};
+use crate::sql;
 use crate::workspace::{self as wsp, DataSource, Group, Snippet};
 use crate::{complete, ddl, export, plan, view};
 
@@ -148,6 +149,12 @@ struct ResultTab {
     clear_on_load: bool,
     /// A DDL tab instead of a result (generated from the catalog model).
     ddl: Option<String>,
+    /// Hint under the DDL tab's toolbar (where the text came from).
+    ddl_note: Option<String>,
+    /// Bind parameters sent with `sql` (engines that take them, V5).
+    params: Vec<Option<String>>,
+    /// `sql` with the parameters inlined as literals (export, count).
+    inline_sql: Option<String>,
     /// Where the statement sits in the console text (for results-in-editor).
     range: Option<Range<usize>>,
     /// Parsed `EXPLAIN (FORMAT JSON)` output, drawn as a tree instead of a grid.
@@ -207,7 +214,7 @@ impl ResultTab {
         }
         let page = self.page.as_ref()?;
         let last = page.columns.len().checked_sub(1)?;
-        (page.columns[last].name == "ctid").then_some(last)
+        matches!(page.columns[last].name.as_str(), "ctid" | "rowid").then_some(last)
     }
 
     fn editable(&self) -> bool {
@@ -241,7 +248,7 @@ impl ResultTab {
     }
 
     /// The SELECT behind the rows, without paging (export, count).
-    fn base_select(&self) -> String {
+    fn base_select(&self, d: &dyn db::Dialect) -> String {
         match &self.source {
             Source::Table {
                 schema,
@@ -252,30 +259,39 @@ impl ResultTab {
             } => {
                 let mut s = format!(
                     "select t.* from {}.{} t",
-                    quote_ident(schema),
-                    quote_ident(name)
+                    d.quote_ident(schema),
+                    d.quote_ident(name)
                 );
-                let w = view::where_clause(filter, &self.chips);
+                let w = view::where_clause_in(d, filter, &self.chips);
                 if !w.is_empty() {
                     s.push_str(" where ");
                     s.push_str(&w);
                 }
-                s.push_str(&order_by(order));
+                s.push_str(&order_by(order, d));
                 s
             }
-            _ => self.sql.trim().trim_end_matches(';').to_owned(),
+            _ => self
+                .inline_sql
+                .as_deref()
+                .unwrap_or(&self.sql)
+                .trim()
+                .trim_end_matches(';')
+                .to_owned(),
         }
     }
 }
 
 /// ` order by a asc, b desc` (empty without keys).
-fn order_by(order: &[(String, bool)]) -> String {
+fn order_by(order: &[(String, bool)], d: &dyn db::Dialect) -> String {
     if order.is_empty() {
         return String::new();
     }
     let keys: Vec<String> = order
         .iter()
-        .map(|(c, asc)| format!("{} {}", quote_ident(c), if *asc { "asc" } else { "desc" }))
+        .map(|(c, asc)| {
+            let dir = if *asc { "asc" } else { "desc" };
+            format!("{} {dir}", d.quote_ident(c))
+        })
         .collect();
     format!(" order by {}", keys.join(", "))
 }
@@ -994,7 +1010,8 @@ impl DataFastzApp {
             set_cell(t, new_row, c, Some("12.5".into()));
         }
         t.selected = Some((0, price.unwrap_or(0)));
-        let preview = match build_dml(t, sources::cols_in(&self.sources, si)) {
+        let d = db::dialect(si.map(|i| self.sources[i].ds.kind).unwrap_or_default());
+        let preview = match build_dml(t, d) {
             Ok(d) => d
                 .into_iter()
                 .map(|d| d.preview)
@@ -1287,21 +1304,11 @@ impl DataFastzApp {
                         false,
                     );
                     if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
-                        // EXPLAIN (FORMAT JSON) comes back as one QUERY PLAN cell.
-                        if page.columns.len() == 1
-                            && page.columns[0].name == "QUERY PLAN"
-                            && page.rows.len() == 1
-                            && let Some(Some(json)) = page.rows[0].first()
-                            && let Some(p) = plan::parse(json)
-                        {
+                        // An EXPLAIN in a format we can draw becomes a plan tree.
+                        if let Some(p) = plan::from_page(&page) {
                             t.plan = Some(p);
                             // "explain (…) select …" → "plan: select …"
-                            let inner = t
-                                .sql
-                                .split_once(')')
-                                .map(|(_, rest)| rest.trim())
-                                .unwrap_or(&t.sql);
-                            t.title = format!("plan: {}", tab_title(inner));
+                            t.title = format!("plan: {}", tab_title(plan::strip_explain(&t.sql)));
                         }
                         t.page = Some(page);
                         t.error = None;
@@ -1598,9 +1605,27 @@ impl DataFastzApp {
         self.log(format!("> {short}"), false);
         self.push_history(ci, &st.text);
         self.consoles[ci].chain_current = Some(st.clone());
+        // Engines with real bind parameters get `:name` as placeholders.
+        let d = self.dialect_of(ci);
+        let (text, params) = if d.binds_parameters() && !sql::parameters(&st.text).is_empty() {
+            let (text, names) = d.placeholders(&st.text);
+            let params: Vec<Option<String>> = names
+                .iter()
+                .map(|n| Some(self.param_values.get(n).cloned().unwrap_or_default()))
+                .collect();
+            let inline = sql::bind_parameters_with(&st.text, &self.param_values, |v| d.literal(v));
+            let t = &mut self.consoles[ci].tabs[tab];
+            t.sql = text.clone();
+            t.params = params.clone();
+            t.inline_sql = Some(inline);
+            (text, params)
+        } else {
+            (st.text, Vec::new())
+        };
         self.consoles[ci].db.send(Request::Run {
             id,
-            sql: st.text,
+            sql: text,
+            params,
             offset: 0,
             page_size: self.page_size,
             mode: RunMode::Console,
@@ -1621,7 +1646,18 @@ impl DataFastzApp {
         }
     }
 
-    /// `EXPLAIN (FORMAT JSON[, ANALYZE])` for the statement at the caret.
+    /// Ask the active console's server to stop the statement it is running
+    /// (the worker is busy with it, so this goes out of band).
+    fn cancel_running(&mut self) {
+        if self.consoles[self.active].db.cancel() {
+            self.log("cancel requested", false);
+        } else {
+            self.log("this session cannot cancel a running statement", true);
+        }
+    }
+
+    /// The engine's EXPLAIN for the statement at the caret (PostgreSQL:
+    /// `EXPLAIN (FORMAT JSON[, ANALYZE])`).
     fn explain_at_caret(&mut self, analyze: bool) {
         let c = &self.consoles[self.active];
         let caret = c.cursor.as_ref().map(|r| r.end).unwrap_or(c.editor.len());
@@ -1631,14 +1667,25 @@ impl DataFastzApp {
             self.log("nothing to explain", true);
             return;
         };
-        let opts = if analyze {
-            "analyze, buffers, format json"
-        } else {
-            "format json"
+        let d = self.dialect();
+        let Some(text) = d.explain(&st.text, analyze) else {
+            // The engine has no plan we can draw: say so in a tab, no error.
+            let (source_id, source_name) = self.tab_source(self.active);
+            self.consoles[self.active].tabs.push(ResultTab {
+                uid: shell::new_uid(),
+                source_id,
+                source_name,
+                title: format!("plan: {}", tab_title(&st.text)),
+                ddl: Some(format!("-- Plan not available for {}\n", d.name())),
+                ddl_note: Some(format!("{} has no EXPLAIN we can draw", d.name())),
+                ..Default::default()
+            });
+            self.consoles[self.active].active_tab = self.consoles[self.active].tabs.len() - 1;
+            return;
         };
         let wrapped = sql::Statement {
             range: st.range,
-            text: format!("explain ({opts}) {}", st.text),
+            text,
         };
         self.run_statements(vec![wrapped]);
     }
@@ -1677,6 +1724,7 @@ impl DataFastzApp {
             return;
         };
         let page_size = self.page_size;
+        let d = self.dialect();
         let (sql_text, mode) = match &t.source {
             Source::Table {
                 schema,
@@ -1686,23 +1734,24 @@ impl DataFastzApp {
                 filter,
             } => {
                 let no_pk = t.pk.as_ref().is_some_and(|pk| pk.is_empty());
+                // Views have no row id; only tables get one appended.
+                let row_id = d
+                    .row_id()
+                    .filter(|_| no_pk && self.is_plain_table(schema, name));
                 let mut s = format!(
                     "select t.*{} from {}.{} t",
-                    if no_pk { ", t.ctid" } else { "" },
-                    quote_ident(schema),
-                    quote_ident(name)
+                    row_id.map(|r| format!(", t.{r}")).unwrap_or_default(),
+                    d.quote_ident(schema),
+                    d.quote_ident(name)
                 );
-                let w = view::where_clause(filter, &t.chips);
+                let w = view::where_clause_in(d, filter, &t.chips);
                 if !w.is_empty() {
                     s.push_str(" where ");
                     s.push_str(&w);
                 }
-                s.push_str(&order_by(order));
+                s.push_str(&order_by(order, d));
                 match offset {
-                    Some(o) => (
-                        format!("{s} offset {o} limit {}", page_size + 1),
-                        RunMode::Table,
-                    ),
+                    Some(o) => (format!("{s}{}", d.paging(o, page_size + 1)), RunMode::Table),
                     None => (s, RunMode::LastPage),
                 }
             }
@@ -1715,6 +1764,7 @@ impl DataFastzApp {
                 },
             ),
         };
+        let params = t.params.clone();
         let id = self.new_request(tab);
         let t = &mut self.consoles[self.active].tabs[tab];
         t.running = true;
@@ -1723,6 +1773,7 @@ impl DataFastzApp {
         self.consoles[self.active].db.send(Request::Run {
             id,
             sql: sql_text,
+            params,
             offset: offset.unwrap_or(0),
             page_size,
             mode,
@@ -1798,6 +1849,7 @@ impl DataFastzApp {
         else {
             return;
         };
+        let d = self.dialect();
         let text = ddl::generate(t);
         self.consoles[self.active].tabs.push(ResultTab {
             uid: shell::new_uid(),
@@ -1805,6 +1857,7 @@ impl DataFastzApp {
             source_name,
             title: format!("DDL {name}"),
             ddl: Some(text),
+            ddl_note: Some(d.ddl_note().to_owned()),
             ..Default::default()
         });
         self.consoles[self.active].active_tab = self.consoles[self.active].tabs.len() - 1;
@@ -1831,7 +1884,7 @@ impl DataFastzApp {
             }
             return;
         }
-        match build_dml(t, self.columns()) {
+        match build_dml(t, self.dialect()) {
             Ok(statements) => {
                 let commit = self.tx_mode == TxMode::Auto;
                 let id = self.new_request(tab);
@@ -1922,7 +1975,12 @@ impl DataFastzApp {
             let bound: Vec<sql::Statement> = statements
                 .into_iter()
                 .map(|st| sql::Statement {
-                    text: sql::bind_parameters(&st.text, &self.param_values),
+                    // Engines with bind parameters keep `:name` until sent.
+                    text: if self.dialect().binds_parameters() {
+                        st.text
+                    } else {
+                        sql::bind_parameters(&st.text, &self.param_values)
+                    },
                     range: st.range,
                 })
                 .collect();
@@ -2290,6 +2348,7 @@ impl DataFastzApp {
                     &self.consoles[self.active].editor,
                     caret,
                     self.tables(),
+                    self.dialect().keywords(),
                     forced,
                 )
             } else {
@@ -2634,6 +2693,7 @@ impl DataFastzApp {
         }
         self.resolve_pk(active);
         let keys = self.key_marks(active);
+        let dialect = self.dialect();
 
         if let Some(text) = self.consoles[self.active].tabs[active].ddl.clone() {
             let mut paste = false;
@@ -2661,13 +2721,11 @@ impl DataFastzApp {
                                 paste = true;
                             }
                         });
-                        ui.label(
-                            RichText::new(
-                                "generated from the catalog (pg_class / pg_attribute / pg_constraint / pg_index)",
-                            )
-                            .size(FS_SMALL)
-                            .color(p.text_faint),
-                        );
+                        let note = self.consoles[self.active].tabs[active]
+                            .ddl_note
+                            .clone()
+                            .unwrap_or_default();
+                        ui.label(RichText::new(note).size(FS_SMALL).color(p.text_faint));
                     });
                 });
             if paste {
@@ -3055,7 +3113,7 @@ impl DataFastzApp {
                     stats_panel(ui, t);
                     ui.add_space(S1);
                 }
-                if table::filter_bar(ui, t, server).apply {
+                if table::filter_bar(ui, t, server, dialect).apply {
                     o.nav = Some(Nav::Offset(0));
                 }
                 ui.add_space(S1);
@@ -3299,7 +3357,7 @@ impl DataFastzApp {
         }
         if o.want_preview {
             let t = &self.consoles[self.active].tabs[active];
-            let preview = match build_dml(t, self.columns()) {
+            let preview = match build_dml(t, self.dialect()) {
                 Ok(d) => d
                     .into_iter()
                     .map(|d| d.preview)
@@ -3350,7 +3408,7 @@ impl DataFastzApp {
         let Some(t) = self.consoles[self.active].tabs.get(tab) else {
             return;
         };
-        let sql = t.base_select();
+        let sql = t.base_select(self.dialect());
         let path = export::file_path(&t.title, format.ext());
         let label = format.label();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3387,19 +3445,20 @@ impl DataFastzApp {
                 filter,
                 ..
             } => {
+                let d = self.dialect();
                 let mut s = format!(
                     "select count(*) from {}.{} t",
-                    quote_ident(schema),
-                    quote_ident(name)
+                    d.quote_ident(schema),
+                    d.quote_ident(name)
                 );
-                let w = view::where_clause(filter, &t.chips);
+                let w = view::where_clause_in(d, filter, &t.chips);
                 if !w.is_empty() {
                     s.push_str(" where ");
                     s.push_str(&w);
                 }
                 s
             }
-            _ => format!("select count(*) from ({}) t", t.base_select()),
+            _ => format!("select count(*) from ({}) t", t.base_select(self.dialect())),
         };
         let id = self.next_id;
         self.next_id += 1;
@@ -3409,6 +3468,7 @@ impl DataFastzApp {
         self.consoles[self.active].db.send(Request::Run {
             id,
             sql,
+            params: Vec::new(),
             offset: 0,
             page_size: 1,
             mode: RunMode::Console,
@@ -3755,28 +3815,18 @@ fn clone_row(t: &mut ResultTab, row: usize) {
     t.scroll_to = Some(new_row);
 }
 
-/// SQL cast for a text parameter so the server converts it to the column type.
-fn cast_for(type_name: &str) -> String {
-    if type_name.is_empty() {
-        return String::new();
-    }
-    let ty = match type_name.strip_prefix('_') {
-        Some(inner) => format!("{inner}[]"),
-        None => type_name.to_owned(),
-    };
-    format!("::{ty}")
-}
-
 /// One statement under construction: placeholder form + literal preview.
 struct StmtBuilder {
+    d: &'static dyn db::Dialect,
     sql: String,
     preview: String,
     params: Vec<Option<String>>,
 }
 
 impl StmtBuilder {
-    fn new(head: &str) -> Self {
+    fn new(d: &'static dyn db::Dialect, head: &str) -> Self {
         Self {
+            d,
             sql: head.to_owned(),
             preview: head.to_owned(),
             params: Vec::new(),
@@ -3788,9 +3838,10 @@ impl StmtBuilder {
     }
     fn param(&mut self, v: Option<&str>, type_name: &str) {
         self.params.push(v.map(str::to_owned));
-        let cast = cast_for(type_name);
-        self.sql.push_str(&format!("${}{cast}", self.params.len()));
-        self.preview.push_str(&sql::literal(v));
+        let cast = self.d.param_cast(type_name);
+        let ph = self.d.placeholder(self.params.len());
+        self.sql.push_str(&format!("{ph}{cast}"));
+        self.preview.push_str(&self.d.literal(v));
         self.preview.push_str(&cast);
     }
     fn finish(mut self, expected: u64) -> Dml {
@@ -3805,25 +3856,13 @@ impl StmtBuilder {
     }
 }
 
-/// Types PostgreSQL cannot compare with `=` (left out of an all-column WHERE).
-fn comparable(type_name: &str) -> bool {
-    !matches!(
-        type_name,
-        "json" | "xml" | "point" | "line" | "lseg" | "box" | "polygon" | "path"
-    )
-}
-
 /// Staged edits → DELETE, UPDATE, INSERT statements (in that order).
-fn build_dml(
-    t: &ResultTab,
-    columns: &HashMap<(String, String), Vec<ColumnInfo>>,
-) -> Result<Vec<Dml>, String> {
+fn build_dml(t: &ResultTab, d: &'static dyn db::Dialect) -> Result<Vec<Dml>, String> {
     let page = t.page.as_ref().ok_or("no page")?;
     let (schema, name, _) = t.table().ok_or("not a table result")?;
-    let table = format!("{}.{}", quote_ident(schema), quote_ident(name));
+    let table = format!("{}.{}", d.quote_ident(schema), d.quote_ident(name));
     let pk = t.pk.as_ref().ok_or("primary key not known yet")?;
     let hidden = t.hidden_col();
-    let _ = columns;
 
     // Columns that identify a row: PK, else ctid, else every comparable column.
     let key_cols: Vec<usize> = if !pk.is_empty() {
@@ -3842,7 +3881,7 @@ fn build_dml(
         vec![h]
     } else {
         (0..page.columns.len())
-            .filter(|&i| comparable(&page.columns[i].type_name))
+            .filter(|&i| d.comparable(&page.columns[i].type_name))
             .collect()
     };
     if key_cols.is_empty() {
@@ -3856,7 +3895,7 @@ fn build_dml(
                 b.push(" and ");
             }
             let col = &page.columns[c];
-            b.push(&quote_ident(&col.name));
+            b.push(&d.quote_ident(&col.name));
             match page.rows[row][c].as_deref() {
                 None => b.push(" is null"),
                 Some(v) => {
@@ -3869,7 +3908,7 @@ fn build_dml(
 
     let mut out = Vec::new();
     for &row in &t.pending.deleted {
-        let mut b = StmtBuilder::new(&format!("delete from {table}"));
+        let mut b = StmtBuilder::new(d, &format!("delete from {table}"));
         where_clause(&mut b, row);
         out.push(b.finish(1));
     }
@@ -3880,15 +3919,18 @@ fn build_dml(
         }
     }
     for (row, cells) in by_row {
-        let mut b = StmtBuilder::new(&format!("update {table} set "));
+        let mut b = StmtBuilder::new(d, &format!("update {table} set "));
         for (i, (c, v)) in cells.iter().enumerate() {
             if i > 0 {
                 b.push(", ");
             }
             let col = &page.columns[*c];
-            b.push(&quote_ident(&col.name));
+            b.push(&d.quote_ident(&col.name));
             b.push(" = ");
             match v {
+                Some(DEFAULT_TEXT) if !d.default_keyword() => {
+                    return Err(format!("{} has no DEFAULT in UPDATE", d.name()));
+                }
                 Some(DEFAULT_TEXT) => b.push("default"),
                 other => b.param(*other, &col.type_name),
             }
@@ -3897,15 +3939,21 @@ fn build_dml(
         out.push(b.finish(1));
     }
     for cells in &t.pending.inserted {
-        let mut b = StmtBuilder::new(&format!("insert into {table} ("));
+        let mut b = StmtBuilder::new(d, &format!("insert into {table} ("));
+        // Without a DEFAULT keyword (SQLite) a defaulted column is left out.
         let cols: Vec<usize> = (0..page.columns.len())
             .filter(|&i| Some(i) != hidden)
+            .filter(|&i| d.default_keyword() || cells[i].as_deref() != Some(DEFAULT_TEXT))
             .collect();
+        if cols.is_empty() {
+            out.push(StmtBuilder::new(d, &format!("insert into {table} default values")).finish(1));
+            continue;
+        }
         for (i, &c) in cols.iter().enumerate() {
             if i > 0 {
                 b.push(", ");
             }
-            b.push(&quote_ident(&page.columns[c].name));
+            b.push(&d.quote_ident(&page.columns[c].name));
         }
         b.push(") values (");
         for (i, &c) in cols.iter().enumerate() {
@@ -3953,12 +4001,10 @@ fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     Some(ctx.load_texture("logo", color, egui::TextureOptions::LINEAR))
 }
 
-/// Postgres type names that hold numbers (right-aligned, numeric stats).
-fn is_numeric_type(type_name: &str) -> bool {
-    matches!(
-        type_name,
-        "int2" | "int4" | "int8" | "float4" | "float8" | "numeric" | "money" | "oid"
-    )
+/// Columns that hold numbers (right-aligned, numeric stats), by the
+/// dialect's type mapping.
+fn is_numeric_type(c: &db::Column) -> bool {
+    c.kind == db::TypeKind::Number
 }
 
 fn is_numeric(v: &str) -> bool {
