@@ -27,7 +27,9 @@ PGHOST=127.0.0.1 PGPORT=55439 PGUSER=breakfast PGPASSWORD=breakfast PGDATABASE=b
 ```
 Dev switches (`README.md` → Run): `DATAFASTZ_AUTORUN=1`, `DATAFASTZ_EDITOR="…"`,
 `DATAFASTZ_SCREENSHOT=path.png`, `DATAFASTZ_THEME=light|dark`,
-`DATAFASTZ_DEMO=stage|submit|table:<t>|ddl:<t>|complete|history|plan|chain|palette`.
+`DATAFASTZ_DEMO=stage|submit|table:<t>|ddl:<t>|complete|history|plan|chain|palette`,
+V2: `sort|newrow|transpose|record|viewer|viewer-image|filter|export|fk`;
+`DATAFASTZ_EXPORT_DIR=dir` for whole-result exports (shoot `export` with it).
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DATAFASTZ_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
@@ -43,7 +45,8 @@ eframe needs a GL context; without Xvfb it exits at start.
 `fonts.rs`, `widgets.rs`, `toast.rs`, `palette.rs` command palette) · `src/app/mod.rs` (app state,
 consoles, result view, explorer, history, demo driver) · `src/app/shell.rs` (top/activity/status
 bars, egui_dock layout + persistence, palette actions) · `src/app/grid.rs` (data grid, plan view,
-stats) · `src/db.rs` (tokio-postgres worker, requests/responses,
+stats) · `src/app/table.rs` (filter bar, find, pager, banner, cell viewer, record form) ·
+`src/view.rs` (sort comparator, filter chips → WHERE) · `src/db.rs` (tokio-postgres worker, requests/responses,
 introspection, paging, submit) · `src/sql.rs` (split, select-to-run, identifiers, `:name`
 parameters) · `src/complete.rs` · `src/ddl.rs` · `src/export.rs` · `src/plan.rs` ·
 `assets/fonts/` (Inter subset without PUA, IBM Plex Mono, IBM Plex Sans Thai Looped; OFL) · `docs/` (logo, screenshots, plan, devlog) ·

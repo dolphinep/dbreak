@@ -1,5 +1,98 @@
 # DataFastz devlog
 
+## V2 — data table (Dec 2026)
+
+**Goal.** PLAN §3-A items 1–10: do the four things from the owner's clip (sort,
+edit, delete, add) without scrolling to find the row and without reading the
+Output tab, plus the grid tools a daily driver needs.
+
+### What we built
+
+- `src/view.rs` (pure, tested): column kinds, a typed comparator (money-aware
+  numbers, timestamps with offsets / time-of-day / ±infinity as epoch seconds,
+  case-folded text, NULLs last both ways), multi-key stable sort, header-click
+  rules, filter chips (`=`, `is distinct from`, `>`…, contains / starts with as
+  `::text ilike` with escaped wildcards, `in`, null tests) → SQL and → client
+  matcher, `where_clause` joining the free text and the chips.
+- `src/export.rs`: TSV / CSV / JSON / INSERT / UPDATE (by key) / Markdown
+  formatters and a streaming `Writer` used by the worker.
+- `src/db.rs`: `Request::Export` with progress, cancel flag and elapsed time;
+  `Response::Error` carries the failing statement for the banner.
+- `src/app/grid.rs`: the grid rewritten around a display order (sort, page
+  filter, inserted rows), range selection, find highlights, cell and header
+  context menus, frozen first column, width capture.
+- `src/app/table.rs`: filter bar, find bar, error banner, export strip, pager,
+  cell viewer window, record form; `shell.rs`: Record dock tab, palette actions
+  (transpose, record, find, density, freeze), grid prefs in `settings.json`.
+- Demo modes `sort`, `newrow`, `transpose`, `record`, `viewer`, `viewer-image`,
+  `filter`, `export`, `fk` and the `v2-*.png` screenshots.
+
+### Decisions
+
+- **Display permutation, not moving rows.** Staged edits are keyed by the row's
+  index in the loaded page (inserts at `n_db + k`). Sorting or page-filtering
+  only builds a `Vec<usize>` of display positions each frame, so an edit, a
+  pending delete or the selection can never jump to another row. New rows carry
+  an "after row r" anchor so they show under the row they were added from.
+- **Explorer tables sort and filter on the server, console results on the
+  client.** A console result is whatever the user's SQL returned; rewriting it
+  with `ORDER BY` would change its meaning. The pager says "sorted on this page"
+  / "filtered on this page" so nobody mistakes it for the whole result.
+- **Console totals are already exact** (the console streams every row), so the
+  `500+` / `count` button only appears for explorer tables, which page with a
+  look-ahead row.
+- **Export through a cursor instead of an OFFSET/LIMIT loop.** `BEGIN READ
+  ONLY` → `DECLARE … NO SCROLL CURSOR` → `FETCH 1000` until empty → `CLOSE`
+  → `ROLLBACK`. One scan, one snapshot (no rows skipped or doubled by
+  concurrent writes), no O(n²) offsets. Inside a user transaction it reuses it.
+  Cancel is an `AtomicBool` checked between fetches.
+- **Pager under the grid**, not in the toolbar: the toolbar keeps actions, the
+  bar keeps position, and the toolbar stopped wrapping on narrow docks.
+- **Frozen first column = two tables** side by side sharing one vertical
+  offset; egui_extras has no sticky columns.
+- **Prefs keys:** `schema.table` for explorer tables (saved), `result:<uid>`
+  for console results (kept for the session only, never written).
+- **Grid shortcuts go to the focused result** (`focus_result`), so Cmd+C in the
+  console editor still copies editor text.
+- Transpose is a toolbar toggle and a palette command: Cmd+T is already "new
+  console".
+
+### What broke, and the fix
+
+- **Sort arrows were unreadable.** The Phosphor "sort ascending" glyphs look
+  alike at 12 px and the key index was clipped in narrow int columns. Fix:
+  plain arrow up / down, int columns 104 px wide.
+- **Timestamp order.** `…50.7103` vs `…50.71` compared as text puts the longer
+  one first; parsing fractions as numbers fixed it (a test pins it).
+- **TSV quoting** first quoted any cell containing `"`, which turned every JSON
+  value into `"{""n"": 1}"` on paste. Now only tabs, newlines or a leading quote
+  trigger quoting (the test caught it).
+- **`scroll_to_row` with `Align::Center`** cut the first row of a new insert
+  under the header; `None` (just make it visible) is right.
+- **Find did not jump** to a match on another screen; the find state now has a
+  one-shot `jump` the grid consumes.
+- **Filter bar overflow.** `available_width()` inside `horizontal_wrapped`
+  does not know the frame sizes of the next widgets, so the draft group ran
+  off the edge. We measure the room left on the row and break it ourselves.
+- **The image viewer hid its buttons**: `centered_and_justified` took all the
+  remaining height. `vertical_centered` plus a capped image size keeps the
+  footer on screen.
+- egui 0.38 API drift: `Id::new` → `Id::unique` for windows, `size_vec2` →
+  `resolution_vec2`, `ScrollArea` offset via `clamped_offset()`.
+
+### Left out (and why)
+
+- **xlsx export** — needs another crate and nobody asked; CSV opens in every
+  sheet app.
+- **Full date-time picker** — the helper shows UTC / local / epoch and "now";
+  a calendar widget is a lot of UI for little gain.
+- **Column reordering by drag** — egui_extras tables have no column drag;
+  hide / show covers the common case.
+- **Free SQL `where` for console results** — it would mean evaluating SQL on
+  the client; chips cover page filtering, and the console can just edit its SQL.
+- **Narrow result docks**: with the Record tab open the pager's right side and
+  the filter "+" can clip; the bar does not wrap yet.
+
 ## V1 — new shell (Dec 2026)
 
 **Goal.** The owner's verdict on R5: "too old — monospace grey everywhere, no

@@ -12,6 +12,58 @@ like one release at a time. Named after the channel, breakfastz.
 
 ![DataFastz V1: the new shell, connected, a console with a result and the explorer open](docs/screenshots/v1-shell.png)
 
+## V2 — data table
+
+V1 rebuilt the look; V2 makes the result grid something to work in every day:
+sort, page, add, look at and copy rows without scrolling or reading the Output
+tab.
+
+![V2: orders sorted by qty desc, then menu_id asc; the staged note follows its row](docs/screenshots/v2-sort.png)
+
+- **sort** by clicking a header (asc → desc → off), Shift+click adds a second
+  key; an arrow and the key index sit in the header. Explorer tables sort on the
+  server (`ORDER BY`, from page 1); console results sort the loaded rows on the
+  client with a typed comparator (numbers numeric, dates chronological, text
+  case-folded, NULLs last). Staged edits stay with their row: the grid keeps a
+  display order over the data, it never moves the data.
+- **pagination bar** under the grid: `1–500 of 2,503`, first / prev / next /
+  last, rows per page (50 … 5,000), go to row. Unknown totals show `500+` with a
+  `count` button that runs `select count(*)`.
+- **new rows** go below the selected row (or on top), scroll into view and open
+  the first editable cell. Cmd+N adds, Cmd+Delete deletes the selected rows.
+- **transpose** (toolbar or palette) turns the current row into a form;
+  **Record** is a dock tab on the right that follows the selection, editable.
+- **cell viewer** (double-click a long value, or Enter): Text, JSON (validate,
+  format, compact, highlighted), Hex for bytea, Image for PNG / JPEG bytes, and
+  a small date-time helper (UTC, local, epoch, now). Stage the change from there.
+- **filter**: a free `where` box plus chips (`column op value`, ten operators);
+  server-side for explorer tables, "page only" for console results. Cmd+F finds
+  in the page with highlights and next / prev.
+- **copy as** TSV (Cmd+C), CSV, JSON, INSERT, Markdown or column names, from a
+  cell, a dragged / Shift+clicked range, or the cell menu (which also filters by
+  the value, sets NULL / DEFAULT and clones or deletes the row).
+- **export the whole result** to CSV, JSON, SQL INSERT or SQL UPDATE: streamed
+  through a server-side cursor in a read-only transaction, with a row counter
+  and Cancel. Files go to `~/Downloads` (`DATAFASTZ_EXPORT_DIR` overrides).
+  Page-only clipboard copies stay in the same menu.
+- **errors next to the grid**: a red banner with the message, the failing
+  statement behind "show statement", and dismiss; the toast and the Output log
+  stay.
+- **column prefs**: widths per table remembered, hide / show columns from the
+  header menu, freeze the first column, compact / normal density; saved in
+  `settings.json`.
+
+| | |
+|---|---|
+| ![filter chips and find](docs/screenshots/v2-filter.png) | ![JSON cell viewer](docs/screenshots/v2-viewer.png) |
+| `where price > 50` + two chips, Cmd+F `เมนู 45` (3 / 8) | cell viewer, JSON tab |
+| ![record panel](docs/screenshots/v2-record.png) | ![transpose](docs/screenshots/v2-transpose.png) |
+| Record dock tab beside the grid | transposed row with a staged edit |
+| ![new row](docs/screenshots/v2-newrow.png) | ![image viewer](docs/screenshots/v2-viewer-image.png) |
+| new row under the selection, name cell open | bytea shown as an image |
+| ![export](docs/screenshots/v2-export.png) | ![FK error banner](docs/screenshots/v2-fk.png) |
+| whole table exported to CSV (2,502 rows) | submit hits a foreign key: banner + statement |
+
 ## V1 — new shell
 
 R1–R5 rebuilt the behaviour; V1 rebuilds the look. Same features, new frame:
@@ -168,9 +220,12 @@ Developer switches: `DATAFASTZ_AUTORUN=1` runs the console once after connecting
 `DATAFASTZ_SCREENSHOT=path.png` saves a frame once results arrive and quits,
 `DATAFASTZ_THEME=light|dark` overrides the saved theme,
 `DATAFASTZ_DEMO=stage|submit|table:<name>|ddl:<name>|complete|history|plan|chain|palette` scripts grid
-edits / an explorer-opened table / a DDL tab / the completion popup / a second console with the history panel and a parameter prompt / an explain-analyze plan / a failing chain with results in editor / the command palette (used for the screenshots in `docs/` and smoke tests). Demo and screenshot runs never read or write the saved layout and settings.
+edits / an explorer-opened table / a DDL tab / the completion popup / a second console with the history panel and a parameter prompt / an explain-analyze plan / a failing chain with results in editor / the command palette (used for the screenshots in `docs/` and smoke tests).
+V2 adds `sort|newrow|transpose|record|viewer|viewer-image|filter|export|fk` (the `v2-*.png` shots; `fk` tries a delete that a foreign key refuses, and is rolled back),
+and `DATAFASTZ_EXPORT_DIR=dir` changes where whole-result exports are written. Demo and screenshot runs never read or write the saved layout and settings.
 
-Keys: Cmd+Enter run · Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close result · Cmd+Shift+H history · Cmd+Shift+E explain · Cmd+Shift+O output · Ctrl+Space complete.
+Keys: Cmd+Enter run (in a result: Submit) · Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close result · Cmd+Shift+H history · Cmd+Shift+E explain · Cmd+Shift+O output · Ctrl+Space complete.
+In a result: Cmd+F find · Cmd+C copy as TSV · Cmd+A select all · Enter cell viewer · Cmd+N new row · Cmd+Delete delete rows · arrows / Shift+arrows move / extend.
 
 ## Roadmap
 
@@ -181,7 +236,8 @@ Keys: Cmd+Enter run · Cmd+K palette · Cmd+B side panel · Cmd+T new console ·
 | R3 | schema explorer with DDL and completion |
 | R4 | sessions, query history, export, `:name` parameters, keymap |
 | R5 | explain plan, error chain prompt, results in editor, column stats |
-| V1 | new shell: design system, dock, command palette, toasts, light theme (this one) |
+| V1 | new shell: design system, dock, command palette, toasts, light theme |
+| V2 | data table: sort, pagination bar, new rows, transpose / record, cell viewer, filter chips + find, copy as / streamed export, error banner, column prefs (this one) |
 | next | see `docs/PLAN.md`; dialects if the series continues |
 
 ## Fonts
