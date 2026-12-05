@@ -38,12 +38,14 @@ impl DBreakApp {
         let p = pal(ui);
         let idx = self.console_result_indices(ci);
         let Some(&last) = idx.last() else {
+            let run = crate::keymap::label(crate::keymap::Cmd::Run);
+            let hide = crate::keymap::label(crate::keymap::Cmd::ToggleToolWindow);
             w::empty_state(
                 ui,
                 icon::ROWS,
                 "No results yet",
                 "Run a statement in this console. Tables from the explorer open above.",
-                &[("⌘↵", "run at caret"), ("⌘J", "hide this pane")],
+                &[(&run, "run at caret"), (&hide, "hide this pane")],
             );
             return;
         };
@@ -90,7 +92,10 @@ impl DBreakApp {
                                             )
                                             .frame(false),
                                         )
-                                        .on_hover_text("close this result (⌘W)")
+                                        .on_hover_text(crate::keymap::hint(
+                                            "close this result",
+                                            crate::keymap::Cmd::CloseResult,
+                                        ))
                                         .clicked()
                                 {
                                     close = Some(i);

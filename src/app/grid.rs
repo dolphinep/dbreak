@@ -1654,7 +1654,7 @@ fn keyboard(
         ui.ctx().copy_text(text);
         out.copied = Some(label);
     }
-    if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) {
+    if ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::GridSelectAll)) {
         t.selected = Some((view[0], vis[0]));
         t.sel_end = Some((view[view.len() - 1], vis[vis.len() - 1]));
         return;

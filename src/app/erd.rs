@@ -1366,10 +1366,22 @@ fn design_tools(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mu
         ds.placing = false;
     }
     w::toolbar_group(ui, |ui| {
-        if w::icon_button(ui, icon::ARROW_U_UP_LEFT, "undo (⌘Z)").clicked() {
+        if w::icon_button(
+            ui,
+            icon::ARROW_U_UP_LEFT,
+            &crate::keymap::hint("undo", crate::keymap::Cmd::ErdUndo),
+        )
+        .clicked()
+        {
             ds.undo();
         }
-        if w::icon_button(ui, icon::ARROW_U_UP_RIGHT, "redo (⇧⌘Z)").clicked() {
+        if w::icon_button(
+            ui,
+            icon::ARROW_U_UP_RIGHT,
+            &crate::keymap::hint("redo", crate::keymap::Cmd::ErdRedo),
+        )
+        .clicked()
+        {
             ds.redo();
         }
     });

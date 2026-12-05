@@ -32,7 +32,9 @@ mod export_dialog;
 mod files;
 mod find_panel;
 mod grid;
+mod history;
 mod import_dialog;
+mod keymap_page;
 mod mcp;
 mod menus;
 mod shell;
@@ -466,6 +468,12 @@ struct HistoryEntry {
     #[serde(default)]
     source: String,
     sql: String,
+    /// W4a: order number in this run (not saved; set on load).
+    #[serde(skip)]
+    seq: u64,
+    /// W4a: did it run without an error? None = older entry / still running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ok: Option<bool>,
 }
 
 /// Most recent statements kept (older ones fall off the file).
@@ -483,7 +491,16 @@ pub struct DBreakApp {
 
     history: Vec<HistoryEntry>,
     show_history: bool,
-    history_filter: String,
+    /// W4a: history panel search + filters.
+    hist: history::HistoryState,
+    /// W4a: pinned statements (`<ws>/favorites.toml`).
+    favorites: Vec<history::Favorite>,
+    /// W4a: request id → history seq, waiting for ok / error.
+    hist_pending: HashMap<u64, u64>,
+    /// W4a: ⌘E recent statements popup.
+    recent: Option<history::RecentPopup>,
+    /// W4a: keymap page.
+    keymap_page: keymap_page::KeymapPage,
     /// W4a: keyword case used by Format (settings.json).
     keyword_case: crate::format::KeywordCase,
     /// W4a: ⇧F6 rename popup.
@@ -846,7 +863,11 @@ impl DBreakApp {
             next_id: 1,
             history: if persist { load_history() } else { Vec::new() },
             show_history: false,
-            history_filter: String::new(),
+            hist: Default::default(),
+            favorites: Vec::new(),
+            hist_pending: HashMap::new(),
+            recent: None,
+            keymap_page: Default::default(),
             keyword_case: settings.keyword_case,
             rename: None,
             param_prompt: None,
@@ -934,6 +955,10 @@ impl DBreakApp {
             ai: settings_ai,
             mcp: mcp::McpState::new(settings_mcp),
         };
+        app.load_favorites();
+        if let Some(note) = keymap_page::load_keymap(app.persist) {
+            app.log(note, true);
+        }
         if layout_migrated {
             app.log(
                 "layout: the saved layout is from before the editor area / tool window split \
@@ -992,8 +1017,11 @@ impl DBreakApp {
         }
     }
 
-    fn push_history(&mut self, ci: usize, sql_text: &str) {
+    fn push_history(&mut self, ci: usize, sql_text: &str) -> u64 {
+        let seq = self.history.last().map_or(0, |e| e.seq) + 1;
         let e = HistoryEntry {
+            seq,
+            ok: None,
             when: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             console: self.consoles[ci].name.clone(),
             source: self.source_name(ci),
@@ -1008,6 +1036,7 @@ impl DBreakApp {
         if self.persist {
             save_history(&self.history);
         }
+        seq
     }
 
     /// Scripted edits for DBREAK_DEMO (see field docs).
@@ -1044,6 +1073,10 @@ impl DBreakApp {
                 }
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
+            return;
+        }
+        if mode == "keymap" {
+            self.keymap_demo();
             return;
         }
         if mode == "format" || mode == "multicursor" {
@@ -1245,15 +1278,7 @@ impl DBreakApp {
         // "history": a second console in its own transaction, history panel open,
         // a `:name` parameter prompt on screen.
         if mode == "history" {
-            if self.demo_state == 0 && !self.tables().is_empty() {
-                self.show_history = true;
-                self.new_console(ctx);
-                self.consoles[self.active].editor =
-                    "select * from menu where price > :min_price order by price".into();
-                self.run_statements(sql::split(&self.consoles[self.active].editor));
-                self.param_values.insert("min_price".into(), "80".into());
-                self.demo_state = 3;
-            }
+            self.history_demo(ctx);
             return;
         }
         // V6 "assistant" / "ai-error" / "settings-ai": the chat with canned
@@ -2190,7 +2215,8 @@ impl DBreakApp {
             .take(60)
             .collect::<String>();
         self.log(format!("> {short}"), false);
-        self.push_history(ci, &st.text);
+        let seq = self.push_history(ci, &st.text);
+        self.hist_pending.insert(id, seq);
         self.consoles[ci].chain_current = Some(st.clone());
         // Engines with real bind parameters get `:name` as placeholders.
         let d = self.dialect_of(ci);
@@ -2224,6 +2250,7 @@ impl DBreakApp {
 
     /// A chained request finished (ok or not): move on, or hold for the prompt.
     fn chain_done(&mut self, ci: usize, id: u64, error: Option<String>) {
+        self.history_done(id, error.is_none());
         if self.consoles[ci].chain_id != Some(id) {
             return;
         }
@@ -2626,96 +2653,6 @@ impl DBreakApp {
         }
     }
 
-    fn history_panel(&mut self, ui: &mut egui::Ui) {
-        let p = pal(ui);
-        let mut clear = false;
-        let count = self.history.len();
-        w::panel_header(ui, "Query history", |ui| {
-            if w::icon_button(ui, icon::BROOM, "forget everything").clicked() {
-                clear = true;
-            }
-            w::badge(ui, &with_commas(count), p.text_dim, p.surface2);
-        });
-        if clear {
-            self.history.clear();
-            if self.persist {
-                save_history(&self.history);
-            }
-        }
-        search_box(ui, &mut self.history_filter, "Filter history…");
-        ui.add_space(S1);
-        let filter = self.history_filter.to_ascii_lowercase();
-        let mut paste: Option<String> = None;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for e in self.history.iter().rev() {
-                    if !filter.is_empty() && !e.sql.to_ascii_lowercase().contains(&filter) {
-                        continue;
-                    }
-                    let first = e
-                        .sql
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .chars()
-                        .take(60)
-                        .collect::<String>();
-                    let r = egui::Frame::new()
-                        .inner_margin(Margin::symmetric(S2 as i8, 3))
-                        .corner_radius(CornerRadius::same(crate::ui::tokens::RADIUS))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.add(
-                                egui::Label::new(RichText::new(first).monospace().color(p.text))
-                                    .truncate(),
-                            );
-                            ui.label(
-                                RichText::new(if e.source.is_empty() {
-                                    format!("{}  ·  {}", e.when, e.console)
-                                } else {
-                                    format!("{}  ·  {}  ·  {}", e.when, e.console, e.source)
-                                })
-                                .size(FS_SMALL)
-                                .color(p.text_faint),
-                            );
-                        })
-                        .response
-                        .interact(Sense::click());
-                    if r.hovered() {
-                        ui.painter().rect_filled(
-                            r.rect,
-                            crate::ui::tokens::RADIUS,
-                            p.row_selected.gamma_multiply(0.6),
-                        );
-                    }
-                    let r = r
-                        .on_hover_text(format!(
-                            "{}  {}  {}\n\n{}\n\nclick: paste into the console",
-                            e.when, e.console, e.source, e.sql
-                        ))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if r.clicked() {
-                        paste = Some(e.sql.clone());
-                    }
-                }
-                if self.history.is_empty() {
-                    ui.add_space(S3);
-                    ui.label(RichText::new("Statements you run show up here.").color(p.text_faint));
-                }
-            });
-        if let Some(sql_text) = paste {
-            let c = &mut self.consoles[self.active];
-            if !c.editor.ends_with('\n') && !c.editor.is_empty() {
-                c.editor.push('\n');
-            }
-            let at = c.editor.len();
-            c.editor.push_str(&sql_text);
-            c.editor.push('\n');
-            c.cursor = Some(at..at);
-        }
-    }
-
     /// One console tab: small toolbar, the editor (with line numbers and the
     /// completion popup), the chain error prompt and results-in-editor.
     /// Returns true while its editor has keyboard focus.
@@ -2742,7 +2679,7 @@ impl DBreakApp {
                     if w::icon_button(
                         ui,
                         icon::PLUS,
-                        "New console (⌘T): its own connection and transaction",
+                        &crate::keymap::hint("New console: its own connection and transaction", crate::keymap::Cmd::NewConsole),
                     )
                     .clicked()
                     {
@@ -2800,15 +2737,19 @@ impl DBreakApp {
                                 ui.add_space(S1);
                             };
                             hint(ui, ":name", "parameter");
-                            hint(ui, "⌃Space", "complete");
-                            hint(ui, "⌘↵", "run");
+                            hint(ui, &crate::keymap::label(crate::keymap::Cmd::Complete), "complete");
+                            hint(ui, &crate::keymap::label(crate::keymap::Cmd::Run), "run");
                             let used = start - ui.cursor().right();
                             ui.ctx().data_mut(|d| d.insert_temp(width_id, used));
                         } else if room >= 24.0 {
                             w::icon_button(
                                 ui,
                                 icon::QUESTION,
-                                "⌘↵ run · ⌃Space complete · :name parameter",
+                                &format!(
+                                    "{} run · {} complete · :name parameter",
+                                    crate::keymap::label(crate::keymap::Cmd::Run),
+                                    crate::keymap::label(crate::keymap::Cmd::Complete)
+                                ),
                             );
                         }
                     });
@@ -2862,7 +2803,8 @@ impl DBreakApp {
             });
         }
         let focused_now = ui.memory(|m| m.has_focus(editor_id));
-        if focused_now && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Space)) {
+        if focused_now && ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::Complete))
+        {
             forced = true;
         }
         // Stays on for the whole "complete" demo, so the popup is still open on
@@ -3103,11 +3045,8 @@ impl DBreakApp {
             }
         }
         let has_focus = output.response.has_focus();
-        let wants_run = has_focus
-            && ui.input_mut(|i| {
-                i.consume_key(Modifiers::COMMAND, Key::Enter)
-                    || i.consume_key(Modifiers::CTRL, Key::Enter)
-            });
+        let wants_run =
+            has_focus && ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::Run));
         if wants_run {
             self.consoles[self.active].completion = None;
             self.execute_at_caret();
@@ -3239,6 +3178,7 @@ impl DBreakApp {
         if let Some(at) = self.consoles[self.active].caret_rect {
             let ctx = ui.ctx().clone();
             self.rename_popup(&ctx, at);
+            self.recent_popup(&ctx, at);
         }
         if let Some(t) = tint {
             let r = ui.max_rect();
@@ -3692,7 +3632,7 @@ impl DBreakApp {
                         {
                             o.nav = Some(Nav::Offset(cur_offset));
                         }
-                        if w::icon_button(ui, icon::MAGNIFYING_GLASS, "find in page (⌘F)").clicked()
+                        if w::icon_button(ui, icon::MAGNIFYING_GLASS, &crate::keymap::hint("find in page", crate::keymap::Cmd::FindInResult)).clicked()
                         {
                             o.find = true;
                         }
@@ -3704,7 +3644,7 @@ impl DBreakApp {
                             if w::icon_button(
                                 ui,
                                 icon::PLUS,
-                                "add a row at the top, or below the selected row (⌘N)",
+                                &crate::keymap::hint("add a row at the top, or below the selected row", crate::keymap::Cmd::NewRow),
                             )
                             .clicked()
                             {
@@ -3748,9 +3688,9 @@ impl DBreakApp {
                         });
                         if w::primary_button(ui, has_pending, icon::CHECK, "Submit")
                             .on_hover_text(if has_pending {
-                                "send the staged changes in one transaction (⌘↵ in the grid)"
+                                crate::keymap::hint("send the staged changes in one transaction", crate::keymap::Cmd::SubmitGrid)
                             } else {
-                                "nothing staged yet — double-click a cell to edit"
+                                "nothing staged yet — double-click a cell to edit".to_owned()
                             })
                             .clicked()
                             && has_pending
@@ -3904,7 +3844,10 @@ impl DBreakApp {
                 ui.add_space(S1);
                 // Find (Cmd+F).
                 if o.find
-                    || (has_keys && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)))
+                    || (has_keys
+                        && ui.input_mut(|i| {
+                            crate::keymap::consume(i, crate::keymap::Cmd::FindInResult)
+                        }))
                 {
                     let f = t.find.get_or_insert_with(Default::default);
                     f.focus = true;
@@ -4046,13 +3989,10 @@ impl DBreakApp {
                 }
                 // Grid shortcuts (the result has focus, no text field does).
                 if has_keys && editable {
-                    if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
+                    if ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::NewRow)) {
                         o.add_row = true;
                     }
-                    if ui.input_mut(|i| {
-                        i.consume_key(Modifiers::COMMAND, Key::Backspace)
-                            || i.consume_key(Modifiers::COMMAND, Key::Delete)
-                    }) {
+                    if ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::DeleteRows)) {
                         o.delete_rows = true;
                     }
                 }
@@ -4074,10 +4014,7 @@ impl DBreakApp {
                     && has_pending
                     && !ui.memory(|m| m.focused().is_some())
                     && ui.ui_contains_pointer()
-                    && ui.input_mut(|i| {
-                        i.consume_key(Modifiers::COMMAND, Key::Enter)
-                            || i.consume_key(Modifiers::CTRL, Key::Enter)
-                    })
+                    && ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::SubmitGrid))
                 {
                     o.submit = true;
                 }
@@ -4312,8 +4249,10 @@ impl eframe::App for DBreakApp {
         }
         self.drain_responses();
         self.poll_find();
+        // A chord being recorded on the Keymap page takes every key.
+        self.keymap_capture(ui.ctx());
         // ⌘⇧F before anything that takes ⌘F (find in a result).
-        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::F)) {
+        if ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::FindInFiles)) {
             self.open_find(None, None);
         }
         self.ai_poll();
@@ -4339,6 +4278,7 @@ impl eframe::App for DBreakApp {
         self.param_window(&ctx);
         self.keymap(&ctx);
         self.about_window(&ctx);
+        self.keymap_window(&ctx);
         self.export_window(&ctx);
         self.import_window(&ctx);
         self.compare_window(&ctx);
@@ -4354,40 +4294,45 @@ impl eframe::App for DBreakApp {
 }
 
 impl DBreakApp {
-    /// Global shortcuts (DataGrip-like where it makes sense):
-    /// Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close
-    /// result tab · Cmd+Shift+H history · Cmd+Shift+O output · F5 reload page.
+    /// Global shortcuts, from the keymap registry (`crate::keymap`, the
+    /// Keymap page shows and rebinds them).
     fn keymap(&mut self, ctx: &egui::Context) {
-        let cmd = Modifiers::COMMAND;
-        let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-        if ctx.input_mut(|i| i.consume_key(cmd, Key::K) || i.consume_key(cmd_shift, Key::P)) {
+        use crate::keymap::{Cmd, consume};
+        let hit = |c: Cmd| ctx.input_mut(|i| consume(i, c));
+        if hit(Cmd::Palette) {
             self.palette.toggle();
         }
-        if ctx.input_mut(|i| i.consume_key(cmd, Key::B)) {
+        if hit(Cmd::ToggleSide) {
             self.run_action(ctx, shell::Action::ToggleSide);
         }
-        if ctx.input_mut(|i| i.consume_key(cmd, Key::T)) {
+        if hit(Cmd::NewConsole) {
             self.new_console(ctx);
         }
-        if ctx.input_mut(|i| i.consume_key(cmd, Key::W)) {
+        if hit(Cmd::CloseResult) {
             self.run_action(ctx, shell::Action::CloseResult);
         }
-        if ctx.input_mut(|i| i.consume_key(cmd, Key::I)) {
+        if hit(Cmd::Assistant) {
             self.ask(Ask::WriteQuery);
         }
-        if ctx.input_mut(|i| i.consume_key(cmd_shift, Key::H)) {
+        if hit(Cmd::ToggleHistory) {
             self.show_history = !self.show_history;
         }
-        if ctx.input_mut(|i| i.consume_key(cmd_shift, Key::E)) {
+        if hit(Cmd::Explain) {
             self.explain_at_caret(false);
         }
-        if ctx.input_mut(|i| i.consume_key(cmd_shift, Key::O)) {
+        if hit(Cmd::ToggleOutput) {
             self.show_log = !self.show_log;
         }
-        if ctx.input_mut(|i| i.consume_key(cmd, Key::J)) {
+        if hit(Cmd::ToggleToolWindow) {
             self.tool_collapse = Some(None);
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) {
+        if hit(Cmd::FocusTerminal) {
+            self.run_action(ctx, shell::Action::FocusTerminal);
+        }
+        if hit(Cmd::Keymap) {
+            self.keymap_page.open = !self.keymap_page.open;
+        }
+        if hit(Cmd::ReloadPage) {
             let c = &self.consoles[self.active];
             if let Some(t) = c.tabs.get(c.active_tab)
                 && let Some(p) = &t.page
@@ -4459,6 +4404,7 @@ impl DBreakApp {
                         "compare-window",
                         "format",
                         "multicursor",
+                        "keymap",
                     ]
                     .contains(&m) =>
             {
@@ -5081,9 +5027,14 @@ fn load_history() -> Vec<HistoryEntry> {
     let Ok(text) = std::fs::read_to_string(p) else {
         return Vec::new();
     };
-    text.lines()
+    let mut h: Vec<HistoryEntry> = text
+        .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
-        .collect()
+        .collect();
+    for (i, e) in h.iter_mut().enumerate() {
+        e.seq = i as u64 + 1;
+    }
+    h
 }
 
 fn save_history(h: &[HistoryEntry]) {

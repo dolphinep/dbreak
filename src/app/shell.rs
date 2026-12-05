@@ -7,6 +7,7 @@
 //! window** (bottom) holds `Results` (the active console's results), `Output`,
 //! `Problems` (linter findings of the active console) and `Terminal`.
 
+use crate::keymap as km;
 use std::collections::HashSet;
 
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, vec2};
@@ -964,7 +965,10 @@ impl DBreakApp {
 
             let can = self.csrc(self.active).is_some();
             if w::primary_button(ui, can, icon::PLAY, "Run")
-                .on_hover_text("run the statement at the caret, or the selection (⌘↵)")
+                .on_hover_text(km::hint(
+                    "run the statement at the caret, or the selection",
+                    km::Cmd::Run,
+                ))
                 .clicked()
             {
                 self.execute_at_caret();
@@ -975,7 +979,10 @@ impl DBreakApp {
                     can,
                     icon::TREE_STRUCTURE,
                     "Explain",
-                    "EXPLAIN (FORMAT JSON) the statement at the caret (⌘⇧E)",
+                    &km::hint(
+                        "EXPLAIN (FORMAT JSON) the statement at the caret",
+                        km::Cmd::Explain,
+                    ),
                 )
                 .clicked()
                 {
@@ -1076,13 +1083,13 @@ impl DBreakApp {
                     ui,
                     &mut self.show_log,
                     icon::TERMINAL_WINDOW,
-                    "Output (⌘⇧O)",
+                    &km::hint("Output", km::Cmd::ToggleOutput),
                 );
                 w::icon_toggle(
                     ui,
                     &mut self.show_history,
                     icon::CLOCK_COUNTER_CLOCKWISE,
-                    "History (⌘⇧H)",
+                    &km::hint("History", km::Cmd::ToggleHistory),
                 );
                 ui.add_space(S1);
                 // A search-box look-alike that opens the palette.
@@ -1096,7 +1103,7 @@ impl DBreakApp {
                             ui.label(RichText::new(icon::MAGNIFYING_GLASS).color(p.text_faint));
                             ui.label(RichText::new("Search commands, tables").color(p.text_faint));
                             ui.add_space(S3);
-                            w::key_hint(ui, "⌘K");
+                            w::key_hint(ui, &km::label(km::Cmd::Palette));
                         });
                     })
                     .response
@@ -1151,7 +1158,7 @@ impl DBreakApp {
             &mut self.side,
             SideView::Explorer,
             icon::DATABASE,
-            "Explorer (⌘B)",
+            &km::hint("Explorer", km::Cmd::ToggleSide),
         );
         item(
             ui,
@@ -1180,7 +1187,7 @@ impl DBreakApp {
         }
         self.terminal_button(ui);
         let (rect, r) = ui.allocate_exact_size(vec2(ACTIVITY_BAR_W, 40.0), Sense::click());
-        let r = r.on_hover_text("Assistant (⌘I writes a query)");
+        let r = r.on_hover_text(km::hint("Assistant (writes a query)", km::Cmd::Assistant));
         if r.hovered() {
             ui.painter()
                 .rect_filled(rect.shrink2(vec2(6.0, 2.0)), 6.0, p.surface2);
@@ -1256,7 +1263,7 @@ impl DBreakApp {
                 self.results_placement = place;
                 ui.end_row();
                 ui.label(RichText::new("SQL keywords").color(p.text_dim))
-                    .on_hover_text("how Format (⌥⌘L) writes keywords");
+                    .on_hover_text(km::hint("how Format writes keywords", km::Cmd::FormatStatement));
                 ui.horizontal(|ui| {
                     for case in [
                         crate::format::KeywordCase::Upper,
@@ -1266,6 +1273,15 @@ impl DBreakApp {
                         ui.selectable_value(&mut self.keyword_case, case, case.label());
                     }
                 });
+                ui.end_row();
+                ui.label(RichText::new("Keymap").color(p.text_dim));
+                if ui
+                    .button(format!("{}  Keyboard shortcuts…", icon::KEYBOARD))
+                    .on_hover_text("every shortcut, searchable and rebindable (keymap.toml)")
+                    .clicked()
+                {
+                    self.keymap_page.open = true;
+                }
                 ui.end_row();
                 ui.label("");
                 ui.checkbox(
@@ -1482,7 +1498,7 @@ impl DBreakApp {
     // ---------------------------------------------------- command palette
 
     fn palette_entries(&self) -> Vec<(PaletteItem, Action)> {
-        let cmd = |icon: &'static str, label: &str, keys: &'static str, a: Action| {
+        let cmd = |icon: &'static str, label: &str, keys: &str, a: Action| {
             (
                 PaletteItem {
                     icon,
@@ -1494,11 +1510,16 @@ impl DBreakApp {
             )
         };
         let mut v = vec![
-            cmd(icon::PLAY, "Run statement at caret", "⌘↵", Action::Run),
+            cmd(
+                icon::PLAY,
+                "Run statement at caret",
+                &km::label(km::Cmd::Run),
+                Action::Run,
+            ),
             cmd(
                 icon::TREE_STRUCTURE,
                 "Explain plan",
-                "⌘⇧E",
+                &km::label(km::Cmd::Explain),
                 Action::Explain(false),
             ),
             cmd(
@@ -1507,7 +1528,12 @@ impl DBreakApp {
                 "",
                 Action::Explain(true),
             ),
-            cmd(icon::PLUS, "New console", "⌘T", Action::NewConsole),
+            cmd(
+                icon::PLUS,
+                "New console",
+                &km::label(km::Cmd::NewConsole),
+                Action::NewConsole,
+            ),
             cmd(
                 icon::ARROWS_LEFT_RIGHT,
                 "Toggle transpose: columns as rows (focused result)",
@@ -1529,7 +1555,7 @@ impl DBreakApp {
             cmd(
                 icon::MAGNIFYING_GLASS,
                 "Find in result page",
-                "⌘F",
+                &km::label(km::Cmd::FindInResult),
                 Action::FindInResult,
             ),
             cmd(icon::ROWS, "Toggle compact rows", "", Action::ToggleCompact),
@@ -1539,23 +1565,28 @@ impl DBreakApp {
                 "",
                 Action::ToggleFreeze,
             ),
-            cmd(icon::X, "Close result tab", "⌘W", Action::CloseResult),
+            cmd(
+                icon::X,
+                "Close result tab",
+                &km::label(km::Cmd::CloseResult),
+                Action::CloseResult,
+            ),
             cmd(
                 icon::CLOCK_COUNTER_CLOCKWISE,
                 "Toggle history",
-                "⌘⇧H",
+                &km::label(km::Cmd::ToggleHistory),
                 Action::ToggleHistory,
             ),
             cmd(
                 icon::TERMINAL_WINDOW,
                 "Toggle output",
-                "⌘⇧O",
+                &km::label(km::Cmd::ToggleOutput),
                 Action::ToggleOutput,
             ),
             cmd(
                 icon::SIDEBAR_SIMPLE,
                 "Toggle side panel",
-                "⌘B",
+                &km::label(km::Cmd::ToggleSide),
                 Action::ToggleSide,
             ),
             cmd(
@@ -1592,7 +1623,7 @@ impl DBreakApp {
             cmd(
                 icon::CARET_UP_DOWN,
                 "Collapse / expand the tool window",
-                "⌘J",
+                &km::label(km::Cmd::ToggleToolWindow),
                 Action::ToggleToolWindow,
             ),
             cmd(
@@ -1611,7 +1642,7 @@ impl DBreakApp {
             cmd(
                 icon::SPARKLE,
                 "Write query… (assistant)",
-                "⌘I",
+                &km::label(km::Cmd::Assistant),
                 Action::Ask(Ask::WriteQuery),
             ),
             cmd(
@@ -1864,8 +1895,20 @@ impl DBreakApp {
         v.push(cmd(
             icon::MAGNIFYING_GLASS,
             "Find in files…",
-            "⌘⇧F",
+            &km::label(km::Cmd::FindInFiles),
             Action::FindInFiles,
+        ));
+        v.push(cmd(
+            icon::KEYBOARD,
+            "Keymap",
+            &km::label(km::Cmd::Keymap),
+            Action::Keymap,
+        ));
+        v.push(cmd(
+            icon::TERMINAL,
+            "Show terminal",
+            &km::label(km::Cmd::FocusTerminal),
+            Action::FocusTerminal,
         ));
         // W4a editor commands (keys from the keymap registry).
         for c in editor::EDITOR_KEYS {
@@ -1939,6 +1982,11 @@ impl DBreakApp {
                 );
             }
             Action::ShowProblems => self.focus_tool = Some(Tab::Problems),
+            Action::Keymap => self.keymap_page.open = true,
+            Action::FocusTerminal => {
+                self.focus_tool = Some(Tab::Terminal);
+                self.term_focus_req = true;
+            }
             Action::ReloadSchema => {
                 if let Some(si) = self.csrc(self.active) {
                     self.reload_schema(si);
@@ -2061,6 +2109,10 @@ pub(super) enum Action {
     CompareSchemas,
     /// W4a: an editor command on the active console.
     Editor(crate::keymap::Cmd),
+    /// W4a: the Keymap page.
+    Keymap,
+    /// W4a: show the Terminal tool tab.
+    FocusTerminal,
     /// W2c: the Import from CSV window (new table in the default schema).
     ImportCsv,
     /// W2c Go to anything: schema, table, column.

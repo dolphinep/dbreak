@@ -8,7 +8,7 @@
 //! .sql. Undo / redo (⌘Z / ⇧⌘Z) over the document; autosave to
 //! `<workspace>/erd/<name>.design.json`.
 
-use egui::{Frame, KeyboardShortcut, Margin, Pos2, Rect, RichText, vec2};
+use egui::{Frame, Margin, Pos2, Rect, RichText, vec2};
 
 use super::*;
 use crate::erd::canvas::Mode;
@@ -373,12 +373,9 @@ impl DBreakApp {
         if !typing {
             let (redo, undo, del) = ui.input_mut(|i| {
                 (
-                    i.consume_shortcut(&KeyboardShortcut::new(
-                        Modifiers::COMMAND | Modifiers::SHIFT,
-                        Key::Z,
-                    )),
-                    i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Z)),
-                    i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
+                    crate::keymap::consume(i, crate::keymap::Cmd::ErdRedo),
+                    crate::keymap::consume(i, crate::keymap::Cmd::ErdUndo),
+                    crate::keymap::pressed(i, crate::keymap::Cmd::ErdDelete),
                 )
             });
             if redo {

@@ -299,7 +299,13 @@ impl DBreakApp {
         };
         let mut new = false;
         w::panel_header(ui, "Queries", |ui| {
-            if w::icon_button(ui, icon::FILE_PLUS, "New console (⌘T)").clicked() {
+            if w::icon_button(
+                ui,
+                icon::FILE_PLUS,
+                &crate::keymap::hint("New console", crate::keymap::Cmd::NewConsole),
+            )
+            .clicked()
+            {
                 new = true;
             }
             w::badge(ui, &files.len().to_string(), p.text_dim, p.surface2);

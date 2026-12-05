@@ -186,9 +186,9 @@ impl Canvas {
             if !typing {
                 let (f, plus, minus, esc) = ui.input(|i| {
                     (
-                        i.key_pressed(Key::F) && i.modifiers.is_none(),
-                        i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals),
-                        i.key_pressed(Key::Minus),
+                        crate::keymap::pressed(i, crate::keymap::Cmd::ErdFit),
+                        crate::keymap::pressed(i, crate::keymap::Cmd::ErdZoomIn),
+                        crate::keymap::pressed(i, crate::keymap::Cmd::ErdZoomOut),
                         i.key_pressed(Key::Escape),
                     )
                 });

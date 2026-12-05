@@ -51,6 +51,7 @@ const EDIT_MENU: &[Option<Cmd>] = &[
 
 /// Editor commands that take keys while the console editor has focus.
 pub(super) const EDITOR_KEYS: &[Cmd] = &[
+    Cmd::RecentStatements,
     Cmd::FormatFile,
     Cmd::FormatStatement,
     Cmd::BlockComment,
@@ -221,6 +222,15 @@ impl DBreakApp {
                     _ => editing::add_next_occurrence(&text, &all),
                 };
                 self.set_carets(ctx, ci, text, all);
+                None
+            }
+            Cmd::RecentStatements => {
+                self.recent = Some(history::RecentPopup {
+                    uid: self.consoles[ci].uid,
+                    filter: String::new(),
+                    sel: 0,
+                    focus: true,
+                });
                 None
             }
             _ => None,

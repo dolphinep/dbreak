@@ -18,7 +18,6 @@
 //!
 //! Matching is exact on modifiers (⌘⇧K never triggers ⌘K), unlike egui's
 //! `consume_key`, which ignores extra Shift / Alt.
-#![allow(dead_code)] // the Keymap page and keymap.toml come in the next W4a commit
 
 use std::collections::BTreeMap;
 use std::sync::{LazyLock, RwLock};
