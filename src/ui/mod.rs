@@ -1,4 +1,4 @@
-//! DataFastz design system: tokens (colour / spacing / type), fonts, icons
+//! DBreak design system: tokens (colour / spacing / type), fonts, icons
 //! and the small widgets every screen is built from.
 
 pub mod fonts;

@@ -57,7 +57,7 @@ pub(super) fn load_snippets(dir: Option<&Path>) -> Vec<Snippet> {
     }
 }
 
-impl DataFastzApp {
+impl DBreakApp {
     pub(super) fn queries_dir(&self) -> Option<PathBuf> {
         self.ws_dir.as_ref().map(|d| d.join("queries"))
     }
@@ -104,9 +104,8 @@ impl DataFastzApp {
             return;
         }
         let _ = std::fs::create_dir_all(&dir);
-        let text = format!(
-            "# DataFastz workspace. Passwords are in the OS keychain, never here.\n\n{body}"
-        );
+        let text =
+            format!("# DBreak workspace. Passwords are in the OS keychain, never here.\n\n{body}");
         match std::fs::write(dir.join("workspace.toml"), text) {
             Ok(()) => self.ws_saved = body,
             Err(e) => log::warn!("workspace.toml not saved: {e}"),
@@ -513,7 +512,7 @@ impl DataFastzApp {
         v
     }
 
-    /// Start DataFastz on workspace `name` in a new window; close this one
+    /// Start DBreak on workspace `name` in a new window; close this one
     /// unless `keep` (the new process reads what we flush now).
     pub(super) fn switch_workspace(&mut self, ctx: &egui::Context, name: &str, keep: bool) {
         if !wsp::valid_name(name) {

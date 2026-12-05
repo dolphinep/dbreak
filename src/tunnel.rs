@@ -7,7 +7,7 @@
 //! closes the SSH session.
 //!
 //! Host keys are checked against `~/.ssh/known_hosts` (or the file in
-//! `DATAFASTZ_KNOWN_HOSTS`); an unknown or changed key is refused — ssh to
+//! `DBREAK_KNOWN_HOSTS`); an unknown or changed key is refused — ssh to
 //! the host once from a terminal to trust it. Auth: a private key file
 //! without passphrase, or every key the ssh-agent offers.
 
@@ -45,7 +45,7 @@ impl client::Handler for Checker {
         let PublicKeyOrCertificate::PublicKey { key, .. } = key else {
             bail!("SSH host certificates are not supported");
         };
-        let known = match std::env::var_os("DATAFASTZ_KNOWN_HOSTS") {
+        let known = match crate::env::var_os("KNOWN_HOSTS") {
             Some(p) => russh::keys::check_known_hosts_path(&self.host, self.port, key, p),
             None => russh::keys::check_known_hosts(&self.host, self.port, key),
         };

@@ -1,6 +1,6 @@
 //! V6: the in-app MCP server (Streamable HTTP on 127.0.0.1, off by default)
 //! and the Settings → MCP section with setup snippets for Claude Code /
-//! Claude Desktop. The headless stdio server is `datafastz --mcp`.
+//! Claude Desktop. The headless stdio server is `dbreak --mcp`.
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
@@ -51,7 +51,7 @@ impl McpState {
     }
 }
 
-impl DataFastzApp {
+impl DBreakApp {
     /// Start / stop the HTTP server to match the setting; move MCP log
     /// lines into the Output panel. Every frame.
     pub(super) fn tick_mcp(&mut self) {
@@ -171,12 +171,12 @@ impl DataFastzApp {
             "Read-only tools: list_sources, list_tables, describe_table, run_query, explain, get_erd; resource schema://<source>. Every call shows in Output.",
         ));
         let exe = if self.demo.is_some() || self.screenshot_path.is_some() {
-            "datafastz".to_owned()
+            "dbreak".to_owned()
         } else {
             std::env::current_exe()
                 .ok()
                 .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "datafastz".into())
+                .unwrap_or_else(|| "dbreak".into())
         };
         let url = self.mcp.http.as_ref().map(|h| h.url());
         let mut copied = None;

@@ -373,9 +373,9 @@ impl Writer {
     }
 }
 
-/// Folder for saved files: `$DATAFASTZ_EXPORT_DIR`, else `~/Downloads`.
+/// Folder for saved files: `$DBREAK_EXPORT_DIR`, else `~/Downloads`.
 pub fn save_dir() -> std::path::PathBuf {
-    if let Some(d) = std::env::var_os("DATAFASTZ_EXPORT_DIR") {
+    if let Some(d) = crate::env::var_os("EXPORT_DIR") {
         return d.into();
     }
     std::env::var_os("HOME")

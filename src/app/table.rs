@@ -1293,7 +1293,7 @@ pub(super) fn record_nav(ui: &mut egui::Ui, t: &mut ResultTab, view: &[usize]) -
     Some(row)
 }
 
-impl DataFastzApp {
+impl DBreakApp {
     /// The Record dock tab: the focused result's selected row, vertically,
     /// editable like the grid (edits are staged in that result).
     pub(super) fn record_panel(&mut self, ui: &mut egui::Ui) {

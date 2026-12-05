@@ -1,4 +1,4 @@
-# DataFastz — notes for AI agents working in this repo
+# DBreak — notes for AI agents working in this repo
 
 A database IDE in Rust (eframe/egui 0.38), built for the breakfastz channel as a
 clean-room study of how DataGrip behaves. Read `README.md` (status per release)
@@ -10,7 +10,7 @@ and `docs/PLAN.md` (v2 roadmap) before changing anything.
   Never touch licensing or activation of any product.
 - **Identity.** Commit as `dolphinep <42509012+dolphinep@users.noreply.github.com>`
   (`git -c user.name=dolphinep -c user.email=…`). Never a real name or e-mail.
-  The remote is private (`dolphinep/datafastz`); push only when the owner asks.
+  The remote is private (`dolphinep/dbreak` once the owner renames the GitHub repo; the git remote URL is left as it is). Commit **and push** every commit (owner's rule since 5 Dec 2026): `git pull --rebase --autostash` first, never force-push.
 - **Secrets.** Never commit passwords, tokens, keys, `.env`, home paths
   (`/Users/...`). The demo DB creds (`breakfast`/`breakfast` on 127.0.0.1:55439)
   are local Docker only.
@@ -25,34 +25,34 @@ and `docs/PLAN.md` (v2 roadmap) before changing anything.
 demo/up.sh                                  # demo Postgres in Docker + seed
 PGHOST=127.0.0.1 PGPORT=55439 PGUSER=breakfast PGPASSWORD=breakfast PGDATABASE=breakfast cargo run --release
 ```
-Dev switches (`README.md` → Run): `DATAFASTZ_AUTORUN=1`, `DATAFASTZ_EDITOR="…"`,
-`DATAFASTZ_SCREENSHOT=path.png`, `DATAFASTZ_THEME=light|dark`,
-`DATAFASTZ_DEMO=stage|submit|table:<t>|ddl:<t>|complete|history|plan|chain|palette`,
+Dev switches (`README.md` → Run): `DBREAK_AUTORUN=1`, `DBREAK_EDITOR="…"`,
+`DBREAK_SCREENSHOT=path.png`, `DBREAK_THEME=light|dark`,
+`DBREAK_DEMO=stage|submit|table:<t>|ddl:<t>|complete|history|plan|chain|palette`,
 V2: `sort|newrow|transpose|record|viewer|viewer-image|filter|export|fk`;
-`DATAFASTZ_EXPORT_DIR=dir` for whole-result exports (shoot `export` with it).
+`DBREAK_EXPORT_DIR=dir` for whole-result exports (shoot `export` with it).
 V3: `sources|readonly|readonly-allow|editor` (the `v3-*.png` shots); `--workspace <name>`;
 V4: `erd|erd-light|erd-focus|graph` (the `v4-*.png` shots, need `demo/seed-erd.sql`) and
-`erd-export` (writes `docs/screenshots/v4-erd.svg`, or `$DATAFASTZ_ERD_OUT`, then quits);
-V5: `DATAFASTZ_SQLITE=demo/shop.sqlite` and `DATAFASTZ_MYSQL=mysql://breakfast:breakfast@127.0.0.1:33069/breakfast`
+`erd-export` (writes `docs/screenshots/v4-erd.svg`, or `$DBREAK_ERD_OUT`, then quits);
+V5: `DBREAK_SQLITE=demo/shop.sqlite` and `DBREAK_MYSQL=mysql://breakfast:breakfast@127.0.0.1:33069/breakfast`
 add unsaved sources (connected at start, password in memory); demos `sqlite` (with
-`DATAFASTZ_EDITOR="select * from orders"`), `mysql`, `engines` (PG* + both) → the `v5-*.png` shots.
+`DBREAK_EDITOR="select * from orders"`), `mysql`, `engines` (PG* + both) → the `v5-*.png` shots.
 V6: demos `terminal` (popup over a prod copy of the env source), `assistant`, `ai-error`, `settings-ai` → the
 `v6-*.png` shots; the assistant uses `FakeProvider` in demo/screenshot runs (never the network or a real key),
-and the MCP HTTP server never starts in them. `datafastz --mcp [--workspace <name>]` = headless MCP on stdio
-(stdout is the protocol; logs go to stderr; `DATAFASTZ_NO_KEYCHAIN=1` skips the keychain — use it with a
+and the MCP HTTP server never starts in them. `dbreak --mcp [--workspace <name>]` = headless MCP on stdio
+(stdout is the protocol; logs go to stderr; `DBREAK_NO_KEYCHAIN=1` skips the keychain — use it with a
 throwaway `HOME` when testing). Never call the real Claude API / Ollama from tests (fixtures only).
-Live engine tests are `#[ignore]`: `DATAFASTZ_TEST_MYSQL=mysql://… DATAFASTZ_TEST_PG=postgres://… cargo test live -- --ignored`;
-`DATAFASTZ_KEEP_STATE=1` lets demo/screenshot runs persist (only with a throwaway `HOME`);
-`DATAFASTZ_KNOWN_HOSTS=file` for SSH host keys. Demo/screenshot runs and tests never touch
+Live engine tests are `#[ignore]`: `DBREAK_TEST_MYSQL=mysql://… DBREAK_TEST_PG=postgres://… cargo test live -- --ignored`;
+`DBREAK_KEEP_STATE=1` lets demo/screenshot runs persist (only with a throwaway `HOME`);
+`DBREAK_KNOWN_HOSTS=file` for SSH host keys. Demo/screenshot runs and tests never touch
 the OS keychain (passwords stay in memory) — keep it that way, a prompt blocks unattended runs.
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
-`DATAFASTZ_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
+`DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
 orders) and run `demo/up.sh` afterwards. Demo/screenshot runs never touch the saved
-workspace (`~/.config/datafastz/workspaces/<ws>/`).
+workspace (`~/.config/dbreak/workspaces/<ws>/`).
 
 Headless (VPS, no display): `sudo apt install xvfb mesa-utils libgl1-mesa-dri` then
-`xvfb-run -a -s "-screen 0 2560x1640x24" env LIBGL_ALWAYS_SOFTWARE=1 ./target/release/datafastz`.
+`xvfb-run -a -s "-screen 0 2560x1640x24" env LIBGL_ALWAYS_SOFTWARE=1 ./target/release/dbreak`.
 eframe needs a GL context; without Xvfb it exits at start.
 
 ## Layout

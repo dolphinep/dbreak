@@ -38,7 +38,7 @@ pub(super) enum SideView {
     Settings,
 }
 
-/// Saved between runs in `~/.config/datafastz/settings.json`.
+/// Saved between runs in `~/.config/dbreak/settings.json`.
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Clone)]
 pub(super) struct Settings {
     pub theme: Theme,
@@ -104,7 +104,7 @@ pub(super) struct ColPrefs {
     pub hidden: std::collections::BTreeSet<String>,
 }
 
-/// A file directly under `~/.config/datafastz` (shared by all workspaces).
+/// A file directly under `~/.config/dbreak` (shared by all workspaces).
 pub(super) fn config_path(file: &str) -> Option<std::path::PathBuf> {
     Some(crate::workspace::config_root()?.join(file))
 }
@@ -227,7 +227,7 @@ fn results_leaf(tree: &mut Tree<Tab>) -> NodeIndex {
     tree.split_below(console, 0.5, vec![Tab::Results])[1]
 }
 
-impl DataFastzApp {
+impl DBreakApp {
     pub(super) fn find_console(&self, uid: u64) -> Option<usize> {
         self.consoles.iter().position(|c| c.uid == uid)
     }
@@ -539,7 +539,7 @@ impl DataFastzApp {
             .show(ui, |ui| {
                 let mut viewer = Viewer { app: self };
                 DockArea::new(&mut dock)
-                    .id(egui::Id::unique("datafastz_dock"))
+                    .id(egui::Id::unique("dbreak_dock"))
                     .style(style)
                     .show_leaf_collapse_buttons(false)
                     .show_leaf_close_all_buttons(false)
@@ -563,7 +563,7 @@ impl DataFastzApp {
             if let Some(tex) = &self.logo {
                 ui.add(egui::Image::from_texture(tex).fit_to_exact_size(vec2(22.0, 22.0)));
             }
-            ui.label(RichText::new("DataFastz").family(semibold()).size(14.5));
+            ui.label(RichText::new("DBreak").family(semibold()).size(14.5));
             ui.add_space(S2);
 
             // Data source chip: switch the active console's source, connect,
@@ -1645,7 +1645,7 @@ fn dock_style(style: &egui::Style, p: &Palette) -> egui_dock::Style {
 // -------------------------------------------------------------- tab viewer
 
 struct Viewer<'a> {
-    app: &'a mut DataFastzApp,
+    app: &'a mut DBreakApp,
 }
 
 /// True when the pointer was pressed inside this ui this frame.

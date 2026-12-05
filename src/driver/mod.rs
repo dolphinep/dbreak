@@ -654,7 +654,7 @@ impl DbHandle {
         let cancel: Arc<Mutex<Option<Canceller>>> = Arc::new(Mutex::new(None));
         let slot = cancel.clone();
         thread::Builder::new()
-            .name("datafastz-db".into())
+            .name("dbreak-db".into())
             .spawn(move || worker(req_rx, res_tx, slot, repaint))
             .expect("spawn db worker");
         Self {

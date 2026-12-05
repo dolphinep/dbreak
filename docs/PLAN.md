@@ -1,8 +1,8 @@
 <!-- copy of planning/datafastz-v2.md in the breakfastz repo (source of truth for the channel side); keep both in sync -->
 
-# DataFastz v2 — จาก "DataGrip clone" ไปเป็น IDE + data table ยุค AI
+# DBreak v2 — จาก "DataGrip clone" ไปเป็น IDE + data table ยุค AI
 
-ร่าง 5 ธ.ค. 2026 (จากปิงลองใช้ R5 แล้วบอกว่า "พอใช้ได้ แต่ยังห่าง DataGrip" + รายการ 12 ข้อ) · เอกสารนี้ = research + แผนสำหรับ subagent (Opus) ไปทำต่อ · โค้ด = repo นี้ (MIT, ตัวตน dolphinep) · GitHub **private** `dolphinep/datafastz` (สร้าง 5 ธ.ค. 2026) — push ได้เฉพาะเมื่อปิงสั่ง
+ร่าง 5 ธ.ค. 2026 (จากปิงลองใช้ R5 แล้วบอกว่า "พอใช้ได้ แต่ยังห่าง DataGrip" + รายการ 12 ข้อ) · เอกสารนี้ = research + แผนสำหรับ subagent (Opus) ไปทำต่อ · โค้ด = repo นี้ (MIT, ตัวตน dolphinep) · GitHub **private** `dolphinep/dbreak` (สร้าง 5 ธ.ค. 2026) — push ได้เฉพาะเมื่อปิงสั่ง
 
 ## 0. สิ่งที่เห็นจากคลิปปิงลอง (Screen Recording 4 ธ.ค. 23:29)
 - รัน `select * from menu` จาก console → **คลิกหัวคอลัมน์ไม่ sort** เพราะ sort เปิดเฉพาะตารางที่เปิดจาก tree (`Source::Table { from_console: false }`) — ผลจาก console ต้อง sort ฝั่ง client ได้ด้วย (DataGrip ก็ sort ฝั่ง client เมื่อผลมาจาก query)
@@ -58,7 +58,7 @@ Crate ที่ตรง egui 0.38 แล้ว: `egui_dock 0.23`, `egui-phospho
 10. Column width จำได้, ซ่อน/จัดเรียงคอลัมน์, freeze คอลัมน์แรก, row height เลือก (compact/normal)
 
 ### B. IDE shell (ความรู้สึก "เป็น IDE")
-11. **Workspace + หลาย connection พร้อมกัน** — ซ้าย: tree หลาย data source (สี/ไอคอน/กลุ่ม dev/staging/prod แบบ DataGrip, **prod = read-only + สีแดง**) · เก็บ `~/.config/datafastz/workspace.toml` (รหัสผ่านใน keychain ผ่าน `keyring` crate ไม่เก็บ plaintext) · console ผูก data source ที่สลับได้จาก dropdown · หลาย workspace = หลายหน้าต่าง (`Cmd+Shift+N`) หรือ tab แถวบนสุด
+11. **Workspace + หลาย connection พร้อมกัน** — ซ้าย: tree หลาย data source (สี/ไอคอน/กลุ่ม dev/staging/prod แบบ DataGrip, **prod = read-only + สีแดง**) · เก็บ `~/.config/dbreak/workspace.toml` (รหัสผ่านใน keychain ผ่าน `keyring` crate ไม่เก็บ plaintext) · console ผูก data source ที่สลับได้จาก dropdown · หลาย workspace = หลายหน้าต่าง (`Cmd+Shift+N`) หรือ tab แถวบนสุด
 12. **egui_dock** — ทุกอย่างเป็นแท็บลากได้: console, result, ERD, terminal, AI, plan · split แนวตั้ง/นอน · จำ layout
 13. **Command palette (Cmd+K)** — ทุกคำสั่ง + ไปตาราง/คอลัมน์/console เร็ว ("Go to table")
 14. **Save console / snippets** — console = ไฟล์จริงใน `<workspace>/queries/*.sql` (DataGrip ทำแบบนี้ตั้งแต่ 2026.2) · auto-save · snippets (`sel` → `select * from`) · query ที่ bookmark ไว้
@@ -117,7 +117,7 @@ Crate ที่ตรง egui 0.38 แล้ว: `egui_dock 0.23`, `egui-phospho
 5. MCP: เลือก source ที่จะเปิดให้ MCP เห็น (ตอนนี้ทุก source), token สำหรับ HTTP, รีสตาร์ทเองเมื่อ source เปลี่ยน
 6. แจกจริง: code signing / notarize บน macOS, build Linux / Windows ใน CI
 
-แต่ละเฟส: PR แยก, screenshot ใน `docs/screenshots/vN-*.png` ผ่าน `DATAFASTZ_DEMO`, README section, บันทึกสิ่งที่เรียนรู้ใน `docs/devlog.md` (ไฟล์ใหม่), เทส `cargo test` + `clippy -D warnings`, **ห้าม render/ทดสอบขนาน** (เครื่องปิงค้าง)
+แต่ละเฟส: PR แยก, screenshot ใน `docs/screenshots/vN-*.png` ผ่าน `DBREAK_DEMO`, README section, บันทึกสิ่งที่เรียนรู้ใน `docs/devlog.md` (ไฟล์ใหม่), เทส `cargo test` + `clippy -D warnings`, **ห้าม render/ทดสอบขนาน** (เครื่องปิงค้าง)
 
 ## 6. ความเสี่ยง / คำถามที่ต้องให้ปิงตัดสิน
 
@@ -131,4 +131,4 @@ Crate ที่ตรง egui 0.38 แล้ว: `egui_dock 0.23`, `egui-phospho
 6. Terminal ในแอปบน egui = งานหนักสุดในลิสต์ (render PTY เอง) — ทางลัด: ปุ่ม "เปิดใน Terminal.app / iTerm / Warp ด้วย env ที่ต่อ DB นี้" ก่อน แล้วค่อยทำในแอป
 
 ## 7. Brief สำหรับ subagent (ก๊อปไปใช้ได้)
-> อ่าน `docs/PLAN.md` ทั้งไฟล์ + `README.md` + `CLAUDE.md` + `src/app.rs` (โครงปัจจุบัน) ก่อน · ทำ **V1** เท่านั้น: เริ่มจาก mock 2–3 แบบ (HTML static หรือ Figma) ส่งปิงเลือก → แล้ว implement `src/ui/` design system + egui_dock shell + Cmd+K + theme โดยย้ายหน้าจอ R1–R5 เข้า dock ทั้งหมด ห้ามหายสักฟีเจอร์ · ใช้ crate ที่ตรง egui 0.38 เท่านั้น (egui_dock 0.23, egui-phosphor 0.15, egui_commonmark 0.27) · clean-room: ห้ามเปิด/ก๊อปโค้ดถอดของ DataGrip, ห้ามใช้ไอคอน/ชื่อ JetBrains · commit ตัวตน dolphinep ใน code repo, ห้าม push, ห้ามรัน build/เทสขนาน · ส่งงานเป็น screenshot ผ่าน `DATAFASTZ_SCREENSHOT` + สรุปภาษาไทย
+> อ่าน `docs/PLAN.md` ทั้งไฟล์ + `README.md` + `CLAUDE.md` + `src/app.rs` (โครงปัจจุบัน) ก่อน · ทำ **V1** เท่านั้น: เริ่มจาก mock 2–3 แบบ (HTML static หรือ Figma) ส่งปิงเลือก → แล้ว implement `src/ui/` design system + egui_dock shell + Cmd+K + theme โดยย้ายหน้าจอ R1–R5 เข้า dock ทั้งหมด ห้ามหายสักฟีเจอร์ · ใช้ crate ที่ตรง egui 0.38 เท่านั้น (egui_dock 0.23, egui-phosphor 0.15, egui_commonmark 0.27) · clean-room: ห้ามเปิด/ก๊อปโค้ดถอดของ DataGrip, ห้ามใช้ไอคอน/ชื่อ JetBrains · commit ตัวตน dolphinep ใน code repo, ห้าม push, ห้ามรัน build/เทสขนาน · ส่งงานเป็น screenshot ผ่าน `DBREAK_SCREENSHOT` + สรุปภาษาไทย

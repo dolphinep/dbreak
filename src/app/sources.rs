@@ -243,7 +243,7 @@ pub(super) enum ExplorerAct {
     Erd(usize, erd::Scope, Option<String>),
 }
 
-impl DataFastzApp {
+impl DBreakApp {
     // ------------------------------------------------------------ lookups
 
     pub(super) fn src_index(&self, id: &str) -> Option<usize> {

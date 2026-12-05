@@ -238,7 +238,7 @@ async fn connect(info: &ConnectionInfo) -> anyhow::Result<Connected> {
         .user(&info.user)
         .password(&info.password)
         .dbname(&info.database)
-        .application_name("datafastz")
+        .application_name("dbreak")
         .connect_timeout(std::time::Duration::from_secs(10));
     if info.read_only {
         config.options("-c default_transaction_read_only=on");
@@ -685,16 +685,16 @@ mod live_tests {
     use super::*;
 
     /// The worker against the demo PostgreSQL: `demo/up.sh`, then
-    /// `DATAFASTZ_TEST_PG=postgres://breakfast:breakfast@127.0.0.1:55439/breakfast
+    /// `DBREAK_TEST_PG=postgres://breakfast:breakfast@127.0.0.1:55439/breakfast
     /// cargo test pg_live -- --ignored`. Read-only: touches no rows.
     #[test]
-    #[ignore = "needs DATAFASTZ_TEST_PG (demo/up.sh)"]
+    #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
     fn pg_live_paging_plan_and_read_only() {
-        let Ok(url) = std::env::var("DATAFASTZ_TEST_PG") else {
-            eprintln!("DATAFASTZ_TEST_PG not set; skipped");
+        let Some(url) = crate::env::var("TEST_PG") else {
+            eprintln!("DBREAK_TEST_PG not set; skipped");
             return;
         };
-        let u = crate::workspace::parse_url(&url).expect("DATAFASTZ_TEST_PG");
+        let u = crate::workspace::parse_url(&url).expect("DBREAK_TEST_PG");
         let info = ConnectionInfo {
             host: u.host.unwrap_or_else(|| "127.0.0.1".into()),
             port: u.port.unwrap_or(5432),
@@ -764,15 +764,15 @@ mod live_tests {
     }
 
     /// Manual check of the SSH tunnel against a real server (needs a network,
-    /// so it is ignored by default). `DATAFASTZ_TEST_SSH=user@host:port`,
-    /// `DATAFASTZ_TEST_SSH_KEY=<key file>` (empty: ssh-agent), the `PG*`
+    /// so it is ignored by default). `DBREAK_TEST_SSH=user@host:port`,
+    /// `DBREAK_TEST_SSH_KEY=<key file>` (empty: ssh-agent), the `PG*`
     /// variables describe the database as seen from the SSH server, and
-    /// `DATAFASTZ_KNOWN_HOSTS` may point at a known_hosts file. Run with
+    /// `DBREAK_KNOWN_HOSTS` may point at a known_hosts file. Run with
     /// `cargo test ssh_tunnel_live -- --ignored`.
     #[test]
     #[ignore]
     fn ssh_tunnel_live() {
-        let target = std::env::var("DATAFASTZ_TEST_SSH").expect("DATAFASTZ_TEST_SSH");
+        let target = crate::env::var("TEST_SSH").expect("DBREAK_TEST_SSH");
         let (user, hostport) = target.split_once('@').expect("user@host:port");
         let (host, port) = hostport.rsplit_once(':').unwrap_or((hostport, "22"));
         let mut info = ConnectionInfo::from_env();
@@ -781,7 +781,7 @@ mod live_tests {
             host: host.into(),
             port: port.parse().expect("ssh port"),
             user: user.into(),
-            key_path: std::env::var("DATAFASTZ_TEST_SSH_KEY").unwrap_or_default(),
+            key_path: crate::env::var("TEST_SSH_KEY").unwrap_or_default(),
         });
         let (version, connect_ms, _) = test_connection(&info).expect("tunnel");
         assert!(version.starts_with("PostgreSQL"), "{version}");

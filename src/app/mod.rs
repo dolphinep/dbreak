@@ -410,7 +410,7 @@ struct HistoryEntry {
 /// Most recent statements kept (older ones fall off the file).
 const HISTORY_LIMIT: usize = 500;
 
-pub struct DataFastzApp {
+pub struct DBreakApp {
     explorer_filter: String,
 
     consoles: Vec<Console>,
@@ -431,10 +431,10 @@ pub struct DataFastzApp {
     log: Vec<LogLine>,
     show_log: bool,
     autorun: bool,
-    /// DATAFASTZ_SCREENSHOT=<path.png>: save a frame once results are in, then quit.
+    /// DBREAK_SCREENSHOT=<path.png>: save a frame once results are in, then quit.
     screenshot_path: Option<String>,
     screenshot_requested: bool,
-    /// DATAFASTZ_DEMO=stage|submit: stage a few edits on the first editable
+    /// DBREAK_DEMO=stage|submit: stage a few edits on the first editable
     /// result (and submit them) — used for screenshots and smoke tests.
     demo: Option<String>,
     demo_state: u8,
@@ -448,7 +448,7 @@ pub struct DataFastzApp {
     toasts: Toasts,
     palette: CommandPalette,
     logo: Option<egui::TextureHandle>,
-    /// Save layout / settings to ~/.config/datafastz (off in demo runs).
+    /// Save layout / settings to ~/.config/dbreak (off in demo runs).
     persist: bool,
     layout_saved: String,
     layout_checked_at: f64,
@@ -467,7 +467,7 @@ pub struct DataFastzApp {
     // ---- V3 workspace
     ctx: egui::Context,
     ws_name: String,
-    /// `~/.config/datafastz/workspaces/<name>` (None in demo runs).
+    /// `~/.config/dbreak/workspaces/<name>` (None in demo runs).
     ws_dir: Option<std::path::PathBuf>,
     ws_saved: String,
     sources: Vec<SourceState>,
@@ -511,15 +511,18 @@ pub struct DataFastzApp {
     mcp: mcp::McpState,
 }
 
-impl DataFastzApp {
+impl DBreakApp {
     pub fn new(cc: &eframe::CreationContext<'_>, ws_name: String) -> Self {
         crate::ui::fonts::install(&cc.egui_ctx);
         // Demo / screenshot runs never read or write the owner's saved state.
-        let unattended = std::env::var_os("DATAFASTZ_SCREENSHOT").is_some()
-            || std::env::var_os("DATAFASTZ_DEMO").is_some();
-        // DATAFASTZ_KEEP_STATE=1: shoot a real workspace (with HOME pointed
+        let unattended =
+            crate::env::var_os("SCREENSHOT").is_some() || crate::env::var_os("DEMO").is_some();
+        // DBREAK_KEEP_STATE=1: shoot a real workspace (with HOME pointed
         // somewhere harmless); the keychain stays off in unattended runs.
-        let persist = !unattended || std::env::var_os("DATAFASTZ_KEEP_STATE").is_some();
+        let persist = !unattended || crate::env::var_os("KEEP_STATE").is_some();
+        if persist {
+            crate::env::migrate_config_dir();
+        }
         let ws_dir = if persist {
             wsp::config_root().map(|root| {
                 if ws_name == wsp::DEFAULT_WORKSPACE {
@@ -536,14 +539,14 @@ impl DataFastzApp {
             Some(d) => shell::load_settings(d),
             None => Settings::default(),
         };
-        let theme = match std::env::var("DATAFASTZ_THEME").as_deref() {
-            Ok("light") => Theme::Light,
-            Ok("dark") => Theme::Dark,
+        let theme = match crate::env::var("THEME").as_deref() {
+            Some("light") => Theme::Light,
+            Some("dark") => Theme::Dark,
             _ => settings.theme,
         };
         crate::ui::tokens::apply(&cc.egui_ctx, theme);
         let ctx = cc.egui_ctx.clone();
-        let demo = std::env::var("DATAFASTZ_DEMO").ok();
+        let demo = crate::env::var("DEMO");
         let settings_terminal = settings.terminal.clone();
         let settings_ai = settings.ai.clone();
         let settings_mcp = settings.mcp.clone();
@@ -600,11 +603,8 @@ impl DataFastzApp {
                 sources.insert(0, SourceState::new(ds, false, &ctx));
             }
         }
-        // V5: DATAFASTZ_SQLITE=<file|:memory:> adds an unsaved SQLite source.
-        if let Some(path) = std::env::var("DATAFASTZ_SQLITE")
-            .ok()
-            .filter(|p| !p.is_empty())
-        {
+        // V5: DBREAK_SQLITE=<file|:memory:> adds an unsaved SQLite source.
+        if let Some(path) = crate::env::var("SQLITE").filter(|p| !p.is_empty()) {
             let ds = DataSource {
                 id: "env-sqlite".into(),
                 name: wsp::file_label(&path),
@@ -616,12 +616,9 @@ impl DataFastzApp {
             let at = sources.iter().take_while(|s| !s.saved).count();
             sources.insert(at, SourceState::new(ds, false, &ctx));
         }
-        // V5: DATAFASTZ_MYSQL=mysql://user:pass@host:port/db adds an unsaved
+        // V5: DBREAK_MYSQL=mysql://user:pass@host:port/db adds an unsaved
         // MySQL source (password kept in memory only, like PGPASSWORD).
-        if let Some(url) = std::env::var("DATAFASTZ_MYSQL")
-            .ok()
-            .filter(|u| !u.is_empty())
-        {
+        if let Some(url) = crate::env::var("MYSQL").filter(|u| !u.is_empty()) {
             match wsp::parse_url(&url) {
                 Ok(u) => {
                     let database = u.database.unwrap_or_default();
@@ -644,7 +641,7 @@ impl DataFastzApp {
                     let at = sources.iter().take_while(|s| !s.saved).count();
                     sources.insert(at, SourceState::new(ds, false, &ctx));
                 }
-                Err(e) => log::warn!("DATAFASTZ_MYSQL ignored: {e}"),
+                Err(e) => log::warn!("DBREAK_MYSQL ignored: {e}"),
             }
         }
         let has = |id: &str| sources.iter().any(|s| s.ds.id == id);
@@ -661,9 +658,9 @@ impl DataFastzApp {
         };
 
         // ---- consoles: the workspace's files, or one fresh console.
-        let default_text = std::env::var("DATAFASTZ_EDITOR")
+        let default_text = crate::env::var("EDITOR")
             .map(|s| s + "\n")
-            .unwrap_or_else(|_| "select * from menu\n".to_owned());
+            .unwrap_or_else(|| "select * from menu\n".to_owned());
         let queries = ws_dir.as_ref().map(|d| d.join("queries"));
         let mut consoles: Vec<Console> = Vec::new();
         if let Some(q) = &queries {
@@ -700,7 +697,7 @@ impl DataFastzApp {
             c.source = active_source.clone();
             consoles.push(c);
         }
-        if std::env::var_os("DATAFASTZ_EDITOR").is_some() {
+        if crate::env::var_os("EDITOR").is_some() {
             consoles[0].editor = default_text;
         }
         shell::reserve_uids(consoles.iter().map(|c| c.uid).max().unwrap_or(1));
@@ -738,8 +735,8 @@ impl DataFastzApp {
             results_in_editor: false,
             log: Vec::new(),
             show_log: true,
-            autorun: std::env::var_os("DATAFASTZ_AUTORUN").is_some(),
-            screenshot_path: std::env::var("DATAFASTZ_SCREENSHOT").ok(),
+            autorun: crate::env::var_os("AUTORUN").is_some(),
+            screenshot_path: crate::env::var("SCREENSHOT"),
             screenshot_requested: false,
             demo,
             demo_state: 0,
@@ -786,7 +783,7 @@ impl DataFastzApp {
             ai: settings_ai,
             mcp: mcp::McpState::new(settings_mcp),
         };
-        // Sources from the environment (PG*, DATAFASTZ_SQLITE / _MYSQL)
+        // Sources from the environment (PG*, DBREAK_SQLITE / _MYSQL)
         // connect at once (demos); saved sources connect when opened in the
         // explorer or used by a console.
         if app.sources.iter().any(|s| !s.saved) {
@@ -852,7 +849,7 @@ impl DataFastzApp {
         save_history(&self.history);
     }
 
-    /// Scripted edits for DATAFASTZ_DEMO (see field docs).
+    /// Scripted edits for DBREAK_DEMO (see field docs).
     fn run_demo(&mut self, ctx: &egui::Context, tab: usize) {
         let Some(mode) = self.demo.clone() else {
             return;
@@ -1232,12 +1229,12 @@ impl DataFastzApp {
                         .map(|b| format!("{b:02x}"))
                         .collect();
                     self.consoles[self.active].editor = format!(
-                        "select 1 as id, 'DataFastz logo' as name, '\\x{hex}'::bytea as photo"
+                        "select 1 as id, 'DBreak logo' as name, '\\x{hex}'::bytea as photo"
                     );
                     self.execute_at_caret();
                     // Keep the huge literal out of the editor shot.
                     self.consoles[self.active].editor =
-                        "select 1 as id, 'DataFastz logo' as name, '\\x89504e47…'::bytea as photo"
+                        "select 1 as id, 'DBreak logo' as name, '\\x89504e47…'::bytea as photo"
                             .into();
                 }
                 _ => self.open_table("public".into(), "menu".into()),
@@ -1410,7 +1407,7 @@ impl DataFastzApp {
                 {
                     self.consoles[ci].db.send(Request::SetReadOnly(false));
                 }
-                // DATAFASTZ_AUTORUN=1 runs the first console once after it connects
+                // DBREAK_AUTORUN=1 runs the first console once after it connects
                 // (handy for demos and screenshots).
                 if ci == 0 && std::mem::take(&mut self.autorun) {
                     self.active = 0;
@@ -3745,8 +3742,11 @@ impl DataFastzApp {
     }
 }
 
-impl eframe::App for DataFastzApp {
+impl eframe::App for DBreakApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        for line in crate::env::take_notes() {
+            self.log(line, false);
+        }
         self.drain_responses();
         self.ai_poll();
         self.tick_mcp();
@@ -3776,7 +3776,7 @@ impl eframe::App for DataFastzApp {
     }
 }
 
-impl DataFastzApp {
+impl DBreakApp {
     /// Global shortcuts (DataGrip-like where it makes sense):
     /// Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close
     /// result tab · Cmd+Shift+H history · Cmd+Shift+O output · F5 reload page.
@@ -4226,7 +4226,7 @@ fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str) {
         });
 }
 
-/// The DataFastz mark for the top bar (docs/logo.png).
+/// The DBreak mark for the top bar (docs/logo.png).
 fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     let img = image::load_from_memory(include_bytes!("../../docs/logo.png")).ok()?;
     let img = img.into_rgba8();

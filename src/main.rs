@@ -1,4 +1,4 @@
-//! DataFastz — a database IDE in Rust .
+//! DBreak ("DB + breakfast") — a database IDE in Rust.
 //!
 //! The "rebuild DataGrip in Rust" series: one window with a schema explorer,
 //! a SQL console with completion, an editable paged grid and DDL views,
@@ -9,6 +9,7 @@ mod app;
 mod complete;
 mod ddl;
 mod driver;
+mod env;
 mod erd;
 mod export;
 mod mcp;
@@ -20,7 +21,7 @@ mod ui;
 mod view;
 mod workspace;
 
-/// The DataFastz mark (docs/logo.png), decoded at start for the window icon.
+/// The DBreak mark (docs/logo.png), decoded at start for the window icon.
 fn window_icon() -> egui::IconData {
     let bytes = include_bytes!("../docs/logo.png");
     match image::load_from_memory(bytes) {
@@ -52,7 +53,7 @@ fn workspace_arg() -> Result<(String, bool), String> {
             name = v.to_owned();
         } else if a == "--help" || a == "-h" {
             println!(
-                "usage: datafastz [--workspace <name>] [--mcp]\n  --mcp  serve the workspace's data sources read-only over MCP (stdio), no window"
+                "usage: dbreak [--workspace <name>] [--mcp]\n  --mcp  serve the workspace's data sources read-only over MCP (stdio), no window"
             );
             std::process::exit(0);
         } else {
@@ -73,22 +74,22 @@ fn main() -> eframe::Result {
         Ok((n, false)) => n,
         Ok((n, true)) => {
             if let Err(e) = mcp::run_headless(&n) {
-                eprintln!("datafastz mcp: {e}");
+                eprintln!("dbreak mcp: {e}");
                 std::process::exit(1);
             }
             return Ok(());
         }
         Err(e) => {
-            eprintln!("datafastz: {e}");
+            eprintln!("dbreak: {e}");
             std::process::exit(2);
         }
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(if ws == workspace::DEFAULT_WORKSPACE {
-                "DataFastz".to_owned()
+                "DBreak".to_owned()
             } else {
-                format!("DataFastz — {ws}")
+                format!("DBreak — {ws}")
             })
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([900.0, 600.0])
@@ -96,8 +97,8 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "DataFastz",
+        "DBreak",
         options,
-        Box::new(move |cc| Ok(Box::new(app::DataFastzApp::new(cc, ws)))),
+        Box::new(move |cc| Ok(Box::new(app::DBreakApp::new(cc, ws)))),
     )
 }

@@ -14,4 +14,4 @@ docker run -d --name bfz-datagrip-mysql -p 33069:3306 \
 until docker exec bfz-datagrip-mysql mysql -h127.0.0.1 -ubreakfast -pbreakfast -e 'select 1' breakfast >/dev/null 2>&1; do sleep 1; done
 docker exec -i bfz-datagrip-mysql mysql -h127.0.0.1 -ubreakfast -pbreakfast breakfast < seed-mysql.sql 2>&1 >/dev/null \
   | grep -v 'Using a password' || true
-echo "demo mysql up: DATAFASTZ_MYSQL=mysql://breakfast:breakfast@127.0.0.1:33069/breakfast"
+echo "demo mysql up: DBREAK_MYSQL=mysql://breakfast:breakfast@127.0.0.1:33069/breakfast"

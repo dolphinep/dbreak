@@ -1,5 +1,5 @@
 //! Workspace model (V3): data sources, open consoles and snippets, persisted
-//! as TOML under `~/.config/datafastz/workspaces/<name>/`.
+//! as TOML under `~/.config/dbreak/workspaces/<name>/`.
 //!
 //! Layout of one workspace directory:
 //! ```text
@@ -306,10 +306,10 @@ impl WorkspaceFile {
 
 // ------------------------------------------------------------------ paths
 
-/// `~/.config/datafastz`.
+/// `~/.config/dbreak`.
 pub fn config_root() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(".config").join("datafastz"))
+    Some(PathBuf::from(home).join(".config").join("dbreak"))
 }
 
 /// Workspace names become directory names: keep them boring.

@@ -1,20 +1,20 @@
-<img src="docs/logo.svg" alt="DataFastz" width="96" align="right">
+<img src="docs/logo.svg" alt="DBreak" width="96" align="right">
 
-# DataFastz
+# DBreak
 
 A database IDE written in Rust, built as a learning project: we studied how
 DataGrip behaves (clean-room, by observing the running product and reading its
 shipped bytecode for *behaviour*, never copying code) and rebuilt the parts we
 like one release at a time. Named after the channel, breakfastz.
 
-> DataFastz is not affiliated with or endorsed by JetBrains. DataGrip is a
+> DBreak is not affiliated with or endorsed by JetBrains. DataGrip is a
 > trademark of JetBrains s.r.o. No JetBrains code, assets or text are included.
 
-![DataFastz V1: the new shell, connected, a console with a result and the explorer open](docs/screenshots/v1-shell.png)
+![DBreak V1: the new shell, connected, a console with a result and the explorer open](docs/screenshots/v1-shell.png)
 
 ## V6 — assistant, terminal, MCP
 
-The last phase connects DataFastz to the tools around it. Three pieces:
+The last phase connects DBreak to the tools around it. Three pieces:
 
 **Assistant** — a dock tab (the sparkle in the activity bar, or **Cmd+I**
 "write a query"). It talks to the **Claude API** (Messages API, streamed; key in
@@ -38,7 +38,7 @@ usage and latency sit under each reply.
 terminal (Terminal.app / iTerm2 / any app name on macOS, `$TERMINAL` or
 x-terminal-emulator on Linux, Windows Terminal or cmd) in the workspace folder
 with the source's `PGHOST`/`PGPORT`/`PGUSER`/`PGDATABASE` (`MYSQL_HOST`/…,
-`DATAFASTZ_SQLITE`) set — never the password; psql / mysql ask for it or use your
+`DBREAK_SQLITE`) set — never the password; psql / mysql ask for it or use your
 `.pgpass` / option file. A per-source **pre-connect command** (e.g.
 `cloud-sql-proxy …`) runs first. "Copy connection command" gives the matching
 `psql` / `mysql` / `sqlite3` line.
@@ -54,13 +54,13 @@ write / session words and pass the dialect's classifier; on top of that every
 MCP session is opened read-only. Two ways to run it:
 
 ```sh
-claude mcp add datafastz -- /path/to/datafastz --mcp            # stdio, no window
-claude mcp add datafastz -- /path/to/datafastz --mcp --workspace shop
-claude mcp add --transport http datafastz http://127.0.0.1:7341/mcp   # while the app runs
+claude mcp add dbreak -- /path/to/dbreak --mcp            # stdio, no window
+claude mcp add dbreak -- /path/to/dbreak --mcp --workspace shop
+claude mcp add --transport http dbreak http://127.0.0.1:7341/mcp   # while the app runs
 ```
 
 `--mcp` loads the workspace's saved sources (passwords from the keychain) plus
-`PG*` / `DATAFASTZ_SQLITE` / `DATAFASTZ_MYSQL`, logs to stderr and serves on
+`PG*` / `DBREAK_SQLITE` / `DBREAK_MYSQL`, logs to stderr and serves on
 stdin/stdout. The HTTP server is off by default (Settings → MCP server); it
 listens on 127.0.0.1 only, checks the `Host` header and refuses browser
 `Origin`s. Every call shows in the Output panel and a status-bar **MCP** chip
@@ -110,14 +110,14 @@ Try it:
 ```sh
 demo/sqlite.sh                       # builds demo/shop.sqlite (git-ignored)
 demo/mysql.sh                        # MySQL 8 in Docker on 127.0.0.1:33069
-DATAFASTZ_SQLITE=demo/shop.sqlite \
-DATAFASTZ_MYSQL=mysql://breakfast:breakfast@127.0.0.1:33069/breakfast \
+DBREAK_SQLITE=demo/shop.sqlite \
+DBREAK_MYSQL=mysql://breakfast:breakfast@127.0.0.1:33069/breakfast \
   cargo run --release                # both appear in the explorer, unsaved
 ```
 
-Screenshots: `DATAFASTZ_DEMO=sqlite` (with `DATAFASTZ_EDITOR="select * from orders"`),
+Screenshots: `DBREAK_DEMO=sqlite` (with `DBREAK_EDITOR="select * from orders"`),
 `mysql`, `engines` (all three sources set). Live tests:
-`DATAFASTZ_TEST_MYSQL=mysql://… DATAFASTZ_TEST_PG=postgres://… cargo test live -- --ignored`.
+`DBREAK_TEST_MYSQL=mysql://… DBREAK_TEST_PG=postgres://… cargo test live -- --ignored`.
 
 ## V4 — ERD
 
@@ -185,7 +185,7 @@ closing the app and opening it again brings everything back.
 - **data sources** live in `workspace.toml`: name, group (dev / staging / prod),
   colour, host, port, user, database, SSL mode, read-only, SSH tunnel.
   Passwords never go in the file: they go to the OS keychain (service
-  `datafastz`, account = the source id) through the `keyring` crate (macOS
+  `dbreak`, account = the source id) through the `keyring` crate (macOS
   Keychain, Windows Credential Manager, Secret Service on Linux). If the
   keychain refuses, the password is kept for the session only and the editor
   says so. `PG*` variables still work: they add an unsaved `env` source.
@@ -233,7 +233,7 @@ closing the app and opening it again brings everything back.
   to start with); type the abbreviation and press Tab.
 - **status bar**: source dot and name, READ-ONLY / writes open, transaction
   mode, rows · ms, caret, theme. The top-bar chip is now a source switcher.
-- **workspaces**: `~/.config/datafastz/workspaces/<name>/` with
+- **workspaces**: `~/.config/dbreak/workspaces/<name>/` with
   `workspace.toml`, `layout.json`, `settings.json`, `snippets.toml` and
   `queries/`. Palette → "Switch workspace…" / "New workspace…", or start with
   `--workspace <name>` (default `default`). Switching opens a new window
@@ -272,7 +272,7 @@ tab.
   the value, sets NULL / DEFAULT and clones or deletes the row).
 - **export the whole result** to CSV, JSON, SQL INSERT or SQL UPDATE: streamed
   through a server-side cursor in a read-only transaction, with a row counter
-  and Cancel. Files go to `~/Downloads` (`DATAFASTZ_EXPORT_DIR` overrides).
+  and Cancel. Files go to `~/Downloads` (`DBREAK_EXPORT_DIR` overrides).
   Page-only clipboard copies stay in the same menu.
 - **errors next to the grid**: a red banner with the message, the failing
   statement behind "show statement", and dismiss; the toast and the Output log
@@ -308,7 +308,7 @@ a VS Code / Zed style IDE on our own small design system, still pure egui.
   rows · ms, caret line:col, theme).
 - **dock** (egui_dock): consoles as tabs on top, every result its own tab
   below; History and Output dock too. Drag tabs to split or move them. The
-  layout is saved to `~/.config/datafastz/layout.json`, theme and side panel to
+  layout is saved to `~/.config/dbreak/layout.json`, theme and side panel to
   `settings.json`.
 - **command palette** (Cmd+K or Cmd+Shift+P): fuzzy search over commands and
   "go to table" / "show DDL" for every table.
@@ -321,7 +321,7 @@ a VS Code / Zed style IDE on our own small design system, still pure egui.
   / preview / **Submit** with an "N changes" badge (flat and faint when there is
   nothing to submit) · stats / export.
 - **light theme**: the sun/moon button in the top bar, the palette, or
-  `DATAFASTZ_THEME=light`.
+  `DBREAK_THEME=light`.
 
 | | |
 |---|---|
@@ -356,8 +356,8 @@ Not done, on purpose: other dialects (SQLite / MySQL) — `db.rs` is Postgres
 only and a dialect layer is its own project; compare-two-results; our own
 redesign of the look (next series).
 
-![DataFastz R5: explain analyze plan](docs/screenshots/r5-plan.png)
-![DataFastz R5: a failing statement in a chain, results under the editor](docs/screenshots/r5-chain.png)
+![DBreak R5: explain analyze plan](docs/screenshots/r5-plan.png)
+![DBreak R5: a failing statement in a chain, results under the editor](docs/screenshots/r5-chain.png)
 
 ### R4 "sessions, history, export"
 
@@ -366,7 +366,7 @@ redesign of the look (next series).
   multi-session behaviour we saw in the Postgres log when DataGrip opens a
   second console
 - **query history** (History / Cmd+Shift+H): every statement run, with time
-  and console, persisted to `~/.config/datafastz/history.jsonl` (last 500);
+  and console, persisted to `~/.config/dbreak/history.jsonl` (last 500);
   filter, click to paste into the active console
 - **export** of the current page from the result toolbar: copy as CSV / JSON
   to the clipboard or save to `~/Downloads/<tab>-<stamp>.csv|json` — CSV keeps
@@ -378,7 +378,7 @@ redesign of the look (next series).
 - **keymap**: Cmd+T new console, Cmd+W close result tab, Cmd+Shift+H history,
   Cmd+Shift+O output, F5 reload page
 
-![DataFastz R4: two consoles, history panel and a parameter prompt](docs/screenshots/r4-history.png)
+![DBreak R4: two consoles, history panel and a parameter prompt](docs/screenshots/r4-history.png)
 
 ### R3 "schema explorer"
 
@@ -396,7 +396,7 @@ redesign of the look (next series).
   of the tables in the statement, then tables, schemas and keywords;
   Up/Down, Tab/Enter, Esc
 
-![DataFastz R3: completion after an alias](docs/screenshots/r3-complete.png)
+![DBreak R3: completion after an alias](docs/screenshots/r3-complete.png)
 
 R2 (editing works for any result that is a plain `select * from table`,
 or a table opened from the explorer):
@@ -444,24 +444,24 @@ and connects it at start:
 PGHOST=localhost PGPORT=5432 PGUSER=me PGPASSWORD=secret PGDATABASE=mydb cargo run --release
 ```
 
-Developer switches: `DATAFASTZ_AUTORUN=1` runs the console once after connecting,
-`DATAFASTZ_EDITOR="select …"` presets the console text,
-`DATAFASTZ_SCREENSHOT=path.png` saves a frame once results arrive and quits,
-`DATAFASTZ_THEME=light|dark` overrides the saved theme,
-`DATAFASTZ_DEMO=stage|submit|table:<name>|ddl:<name>|complete|history|plan|chain|palette` scripts grid
+Developer switches: `DBREAK_AUTORUN=1` runs the console once after connecting,
+`DBREAK_EDITOR="select …"` presets the console text,
+`DBREAK_SCREENSHOT=path.png` saves a frame once results arrive and quits,
+`DBREAK_THEME=light|dark` overrides the saved theme,
+`DBREAK_DEMO=stage|submit|table:<name>|ddl:<name>|complete|history|plan|chain|palette` scripts grid
 edits / an explorer-opened table / a DDL tab / the completion popup / a second console with the history panel and a parameter prompt / an explain-analyze plan / a failing chain with results in editor / the command palette (used for the screenshots in `docs/` and smoke tests).
 V2 adds `sort|newrow|transpose|record|viewer|viewer-image|filter|export|fk` (the `v2-*.png` shots; `fk` tries a delete that a foreign key refuses, and is rolled back),
-and `DATAFASTZ_EXPORT_DIR=dir` changes where whole-result exports are written.
+and `DBREAK_EXPORT_DIR=dir` changes where whole-result exports are written.
 V3 adds `sources` (a dev and a prod copy of the env source), `readonly` (an UPDATE refused on prod), `readonly-allow` (the same, then writes allowed and the statement rerun) and `editor` (the connection editor after Test connection) — the `v3-*.png` shots.
-V4 adds `erd` (the `shop` schema with `shop.orders` selected), `erd-light`, `erd-focus` (orders + 1 hop), `graph` and `erd-export` (writes `$DATAFASTZ_ERD_OUT`, default `docs/screenshots/v4-erd.svg`, plus a PNG when `DATAFASTZ_ERD_PNG=path` is set, then quits) — the `v4-*` shots; they need `demo/seed-erd.sql`, which `demo/up.sh` loads.
+V4 adds `erd` (the `shop` schema with `shop.orders` selected), `erd-light`, `erd-focus` (orders + 1 hop), `graph` and `erd-export` (writes `$DBREAK_ERD_OUT`, default `docs/screenshots/v4-erd.svg`, plus a PNG when `DBREAK_ERD_PNG=path` is set, then quits) — the `v4-*` shots; they need `demo/seed-erd.sql`, which `demo/up.sh` loads.
 Demo and screenshot runs never read or write the saved workspace and never touch the keychain (passwords stay in memory);
-`DATAFASTZ_KEEP_STATE=1` makes them persist anyway (use it with a throwaway `HOME`).
-`DATAFASTZ_KNOWN_HOSTS=file` checks SSH host keys against another known_hosts file.
+`DBREAK_KEEP_STATE=1` makes them persist anyway (use it with a throwaway `HOME`).
+`DBREAK_KNOWN_HOSTS=file` checks SSH host keys against another known_hosts file.
 V5 adds `sqlite`, `mysql` and `engines`; V6 adds `assistant`, `ai-error`, `settings-ai` and `terminal` (the `v6-*.png` shots; the assistant answers from canned replies, no network, no key).
 `--workspace <name>` (or `-w`) opens a workspace other than `default`; `--mcp` runs the MCP server on stdio instead of the window.
 
 The SSH tunnel has a live test that is ignored by default:
-`DATAFASTZ_TEST_SSH=user@host:port DATAFASTZ_TEST_SSH_KEY=path PG…=… cargo test ssh_tunnel_live -- --ignored`.
+`DBREAK_TEST_SSH=user@host:port DBREAK_TEST_SSH_KEY=path PG…=… cargo test ssh_tunnel_live -- --ignored`.
 
 Keys: Cmd+Enter run (in a result: Submit) · Cmd+I assistant: write a query · Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close result · Cmd+Shift+H history · Cmd+Shift+E explain · Cmd+Shift+O output · Ctrl+Space complete.
 In an ERD: F fit · + / - zoom · Esc clear selection · ctrl+scroll / pinch zoom · shift-click add to selection.

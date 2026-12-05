@@ -1,4 +1,5 @@
-//! Data source passwords: the OS keychain (`keyring`, service `datafastz`,
+//! Data source passwords: the OS keychain (`keyring`, service `dbreak`,
+//! formerly `datafastz`, migrated lazily on read;
 //! account = data source id), with a session-only memory fallback.
 //!
 //! Nothing here ever logs a password. Demo / screenshot runs and tests use
@@ -6,7 +7,10 @@
 
 use std::collections::HashMap;
 
-const SERVICE: &str = "datafastz";
+const SERVICE: &str = "dbreak";
+/// Keychain service before the DBreak rename; entries move over lazily (a
+/// missing password is looked up here once and re-saved under `SERVICE`).
+const OLD_SERVICE: &str = "datafastz";
 
 pub struct Secrets {
     /// Use the OS keychain at all (off in demo runs).
@@ -49,12 +53,29 @@ impl Secrets {
                 self.memory.insert(id.to_owned(), p.clone());
                 Some(p)
             }
-            Err(keyring::Error::NoEntry) => None,
+            Err(keyring::Error::NoEntry) => self.migrate_old(id),
             Err(e) => {
                 self.unavailable(&e);
                 None
             }
         }
+    }
+
+    /// A password saved under the pre-rename service: re-save it under the
+    /// new one, drop the old entry, and return it.
+    fn migrate_old(&mut self, id: &str) -> Option<String> {
+        let old = keyring::Entry::new(OLD_SERVICE, id).ok()?;
+        let p = old.get_password().ok()?;
+        if let Ok(e) = keyring::Entry::new(SERVICE, id)
+            && e.set_password(&p).is_ok()
+        {
+            let _ = old.delete_credential();
+            crate::env::note(format!(
+                "moved the password of source {id} to the keychain service \"{SERVICE}\""
+            ));
+        }
+        self.memory.insert(id.to_owned(), p.clone());
+        Some(p)
     }
 
     /// Store a password: keychain when possible, memory otherwise. An empty

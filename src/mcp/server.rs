@@ -1,5 +1,5 @@
 //! The rmcp side: a [`ServerHandler`] over the tool layer, the stdio
-//! transport (`datafastz --mcp`) and the Streamable HTTP listener on
+//! transport (`dbreak --mcp`) and the Streamable HTTP listener on
 //! `127.0.0.1:<port>` that the app can switch on.
 
 use std::sync::Arc;
@@ -25,7 +25,7 @@ pub struct Server {
     log: LogFn,
 }
 
-const INSTRUCTIONS: &str = "DataFastz database IDE. Read-only access to the user's data sources: \
+const INSTRUCTIONS: &str = "DBreak database IDE. Read-only access to the user's data sources: \
 call list_sources first, then list_tables / describe_table / get_erd to learn the schema, and \
 run_query or explain with one SELECT-style statement at a time. Writes are refused.";
 
@@ -74,7 +74,7 @@ impl ServerHandler for Server {
                 .build(),
         )
         .with_instructions(INSTRUCTIONS)
-        .with_server_info(Implementation::new("datafastz", env!("CARGO_PKG_VERSION")))
+        .with_server_info(Implementation::new("dbreak", env!("CARGO_PKG_VERSION")))
     }
 
     async fn list_tools(
@@ -175,7 +175,7 @@ impl ServerHandler for Server {
     }
 }
 
-/// `datafastz --mcp`: serve on stdin / stdout until the client hangs up.
+/// `dbreak --mcp`: serve on stdin / stdout until the client hangs up.
 pub fn run_stdio(db: Arc<dyn Db>, log: LogFn) -> Result<(), String> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -214,7 +214,7 @@ impl HttpServer {
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
         let thread = std::thread::Builder::new()
-            .name("datafastz-mcp".into())
+            .name("dbreak-mcp".into())
             .spawn(move || {
                 let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
@@ -298,18 +298,18 @@ mod tests {
 
     #[test]
     fn setup_snippets_name_the_workspace() {
-        let s = crate::mcp::setup_snippets("datafastz", "shop", Some("http://127.0.0.1:7341/mcp"));
+        let s = crate::mcp::setup_snippets("dbreak", "shop", Some("http://127.0.0.1:7341/mcp"));
         assert_eq!(
             s[0].1,
-            "claude mcp add datafastz -- datafastz --mcp --workspace shop"
+            "claude mcp add dbreak -- dbreak --mcp --workspace shop"
         );
         assert!(
             s[1].1
                 .contains("\"args\": [\"--mcp\", \"--workspace\", \"shop\"]")
         );
         assert!(s[2].1.ends_with("http://127.0.0.1:7341/mcp"));
-        let d = crate::mcp::setup_snippets("datafastz", "default", None);
+        let d = crate::mcp::setup_snippets("dbreak", "default", None);
         assert_eq!(d.len(), 2);
-        assert_eq!(d[0].1, "claude mcp add datafastz -- datafastz --mcp");
+        assert_eq!(d[0].1, "claude mcp add dbreak -- dbreak --mcp");
     }
 }

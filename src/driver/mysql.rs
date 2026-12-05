@@ -445,7 +445,7 @@ fn options(info: &ConnectionInfo, host: &str, port: u16, tls: Option<SslOpts>) -
         // so a submit that writes an unchanged value still counts its row.
         .client_found_rows(true)
         .ssl_opts(tls)
-        .connect_attribute("program_name", "datafastz");
+        .connect_attribute("program_name", "dbreak");
     if info.read_only {
         b = b.init(vec!["SET SESSION TRANSACTION READ ONLY"]);
     }
@@ -1115,13 +1115,13 @@ mod tests {
 
     // ---------------------------------------------------------------- live
     // Against a real server: `demo/mysql.sh`, then
-    // DATAFASTZ_TEST_MYSQL=mysql://breakfast:breakfast@127.0.0.1:33069/breakfast \
+    // DBREAK_TEST_MYSQL=mysql://breakfast:breakfast@127.0.0.1:33069/breakfast \
     //   cargo test mysql_live -- --ignored
     // Each test uses its own `dfz_test_*` table and drops it.
 
     fn live_info() -> Option<ConnectionInfo> {
-        let url = std::env::var("DATAFASTZ_TEST_MYSQL").ok()?;
-        let u = crate::workspace::parse_url(&url).expect("DATAFASTZ_TEST_MYSQL");
+        let url = crate::env::var("TEST_MYSQL")?;
+        let u = crate::workspace::parse_url(&url).expect("DBREAK_TEST_MYSQL");
         Some(ConnectionInfo {
             engine: Engine::Mysql,
             host: u.host.unwrap_or_else(|| "127.0.0.1".into()),
@@ -1179,10 +1179,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs DATAFASTZ_TEST_MYSQL (demo/mysql.sh)"]
+    #[ignore = "needs DBREAK_TEST_MYSQL (demo/mysql.sh)"]
     fn mysql_live_introspection_paging_and_submit() {
         let Some(info) = live_info() else {
-            eprintln!("DATAFASTZ_TEST_MYSQL not set; skipped");
+            eprintln!("DBREAK_TEST_MYSQL not set; skipped");
             return;
         };
         let h = session(info);
@@ -1327,10 +1327,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs DATAFASTZ_TEST_MYSQL (demo/mysql.sh)"]
+    #[ignore = "needs DBREAK_TEST_MYSQL (demo/mysql.sh)"]
     fn mysql_live_read_only_session_refuses_writes() {
         let Some(mut info) = live_info() else {
-            eprintln!("DATAFASTZ_TEST_MYSQL not set; skipped");
+            eprintln!("DBREAK_TEST_MYSQL not set; skipped");
             return;
         };
         let rw = session(info.clone());

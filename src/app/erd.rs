@@ -231,7 +231,7 @@ enum ErdAct {
 /// PNG renders off the UI thread; the result comes back here.
 pub(super) type PngJob = Receiver<Result<std::path::PathBuf, String>>;
 
-impl DataFastzApp {
+impl DBreakApp {
     /// Open (or bring to the front) the diagram of `source` / `scope`.
     pub(super) fn open_erd(
         &mut self,
@@ -944,10 +944,10 @@ fn side_pane(ui: &mut egui::Ui, v: &mut ErdView, si: usize, acts: &mut Vec<ErdAc
     }
 }
 
-impl DataFastzApp {
+impl DBreakApp {
     /// Demo modes `erd`, `erd-light`, `erd-focus`, `graph`, `erd-export`: the
     /// `shop` schema with `shop.orders` selected. `erd-export` writes the
-    /// SVG to `$DATAFASTZ_ERD_OUT` (default `docs/screenshots/v4-erd.svg`) and
+    /// SVG to `$DBREAK_ERD_OUT` (default `docs/screenshots/v4-erd.svg`) and
     /// quits.
     pub(super) fn erd_demo(&mut self, ctx: &egui::Context, mode: &str) {
         match self.demo_state {
@@ -985,14 +985,14 @@ impl DataFastzApp {
                 }
                 if mode == "erd-export" {
                     let svg = self.erds.last().map(|v| v.svg(Palette::of(self.theme)));
-                    let out = std::env::var("DATAFASTZ_ERD_OUT")
-                        .unwrap_or_else(|_| "docs/screenshots/v4-erd.svg".into());
+                    let out = crate::env::var("ERD_OUT")
+                        .unwrap_or_else(|| "docs/screenshots/v4-erd.svg".into());
                     if let Some(svg) = svg {
                         match std::fs::write(&out, &svg) {
                             Ok(()) => log::info!("ERD SVG written to {out}"),
                             Err(e) => log::error!("ERD SVG not written: {e}"),
                         }
-                        if let Ok(png) = std::env::var("DATAFASTZ_ERD_PNG") {
+                        if let Some(png) = crate::env::var("ERD_PNG") {
                             match crate::erd::png::from_svg(&svg, 2.0) {
                                 Ok(bytes) => {
                                     let _ = std::fs::write(&png, bytes);

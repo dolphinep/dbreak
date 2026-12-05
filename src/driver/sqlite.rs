@@ -207,7 +207,7 @@ fn target_of(info: &ConnectionInfo) -> Target {
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
             .collect();
-        Target::Memory(format!("file:datafastz-{key}?mode=memory&cache=shared"))
+        Target::Memory(format!("file:dbreak-{key}?mode=memory&cache=shared"))
     } else {
         Target::File(expand_home(p))
     }
@@ -1079,7 +1079,7 @@ mod tests {
     #[test]
     fn sqlite_read_only_session_refuses_writes() {
         // A file opened with SQLITE_OPEN_READ_ONLY.
-        let dir = std::env::temp_dir().join(format!("datafastz-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dbreak-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("ro.sqlite");
         let _ = std::fs::remove_file(&file);

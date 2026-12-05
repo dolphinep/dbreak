@@ -21,7 +21,7 @@ pub mod context;
 pub mod fake;
 pub mod ollama;
 
-/// Keychain account of the Anthropic API key (service `datafastz`).
+/// Keychain account of the Anthropic API key (service `dbreak`).
 pub const ANTHROPIC_KEY_ID: &str = "ai-anthropic-api-key";
 pub const DEFAULT_CLAUDE_MODEL: &str = "claude-sonnet-5-5";
 pub const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
@@ -63,7 +63,7 @@ impl Default for AiSettings {
 }
 
 /// The built-in system prompt; `{dialect}` is filled in.
-pub const DEFAULT_SYSTEM: &str = "You are the assistant inside DataFastz, a database IDE. \
+pub const DEFAULT_SYSTEM: &str = "You are the assistant inside DBreak, a database IDE. \
 The user works in a {dialect} database. Answer briefly and concretely. \
 When you propose SQL, write it for the {dialect} dialect, put each statement in its own \
 ```sql block, and prefer read-only queries with a LIMIT. You cannot run anything: the user \
@@ -154,7 +154,7 @@ pub fn spawn(
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
     std::thread::Builder::new()
-        .name("datafastz-ai".into())
+        .name("dbreak-ai".into())
         .spawn(move || {
             let started = Instant::now();
             let send = |e: AiEvent| {

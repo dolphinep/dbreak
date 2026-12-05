@@ -10,4 +10,4 @@ if command -v sqlite3 >/dev/null 2>&1; then
 else
   python3 -I -c 'import sqlite3,sys; c=sqlite3.connect("shop.sqlite"); c.executescript(open("seed-sqlite.sql").read()); c.commit()'
 fi
-echo "demo sqlite ready: DATAFASTZ_SQLITE=demo/shop.sqlite"
+echo "demo sqlite ready: DBREAK_SQLITE=demo/shop.sqlite"

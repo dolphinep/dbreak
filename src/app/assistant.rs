@@ -81,7 +81,7 @@ fn clip(s: &str, n: usize) -> String {
     }
 }
 
-impl DataFastzApp {
+impl DBreakApp {
     /// Demo and screenshot runs never reach the network.
     fn ai_offline_demo(&self) -> bool {
         self.demo.is_some() || self.screenshot_path.is_some()
@@ -199,7 +199,7 @@ impl DataFastzApp {
             self.ai.system_prompt.clone()
         };
         let system = format!(
-            "{}\n\n--- context from DataFastz ---\n{}",
+            "{}\n\n--- context from DBreak ---\n{}",
             base.replace("{dialect}", dialect),
             built.text
         );

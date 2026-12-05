@@ -48,7 +48,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
         ToolDef {
             name: "list_sources",
             title: "List data sources",
-            description: "Data sources configured in DataFastz: name, engine, database, group (prod/dev/…) and whether it is read-only.",
+            description: "Data sources configured in DBreak: name, engine, database, group (prod/dev/…) and whether it is read-only.",
             schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },
         ToolDef {
@@ -177,12 +177,12 @@ pub fn check_read_only(d: &dyn Dialect, sql: &str) -> Result<String, String> {
     let first = words.first().map(String::as_str).unwrap_or("");
     if !READ_STARTS.contains(&first) {
         return Err(format!(
-            "refused: `{first}` is not a read-only statement (DataFastz MCP runs SELECT / WITH / VALUES / SHOW / EXPLAIN only)"
+            "refused: `{first}` is not a read-only statement (DBreak MCP runs SELECT / WITH / VALUES / SHOW / EXPLAIN only)"
         ));
     }
     if let Some(w) = words.iter().find(|w| FORBIDDEN.contains(&w.as_str())) {
         return Err(format!(
-            "refused: `{w}` may write or change the session; DataFastz MCP is read-only"
+            "refused: `{w}` may write or change the session; DBreak MCP is read-only"
         ));
     }
     if !d.is_read(&st) {

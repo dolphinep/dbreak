@@ -22,7 +22,7 @@ use crate::workspace::{DataSource, Kind, SslMode};
 const SECRET_VARS: [&str; 4] = [
     "PGPASSWORD",
     "MYSQL_PWD",
-    "DATAFASTZ_MYSQL",
+    "DBREAK_MYSQL",
     "ANTHROPIC_API_KEY",
 ];
 
@@ -31,7 +31,7 @@ const SECRET_VARS: [&str; 4] = [
 /// Environment for a shell working on `ds` — host, port, user and database
 /// in the variables each engine's CLI reads. Never a password.
 pub(super) fn env_vars(ds: &DataSource) -> Vec<(String, String)> {
-    let mut v: Vec<(String, String)> = vec![("DATAFASTZ_SOURCE".into(), ds.name.clone())];
+    let mut v: Vec<(String, String)> = vec![("DBREAK_SOURCE".into(), ds.name.clone())];
     let mut put = |k: &str, val: String| v.push((k.to_owned(), val));
     match ds.kind {
         Kind::Postgres => {
@@ -49,7 +49,7 @@ pub(super) fn env_vars(ds: &DataSource) -> Vec<(String, String)> {
             put("MYSQL_USER", ds.user.clone());
             put("MYSQL_DATABASE", ds.database.clone());
         }
-        Kind::Sqlite => put("DATAFASTZ_SQLITE", ds.path.clone()),
+        Kind::Sqlite => put("DBREAK_SQLITE", ds.path.clone()),
     }
     v
 }
@@ -119,7 +119,7 @@ pub(super) fn connection_command(ds: &DataSource) -> String {
 pub(super) fn unix_script(ds: &DataSource, dir: &Path) -> String {
     let mut s = String::from("#!/bin/sh\n");
     s.push_str(&format!(
-        "# DataFastz terminal for data source {} (no password in here)\n",
+        "# DBreak terminal for data source {} (no password in here)\n",
         sh_quote(&ds.name)
     ));
     s.push_str(&format!("unset {}\n", SECRET_VARS.join(" ")));
@@ -132,7 +132,7 @@ pub(super) fn unix_script(ds: &DataSource, dir: &Path) -> String {
     }
     s.push_str(&format!(
         "echo {}\n",
-        sh_quote(&format!("DataFastz · {} · {}", ds.name, ds.label()))
+        sh_quote(&format!("DBreak · {} · {}", ds.name, ds.label()))
     ));
     let pre = ds.pre_connect.trim();
     if !pre.is_empty() {
@@ -141,7 +141,7 @@ pub(super) fn unix_script(ds: &DataSource, dir: &Path) -> String {
             sh_quote(&format!("starting in the background: {pre}"))
         ));
         s.push_str(&format!("( {pre} ) &\n"));
-        s.push_str("DATAFASTZ_PRE_CONNECT_PID=$!\nexport DATAFASTZ_PRE_CONNECT_PID\nsleep 1\n");
+        s.push_str("DBREAK_PRE_CONNECT_PID=$!\nexport DBREAK_PRE_CONNECT_PID\nsleep 1\n");
     }
     s.push_str(&format!(
         "echo {}\n",
@@ -154,7 +154,7 @@ pub(super) fn unix_script(ds: &DataSource, dir: &Path) -> String {
 /// The same for Windows `cmd.exe` (run with `cmd /K`).
 pub(super) fn windows_script(ds: &DataSource, dir: &Path) -> String {
     let mut s = String::from("@echo off\r\n");
-    s.push_str("rem DataFastz terminal (no password in here)\r\n");
+    s.push_str("rem DBreak terminal (no password in here)\r\n");
     for k in SECRET_VARS {
         s.push_str(&format!("set \"{k}=\"\r\n"));
     }
@@ -167,11 +167,7 @@ pub(super) fn windows_script(ds: &DataSource, dir: &Path) -> String {
         s.push_str(&format!("echo starting in the background: {pre}\r\n"));
         s.push_str(&format!("start \"pre-connect\" /b cmd /c {pre}\r\n"));
     }
-    s.push_str(&format!(
-        "echo DataFastz - {} - {}\r\n",
-        ds.name,
-        ds.label()
-    ));
+    s.push_str(&format!("echo DBreak - {} - {}\r\n", ds.name, ds.label()));
     s
 }
 
@@ -200,7 +196,7 @@ pub(super) fn terminal_choices() -> &'static [(&'static str, &'static str)] {
 /// Write the script to the scratch dir and open the terminal on it.
 /// `app`: preferred terminal ("" = default; macOS app name, or a command).
 pub(super) fn launch(ds: &DataSource, dir: &Path, app: &str) -> Result<PathBuf, String> {
-    let scratch = std::env::temp_dir().join("datafastz");
+    let scratch = std::env::temp_dir().join("dbreak");
     std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
     let stem: String = ds
         .id
@@ -261,7 +257,7 @@ fn clean_env(c: &mut std::process::Command) {
 
 // ------------------------------------------------------------ the popup
 
-impl DataFastzApp {
+impl DBreakApp {
     /// Where a terminal starts: the workspace directory, else the home dir.
     pub(super) fn terminal_dir(&self) -> PathBuf {
         self.ws_dir
@@ -500,12 +496,12 @@ mod tests {
         assert!(!s.contains("s3cret-pw"));
         assert!(!s.contains("PGPASSWORD="));
         assert!(!s.contains("MYSQL_PWD="));
-        assert!(s.contains("unset PGPASSWORD MYSQL_PWD DATAFASTZ_MYSQL ANTHROPIC_API_KEY\n"));
+        assert!(s.contains("unset PGPASSWORD MYSQL_PWD DBREAK_MYSQL ANTHROPIC_API_KEY\n"));
         assert!(s.contains("cd '/tmp/ws dir' || exit 1\n"));
         assert!(s.contains("export PGHOST=10.0.0.5\n"));
         assert!(s.contains("export PGPORT=5433\n"));
         assert!(s.contains("export PGSSLMODE=require\n"));
-        assert!(s.contains("export DATAFASTZ_SOURCE='shop prod'\n"));
+        assert!(s.contains("export DBREAK_SOURCE='shop prod'\n"));
         // The pre-connect command starts first, in the background.
         let pre = s.find("( cloud-sql-proxy").unwrap();
         let shell = s.find("exec \"${SHELL:-/bin/sh}\" -i").unwrap();
@@ -540,9 +536,9 @@ mod tests {
         assert_eq!(
             env_vars(&lite),
             vec![
-                ("DATAFASTZ_SOURCE".to_owned(), "shop prod".to_owned()),
+                ("DBREAK_SOURCE".to_owned(), "shop prod".to_owned()),
                 (
-                    "DATAFASTZ_SQLITE".to_owned(),
+                    "DBREAK_SQLITE".to_owned(),
                     "/data/my shop.sqlite".to_owned()
                 )
             ]

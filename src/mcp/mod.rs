@@ -1,9 +1,9 @@
-//! V6: DataFastz as an MCP server, so Claude Code / Claude Desktop (or any
+//! V6: DBreak as an MCP server, so Claude Code / Claude Desktop (or any
 //! MCP client) can look at the user's data sources read-only.
 //!
 //! - `tools.rs`: tool schemas, the strict read-only check, dispatch (pure).
 //! - `backend.rs`: the real drivers, one read-only session per source.
-//! - `server.rs`: rmcp handler, stdio (`datafastz --mcp`) and HTTP transports.
+//! - `server.rs`: rmcp handler, stdio (`dbreak --mcp`) and HTTP transports.
 //!
 //! Every call is logged (Output panel in the app, stderr headless).
 //! Passwords come from the keychain like in the app and never leave it.
@@ -20,8 +20,8 @@ use crate::workspace::{self as wsp, DataSource};
 /// Default port of the in-app HTTP server.
 pub const DEFAULT_PORT: u16 = 7341;
 
-/// Sources from the environment, as the app adds them (PG*, DATAFASTZ_SQLITE,
-/// DATAFASTZ_MYSQL), with their passwords.
+/// Sources from the environment, as the app adds them (PG*, DBREAK_SQLITE,
+/// DBREAK_MYSQL), with their passwords.
 fn env_sources() -> Vec<backend::Source> {
     let mut out = Vec::new();
     if std::env::var_os("PGHOST").is_some() {
@@ -40,10 +40,7 @@ fn env_sources() -> Vec<backend::Source> {
             password: info.password,
         });
     }
-    if let Some(path) = std::env::var("DATAFASTZ_SQLITE")
-        .ok()
-        .filter(|p| !p.is_empty())
-    {
+    if let Some(path) = crate::env::var("SQLITE").filter(|p| !p.is_empty()) {
         out.push(backend::Source {
             ds: DataSource {
                 id: "env-sqlite".into(),
@@ -56,8 +53,7 @@ fn env_sources() -> Vec<backend::Source> {
             password: String::new(),
         });
     }
-    if let Some(Ok(u)) = std::env::var("DATAFASTZ_MYSQL")
-        .ok()
+    if let Some(Ok(u)) = crate::env::var("MYSQL")
         .filter(|u| !u.is_empty())
         .map(|u| wsp::parse_url(&u))
     {
@@ -84,10 +80,11 @@ fn env_sources() -> Vec<backend::Source> {
     out
 }
 
-/// `datafastz --mcp [--workspace <name>]`: no window; the workspace's saved
+/// `dbreak --mcp [--workspace <name>]`: no window; the workspace's saved
 /// sources (passwords from the keychain) plus any from the environment.
 /// stdout carries the protocol, so everything else goes to stderr.
 pub fn run_headless(ws_name: &str) -> Result<(), String> {
+    crate::env::migrate_config_dir();
     let mut sources = env_sources();
     if let Some(root) = wsp::config_root() {
         let dir = wsp::workspace_dir(&root, ws_name);
@@ -95,7 +92,7 @@ pub fn run_headless(ws_name: &str) -> Result<(), String> {
             .ok()
             .and_then(|t| wsp::WorkspaceFile::from_toml(&t).ok())
             .unwrap_or_default();
-        let keychain = std::env::var_os("DATAFASTZ_NO_KEYCHAIN").is_none();
+        let keychain = crate::env::var_os("NO_KEYCHAIN").is_none();
         let mut secrets = Secrets::new(keychain);
         for ds in file.sources {
             let password = if ds.kind.networked() {
@@ -113,9 +110,12 @@ pub fn run_headless(ws_name: &str) -> Result<(), String> {
             s.ds.name = format!("{} ({})", s.ds.name, s.ds.id);
         }
     }
+    for line in crate::env::take_notes() {
+        eprintln!("dbreak: {line}");
+    }
     let names: Vec<String> = sources.iter().map(|s| s.ds.name.clone()).collect();
     eprintln!(
-        "datafastz mcp: workspace {ws_name}, {} sources: {}",
+        "dbreak mcp: workspace {ws_name}, {} sources: {}",
         names.len(),
         names.join(", ")
     );
@@ -123,7 +123,7 @@ pub fn run_headless(ws_name: &str) -> Result<(), String> {
     server::run_stdio(db, Arc::new(|l| eprintln!("{l}")))
 }
 
-/// Text for Settings → MCP: how to add DataFastz to Claude Code / Desktop.
+/// Text for Settings → MCP: how to add DBreak to Claude Code / Desktop.
 pub fn setup_snippets(exe: &str, ws: &str, http: Option<&str>) -> Vec<(&'static str, String)> {
     let ws_args = if ws == wsp::DEFAULT_WORKSPACE {
         String::new()
@@ -138,17 +138,17 @@ pub fn setup_snippets(exe: &str, ws: &str, http: Option<&str>) -> Vec<(&'static 
     let mut v = vec![
         (
             "Claude Code (stdio)",
-            format!("claude mcp add datafastz -- {exe} --mcp{ws_args}"),
+            format!("claude mcp add dbreak -- {exe} --mcp{ws_args}"),
         ),
         (
             "Claude Desktop (claude_desktop_config.json)",
-            format!("\"datafastz\": {{ \"command\": \"{exe}\", \"args\": [\"--mcp\"{ws_json}] }}"),
+            format!("\"dbreak\": {{ \"command\": \"{exe}\", \"args\": [\"--mcp\"{ws_json}] }}"),
         ),
     ];
     if let Some(url) = http {
         v.push((
             "Claude Code (HTTP, while the app runs)",
-            format!("claude mcp add --transport http datafastz {url}"),
+            format!("claude mcp add --transport http dbreak {url}"),
         ));
     }
     v
