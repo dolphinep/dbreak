@@ -12,11 +12,75 @@ like one release at a time. Named after the channel, breakfastz.
 
 ![DBreak V1: the new shell, connected, a console with a result and the explorer open](docs/screenshots/v1-shell.png)
 
+## W4b — data: FK navigation, cell editors, charts
+
+v3 / W4, data part (`docs/PLAN.md` → v3; plan §2/§3 data items). With W4a
+this completes W4 and v3 (only the terminal's (b) polish is left).
+
+- **Go to referenced row.** In a table result, foreign-key cells are drawn
+  in the accent colour; ⌘-click one (or ⌘↓, or right-click → *Go to
+  referenced row*) and the referenced table opens — or the open tab is
+  reused — filtered to that key, the row glowing for a moment. Pending
+  edits in the target tab block the jump instead of being lost.
+- **Related rows.** ⌘⇧↓ / right-click → *Related rows…* lists every table
+  whose foreign key points at this row, counts filled in on demand; click
+  one to open it filtered.
+- **Table info.** Hovering a table in the explorer shows its row estimate,
+  size, last analyze and last vacuum (n/a where the engine has none),
+  fetched once per schema refresh.
+- **Column statistics, whole table.** The statistics pane (chart-bar
+  button) gains *Compute*: distinct, NULLs, min / max and the top five
+  values with bars, over the whole table (sampled with `TABLESAMPLE` /
+  `LIMIT` past a million rows), cancellable.
+- **Editors by column type.** Date / timestamp cells open a calendar with
+  h:m:s fields (still typable; a time-zone suffix is kept as written),
+  booleans get true / false / NULL (Space cycles), enum columns a dropdown
+  of their labels (PostgreSQL enum types from the catalog, MySQL
+  `enum(…)` columns), everything else stays free text. Edits are staged
+  and go through Submit as before.
+- **JSON tree.** The cell viewer opens JSON columns in a *Tree* tab:
+  expand / collapse, click a value to edit it (JSON literals keep their
+  type), rename / add / remove keys and items; invalid JSON cannot be
+  staged. The raw *JSON* tab is still there.
+- **Bytes.** bytea / blob cells show their size and first bytes; *Download…*
+  saves them, *Upload file…* stages a file's bytes (PostgreSQL `\x` hex).
+- **Pinned results.** A console run now replaces its idle, unpinned result
+  (DataGrip's behaviour); pin a result (pin glyph beside its title, or
+  right-click → *Pin result*) to keep it, and the next run opens beside it.
+- **Charts.** The chart-line button shows any result as a bar / line /
+  scatter chart of the loaded page: pick X, one or more Y columns and an
+  aggregation (none / sum / count / avg); legend; *PNG* exports the plot.
+- **Ask about this result.** The sparkle button sends the result's columns,
+  types and statement to the Assistant — sample rows only when *Share
+  sample rows* is on. A reply that proposes a chart (a fenced
+  `{"chart": "bar", "x": …, "y": […]}` block) gets *Apply chart*.
+- **ERD → Open with sample.** A table card's menu and side panel run
+  `select * … limit 50` in the source's console; the rows land in Results.
+- **Thai in the grid.** Clipping never cuts a tone mark or vowel off its
+  consonant, and compact rows got 2 px so stacked marks (ปั้น) are not
+  clipped.
+
+![Go to referenced row: an order's customer_id opened the customers table filtered to that customer, the row glowing](docs/screenshots/w4-fk-nav.png)
+
+![Related rows of a customer: tables pointing at it with row counts](docs/screenshots/w4-related.png)
+
+![Whole-table statistics of orders.status in the side pane](docs/screenshots/w4-colstats.png)
+
+![Calendar editor on a timestamptz cell, with boolean and enum cells beside it (Thai titles)](docs/screenshots/w4-editors.png)
+
+![The JSON tree tab of the cell viewer, editing price.promo](docs/screenshots/w4-json-tree.png)
+
+![A pinned console result kept while a newer run replaced the unpinned one](docs/screenshots/w4-pinned.png)
+
+![A grouped bar chart of a console result](docs/screenshots/w4-chart.png)
+
+![Ask about this result: the offline demo reply with Apply chart, the chart applied below](docs/screenshots/w4-ask-result.png)
+
 ## W4a — editor: format, editing commands, multi-caret, history, keymap
 
 v3 / W4, editor part (`docs/PLAN.md` → v3; plan §2 "Format SQL", "Query
-history", "Read-only สีพื้น", "Keymap page"). The data part of W4 comes
-later.
+history", "Read-only สีพื้น", "Keymap page"). The data part of W4 is
+W4b, above.
 
 - **Format SQL.** ⌥⌘L formats the selection, or the statement at the caret;
   ⇧⌥⌘L the whole console. Clauses start lines (`SELECT`, `FROM`, `WHERE`,

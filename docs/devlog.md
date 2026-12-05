@@ -1,5 +1,94 @@
 # DBreak devlog (DataFastz until 5 Dec 2026)
 
+## W4b — data: FK navigation, cell editors, charts (Dec 2026)
+
+The data half of W4 (plan §2/§3). Three code commits: FK navigation +
+related rows + table info + whole-table column statistics; special cell
+editors + pinned results + the Thai check; charts + "Ask about this result"
++ ERD sample. Release build 33–39 s incremental, each demo run ~12 s,
+`cargo test` 294 passed / 9 ignored (269 after W4a).
+
+### Navigation
+
+- One-off requests (related counts, statistics) ride the console's own
+  session with ids in `Console.aux`, intercepted before the result-tab
+  path; table info and enum labels use the source's introspection session
+  so the console stays free.
+- "Go to referenced row" reuses an open tab of the target table and swaps
+  its filter chips; a tab with pending edits refuses (a toast) instead of
+  silently dropping them.
+- Statistics run as two statements (aggregates, then top 5) and sample past
+  `SAMPLE_ROWS` = 1 000 000 estimated rows (`TABLESAMPLE SYSTEM` on PG,
+  `LIMIT` elsewhere); the pane says when numbers are sampled.
+
+### Editor by column type (`celledit::editor_for`)
+
+| column | editor |
+|---|---|
+| `date` | calendar (Monday first, today underlined), typable `YYYY-MM-DD` |
+| `timestamp` / `timestamptz` / `datetime` | calendar + h:m:s drag fields; the tz suffix (`+00`, `+07:00`) is kept as text, never converted |
+| `bool` / `boolean` / `tinyint(1)` | true / false / NULL buttons, Space cycles, Enter commits |
+| PG enum type (catalog `pg_enum`, declared order), MySQL `enum('a','b')` | dropdown + NULL, ↑ ↓ Enter |
+| JSON / JSONB | text in the cell; the viewer's Tree tab edits the document |
+| bytea / blob | viewer: size + hex head, Upload (PG only: `\x` hex literal), Download |
+| everything else | free text (unchanged) |
+
+Enum labels are keyed both `typname` and `schema.typname`; result columns
+carry the bare name, the catalog `format_type` may carry quotes or a
+schema, so lookups strip quotes and try both.
+
+### Pinned results
+
+Before W4b every run pushed a new result tab. Now a new run (not a
+statement added to a running chain) closes the console's *replaceable*
+results first — idle, unpinned, nothing staged, no export, no count in
+flight — which is what DataGrip does; pinned ones stay and the new tab opens
+beside them. `close_result` now fixes the `counts` map too (it only fixed
+`pending`).
+
+### Charts
+
+- Data is the loaded page only (≤ `MAX_ROWS` 10 000), categories ≤ 60; NULL
+  or non-numeric Y values and rows over the limit are counted and shown as
+  "left out". Bars always use categorical X (first-seen order, grouped
+  side by side per series); line / scatter use a numeric X when every value
+  parses, sorted for lines.
+- PNG export grabs the next frame with `request_screenshot` and crops to the
+  plot rect, so it is exactly what is on screen (legend included, controls
+  not). Screenshot runs skip it (two grabs would race).
+- The Assistant proposes a chart with a fenced JSON block; the first block
+  that parses as an object with `chart` wins; unknown Y names are dropped,
+  a missing X column is an error toast.
+
+### Thai in the grid (Plex Thai Looped)
+
+egui does no shaping: Thai above / below marks are separate glyphs with
+zero advance, placed by the font. Measured with the app's fonts
+(`grid::thai_tests`):
+
+- width("ปั้น") = width("ปน") ± 0.5 px, so column widths need no
+  correction for combining marks;
+- ink of stacked upper marks reaches 2 px above the 16 px line box, below
+  vowels 2 px under it, ฎ / ฐ tails 3–4 px. Normal rows (line + 9) fit;
+  compact rows (line + 3) clipped about half a pixel above and 2.5 px
+  below. Compact is now line + 5. ฎ / ฏ with a below vowel (ฎุ) still lose
+  ~1 px in compact mode only.
+- Truncating long cells by characters could cut a mark off its consonant
+  (a dotted circle on some fonts): `clip_chars` extends the cut over
+  trailing Thai marks (and U+0300 combining marks).
+
+### Bugs on the way
+
+- `clip_chars` first version added each mark's offset to the already moved
+  end, so "ปั้น" clipped at 1 kept the next consonant too; caught by its test.
+- `serde_json` without `preserve_order` re-sorted keys on every JSON edit
+  (MySQL JSON / PG `json` keep order); turned the feature on and removal
+  uses `shift_remove`.
+- egui `Context::run_ui` in a unit test panics on drop unless the returned
+  textures delta is cleared.
+- The JSON viewer demo first opened a two-key document; it now opens the
+  nested one with a value being edited.
+
 ## W4a — editor: format, editing commands, multi-caret, history, keymap (Dec 2026)
 
 The editor half of W4 (plan §2 "Format SQL", "Query history", "Read-only

@@ -111,6 +111,19 @@ filters / regex / favorites / row actions, ⌘E recent popup, demo `history` →
 in memory and runs one failing statement). Settings files: `settings.json` gains `keyword_case` (upper / lower /
 keep); `~/.config/dbreak/keymap.toml` (`[bindings]`, only changed commands, by id); `<ws>/favorites.toml`
 (`[[favorite]]` name / sql / source); `history.jsonl` lines gain `ok`. Demo / screenshot runs write none of them.
+W4b (data): `src/datanav.rs` (pure: outgoing / incoming FKs, key chips, related-count SQL, table-stats SQL per engine +
+parse, column-stats plans with `TABLESAMPLE` / `LIMIT` sampling + parse) + `src/app/navigate.rs` (Go to referenced row,
+Related rows popover, explorer table tooltip, whole-table statistics pane; one-off requests ride the console session
+via `Console.aux`, table stats / enum labels the source's introspection session; demos `fk-nav` / `related` /
+`colstats`) + `src/celledit.rs` (pure: editor per type, date parts / month grid, bool cycle, MySQL enum labels, JSON
+tree path ops, hex literal / head, Thai-safe `clip_chars`) + `src/app/editors.rs` (PG enum catalog query, enum labels
+per result column, JSON Tree tab widget, bytea upload / download, `drop_unpinned` for pinned results; demos `editors` /
+`json-tree` / `pinned`) + the grid's `special_editor` (calendar / bool / enum popups) + `src/chartspec.rs` (pure: chart
+spec, series builder, the Assistant's fenced `{"chart": …}` parser) + `src/app/chart.rs` (chart view with
+**`egui_plot` 0.39**, PNG export via `request_screenshot` cropped to the plot, Ask about this result, Apply chart;
+demos `chart` / `ask-result`, offline FakeProvider only) + ERD `erd_open_sample`. Demo data: `demo/seed-w4b.sql`
+(schema `cafe`: enum `dish_kind`, `cafe.specials` with Thai titles, boolean, timestamptz, date, jsonb, bytea), loaded
+by `demo/up.sh`. `serde_json` has `preserve_order` (JSON edits keep key order). All W4b demos are read-only.
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
@@ -135,6 +148,8 @@ editor) · `src/app/files.rs` (consoles as .sql files, Queries panel, snippets, 
 `src/app/editor.rs` (W4a console editor commands, multi-caret, read-only tint) · `src/app/history.rs` (W4a history
 panel + favorites + ⌘E) · `src/app/keymap_page.rs` (W4a Keymap window) · `src/keymap.rs` (W4a shortcut registry) ·
 `src/format.rs` (W4a SQL formatter, pure) · `src/editing.rs` (W4a editing commands, pure) ·
+`src/datanav.rs` · `src/celledit.rs` · `src/chartspec.rs` (W4b, pure) · `src/app/navigate.rs` · `src/app/editors.rs` ·
+`src/app/chart.rs` (W4b data navigation, cell editors / pinned results, charts + Ask about this result) ·
 `src/erd/` (V4, pure + tested: `model.rs` schema → tables + relations, `layout.rs` layered auto-layout,
 `geom.rs` cards / edges / crow's feet, `graph.rs` force layout, `svg.rs`, `png.rs` via resvg; `canvas.rs` egui painter;
 W3a `design.rs` document + diff, `ddl_gen.rs` DDL per dialect; W3b `compare.rs` schema compare + migration script) ·
