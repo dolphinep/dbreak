@@ -2007,7 +2007,14 @@ impl TabViewer for Viewer<'_> {
             Tab::Record => format!("{}  Record", icon::SIDEBAR_SIMPLE),
             Tab::Assistant => format!("{}  Assistant", icon::SPARKLE),
             Tab::Erd(uid) => match app.find_erd(uid) {
-                Some(vi) => app.erds[vi].title(),
+                Some(vi) => {
+                    let v = &app.erds[vi];
+                    let name = app
+                        .src_index(&v.source)
+                        .map(|si| app.sources[si].ds.name.clone())
+                        .unwrap_or_else(|| v.source.clone());
+                    v.title(&name)
+                }
                 None => "ERD".to_owned(),
             },
         };

@@ -48,6 +48,28 @@ impl Scope {
             }
         }
     }
+
+    /// The schema shown (W1b toolbar dropdown); `None` until resolved.
+    pub(super) fn schema(&self) -> Option<&str> {
+        match self {
+            Scope::Default => None,
+            Scope::Schema(s) => Some(s),
+            Scope::Focus { table, .. } => table.split_once('.').map(|(s, _)| s),
+        }
+    }
+
+    /// W1b tab title: where the diagram points, `ERD · <source> / <schema>`
+    /// (a focus adds the table and hops).
+    pub(super) fn tab_title(&self, source: &str) -> String {
+        match self {
+            Scope::Default => format!("ERD · {source}"),
+            Scope::Schema(s) => format!("ERD · {source} / {s}"),
+            Scope::Focus { table, hops } => match table.split_once('.') {
+                Some((s, t)) => format!("ERD · {source} / {s} · {t} ±{hops}"),
+                None => format!("ERD · {source} / {table} ±{hops}"),
+            },
+        }
+    }
 }
 
 pub(super) struct ErdView {
@@ -72,12 +94,29 @@ pub(super) struct ErdView {
 }
 
 impl ErdView {
-    pub fn title(&self) -> String {
+    /// Dock-tab title with the data source's name (W1b).
+    pub fn title(&self, source: &str) -> String {
         let glyph = match self.mode {
             Mode::Diagram => icon::GRAPH,
             Mode::Graph => icon::SHARE_NETWORK,
         };
-        format!("{glyph}  {}", self.scope.title())
+        format!("{glyph}  {}", self.scope.tab_title(source))
+    }
+
+    /// W1b: point this view at another data source / schema in place.
+    /// Positions come from that source's file (a scope never seen before
+    /// gets a fresh auto-layout).
+    fn retarget(&mut self, source: String, scope: Scope, saved: BTreeMap<String, [f32; 2]>) {
+        self.source = source;
+        self.scope = scope;
+        self.saved = saved;
+        self.built = 0;
+        self.model = Model::default();
+        self.rects.clear();
+        self.sim = None;
+        self.canvas.selected.clear();
+        self.pending_select = None;
+        self.canvas.fit_pending = true;
     }
 
     /// Built, fitted and (graph) no longer moving.
@@ -226,6 +265,17 @@ enum ErdAct {
     Focus(usize, String),
     Export(bool),
     Save,
+    /// W1b toolbar: switch to another data source (its biggest schema).
+    Source(String),
+    /// W1b toolbar: switch to another schema of the same source.
+    Schema(String),
+}
+
+/// What the W1b toolbar dropdowns offer: (source id, name) and the schemas
+/// of the current source.
+struct Targets {
+    sources: Vec<(String, String)>,
+    schemas: Vec<String>,
 }
 
 /// PNG renders off the UI thread; the result comes back here.
@@ -403,12 +453,30 @@ impl DBreakApp {
         let p = pal(ui);
         let mut acts: Vec<ErdAct> = Vec::new();
         let si = self.src_index(&self.erds[vi].source);
+        let targets = Targets {
+            sources: self
+                .sources
+                .iter()
+                .map(|s| (s.ds.id.clone(), s.ds.name.clone()))
+                .collect(),
+            schemas: si
+                .map(|i| {
+                    self.sources[i]
+                        .tables
+                        .iter()
+                        .map(|t| t.schema.clone())
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
         {
             let v = &mut self.erds[vi];
             Frame::new()
                 .fill(p.surface)
                 .inner_margin(Margin::symmetric(S2 as i8, 4))
-                .show(ui, |ui| erd_toolbar(ui, v, &mut acts));
+                .show(ui, |ui| erd_toolbar(ui, v, &targets, &mut acts));
         }
         let Some(si) = si else {
             w::empty_state(ui, icon::PLUGS, "Data source gone", "It was deleted.", &[]);
@@ -468,10 +536,12 @@ impl DBreakApp {
                 Some(sim) => &mut sim.pos,
                 None => &mut no_centers,
             };
+            let canvas_rect = ui.available_rect_before_wrap();
             let out = v
                 .canvas
                 .show(ui, &v.model, mode, shown, &mut v.rects, centers);
             v.frames = v.frames.saturating_add(1);
+            source_badge(ui, canvas_rect, &self.sources[si].ds, v.scope.schema());
             if out.drag_stopped && mode == Mode::Diagram {
                 acts.push(ErdAct::Save);
             }
@@ -528,9 +598,77 @@ impl DBreakApp {
                     self.export_erd(vi, png);
                 }
                 ErdAct::Save => self.save_erd_positions(vi),
+                ErdAct::Source(id) => self.retarget_erd(vi, id, Scope::Default),
+                ErdAct::Schema(s) => {
+                    let id = self.erds[vi].source.clone();
+                    self.retarget_erd(vi, id, Scope::Schema(s));
+                }
             }
         }
     }
+
+    /// W1b: switch diagram `vi` to `source` / `scope` at once (connecting the
+    /// source if needed); saved positions of that pair come back.
+    fn retarget_erd(&mut self, vi: usize, source: String, scope: Scope) {
+        let v = &self.erds[vi];
+        if v.source == source && v.scope == scope {
+            return;
+        }
+        let saved = self
+            .ws_dir
+            .as_deref()
+            .map(|d| {
+                read_positions(d, &source)
+                    .remove(&scope.key())
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        self.erds[vi].retarget(source.clone(), scope, saved);
+        if let Some(si) = self.src_index(&source)
+            && self.sources[si].connected.is_none()
+            && !self.sources[si].connecting
+        {
+            self.connect_source(si);
+        }
+    }
+}
+
+/// W1b: a pill in the canvas corner saying which data source (in its
+/// colour, with its dev / staging / prod group) and schema are drawn.
+fn source_badge(ui: &egui::Ui, canvas: Rect, ds: &DataSource, schema: Option<&str>) {
+    let p = pal(ui);
+    let col = sources::src_color(ds);
+    let mut text = ds.name.clone();
+    if ds.group != Group::None {
+        text.push_str(&format!("  ·  {}", ds.group.label().to_uppercase()));
+    }
+    if let Some(s) = schema {
+        text.push_str(&format!("  ·  {s}"));
+    }
+    let font = egui::FontId::proportional(12.5);
+    let galley = ui.painter().layout_no_wrap(text, font, p.text);
+    let pad = vec2(10.0, 5.0);
+    let dot = 8.0;
+    let size = vec2(galley.size().x + dot + 6.0, galley.size().y) + pad * 2.0;
+    let rect = Rect::from_min_size(canvas.min + vec2(S2, S2), size);
+    let painter = ui.painter();
+    painter.rect_filled(rect, 12.0, p.surface);
+    painter.rect_stroke(
+        rect,
+        12.0,
+        egui::Stroke::new(1.5, col),
+        egui::StrokeKind::Inside,
+    );
+    let c = egui::pos2(rect.min.x + pad.x + dot / 2.0, rect.center().y);
+    painter.circle_filled(c, dot / 2.0, col);
+    painter.galley(
+        egui::pos2(
+            rect.min.x + pad.x + dot + 6.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        p.text,
+    );
 }
 
 /// `~/Downloads/x.svg` for toasts.
@@ -568,10 +706,44 @@ fn table_menu(ui: &mut egui::Ui, si: usize, schema: &str, name: &str, acts: &mut
     }
 }
 
-fn erd_toolbar(ui: &mut egui::Ui, v: &mut ErdView, acts: &mut Vec<ErdAct>) {
+fn erd_toolbar(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mut Vec<ErdAct>) {
     let p = pal(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = S1 + 2.0;
+        // W1b: where the diagram points; switching redraws at once.
+        let current = targets
+            .sources
+            .iter()
+            .find(|(id, _)| *id == v.source)
+            .map(|(_, n)| n.clone())
+            .unwrap_or_else(|| v.source.clone());
+        egui::ComboBox::from_id_salt(("erd_source", v.uid))
+            .selected_text(format!("{}  {current}", icon::DATABASE))
+            .width(150.0)
+            .show_ui(ui, |ui| {
+                for (id, name) in &targets.sources {
+                    if ui.selectable_label(*id == v.source, name).clicked() {
+                        acts.push(ErdAct::Source(id.clone()));
+                    }
+                }
+            })
+            .response
+            .on_hover_text("data source of this diagram");
+        let schema = v.scope.schema().unwrap_or("…").to_owned();
+        egui::ComboBox::from_id_salt(("erd_schema", v.uid))
+            .selected_text(format!("{}  {schema}", icon::FOLDER_SIMPLE))
+            .width(110.0)
+            .show_ui(ui, |ui| {
+                for s in &targets.schemas {
+                    let on = v.scope == Scope::Schema(s.clone());
+                    if ui.selectable_label(on, s).clicked() {
+                        acts.push(ErdAct::Schema(s.clone()));
+                    }
+                }
+            })
+            .response
+            .on_hover_text("schema shown (positions are kept per schema)");
+        w::vsep(ui);
         let seg = |ui: &mut egui::Ui, on: bool, text: &str, tip: &str| {
             let t = RichText::new(text)
                 .size(12.0)
@@ -650,7 +822,7 @@ fn erd_toolbar(ui: &mut egui::Ui, v: &mut ErdView, acts: &mut Vec<ErdAct>) {
             let pct = format!("{:.0} %", v.canvas.zoom * 100.0);
             if ui
                 .add(egui::Button::new(RichText::new(pct).size(12.0)).frame_when_inactive(false))
-                .on_hover_text("100 %")
+                .on_hover_text("actual size (100 %)")
                 .clicked()
             {
                 v.canvas.reset_zoom();
@@ -662,15 +834,6 @@ fn erd_toolbar(ui: &mut egui::Ui, v: &mut ErdView, acts: &mut Vec<ErdAct>) {
                 .clicked()
             {
                 v.canvas.fit_pending = true;
-            }
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("100 %").size(12.0)).frame_when_inactive(false),
-                )
-                .on_hover_text("actual size")
-                .clicked()
-            {
-                v.canvas.reset_zoom();
             }
         });
         if w::icon_label_button(
@@ -954,10 +1117,13 @@ impl DBreakApp {
     pub(super) fn erd_demo(&mut self, ctx: &egui::Context, mode: &str) {
         match self.demo_state {
             0 => {
+                let has_shop = |s: &SourceState| s.tables.iter().any(|t| t.schema == "shop");
+                // W1b `erd`: wait for both demo sources, draw the prod one.
+                let want_prod = mode == "erd" && self.sources.len() > 1;
                 let Some(si) = self
                     .sources
                     .iter()
-                    .position(|s| s.tables.iter().any(|t| t.schema == "shop"))
+                    .position(|s| has_shop(s) && (!want_prod || s.ds.group == Group::Prod))
                 else {
                     return;
                 };
@@ -965,6 +1131,8 @@ impl DBreakApp {
                     self.set_theme(ctx, Theme::Light);
                 }
                 self.show_log = false;
+                // W1b: the diagram gets the height; the empty tool window folds.
+                self.tool_collapse = Some(Some(true));
                 let id = self.sources[si].ds.id.clone();
                 let (scope, m) = match mode {
                     "erd-focus" => (
@@ -1009,5 +1177,37 @@ impl DBreakApp {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn erd_tab_title_names_source_and_schema() {
+        assert_eq!(Scope::Default.tab_title("dev"), "ERD · dev");
+        assert_eq!(
+            Scope::Schema("shop".into()).tab_title("breakfast-prod"),
+            "ERD · breakfast-prod / shop"
+        );
+        let focus = Scope::Focus {
+            table: "shop.orders".into(),
+            hops: 2,
+        };
+        assert_eq!(focus.tab_title("dev"), "ERD · dev / shop · orders ±2");
+        assert_eq!(focus.schema(), Some("shop"));
+        assert_eq!(Scope::Default.schema(), None);
+    }
+
+    #[test]
+    fn positions_file_is_per_source_and_scope_key_per_schema() {
+        let ws = std::path::Path::new("ws");
+        assert_ne!(pos_path(ws, "dev"), pos_path(ws, "prod"));
+        assert_eq!(pos_path(ws, "a/b"), ws.join("erd").join("a_b.json"));
+        assert_ne!(
+            Scope::Schema("public".into()).key(),
+            Scope::Schema("shop".into()).key()
+        );
     }
 }

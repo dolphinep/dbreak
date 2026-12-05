@@ -627,10 +627,11 @@ impl DBreakApp {
                 ..Default::default()
             };
             secrets.remember("env", info.password.clone());
-            // Demo modes with two sources: the same DB as dev + prod.
+            // Demo modes with two sources: the same DB as dev + prod (W1b
+            // `erd` draws the prod one, red badge).
             if matches!(
                 demo.as_deref(),
-                Some("sources" | "readonly" | "readonly-allow")
+                Some("sources" | "readonly" | "readonly-allow" | "erd")
             ) {
                 let mut dev = ds.clone();
                 dev.name = format!("{}-dev", info.database);
