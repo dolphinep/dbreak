@@ -34,6 +34,7 @@ mod sources;
 mod table;
 mod terminal;
 mod termview;
+mod titlebar;
 mod toolwin;
 use assistant::{Ask, Assistant};
 use confirm::{Check, Confirm};
@@ -41,6 +42,7 @@ use grid::{KeyMark, grid, plan_view, stats_panel};
 use shell::{ResultsPlacement, Settings, SideView, Tab};
 use sources::{SourceEditor, SourceState};
 use table::Nav;
+pub use titlebar::{TitleBar, resolve as titlebar_mode, viewport as titlebar_viewport};
 
 const NULL_TEXT: &str = "<null>";
 const DEFAULT_TEXT: &str = "<default>";
@@ -464,6 +466,10 @@ pub struct DBreakApp {
     results_in_editor: bool,
     /// W1b: console results in the bottom tool window or inside the console tab.
     results_placement: ResultsPlacement,
+    /// W2b: the `native_title_bar` setting (applies on the next start).
+    native_title_bar: bool,
+    /// W2b: the title bar this run was started with.
+    titlebar: TitleBar,
     /// W1b: one-shot dock requests: bring a table tab / a tool tab to the
     /// front, collapse (`Some(true)`), expand or toggle (`None`) the tool window.
     focus_table: Option<u64>,
@@ -804,6 +810,8 @@ impl DBreakApp {
             focus_table: None,
             focus_tool: None,
             placement_applied: settings.results_placement,
+            native_title_bar: settings.native_title_bar,
+            titlebar: titlebar::resolve(&ws_name),
             tool_collapse: None,
             log: Vec::new(),
             show_log: true,

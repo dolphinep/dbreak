@@ -76,6 +76,9 @@ pub(super) struct Settings {
     /// W1b: console results in the bottom tool window or under the editor.
     #[serde(default)]
     pub results_placement: ResultsPlacement,
+    /// W2b: the OS title bar instead of ours (read at start).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native_title_bar: bool,
 }
 
 /// Where a console's results show (W1b; DataGrip offers both).
@@ -116,6 +119,7 @@ impl Default for Settings {
             mcp: Default::default(),
             export_dir: String::new(),
             results_placement: ResultsPlacement::Bottom,
+            native_title_bar: false,
         }
     }
 }
@@ -612,6 +616,7 @@ impl DBreakApp {
             mcp: self.mcp.settings.clone(),
             export_dir: self.export_dir.clone(),
             results_placement: self.results_placement,
+            native_title_bar: self.native_title_bar,
         };
         let ws_changed = self.workspace_file().to_toml() != self.ws_saved;
         if json == self.layout_saved && settings == self.settings_saved && !ws_changed {
@@ -750,6 +755,7 @@ impl DBreakApp {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let p = pal(ui);
         ui.horizontal_centered(|ui| {
+            self.titlebar_begin(ui);
             if let Some(tex) = &self.logo {
                 let r = ui
                     .add(
@@ -990,6 +996,7 @@ impl DBreakApp {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.window_buttons(ui);
                 let (glyph, tip) = match self.theme {
                     Theme::Dark => (icon::SUN, "switch to the light theme"),
                     Theme::Light => (icon::MOON, "switch to the dark theme"),
@@ -1186,6 +1193,21 @@ impl DBreakApp {
                     &mut self.results_in_editor,
                     "also a preview per statement (notebook)",
                 );
+                ui.end_row();
+                ui.label(RichText::new("Title bar").color(p.text_dim));
+                ui.vertical(|ui| {
+                    ui.checkbox(&mut self.native_title_bar, "use the system title bar")
+                        .on_hover_text(
+                            "fallback if the built-in title bar misbehaves; applies on the next start",
+                        );
+                    if self.native_title_bar != (self.titlebar == titlebar::TitleBar::Native) {
+                        ui.label(
+                            RichText::new("restart DBreak to apply")
+                                .size(tokens::FS_SMALL)
+                                .color(p.yolk_text),
+                        );
+                    }
+                });
                 ui.end_row();
                 ui.label(RichText::new("Terminal").color(p.text_dim));
                 let choices = terminal::terminal_choices();
@@ -1473,6 +1495,16 @@ impl DBreakApp {
                 Action::TogglePlacement,
             ),
             cmd(
+                icon::APP_WINDOW,
+                if self.native_title_bar {
+                    "Title bar: built-in (next start)"
+                } else {
+                    "Title bar: system (next start)"
+                },
+                "",
+                Action::ToggleTitleBar,
+            ),
+            cmd(
                 icon::CARET_UP_DOWN,
                 "Collapse / expand the tool window",
                 "⌘J",
@@ -1718,6 +1750,19 @@ impl DBreakApp {
                 );
             }
             Action::ToggleToolWindow => self.tool_collapse = Some(None),
+            Action::ToggleTitleBar => {
+                self.native_title_bar = !self.native_title_bar;
+                let which = if self.native_title_bar {
+                    "system"
+                } else {
+                    "built-in"
+                };
+                self.log(format!("title bar: {which} from the next start"), false);
+                self.notify(
+                    ToastKind::Info,
+                    format!("Title bar: {which} after a restart"),
+                );
+            }
             Action::ShowProblems => self.focus_tool = Some(Tab::Problems),
             Action::ReloadSchema => {
                 if let Some(si) = self.csrc(self.active) {
@@ -1829,6 +1874,8 @@ pub(super) enum Action {
     ToggleNotebook,
     TogglePlacement,
     ToggleToolWindow,
+    /// W2b: system / built-in title bar (settings.json, next start).
+    ToggleTitleBar,
     ShowProblems,
     ReloadSchema,
     Tx(TxMode),

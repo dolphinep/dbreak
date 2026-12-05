@@ -86,16 +86,20 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         }
     };
+    let titlebar = app::titlebar_mode(&ws);
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(if ws == workspace::DEFAULT_WORKSPACE {
-                "DBreak".to_owned()
-            } else {
-                format!("DBreak — {ws}")
-            })
-            .with_inner_size([1280.0, 820.0])
-            .with_min_inner_size([900.0, 600.0])
-            .with_icon(window_icon()),
+        viewport: app::titlebar_viewport(
+            egui::ViewportBuilder::default()
+                .with_title(if ws == workspace::DEFAULT_WORKSPACE {
+                    "DBreak".to_owned()
+                } else {
+                    format!("DBreak — {ws}")
+                })
+                .with_inner_size([1280.0, 820.0])
+                .with_min_inner_size([900.0, 600.0])
+                .with_icon(window_icon()),
+            titlebar,
+        ),
         ..Default::default()
     };
     eframe::run_native(
