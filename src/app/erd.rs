@@ -1335,6 +1335,17 @@ fn design_tools(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mu
     {
         acts.push(ErdAct::Design(DesignAct::Save));
     }
+    if w::icon_label_button(
+        ui,
+        true,
+        icon::GIT_DIFF,
+        "Compare…",
+        "compare design with a schema: differences + migration script",
+    )
+    .clicked()
+    {
+        acts.push(ErdAct::Design(DesignAct::Compare));
+    }
     w::vsep(ui);
     let armed = ds.placing;
     let t = RichText::new(format!("{} Table", icon::PLUS))

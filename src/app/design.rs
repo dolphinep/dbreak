@@ -192,6 +192,8 @@ pub(super) enum DesignAct {
     Apply,
     CopyDdl,
     SaveSql,
+    /// W3b: compare this design with a schema (the design is A).
+    Compare,
     Close,
 }
 
@@ -600,6 +602,7 @@ impl DBreakApp {
                     }
                 }
             }
+            DesignAct::Compare => self.open_compare_design(vi),
             DesignAct::Close => {
                 let v = &mut self.erds[vi];
                 v.design = None;

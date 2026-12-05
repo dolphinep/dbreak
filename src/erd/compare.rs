@@ -1663,4 +1663,127 @@ mod tests {
                 .contains("-- t.id: auto-increment differs (source yes, target no)")
         );
     }
+
+    // ------------------------------------------------------------ acceptance
+
+    use crate::driver::{ConnectionInfo, DbHandle, Request, Response};
+
+    fn wait(h: &DbHandle) -> Response {
+        for _ in 0..3000 {
+            if let Some(r) = h.try_recv() {
+                return r;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no response")
+    }
+
+    fn apply(h: &DbHandle, statements: Vec<String>) {
+        h.send(Request::ApplyDdl {
+            id: 9,
+            statements,
+            transactional: true,
+        });
+        match wait(h) {
+            Response::DdlApplied { failed: None, .. } => {}
+            other => panic!("apply: {other:?}"),
+        }
+    }
+
+    fn load(h: &DbHandle) -> Vec<TableInfo> {
+        h.send(Request::LoadSchema);
+        match wait(h) {
+            Response::Schema(t) => t,
+            other => panic!("schema: {other:?}"),
+        }
+    }
+
+    /// W3b acceptance against the demo PostgreSQL (`demo/up.sh`, then
+    /// `DBREAK_TEST_PG=postgres://breakfast:breakfast@127.0.0.1:55439/breakfast
+    /// cargo test pg_live_compare -- --ignored`). Copies `shop` into the
+    /// scratch schema `w3_cmp_live` with the compare script itself (nothing
+    /// left to compare), adds one column there, and expects exactly one
+    /// ADD COLUMN for `shop`. Drops the scratch schema afterwards; `shop`
+    /// is only read.
+    #[test]
+    #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
+    fn pg_live_compare_finds_one_added_column() {
+        let Some(url) = crate::env::var("TEST_PG") else {
+            eprintln!("DBREAK_TEST_PG not set; skipped");
+            return;
+        };
+        let u = crate::workspace::parse_url(&url).expect("DBREAK_TEST_PG");
+        let h = DbHandle::spawn(|| {});
+        h.send(Request::Connect(ConnectionInfo {
+            host: u.host.unwrap_or_else(|| "127.0.0.1".into()),
+            port: u.port.unwrap_or(5432),
+            user: u.user.unwrap_or_default(),
+            password: u.password.unwrap_or_default(),
+            database: u.database.unwrap_or_default(),
+            ssl: crate::workspace::SslMode::Disable,
+            ..Default::default()
+        }));
+        assert!(matches!(wait(&h), Response::Connected(_)));
+        let side = |s: &str| info("demo", s, Engine::Postgres);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            apply(
+                &h,
+                vec![
+                    "drop schema if exists w3_cmp_live cascade".into(),
+                    "create schema w3_cmp_live".into(),
+                ],
+            );
+            let all = load(&h);
+            let shop = side_design(Engine::Postgres, "shop", &all);
+            assert!(shop.tables.len() >= 10, "demo/seed-erd.sql loaded?");
+            let empty = side_design(Engine::Postgres, "w3_cmp_live", &all);
+            let copy = compare(
+                &side("shop"),
+                &shop,
+                &side("w3_cmp_live"),
+                &empty,
+                &Options::default(),
+                "",
+            );
+            apply(&h, sql(&copy));
+
+            // The copy compares equal to shop.
+            let all = load(&h);
+            let live = side_design(Engine::Postgres, "w3_cmp_live", &all);
+            let again = compare(
+                &side("shop"),
+                &shop,
+                &side("w3_cmp_live"),
+                &live,
+                &Options::default(),
+                "",
+            );
+            assert!(again.tables.is_empty(), "{:#?}", again.tables);
+
+            // One column more on the scratch side: shop needs one ADD COLUMN.
+            apply(
+                &h,
+                vec!["alter table w3_cmp_live.customers add column nickname varchar(40)".into()],
+            );
+            let all = load(&h);
+            let live = side_design(Engine::Postgres, "w3_cmp_live", &all);
+            let c = compare(
+                &side("w3_cmp_live"),
+                &live,
+                &side("shop"),
+                &shop,
+                &Options::default(),
+                "",
+            );
+            assert_eq!(
+                sql(&c),
+                ["alter table shop.customers add column nickname character varying(40)"]
+            );
+            assert_eq!(c.count(), 1);
+        }));
+        apply(&h, vec!["drop schema if exists w3_cmp_live cascade".into()]);
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
 }

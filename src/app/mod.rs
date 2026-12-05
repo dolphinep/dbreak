@@ -23,6 +23,7 @@ use crate::ui::{CommandPalette, Palette, PaletteItem, Theme, ToastKind, Toasts, 
 
 mod about;
 mod assistant;
+mod compare;
 mod confirm;
 mod design;
 mod erd;
@@ -573,6 +574,14 @@ pub struct DBreakApp {
     focus_erd: Option<u64>,
     erd_png: Option<erd::PngJob>,
 
+    // ---- W3b schema compare
+    compare_dlg: Option<compare::CompareDlg>,
+    compares: Vec<compare::CompareView>,
+    /// Bring this Compare tab to the front once.
+    focus_compare: Option<u64>,
+    /// Demo `compare`: the session that makes / drops the scratch schema.
+    demo_db: Option<(usize, DbHandle)>,
+
     // ---- V6 terminal
     /// The terminal popup is open, at this y (the activity-bar button's top).
     terminal_menu: Option<f32>,
@@ -887,6 +896,10 @@ impl DBreakApp {
             erds: Vec::new(),
             focus_erd: None,
             erd_png: None,
+            compare_dlg: None,
+            compares: Vec::new(),
+            focus_compare: None,
+            demo_db: None,
             terminal_menu: None,
             terminal_button_hovered: false,
             terminal_app: settings_terminal,
@@ -988,6 +1001,30 @@ impl DBreakApp {
             "erd" | "erd-light" | "erd-focus" | "graph" | "erd-export"
         ) {
             self.erd_demo(ctx, &mode);
+            return;
+        }
+        if mode == "compare" {
+            self.compare_demo(ctx);
+            return;
+        }
+        // W3b "compare-window": the Compare schemas window from `shop`.
+        if mode == "compare-window" {
+            if self.demo_state == 0
+                && let Some(si) = self
+                    .sources
+                    .iter()
+                    .position(|s| s.tables.iter().any(|t| t.schema == "shop"))
+            {
+                self.open_compare(Some((si, Some("shop".into()))));
+                self.demo_state = 7;
+            }
+            if (7..13).contains(&self.demo_state) {
+                self.demo_state += 1;
+                if self.demo_state == 13 {
+                    self.demo_state = 3;
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
             return;
         }
         if mode == "design" || mode == "design-alter" {
@@ -4202,6 +4239,7 @@ impl eframe::App for DBreakApp {
         self.about_window(&ctx);
         self.export_window(&ctx);
         self.import_window(&ctx);
+        self.compare_window(&ctx);
         self.confirm_window(&ctx);
         self.maybe_screenshot(&ctx);
     }
@@ -4315,6 +4353,8 @@ impl DBreakApp {
                         "goto-col",
                         "design",
                         "design-alter",
+                        "compare",
+                        "compare-window",
                     ]
                     .contains(&m) =>
             {

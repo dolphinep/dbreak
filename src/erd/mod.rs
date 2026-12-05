@@ -6,7 +6,6 @@
 //! W3b: `compare` (schema compare + migration script).
 
 pub mod canvas;
-#[allow(dead_code)] // wired into the Compare window by the next commit
 pub mod compare;
 pub mod ddl_gen;
 pub mod design;

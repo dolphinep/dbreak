@@ -265,6 +265,8 @@ pub(super) enum ExplorerAct {
     Import(usize, import_dialog::ImportInto),
     /// W2c: Find usages = Find in files with `qualifier.name`.
     FindUsages(Option<String>, String),
+    /// W3b: Compare with… (source, schema).
+    Compare(usize, Option<String>),
 }
 
 impl DBreakApp {
@@ -327,7 +329,7 @@ impl DBreakApp {
         (self.consoles[ci].source.clone(), self.source_name(ci))
     }
 
-    fn conn_info(&mut self, si: usize) -> ConnectionInfo {
+    pub(super) fn conn_info(&mut self, si: usize) -> ConnectionInfo {
         let id = self.sources[si].ds.id.clone();
         let pw = self.secrets.get(&id).unwrap_or_default();
         ConnectionInfo::from_source(&self.sources[si].ds, pw)
@@ -1443,6 +1445,7 @@ impl DBreakApp {
                 ExplorerAct::FilterColumn(si, s, n, c) => self.filter_by_column(si, &s, &n, &c),
                 ExplorerAct::ExternalTerminal(si) => self.open_external_terminal_for(si),
                 ExplorerAct::Import(si, into) => self.open_import(si, into, None),
+                ExplorerAct::Compare(si, schema) => self.open_compare(Some((si, schema))),
                 ExplorerAct::FindUsages(q, name) => self.find_usages(q, name),
                 ExplorerAct::Properties(si) => {
                     self.props_source = Some(self.sources[si].ds.id.clone());

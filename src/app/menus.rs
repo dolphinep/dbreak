@@ -182,6 +182,9 @@ impl DBreakApp {
         if item(ui, icon::INFO, "Properties") {
             acts.push(ExplorerAct::Properties(si));
         }
+        if item(ui, icon::GIT_DIFF, "Compare with…") {
+            acts.push(ExplorerAct::Compare(si, None));
+        }
         ui.separator();
         if danger_item(ui, icon::TRASH, "Delete…") {
             acts.push(ExplorerAct::Delete(si));
@@ -204,6 +207,9 @@ impl DBreakApp {
                 erd::Scope::Schema(schema.to_owned()),
                 None,
             ));
+        }
+        if item(ui, icon::GIT_DIFF, "Compare with…") {
+            acts.push(ExplorerAct::Compare(si, Some(schema.to_owned())));
         }
         if item(ui, icon::EXPORT, "Export all tables…") {
             acts.push(ExplorerAct::ExportSchema(si, schema.to_owned()));

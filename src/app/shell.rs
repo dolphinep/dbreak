@@ -45,6 +45,8 @@ pub(super) enum Tab {
     Assistant,
     /// W2c tool window: Find in files (⌘⇧F), shown on demand.
     Find,
+    /// W3b: a schema comparison (`compares`).
+    Compare(u64),
 }
 
 /// Left side panel views (activity bar).
@@ -222,7 +224,10 @@ pub(super) fn parse_layout(text: &str, uids: &[u64]) -> Option<(DockState<Tab>, 
     d.retain_tabs(|t| {
         // Diagrams are not restored (they rebuild from the schema quickly);
         // neither are results or tables (they re-run).
-        if matches!(t, Tab::Erd(_) | Tab::Result(_) | Tab::Table(_)) {
+        if matches!(
+            t,
+            Tab::Erd(_) | Tab::Result(_) | Tab::Table(_) | Tab::Compare(_)
+        ) {
             return false;
         }
         let seen = match t {
@@ -242,7 +247,7 @@ pub(super) fn parse_layout(text: &str, uids: &[u64]) -> Option<(DockState<Tab>, 
             Tab::Output => &mut output,
             Tab::Record => &mut record,
             Tab::Assistant => &mut assistant,
-            Tab::Erd(_) | Tab::Result(_) | Tab::Table(_) => unreachable!(),
+            Tab::Erd(_) | Tab::Result(_) | Tab::Table(_) | Tab::Compare(_) => unreachable!(),
         };
         !std::mem::replace(seen, true)
     });
@@ -384,11 +389,13 @@ impl DBreakApp {
             .flat_map(|c| c.tabs.iter().filter(|t| t.in_editor_area()).map(|t| t.uid))
             .collect();
         let erds: HashSet<u64> = self.erds.iter().map(|v| v.uid).collect();
+        let compares: HashSet<u64> = self.compares.iter().map(|v| v.uid).collect();
         dock.retain_tabs(|t| match t {
             Tab::Console(u) => consoles.contains(u),
             Tab::Table(u) => tables.contains(u),
             Tab::Result(_) => false,
             Tab::Erd(u) => erds.contains(u),
+            Tab::Compare(u) => compares.contains(u),
             _ => true,
         });
         let tree = dock.main_surface_mut();
@@ -531,6 +538,21 @@ impl DBreakApp {
             }
         }
 
+        // Comparisons open in the editor area.
+        for v in &self.compares {
+            if tree.find_tab(&Tab::Compare(v.uid)).is_none() {
+                let n = editor_leaf(tree);
+                insert_into(tree, n, Tab::Compare(v.uid), true);
+                if n.is_left()
+                    && let Some(parent) = n.parent()
+                    && let egui_dock::Node::Vertical(split) = &mut tree[parent]
+                    && split.fraction < 0.8
+                {
+                    split.fraction = 0.8;
+                }
+            }
+        }
+
         // One-shot requests from the rest of the app.
         if let Some(c) = self.tool_collapse.take()
             && let Some(n) = tool_leaf(tree)
@@ -554,6 +576,11 @@ impl DBreakApp {
         }
         if std::mem::take(&mut self.focus_assistant)
             && let Some(at) = tree.find_tab(&Tab::Assistant)
+        {
+            let _ = tree.set_active_tab(at.0, at.1);
+        }
+        if let Some(uid) = self.focus_compare.take()
+            && let Some(at) = tree.find_tab(&Tab::Compare(uid))
         {
             let _ = tree.set_active_tab(at.0, at.1);
         }
@@ -1635,6 +1662,14 @@ impl DBreakApp {
                 ));
             }
         }
+        if !self.sources.is_empty() {
+            v.push(cmd(
+                icon::GIT_DIFF,
+                "Compare schemas…",
+                "",
+                Action::CompareSchemas,
+            ));
+        }
         if si.is_some() {
             v.push(cmd(
                 icon::UPLOAD_SIMPLE,
@@ -1940,6 +1975,7 @@ impl DBreakApp {
             }
             Action::OpenQuery(f) => self.open_query(&f),
             Action::FindInFiles => self.open_find(None, None),
+            Action::CompareSchemas => self.open_compare(None),
             Action::ImportCsv => {
                 if let Some(si) = self.csrc(self.active) {
                     let schema = self.default_schema(si);
@@ -1966,6 +2002,8 @@ impl DBreakApp {
 #[derive(Clone)]
 pub(super) enum Action {
     Run,
+    /// W3b: the Compare schemas window.
+    CompareSchemas,
     /// W2c: the Import from CSV window (new table in the default schema).
     ImportCsv,
     /// W2c Go to anything: schema, table, column.
@@ -2219,6 +2257,10 @@ impl TabViewer for Viewer<'_> {
                 }
                 None => "ERD".to_owned(),
             },
+            Tab::Compare(uid) => match app.find_compare(uid) {
+                Some(k) => app.compares[k].title(app),
+                None => "Compare".to_owned(),
+            },
         };
         text.into()
     }
@@ -2266,6 +2308,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Record => app.record_panel(ui),
             Tab::Assistant => app.assistant_tab(ui),
             Tab::Erd(uid) => app.erd_tab(ui, uid),
+            Tab::Compare(uid) => app.compare_tab(ui, uid),
         }
     }
 
@@ -2334,6 +2377,10 @@ impl TabViewer for Viewer<'_> {
             }
             Tab::Erd(uid) => {
                 app.erds.retain(|v| v.uid != uid);
+                OnCloseResponse::Close
+            }
+            Tab::Compare(uid) => {
+                app.compares.retain(|v| v.uid != uid);
                 OnCloseResponse::Close
             }
         }
