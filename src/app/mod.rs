@@ -1866,7 +1866,37 @@ impl DBreakApp {
     }
 
     /// Open a table from the explorer: `select t.* from s.t t … offset limit`.
+    /// Open a table, or switch to the tab that already shows it (same data
+    /// source + schema + table) — like double-clicking it in the explorer.
     fn open_table(&mut self, schema: String, name: String) {
+        let source_id = self.consoles[self.active].source.clone();
+        if self.activate_table_tab(&source_id, &schema, &name) {
+            return;
+        }
+        self.open_table_new_tab(schema, name);
+    }
+
+    /// Switch to the open tab of `schema.name` from `source_id`, in whichever
+    /// console holds it. False when there is none.
+    fn activate_table_tab(&mut self, source_id: &str, schema: &str, name: &str) -> bool {
+        let found = find_table_tab(
+            self.consoles.iter().map(|c| c.tabs.as_slice()),
+            source_id,
+            schema,
+            name,
+        );
+        let Some((ci, ti)) = found else {
+            return false;
+        };
+        self.active = ci;
+        self.focus_console = Some(self.consoles[ci].uid);
+        self.consoles[ci].active_tab = ti;
+        self.focus_result = Some(self.consoles[ci].tabs[ti].uid);
+        true
+    }
+
+    /// Always a new tab (Cmd+double-click, "Open in new tab").
+    fn open_table_new_tab(&mut self, schema: String, name: String) {
         if self.csrc(self.active).is_none() {
             return;
         }
@@ -4240,6 +4270,25 @@ fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str) {
         });
 }
 
+/// (console, tab) of the first explorer-opened tab showing `schema.name` from
+/// `source_id`. Tables typed in a console (`from_console`) do not count.
+fn find_table_tab<'a>(
+    consoles: impl IntoIterator<Item = &'a [ResultTab]>,
+    source_id: &str,
+    schema: &str,
+    name: &str,
+) -> Option<(usize, usize)> {
+    consoles.into_iter().enumerate().find_map(|(ci, tabs)| {
+        tabs.iter()
+            .position(|t| {
+                t.source_id == source_id
+                    && matches!(&t.source, Source::Table { schema: s, name: n, from_console: false, .. }
+                        if s == schema && n == name)
+            })
+            .map(|ti| (ci, ti))
+    })
+}
+
 /// The DBreak mark without its tile (docs/logo-mark.png, 256 px), for the
 /// top bar and the About window; the tiled logo is the window icon.
 fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
@@ -4458,5 +4507,48 @@ fn save_history(h: &[HistoryEntry]) {
         .collect();
     if let Err(e) = std::fs::write(&p, body) {
         log::warn!("history not saved: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table_tab(source: &str, schema: &str, name: &str, from_console: bool) -> ResultTab {
+        ResultTab {
+            source_id: source.into(),
+            source: Source::Table {
+                schema: schema.into(),
+                name: name.into(),
+                from_console,
+                order: Vec::new(),
+                filter: String::new(),
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn finds_open_table_tab_across_consoles() {
+        let c0 = vec![
+            ResultTab::default(),
+            table_tab("dev", "public", "menu", false),
+        ];
+        let c1 = vec![table_tab("prod", "public", "menu", false)];
+        let all = [c0.as_slice(), c1.as_slice()];
+        assert_eq!(find_table_tab(all, "dev", "public", "menu"), Some((0, 1)));
+        assert_eq!(find_table_tab(all, "prod", "public", "menu"), Some((1, 0)));
+    }
+
+    #[test]
+    fn other_schema_source_or_console_query_is_not_a_match() {
+        let c0 = vec![
+            table_tab("dev", "shop", "menu", false),
+            table_tab("dev", "public", "menu", true),
+        ];
+        let all = [c0.as_slice()];
+        assert_eq!(find_table_tab(all, "dev", "public", "menu"), None);
+        assert_eq!(find_table_tab(all, "qa", "shop", "menu"), None);
+        assert_eq!(find_table_tab(all, "dev", "shop", "orders"), None);
     }
 }

@@ -228,7 +228,8 @@ impl SourceEditor {
 
 /// Things the explorer asks for while it is drawn (applied afterwards).
 pub(super) enum ExplorerAct {
-    OpenTable(usize, String, String),
+    /// Source, schema, table, always a new tab (else reuse an open one).
+    OpenTable(usize, String, String, bool),
     Ddl(usize, String, String),
     Paste(String),
     Connect(usize),
@@ -1400,9 +1401,12 @@ impl DBreakApp {
         }
         for a in acts {
             match a {
-                ExplorerAct::OpenTable(si, s, n) => {
-                    self.console_for_source(si);
-                    self.open_table(s, n);
+                ExplorerAct::OpenTable(si, s, n, new_tab) => {
+                    let id = self.sources[si].ds.id.clone();
+                    if new_tab || !self.activate_table_tab(&id, &s, &n) {
+                        self.console_for_source(si);
+                        self.open_table_new_tab(s, n);
+                    }
                 }
                 ExplorerAct::Ddl(si, s, n) => {
                     self.console_for_source(si);
@@ -1711,15 +1715,38 @@ impl DBreakApp {
                     });
                     let hr = header.header_response;
                     if hr.double_clicked() {
-                        acts.push(ExplorerAct::OpenTable(si, key.0.clone(), key.1.clone()));
+                        let new_tab = ui.input(|i| i.modifiers.command);
+                        acts.push(ExplorerAct::OpenTable(
+                            si,
+                            key.0.clone(),
+                            key.1.clone(),
+                            new_tab,
+                        ));
                     }
                     let hr = hr.on_hover_text(match &t.comment {
-                        Some(c) => format!("{c}\ndouble-click: open · right-click: more"),
-                        None => "double-click: open · right-click: more".to_owned(),
+                        Some(c) => format!(
+                            "{c}\ndouble-click: open (or switch to its tab) · ⌘ double-click: new tab · right-click: more"
+                        ),
+                        None => "double-click: open (or switch to its tab) · ⌘ double-click: new tab · right-click: more"
+                            .to_owned(),
                     });
                     hr.context_menu(|ui| {
                         if ui.button(format!("{}  Open table", icon::TABLE)).clicked() {
-                            acts.push(ExplorerAct::OpenTable(si, key.0.clone(), key.1.clone()));
+                            acts.push(ExplorerAct::OpenTable(
+                                si,
+                                key.0.clone(),
+                                key.1.clone(),
+                                false,
+                            ));
+                            ui.close();
+                        }
+                        if ui.button(format!("{}  Open in new tab", icon::PLUS)).clicked() {
+                            acts.push(ExplorerAct::OpenTable(
+                                si,
+                                key.0.clone(),
+                                key.1.clone(),
+                                true,
+                            ));
                             ui.close();
                         }
                         if ui.button(format!("{}  Show DDL", icon::CODE)).clicked() {
