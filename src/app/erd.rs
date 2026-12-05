@@ -91,6 +91,9 @@ pub(super) struct ErdView {
     pending_select: Option<String>,
     /// Frames drawn since the last build (demo shots wait for a settled view).
     pub frames: u32,
+    /// W3a: Design mode is on (the canvas edits `design`).
+    pub design_on: bool,
+    pub design: Option<Box<super::design::DesignState>>,
 }
 
 impl ErdView {
@@ -207,6 +210,15 @@ impl ErdView {
             .collect();
     }
 
+    /// W3a: card positions of the read-only diagram for tables of `schema`
+    /// (seeds a design's layout).
+    pub fn positions_of(&self, schema: &str) -> BTreeMap<String, [f32; 2]> {
+        self.positions()
+            .into_iter()
+            .filter(|(q, _)| q.split_once('.').is_some_and(|(s, _)| s == schema))
+            .collect()
+    }
+
     fn positions(&self) -> BTreeMap<String, [f32; 2]> {
         self.model
             .tables
@@ -269,6 +281,8 @@ enum ErdAct {
     Source(String),
     /// W1b toolbar: switch to another schema of the same source.
     Schema(String),
+    /// W3a: Design-mode toolbar actions.
+    Design(super::design::DesignAct),
 }
 
 /// What the W1b toolbar dropdowns offer: (source id, name) and the schemas
@@ -276,6 +290,8 @@ enum ErdAct {
 struct Targets {
     sources: Vec<(String, String)>,
     schemas: Vec<String>,
+    /// W3a: saved designs of the workspace.
+    designs: Vec<String>,
 }
 
 /// PNG renders off the UI thread; the result comes back here.
@@ -328,6 +344,8 @@ impl DBreakApp {
             saved,
             pending_select: select,
             frames: 0,
+            design_on: false,
+            design: None,
         });
         self.focus_erd = Some(uid);
         if let Some(si) = self.src_index(source)
@@ -470,6 +488,7 @@ impl DBreakApp {
                         .collect()
                 })
                 .unwrap_or_default(),
+            designs: super::design::list_designs(self.ws_dir.as_deref()),
         };
         {
             let v = &mut self.erds[vi];
@@ -482,6 +501,21 @@ impl DBreakApp {
             w::empty_state(ui, icon::PLUGS, "Data source gone", "It was deleted.", &[]);
             return;
         };
+        self.erds[vi].canvas.design = self.erds[vi].design_on;
+        if self.erds[vi].design_on {
+            if self.sources[si].connected.is_none()
+                && !self.sources[si].connecting
+                && self.sources[si].failed.is_none()
+            {
+                self.connect_source(si);
+            }
+            self.design_body(ui, vi);
+            for a in acts {
+                self.run_erd_act(vi, a);
+            }
+            return;
+        }
+        self.erds[vi].canvas.edge_selected = None;
         let s = &self.sources[si];
         if s.tables.is_empty() || self.erds[vi].built == 0 {
             let (title, hint) = if let Some(e) = &s.failed {
@@ -560,6 +594,12 @@ impl DBreakApp {
             }
         }
         for a in acts {
+            self.run_erd_act(vi, a);
+        }
+    }
+
+    fn run_erd_act(&mut self, vi: usize, a: ErdAct) {
+        {
             match a {
                 ErdAct::Connect(si) => self.connect_source(si),
                 ErdAct::OpenTable(si, s, n) => {
@@ -603,6 +643,7 @@ impl DBreakApp {
                     let id = self.erds[vi].source.clone();
                     self.retarget_erd(vi, id, Scope::Schema(s));
                 }
+                ErdAct::Design(d) => self.design_act(vi, d),
             }
         }
     }
@@ -757,6 +798,22 @@ fn erd_toolbar(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mut
             .on_hover_text(tip)
             .clicked()
         };
+        // W3a: Design mode toggle.
+        if seg(
+            ui,
+            v.design_on,
+            &format!("{} Design", icon::PENCIL_RULER),
+            "design mode: edit tables, columns and FKs, get the DDL",
+        ) {
+            v.design_on = !v.design_on;
+            v.mode = Mode::Diagram;
+            v.canvas.selected.clear();
+            v.canvas.fit_pending = true;
+        }
+        if v.design_on {
+            design_tools(ui, v, targets, acts);
+            return;
+        }
         w::toolbar_group(ui, |ui| {
             if seg(
                 ui,
@@ -1210,4 +1267,128 @@ mod tests {
             Scope::Schema("shop".into()).key()
         );
     }
+}
+
+/// W3a: the Design-mode part of the toolbar.
+fn design_tools(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mut Vec<ErdAct>) {
+    use super::design::DesignAct;
+    let p = pal(ui);
+    w::vsep(ui);
+    let r = w::icon_label_button(
+        ui,
+        true,
+        icon::FILE_PLUS,
+        "New…",
+        "new design: blank or from the schema",
+    );
+    egui::Popup::menu(&r)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            let id = ui.make_persistent_id("design_new_name");
+            let mut name: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+            ui.add(
+                egui::TextEdit::singleline(&mut name)
+                    .hint_text("design name")
+                    .desired_width(180.0),
+            );
+            if ui
+                .button(format!("{}  Blank design", icon::FILE_PLUS))
+                .clicked()
+            {
+                acts.push(ErdAct::Design(DesignAct::New(name.clone())));
+                ui.close();
+            }
+            if ui
+                .button(format!("{}  From current schema", icon::GRAPH))
+                .clicked()
+            {
+                acts.push(ErdAct::Design(DesignAct::Seed));
+                ui.close();
+            }
+            ui.data_mut(|d| d.insert_temp(id, name));
+        });
+    let r = w::icon_label_button(
+        ui,
+        !targets.designs.is_empty(),
+        icon::FOLDER_OPEN,
+        "Open",
+        "open a saved design of this workspace",
+    );
+    egui::Popup::menu(&r).show(|ui| {
+        for n in &targets.designs {
+            if ui.button(n).clicked() {
+                acts.push(ErdAct::Design(DesignAct::Open(n.clone())));
+            }
+        }
+    });
+    let Some(ds) = v.design.as_mut() else {
+        return;
+    };
+    if w::icon_label_button(
+        ui,
+        true,
+        icon::FLOPPY_DISK,
+        "Save",
+        "save the design (.design.json)",
+    )
+    .clicked()
+    {
+        acts.push(ErdAct::Design(DesignAct::Save));
+    }
+    w::vsep(ui);
+    let armed = ds.placing;
+    let t = RichText::new(format!("{} Table", icon::PLUS))
+        .size(12.0)
+        .color(if armed { p.on_accent } else { p.text });
+    if ui
+        .add(
+            egui::Button::new(t)
+                .fill(if armed { p.accent } else { p.bg })
+                .min_size(vec2(0.0, 22.0)),
+        )
+        .on_hover_text("then click on the canvas to place a table")
+        .clicked()
+    {
+        ds.placing = !ds.placing;
+    }
+    if ds.placing && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        ds.placing = false;
+    }
+    w::toolbar_group(ui, |ui| {
+        if w::icon_button(ui, icon::ARROW_U_UP_LEFT, "undo (⌘Z)").clicked() {
+            ds.undo();
+        }
+        if w::icon_button(ui, icon::ARROW_U_UP_RIGHT, "redo (⇧⌘Z)").clicked() {
+            ds.redo();
+        }
+    });
+    w::toolbar_group(ui, |ui| {
+        if w::icon_button(ui, icon::MAGNIFYING_GLASS_MINUS, "zoom out (-)").clicked() {
+            v.canvas.zoom_by(0.8, None);
+        }
+        if w::icon_button(ui, icon::MAGNIFYING_GLASS_PLUS, "zoom in (+)").clicked() {
+            v.canvas.zoom_by(1.25, None);
+        }
+        if w::icon_button(ui, icon::CORNERS_OUT, "fit everything (F)").clicked() {
+            v.canvas.fit_pending = true;
+        }
+    });
+    if w::icon_button(ui, icon::X, "close this design (it stays saved)").clicked() {
+        acts.push(ErdAct::Design(DesignAct::Close));
+    }
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        w::icon_toggle(
+            ui,
+            &mut v.side,
+            icon::SIDEBAR_SIMPLE,
+            "details + pending DDL",
+        );
+        if ui.available_width() > 150.0 {
+            ui.label(
+                RichText::new(format!("{} · {} tables", ds.doc.name, ds.doc.tables.len()))
+                    .size(FS_SMALL)
+                    .color(p.text_faint),
+            );
+        }
+    });
 }

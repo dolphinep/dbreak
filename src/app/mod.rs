@@ -24,6 +24,7 @@ use crate::ui::{CommandPalette, Palette, PaletteItem, Theme, ToastKind, Toasts, 
 mod about;
 mod assistant;
 mod confirm;
+mod design;
 mod erd;
 mod export_dialog;
 mod files;
@@ -989,6 +990,10 @@ impl DBreakApp {
             self.erd_demo(ctx, &mode);
             return;
         }
+        if mode == "design" || mode == "design-alter" {
+            self.design_demo(ctx, &mode);
+            return;
+        }
         // W2a "terminal" / "terminal-colors": the built-in terminal.
         if mode == "terminal" || mode == "terminal-colors" {
             self.term_demo(&mode);
@@ -1947,6 +1952,7 @@ impl DBreakApp {
             r @ (Response::ImportProgress { .. } | Response::Imported { .. }) => {
                 self.import_response(r);
             }
+            r @ Response::DdlApplied { .. } => self.design_applied(r),
             Response::ExportProgress { id, rows } => {
                 if let Some(&tab) = self.consoles[ci].pending.get(&id)
                     && let Some(job) = self.consoles[ci]
@@ -4176,6 +4182,8 @@ impl eframe::App for DBreakApp {
         let ctx = ui.ctx().clone();
         self.tick_sources(&ctx);
         self.tick_erds();
+        let now = ctx.input(|i| i.time);
+        self.tick_designs(now);
         self.tick_reload_after();
         self.autosave_consoles(&ctx, false);
         if self.demo.is_some() {
@@ -4305,6 +4313,8 @@ impl DBreakApp {
                         "find",
                         "goto",
                         "goto-col",
+                        "design",
+                        "design-alter",
                     ]
                     .contains(&m) =>
             {

@@ -5,9 +5,7 @@
 //! document + diff against the live schema) and `ddl_gen` (DDL per dialect).
 
 pub mod canvas;
-#[allow(dead_code)] // wired into the ERD tab by the Design-mode commit
 pub mod ddl_gen;
-#[allow(dead_code)]
 pub mod design;
 pub mod geom;
 pub mod graph;

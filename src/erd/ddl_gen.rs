@@ -204,15 +204,18 @@ fn alter_column(d: &dyn Dialect, t: &TableRef, old: &DColumn, new: &DColumn) -> 
     let full = table(d, t);
     let col = q(d, &new.name);
     let mut out = Vec::new();
-    let type_changed =
-        super::design::norm_type(&old.type_sql(e)) != super::design::norm_type(&new.type_sql(e));
+    let (old_eff, new_eff) = (
+        super::design::effective(e, old),
+        super::design::effective(e, new),
+    );
+    let type_changed = old_eff.0 != new_eff.0;
     let null_changed = old.nullable != new.nullable;
     let norm = |s: &Option<String>| {
         s.as_ref()
             .map(|x| x.trim().to_owned())
             .filter(|x| !x.is_empty())
     };
-    let default_changed = norm(&old.default) != norm(&new.default);
+    let default_changed = old_eff.1 != new_eff.1;
     let comment_changed = norm(&old.comment) != norm(&new.comment);
     match e {
         Engine::Postgres => {
@@ -776,5 +779,234 @@ mod tests {
         let now = Design::new("now", Engine::Postgres, "public");
         let s = sql(&ddl_for(&diff(&now, &d), &PG));
         assert!(s[0].starts_with("create table public.\"OrderLines\""));
+    }
+
+    // ------------------------------------------------------------ acceptance
+
+    use crate::driver::{ConnectionInfo, DbHandle, Request, Response, TableInfo};
+
+    fn wait(h: &DbHandle) -> Response {
+        for _ in 0..3000 {
+            if let Some(r) = h.try_recv() {
+                return r;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no response")
+    }
+
+    fn apply(h: &DbHandle, stmts: Vec<String>, transactional: bool) {
+        h.send(Request::ApplyDdl {
+            id: 7,
+            statements: stmts,
+            transactional,
+        });
+        match wait(h) {
+            Response::DdlApplied {
+                failed: None,
+                done,
+                total,
+                ..
+            } => assert_eq!(done, total),
+            other => panic!("apply: {other:?}"),
+        }
+    }
+
+    fn load_all(h: &DbHandle) -> Vec<TableInfo> {
+        h.send(Request::LoadSchema);
+        match wait(h) {
+            Response::Schema(t) => t,
+            other => panic!("schema: {other:?}"),
+        }
+    }
+
+    /// The acceptance design: `w3_shops ← w3_items ← w3_stock`, a unique
+    /// and a defaulted column, a cascade rule and an index.
+    fn acceptance(engine: Engine, schema: &str) -> Design {
+        let mut d = Design::new("w3", engine, schema);
+        let shops = d.add_table([0.0, 0.0]);
+        let items = d.add_table([300.0, 0.0]);
+        let stock = d.add_table([600.0, 0.0]);
+        for (id, n) in [
+            (shops, "w3_shops"),
+            (items, "w3_items"),
+            (stock, "w3_stock"),
+        ] {
+            d.table_mut(id).unwrap().name = n.into();
+        }
+        let col = |d: &mut Design, t, n: &str, ty, nullable| {
+            let c = d.add_column(t).unwrap();
+            let x = d.table_mut(t).unwrap().col_mut(c).unwrap();
+            x.name = n.into();
+            x.ty = ty;
+            x.nullable = nullable;
+            c
+        };
+        let code = col(&mut d, shops, "code", PType::Varchar(12), false);
+        d.table_mut(shops).unwrap().col_mut(code).unwrap().unique = true;
+        let shop_id = col(&mut d, items, "shop_id", PType::Integer, false);
+        let price = col(&mut d, items, "price", PType::Numeric(8, 2), false);
+        d.table_mut(items).unwrap().col_mut(price).unwrap().default = Some("0".into());
+        let item_id = col(&mut d, stock, "item_id", PType::Integer, true);
+        col(&mut d, stock, "qty", PType::Integer, false);
+        let (s_pk, i_pk) = (
+            d.table(shops).unwrap().columns[0].id,
+            d.table(items).unwrap().columns[0].id,
+        );
+        let f = d.add_fk((items, shop_id), (shops, s_pk)).unwrap();
+        d.table_mut(items)
+            .unwrap()
+            .fks
+            .iter_mut()
+            .find(|x| x.id == f)
+            .unwrap()
+            .on_delete = FkAction::Cascade;
+        d.add_fk((stock, item_id), (items, i_pk)).unwrap();
+        let ix = d.fresh_id();
+        d.table_mut(stock)
+            .unwrap()
+            .indexes
+            .push(super::super::design::DIndex {
+                id: ix,
+                name: "w3_stock_item_idx".into(),
+                columns: vec![item_id],
+                unique: false,
+                constraint: false,
+            });
+        d
+    }
+
+    /// Apply the design, read the schema back: nothing pending. Then rename
+    /// a column in place and add one: RENAME + ADD, applied, nothing pending.
+    fn round_trip(h: &DbHandle, engine: Engine, schema: &str) {
+        let d = dialect(engine);
+        let mut design = acceptance(engine, schema);
+        let empty = Design::from_schema("live", engine, schema, &schema_of(h, schema));
+        let stmts: Vec<String> = ddl_for(&diff(&empty, &design), d)
+            .into_iter()
+            .inspect(|s| assert!(s.runnable, "{}", s.sql))
+            .map(|s| s.sql)
+            .collect();
+        assert_eq!(stmts.len(), 4, "3 tables + 1 index: {stmts:#?}");
+        apply(h, stmts, d.transactional_ddl());
+        design.mark_applied();
+        let live = Design::from_schema("live", engine, schema, &schema_of(h, schema));
+        assert_eq!(live.tables.len(), 3);
+        let left = diff(&live, &design);
+        assert!(left.is_empty(), "{engine:?} after apply: {left:#?}");
+
+        // Rename in place + a new column.
+        let items = design
+            .tables
+            .iter()
+            .find(|t| t.name == "w3_items")
+            .unwrap()
+            .id;
+        let t = design.table_mut(items).unwrap();
+        t.columns
+            .iter_mut()
+            .find(|c| c.name == "price")
+            .unwrap()
+            .name = "unit_price".into();
+        let c = design.add_column(items).unwrap();
+        design.table_mut(items).unwrap().col_mut(c).unwrap().name = "note".into();
+        let ch = diff(&live, &design);
+        let st = ddl_for(&ch, d);
+        assert_eq!(st.len(), 2, "{st:#?}");
+        assert!(st[0].sql.contains("rename column price to unit_price"));
+        assert!(st[1].sql.contains("add column note text"));
+        apply(
+            h,
+            st.into_iter().map(|s| s.sql).collect(),
+            d.transactional_ddl(),
+        );
+        design.mark_applied();
+        let live = Design::from_schema("live", engine, schema, &schema_of(h, schema));
+        let cols: Vec<String> = live
+            .tables
+            .iter()
+            .find(|t| t.name == "w3_items")
+            .unwrap()
+            .columns
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        assert_eq!(cols, ["id", "shop_id", "unit_price", "note"]);
+        assert!(diff(&live, &design).is_empty());
+    }
+
+    fn schema_of(h: &DbHandle, schema: &str) -> Vec<TableInfo> {
+        load_all(h)
+            .into_iter()
+            .filter(|t| t.schema == schema)
+            .collect()
+    }
+
+    /// W3a acceptance on a throwaway SQLite file (no server needed).
+    #[test]
+    fn sqlite_live_design_apply_and_read_back() {
+        let dir = std::env::temp_dir().join(format!("dbreak-w3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("w3.sqlite");
+        // An empty file is an empty SQLite database (connect never creates one).
+        std::fs::write(&path, b"").unwrap();
+        let h = DbHandle::spawn(|| {});
+        h.send(Request::Connect(ConnectionInfo {
+            engine: Engine::Sqlite,
+            path: path.to_string_lossy().into_owned(),
+            key: "w3".into(),
+            ..Default::default()
+        }));
+        match wait(&h) {
+            Response::Connected(_) => {}
+            other => panic!("connect: {other:?}"),
+        }
+        round_trip(&h, Engine::Sqlite, "main");
+        drop(h);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// W3a acceptance against the demo PostgreSQL (`demo/up.sh`, then
+    /// `DBREAK_TEST_PG=postgres://breakfast:breakfast@127.0.0.1:55439/breakfast
+    /// cargo test pg_live_design -- --ignored`). Writes: creates the scratch
+    /// schema `w3_live` and drops it afterwards (nothing else).
+    #[test]
+    #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
+    fn pg_live_design_apply_and_read_back() {
+        let Some(url) = crate::env::var("TEST_PG") else {
+            eprintln!("DBREAK_TEST_PG not set; skipped");
+            return;
+        };
+        let u = crate::workspace::parse_url(&url).expect("DBREAK_TEST_PG");
+        let h = DbHandle::spawn(|| {});
+        h.send(Request::Connect(ConnectionInfo {
+            host: u.host.unwrap_or_else(|| "127.0.0.1".into()),
+            port: u.port.unwrap_or(5432),
+            user: u.user.unwrap_or_default(),
+            password: u.password.unwrap_or_default(),
+            database: u.database.unwrap_or_default(),
+            ssl: crate::workspace::SslMode::Disable,
+            ..Default::default()
+        }));
+        assert!(matches!(wait(&h), Response::Connected(_)));
+        apply(
+            &h,
+            vec![
+                "drop schema if exists w3_live cascade".into(),
+                "create schema w3_live".into(),
+            ],
+            true,
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            round_trip(&h, Engine::Postgres, "w3_live")
+        }));
+        apply(
+            &h,
+            vec!["drop schema if exists w3_live cascade".into()],
+            true,
+        );
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
     }
 }

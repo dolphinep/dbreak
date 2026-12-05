@@ -42,6 +42,10 @@ pub(super) enum ConfirmWhat {
     },
     /// W2c: start the import of the open Import window.
     Import,
+    /// W3a: apply the pending DDL of the design in ERD view `erd`.
+    ApplyDesign {
+        erd: u64,
+    },
 }
 
 pub(super) struct Confirm {
@@ -435,6 +439,11 @@ impl DBreakApp {
                 }
             }
             ConfirmWhat::Import => self.start_import(true),
+            ConfirmWhat::ApplyDesign { erd } => {
+                if let Some(vi) = self.find_erd(erd) {
+                    self.apply_design(vi, true);
+                }
+            }
             ConfirmWhat::DeleteSource { id } => {
                 if let Some(si) = self.src_index(&id) {
                     self.delete_source(si);

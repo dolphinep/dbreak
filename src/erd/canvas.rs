@@ -39,6 +39,13 @@ pub struct Output {
     /// A table whose context menu is opening or open (call `context_menu`).
     pub context: Option<(usize, egui::Response)>,
     pub selection_changed: bool,
+    /// The background was clicked here (world point).
+    pub bg_clicked: Option<Pos2>,
+    /// W3a: a relation (index into `m.relations`) was clicked.
+    pub edge_clicked: Option<usize>,
+    /// W3a: a column port was dragged onto another column:
+    /// (table, column) → (table, column), indices into the model.
+    pub link: Option<((usize, usize), (usize, usize))>,
 }
 
 pub struct Canvas {
@@ -52,6 +59,13 @@ pub struct Canvas {
     hovered: Option<usize>,
     /// The view is a fit the user has not moved: refit when the canvas resizes.
     auto_fit: bool,
+    /// W3a Design mode: column ports (drag one onto a column = new FK) and
+    /// clickable relations.
+    pub design: bool,
+    /// W3a: the relation drawn as selected.
+    pub edge_selected: Option<usize>,
+    /// Port drag in progress: (table, column).
+    link: Option<(usize, usize)>,
 }
 
 impl Default for Canvas {
@@ -64,6 +78,9 @@ impl Default for Canvas {
             last_rect: Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)),
             hovered: None,
             auto_fit: false,
+            design: false,
+            edge_selected: None,
+            link: None,
         }
     }
 }
@@ -265,6 +282,48 @@ impl Canvas {
             }
         }
         self.hovered = hovered;
+        // W3a: column ports, registered after the cards so they win the hit test.
+        let mut port_hover: Option<Pos2> = None;
+        if self.design && mode == Mode::Diagram && self.zoom >= 0.28 {
+            for i in 0..n {
+                let card = self.rect_to_screen(rects[i]);
+                if !card.intersects(rect) {
+                    continue;
+                }
+                for (k, &ci) in geom::visible(&m.tables[i], shown).iter().enumerate() {
+                    let row = self.rect_to_screen(geom::row_rect(rects[i], k));
+                    for (side, at) in [(0, row.left_center()), (1, row.right_center())] {
+                        let pr = Rect::from_center_size(at, Vec2::splat(12.0));
+                        let r = ui.interact(
+                            pr,
+                            ui.scope_id().with(("erd_port", i, ci, side)),
+                            Sense::drag(),
+                        );
+                        if r.hovered() {
+                            port_hover = Some(at);
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                        }
+                        if r.drag_started() {
+                            self.link = Some((i, ci));
+                        }
+                        if r.drag_stopped()
+                            && let Some((fi, fc)) = self.link.take()
+                            && let Some(q) = pointer
+                            && let Some(to) = row_at(m, rects, shown, self.to_world(q))
+                            && to != (fi, fc)
+                        {
+                            out.link = Some(((fi, fc), to));
+                        }
+                    }
+                }
+            }
+            if self.link.is_some() && !ui.input(|i| i.pointer.any_down()) {
+                self.link = None;
+            }
+        }
+        if bg.clicked() {
+            out.bg_clicked = pointer.map(|q| self.to_world(q));
+        }
         if bg.clicked() && !clicked_item && !shift && !self.selected.is_empty() {
             self.selected.clear();
             out.selection_changed = true;
@@ -279,9 +338,15 @@ impl Canvas {
 
         match mode {
             Mode::Diagram => {
-                let tip = self.diagram(
+                let (tip, edge) = self.diagram(
                     ui, &painter, m, shown, rects, &focus, &lit, hovered, pointer,
                 );
+                if self.design && bg.clicked() {
+                    out.edge_clicked = edge;
+                }
+                if self.design {
+                    self.draw_ports(ui, &painter, m, shown, rects, port_hover, pointer);
+                }
                 if let Some(t) = tip {
                     bg.on_hover_text_at_pointer(t);
                 }
@@ -312,7 +377,51 @@ impl Canvas {
         }
     }
 
-    /// Edges, then cards. Returns the tooltip of the hovered edge.
+    /// W3a: the port under the pointer, and the rubber band of a port drag
+    /// with the target row lit.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_ports(
+        &self,
+        ui: &Ui,
+        painter: &Painter,
+        m: &Model,
+        shown: Shown,
+        rects: &[Rect],
+        hover: Option<Pos2>,
+        pointer: Option<Pos2>,
+    ) {
+        let p = pal(ui);
+        if let Some(at) = hover {
+            painter.circle(at, 5.0, p.surface, Stroke::new(1.5, p.accent));
+        }
+        let (Some((i, ci)), Some(q)) = (self.link, pointer) else {
+            return;
+        };
+        let vis = geom::visible(&m.tables[i], shown);
+        let Some(k) = vis.iter().position(|&c| c == ci) else {
+            return;
+        };
+        let row = self.rect_to_screen(geom::row_rect(rects[i], k));
+        let from = if q.x < row.center().x {
+            row.left_center()
+        } else {
+            row.right_center()
+        };
+        if let Some((j, cj)) = row_at(m, rects, shown, self.to_world(q))
+            && let Some(kj) = geom::visible(&m.tables[j], shown)
+                .iter()
+                .position(|&c| c == cj)
+        {
+            let target = self.rect_to_screen(geom::row_rect(rects[j], kj));
+            painter.rect_filled(target.shrink2(vec2(2.0, 1.0)), 3.0, p.row_selected);
+        }
+        let stroke = Stroke::new(2.0, p.accent);
+        painter.line_segment([from, q], stroke);
+        painter.circle_filled(from, 4.0, p.accent);
+        painter.circle_filled(q, 4.0, p.accent);
+    }
+
+    /// Edges, then cards. Returns the tooltip and index of the hovered edge.
     #[allow(clippy::too_many_arguments)]
     fn diagram(
         &self,
@@ -325,7 +434,7 @@ impl Canvas {
         lit: &dyn Fn(usize) -> bool,
         hovered: Option<usize>,
         pointer: Option<Pos2>,
-    ) -> Option<String> {
+    ) -> (Option<String>, Option<usize>) {
         let p = pal(ui);
         let z = self.zoom;
         let view = painter.clip_rect();
@@ -358,9 +467,12 @@ impl Canvas {
                     hover_edge = Some((d, k));
                 }
             }
-            let dim = !focus.is_empty() && !on;
+            let picked = self.edge_selected == Some(k);
+            let dim = !focus.is_empty() && !on && !picked;
             let hl = hover_edge.is_some_and(|(_, h)| h == k);
-            let (col, w) = if on || hl {
+            let (col, w) = if picked {
+                (p.yolk, 3.0)
+            } else if on || hl {
                 (p.accent_text, 2.0)
             } else if dim {
                 (p.text_faint.gamma_multiply(0.22), 1.2)
@@ -505,7 +617,10 @@ impl Canvas {
                 );
             }
         }
-        hover_edge.map(|(_, k)| m.relations[k].label(m))
+        (
+            hover_edge.map(|(_, k)| m.relations[k].label(m)),
+            hover_edge.map(|(_, k)| k),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -665,4 +780,16 @@ impl Canvas {
             self.center_on(world_at);
         }
     }
+}
+
+/// (table, column) whose row is under world point `q`.
+fn row_at(m: &Model, rects: &[Rect], shown: Shown, q: Pos2) -> Option<(usize, usize)> {
+    let i = (0..m.tables.len()).rev().find(|&i| rects[i].contains(q))?;
+    let vis = geom::visible(&m.tables[i], shown);
+    let y = q.y - rects[i].top() - geom::HEADER_H - 4.0;
+    if y < 0.0 {
+        return None;
+    }
+    let k = (y / geom::ROW_H) as usize;
+    vis.get(k).map(|&c| (i, c))
 }

@@ -122,7 +122,6 @@ pub trait Dialect: Sync {
     }
     /// W3a: an identifier for DDL — [`Dialect::quote_ident`], and reserved
     /// SQL words (`user`, `order`) quoted too.
-    #[allow(dead_code)]
     fn quote_name(&self, s: &str) -> String {
         let q = self.quote_ident(s);
         if q == s && crate::sql::is_reserved(s) {
@@ -133,7 +132,6 @@ pub trait Dialect: Sync {
     }
     /// W3a: DDL statements run inside BEGIN / COMMIT and roll back on error
     /// (PostgreSQL, SQLite); MySQL commits each one implicitly.
-    #[allow(dead_code)]
     fn transactional_ddl(&self) -> bool {
         true
     }
@@ -535,6 +533,13 @@ pub enum Request {
         job: crate::import::Job,
         cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     },
+    /// W3a: Apply of an ERD design — DDL statements in order, inside one
+    /// transaction when `transactional` (rolled back on the first error).
+    ApplyDdl {
+        id: u64,
+        statements: Vec<String>,
+        transactional: bool,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -699,6 +704,16 @@ pub enum Response {
         cancelled: bool,
         error: Option<String>,
         method: &'static str,
+        elapsed_ms: u128,
+    },
+    /// W3a: an `ApplyDdl` ended. `done` statements are in effect (0 after a
+    /// rollback); `failed` = index and message of the statement that failed.
+    DdlApplied {
+        id: u64,
+        done: usize,
+        total: usize,
+        failed: Option<(usize, String)>,
+        transactional: bool,
         elapsed_ms: u128,
     },
     /// The export finished (or was cancelled; the file keeps what was written).
@@ -951,6 +966,33 @@ fn worker(
                     elapsed_ms: 0,
                 },
             },
+            Request::ApplyDdl {
+                id,
+                statements,
+                transactional,
+            } => {
+                let total = statements.len();
+                let (done, failed) = match &mut session {
+                    Some(s) if s.in_tx => (
+                        0,
+                        Some((
+                            0,
+                            "a transaction is open in this console: commit or roll back first"
+                                .to_owned(),
+                        )),
+                    ),
+                    Some(s) => rt.block_on(apply_ddl(s, &statements, transactional)),
+                    None => (0, Some((0, "not connected".to_owned()))),
+                };
+                Response::DdlApplied {
+                    id,
+                    done,
+                    total,
+                    failed,
+                    transactional,
+                    elapsed_ms: started.elapsed().as_millis(),
+                }
+            }
             Request::Submit {
                 id,
                 statements,
@@ -1055,6 +1097,33 @@ fn worker(
         }
         repaint();
     }
+}
+
+/// W3a: run DDL statements in order; in one transaction when asked (the
+/// first error rolls everything back), else one by one (MySQL commits each
+/// DDL statement implicitly). Returns how many are in effect and the failure.
+async fn apply_ddl(
+    s: &mut Session,
+    statements: &[String],
+    transactional: bool,
+) -> (usize, Option<(usize, String)>) {
+    if transactional && let Err(e) = s.driver.batch("BEGIN").await {
+        return (0, Some((0, describe(&e))));
+    }
+    for (i, st) in statements.iter().enumerate() {
+        if let Err(e) = s.driver.batch(st).await {
+            if transactional {
+                let _ = s.driver.batch("ROLLBACK").await;
+                return (0, Some((i, describe(&e))));
+            }
+            return (i, Some((i, describe(&e))));
+        }
+    }
+    if transactional && let Err(e) = s.driver.batch("COMMIT").await {
+        let _ = s.driver.batch("ROLLBACK").await;
+        return (0, Some((statements.len(), describe(&e))));
+    }
+    (statements.len(), None)
 }
 
 /// Execute staged DML inside one transaction (DELETE → UPDATE → INSERT, as

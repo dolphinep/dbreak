@@ -55,7 +55,6 @@ pub enum PType {
     Custom,
 }
 
-#[allow(dead_code)] // the Design-mode UI uses these (next commit)
 impl PType {
     /// The choices of the type dropdown (parameters at their defaults).
     pub const MENU: [PType; 20] = [
@@ -244,7 +243,6 @@ pub enum FkAction {
     SetDefault,
 }
 
-#[allow(dead_code)]
 impl FkAction {
     pub const ALL: [FkAction; 5] = [
         FkAction::NoAction,
@@ -1305,11 +1303,50 @@ fn norm_opt(s: &Option<String>) -> Option<String> {
         .filter(|x| !x.is_empty())
 }
 
+/// A column's type and default as the database will report them: a
+/// `serial` is an integer whose default is a sequence (PG) / auto increment.
+pub fn effective(engine: Engine, c: &DColumn) -> (String, Option<String>) {
+    let serial = c.raw.trim().is_empty() && c.ty.auto();
+    let ty = if serial {
+        let base = if c.ty == PType::BigSerial {
+            PType::BigInt
+        } else {
+            PType::Integer
+        };
+        norm_type(&base.sql(engine))
+    } else {
+        norm_type(&c.type_sql(engine))
+    };
+    let default = norm_opt(&c.default)
+        .filter(|d| !d.starts_with("nextval("))
+        .map(|d| norm_default(&d));
+    (ty, if serial { None } else { default })
+}
+
+/// `'new'::text` → `'new'`, `(0)` → `0`: PostgreSQL / SQLite echo
+/// defaults with casts and parentheses.
+pub fn norm_default(d: &str) -> String {
+    let mut t = d.trim().to_owned();
+    loop {
+        let before = t.clone();
+        if t.starts_with('(') && t.ends_with(')') && t.matches('(').count() == 1 {
+            t = t[1..t.len() - 1].trim().to_owned();
+        }
+        if let Some(i) = t.rfind("::")
+            && !t[i..].contains('\'')
+        {
+            t = t[..i].trim().to_owned();
+        }
+        if t == before {
+            return t.to_ascii_lowercase();
+        }
+    }
+}
+
 /// Did anything but the name / PK flag of a column change?
 pub fn column_changed(engine: Engine, old: &DColumn, new: &DColumn) -> bool {
-    norm_type(&old.type_sql(engine)) != norm_type(&new.type_sql(engine))
+    effective(engine, old) != effective(engine, new)
         || old.nullable != new.nullable
-        || norm_opt(&old.default) != norm_opt(&new.default)
         || old.unique != new.unique
         || norm_opt(&old.comment) != norm_opt(&new.comment)
 }
@@ -1660,6 +1697,26 @@ pub(crate) mod tests {
         assert_eq!(PType::parse("character varying(40)"), PType::Varchar(40));
         assert_eq!(PType::parse("numeric(10,2)"), PType::Numeric(10, 2));
         assert_eq!(PType::parse("tsvector"), PType::Custom);
+    }
+
+    #[test]
+    fn serial_and_echoed_defaults_compare_equal() {
+        let design = DColumn {
+            name: "id".into(),
+            ty: PType::Serial,
+            ..Default::default()
+        };
+        let live = DColumn {
+            name: "id".into(),
+            raw: "integer".into(),
+            default: Some("nextval('t_id_seq'::regclass)".into()),
+            ..Default::default()
+        };
+        assert!(!column_changed(Engine::Postgres, &live, &design));
+        assert_eq!(norm_default("'new'::text"), "'new'");
+        assert_eq!(norm_default("(0)"), "0");
+        assert_eq!(norm_default("now()"), "now()");
+        assert_eq!(norm_default("'a::b'"), "'a::b'");
     }
 
     #[test]
