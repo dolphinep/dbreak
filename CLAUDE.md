@@ -99,6 +99,18 @@ console = new console bound to the target, never applies by itself). Demos `comp
 creates the scratch schema `w3_compare` in the demo PG as a drifted copy of `shop`, compares, drops it again before the
 shot → `w3-compare.png`) and `compare-window` (window only, no side effects). Live test
 `pg_live_compare_finds_one_added_column` (`#[ignore]`, creates and drops `w3_cmp_live`; `shop` is only read).
+W4a (editor): `src/format.rs` (pure SQL formatter: tokenizer per flavour, clause rules, `format` / `format_range`,
+idempotent fixtures) + `src/editing.rs` (pure editing commands on byte offsets: comments, duplicate, move / delete /
+join lines, extend selection, rename targets, multi-caret ops) + `src/app/editor.rs` (console wiring: Edit menu,
+`EDITOR_KEYS`, multi-caret input + painting, read-only tint, rename popup, demos `format` / `multicursor`;
+`readonly` → `w4-readonly.png`) + `src/keymap.rs` (the one shortcut registry: `Cmd`, `DEFS` with ids / areas /
+defaults / fixed rows, exact `Chord` matching, `consume` / `pressed` / `label` / `hint`; **never write a literal
+shortcut or `consume_key` chord for a command — add a `Cmd`**) + `src/app/keymap_page.rs` (Keymap window, chord
+recording at the start of the frame, conflicts, demo `keymap` → `w4-keymap.png`) + `src/app/history.rs` (history
+filters / regex / favorites / row actions, ⌘E recent popup, demo `history` → `w4-history.png`, seeds two fake entries
+in memory and runs one failing statement). Settings files: `settings.json` gains `keyword_case` (upper / lower /
+keep); `~/.config/dbreak/keymap.toml` (`[bindings]`, only changed commands, by id); `<ws>/favorites.toml`
+(`[[favorite]]` name / sql / source); `history.jsonl` lines gain `ok`. Demo / screenshot runs write none of them.
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
@@ -120,6 +132,9 @@ editor) · `src/app/files.rs` (consoles as .sql files, Queries panel, snippets, 
 `src/app/erd.rs` (ERD dock tab: toolbar, side pane, positions in `<ws>/erd/<source>.json`, export, demos) ·
 `src/app/design.rs` (W3a Design mode: editors, Pending DDL, Apply, `.design.json`) ·
 `src/app/compare.rs` (W3b Compare window + tab) ·
+`src/app/editor.rs` (W4a console editor commands, multi-caret, read-only tint) · `src/app/history.rs` (W4a history
+panel + favorites + ⌘E) · `src/app/keymap_page.rs` (W4a Keymap window) · `src/keymap.rs` (W4a shortcut registry) ·
+`src/format.rs` (W4a SQL formatter, pure) · `src/editing.rs` (W4a editing commands, pure) ·
 `src/erd/` (V4, pure + tested: `model.rs` schema → tables + relations, `layout.rs` layered auto-layout,
 `geom.rs` cards / edges / crow's feet, `graph.rs` force layout, `svg.rs`, `png.rs` via resvg; `canvas.rs` egui painter;
 W3a `design.rs` document + diff, `ddl_gen.rs` DDL per dialect; W3b `compare.rs` schema compare + migration script) ·

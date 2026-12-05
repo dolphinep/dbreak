@@ -1,5 +1,100 @@
 # DBreak devlog (DataFastz until 5 Dec 2026)
 
+## W4a — editor: format, editing commands, multi-caret, history, keymap (Dec 2026)
+
+The editor half of W4 (plan §2 "Format SQL", "Query history", "Read-only
+สีพื้น", "Keymap page"). Three code commits: the pure formatter + editing
+commands, the console wiring (menu, keys, multi-caret, read-only tint), then
+history + keymap page. Release build ~32 s incremental, each demo run ~10 s,
+`cargo test` 269 passed / 9 ignored (255 before W4a's keymap tests).
+
+### Formatter rules (`src/format.rs`, pure)
+
+1. Token-driven, not a parser: a small tokenizer per flavour (MySQL adds
+   backticks, `#` comments and backslash escapes in strings) gives words, strings, quoted names, numbers, punctuation and comments;
+   only whitespace between tokens and keyword case change, never a token.
+2. Clause words start lines at the block's indent. Each clause has a kind
+   (list / condition / from / with / insert / plain…) that decides what
+   follows: lists of more than one item break one per line four spaces in;
+   **one item without comments stays on the clause line** (`WHERE id IN (`…);
+   `AND` / `OR` lead their lines in a condition.
+3. A `(` followed by `SELECT` / `WITH` opens a block one indent deeper, the
+   `)` goes back to the opener's line indent; other parentheses stay inline
+   except the column list of `CREATE TABLE`.
+4. Comments remember if they were on their own line: own-line comments stay
+   on their own line at the current indent, end-of-line comments stay at the
+   end of the line they followed (the output keeps a pending line break so a
+   trailing `--` never swallows the next token).
+5. Idempotent by test: every fixture formats to itself the second time.
+   `format_range` formats one statement and keeps the text around it,
+   padding continuation lines with the first line's indent.
+
+Bug found by fixtures: `… ORDER BY 1 FOR UPDATE` put `UPDATE` on its own line
+(it is a clause word); `FOR` is now a keyword that keeps `UPDATE` with it.
+
+### Editing commands and multi-caret (`src/editing.rs`, pure)
+
+Every command is `fn(text, Sel) -> Edit { text, sel }` on byte offsets, so
+tests need no UI. Comments toggle per line (all commented → uncomment), the
+caret moves to the next line like the JetBrains habit. Extend selection
+walks word → string / parenthesised group → statement → all, shrink pops a
+stack. Rename finds the alias / identifier under the caret within the
+statement (outside strings and comments) and edits every range at once.
+
+Multi-caret is owned by the app, not egui: `Console.carets` holds the extra
+selections, the primary one stays egui's `TextEditState`. Before the
+`TextEdit` runs, the console consumes text / paste / Backspace / Delete /
+Enter / Tab / arrows / Home / End events and applies them to all carets in
+one pass (`insert_all`, `backspace_all`, `move_all` with a `Changes` map that
+shifts later carets), then writes the primary back. Extra carets are painted
+over the galley (`pos_from_cursor`), 2 px, no blink in demo shots. Limits:
+no column (box) selection by mouse drag, no per-caret clipboard (paste puts
+the same text at every caret), word-wise motions (⌥←) and double-click
+collapse to one caret, undo is egui's and groups a multi-caret edit as one
+text change (not checked by hand), and the completion popup is off while
+there is more than one caret.
+
+### Keymap migration
+
+egui's `consume_key` matches *logically*: extra Shift / Alt are ignored, so
+⌘K also fired on ⌘⇧K and ⌥⇧↑ fired "extend selection". The registry matches
+exactly (`Chord::matches`; Shift is ignored only for keys typed with Shift
+on most layouts: `+ ? : ! |`). Every handler that used a literal chord —
+global shortcuts, ⌘⇧F, console run / complete, grid find / new row / delete
+/ submit / select all, ERD fit / zoom / undo / redo / delete — now asks
+`keymap::consume` or `keymap::pressed`, and tooltips, key hints and palette
+entries ask `keymap::label` / `hint`, so a rebinding shows everywhere.
+Widget-owned keys (grid arrows and Enter, terminal keys) are listed as fixed
+rows. Recording a chord happens at the very start of the frame and swallows
+every key and text event, so nothing else reacts to the keys being bound.
+Global and same-area duplicates count as conflicts; Console vs Grid share
+⌘↵ on purpose (focus decides).
+
+### History and favorites
+
+`HistoryEntry` gained `ok` (saved when known) and an in-memory `seq`; the
+request id of each chained statement maps to its seq, `chain_done` fills in
+OK / error. Old `history.jsonl` lines load as "unknown" and only show under
+*Any result*. Favorites are per workspace (`<ws>/favorites.toml`,
+`[[favorite]]` name / sql / source); history stays global. Rerun never runs
+on a different source than the one the statement ran on: it opens a console
+bound to that source instead.
+
+### Bugs and fixes along the way
+
+- Formatter fixtures: `WITH recent AS (` and `/* second */ UPDATE` expected
+  the wrong breaks; a width rule that flattened short lists made `IN (`
+  jump lines — removed in favour of the one-item rule.
+- `move_lines` down at the last line indexed past the end; `add_caret_vertical`
+  took the column from the last caret instead of the origin.
+- The primary caret did not show in the multi-caret shot — we paint it too
+  while extra carets exist (2 px, like the others) and the status bar counts
+  them.
+- The Keymap page drew key glyphs in the mono font, which has no ⌘ ⌥ ⇧ ⌃
+  (tofu boxes); chips use Inter like `key_hint`.
+- History rows: long first lines pushed the row buttons over the text in the
+  narrow panel — the actions moved to the meta line with a reserved width.
+
 ## W3b — schema compare + migration script (Dec 2026)
 
 The second half of W3 (plan §2 "schema compare + migration script (dev →

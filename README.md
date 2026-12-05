@@ -12,6 +12,67 @@ like one release at a time. Named after the channel, breakfastz.
 
 ![DBreak V1: the new shell, connected, a console with a result and the explorer open](docs/screenshots/v1-shell.png)
 
+## W4a — editor: format, editing commands, multi-caret, history, keymap
+
+v3 / W4, editor part (`docs/PLAN.md` → v3; plan §2 "Format SQL", "Query
+history", "Read-only สีพื้น", "Keymap page"). The data part of W4 comes
+later.
+
+- **Format SQL.** ⌥⌘L formats the selection, or the statement at the caret;
+  ⇧⌥⌘L the whole console. Clauses start lines (`SELECT`, `FROM`, `WHERE`,
+  `GROUP BY`, `ORDER BY`, `LIMIT`, `JOIN … ON`, `INSERT … VALUES`, `UPDATE …
+  SET`, `WITH`), lists of more than one item go one per line indented four
+  spaces, `AND` / `OR` lead their lines, subqueries indent as blocks, `CREATE
+  TABLE` columns one per line; comments stay where they were (own line or
+  end of line), strings / quoted names / `$$` bodies / `:name` parameters are
+  never touched. Formatting twice changes nothing. Keyword case is a setting
+  (Settings → *SQL keywords*: UPPER / lower / as typed, also in the console's
+  *Edit* menu).
+- **Editing commands** (console *Edit* menu, palette "Edit: …", keys):
+  line comment ⌘/, block comment ⌥⌘/, duplicate ⌘D, move line ⌥⇧↑ / ⌥⇧↓,
+  delete line ⇧⌘K, join lines ⌃⇧J, extend / shrink selection ⌥↑ / ⌥↓ (word →
+  string / parentheses → statement → everything), rename ⇧F6 (an alias or
+  identifier in the statement; an inline box, every use renamed at once).
+- **Multi-caret.** ⌘-click adds a caret, ⌥⌘↓ / ⌥⌘↑ add one on the next /
+  previous line, ⌘G selects the next occurrence of the word or selection.
+  Typing, paste, Backspace / Delete, Enter, Tab and the arrows / Home / End
+  (with ⇧ to extend) go to every caret; Esc or a plain click goes back to
+  one. The status bar shows the count.
+- **Read-only consoles look read-only.** A console on a read-only data source
+  gets a tinted background, a coloured left border and a lock in its tab
+  title (danger red; yolk while writes are allowed for a while), in both
+  themes.
+- **History.** The history panel (⌘⇧H) searches by substring or regex (the
+  `*` toggle; a bad pattern says why), filters by data source, result (any /
+  OK / errors — each entry now remembers whether it failed) and date
+  (Today / 7 days / All time). The star pins an entry to **Favorites** at the
+  top (double-click renames; saved per workspace in `favorites.toml` with
+  name, SQL and data source). Each row: **Rerun** (in the active console when
+  it is on the same data source, else a new console bound to the entry's
+  source, not run), **Open in console**, **Copy**; a click still pastes.
+  **⌘E** opens the recent statements of the active console at the caret
+  (filter, ↑↓, ↵ inserts).
+- **Keymap.** Settings → *Keyboard shortcuts…* or the palette ("Keymap"):
+  every shortcut from one registry (`src/keymap.rs`) — the handlers, menus,
+  tooltips and palette read the same table — grouped Console / Grid / ERD /
+  Terminal / Navigation / Window, searchable by name or keys. Click a
+  shortcut and press new keys (Esc cancels), `+` adds one, right-click
+  removes one, ↺ resets a row, *Reset to defaults* resets all. Conflicts
+  (same keys where both can fire) are counted and marked red; bare keys are
+  refused where you type (console, global). Saved to
+  `~/.config/dbreak/keymap.toml`, only what differs from the defaults. New:
+  ⌥F12 shows the terminal.
+
+![W4a: Format — the same messy statement before and after ⇧⌥⌘L, side by side](docs/screenshots/w4-format.png)
+
+![W4a: three carets typing at once, the status bar counting them](docs/screenshots/w4-multicursor.png)
+
+![W4a: a console on a read-only (prod) source: tinted, red left border, lock in the tab](docs/screenshots/w4-readonly.png)
+
+![W4a: history with a favorite, OK / error marks, the 7-days filter; the error toast from the statement that failed](docs/screenshots/w4-history.png)
+
+![W4a: the Keymap page — a changed binding clashing with ⌘B, another being recorded](docs/screenshots/w4-keymap.png)
+
 ## W3b — schema compare + migration script
 
 v3 / W3 (`docs/PLAN.md` → v3; plan §2 "schema compare + migration script
