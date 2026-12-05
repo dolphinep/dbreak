@@ -1,6 +1,11 @@
 //! The IDE shell around the screens: top bar, activity bar + side panel,
-//! the egui_dock tree in the centre (consoles, result tabs, history, output),
-//! status bar, command palette, toasts, persisted layout and theme.
+//! the egui_dock tree in the centre, status bar, command palette, toasts,
+//! persisted layout and theme.
+//!
+//! W1b: the dock has two zones. The **editor area** (top) holds consoles,
+//! tables opened from the explorer, DDL, ERDs and the Assistant; the **tool
+//! window** (bottom) holds `Results` (the active console's results), `Output`,
+//! `Problems` (linter findings of the active console) and `Terminal`.
 
 use std::collections::HashSet;
 
@@ -17,9 +22,19 @@ use crate::ui::widgets as w;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum Tab {
     Console(u64),
+    /// A result as its own dock tab (before W1b). Only read from old
+    /// layout files; dropped on load.
     Result(u64),
-    /// Placeholder in the results area while there are no results.
+    /// W1b tool window: the results of the active console, with their own
+    /// tab strip (switching consoles switches the results).
     Results,
+    /// W1b editor area: a table opened from the explorer (or its DDL); the
+    /// rows still live in the owning console's `tabs`.
+    Table(u64),
+    /// W1b tool window: linter findings of the active console.
+    Problems,
+    /// W1b tool window: placeholder for the built-in terminal (W2).
+    Terminal,
     History,
     Output,
     /// The selected row of the focused result, vertically (V2).
@@ -58,6 +73,36 @@ pub(super) struct Settings {
     /// Last folder picked in an export save dialog (W1a; "" = Downloads).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub export_dir: String,
+    /// W1b: console results in the bottom tool window or under the editor.
+    #[serde(default)]
+    pub results_placement: ResultsPlacement,
+}
+
+/// Where a console's results show (W1b; DataGrip offers both).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum ResultsPlacement {
+    /// The `Results` tab of the bottom tool window.
+    #[default]
+    Bottom,
+    /// Under the editor, inside the console tab (the pre-W1b look).
+    Inline,
+}
+
+impl ResultsPlacement {
+    pub(super) fn toggled(self) -> Self {
+        match self {
+            Self::Bottom => Self::Inline,
+            Self::Inline => Self::Bottom,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Bottom => "bottom",
+            Self::Inline => "inline",
+        }
+    }
 }
 
 impl Default for Settings {
@@ -70,6 +115,7 @@ impl Default for Settings {
             ai: crate::ai::AiSettings::default(),
             mcp: Default::default(),
             export_dir: String::new(),
+            results_placement: ResultsPlacement::Bottom,
         }
     }
 }
@@ -128,27 +174,41 @@ fn write_config(dir: &std::path::Path, file: &str, body: &str) {
     }
 }
 
-/// Consoles above, a results area below (placeholder + Output until the first
-/// result arrives).
+/// Tabs of the bottom tool window, in order.
+const TOOL_TABS: [Tab; 4] = [Tab::Results, Tab::Output, Tab::Problems, Tab::Terminal];
+
+/// Share of the height the editor area gets in a fresh layout.
+const EDITOR_FRACTION: f32 = 0.52;
+
+/// The editor area above (consoles), the tool window below.
 pub(super) fn default_dock(first_console: u64) -> DockState<Tab> {
     let mut d = DockState::new(vec![Tab::Console(first_console)]);
     d.main_surface_mut()
-        .split_below(NodeIndex::root(), 0.42, vec![Tab::Results, Tab::Output]);
+        .split_below(NodeIndex::root(), EDITOR_FRACTION, TOOL_TABS.to_vec());
     d
 }
 
-/// The saved layout of a workspace, with result tabs folded into the
-/// placeholder and only the consoles that were restored (`uids`).
-pub(super) fn load_layout(dir: &std::path::Path, uids: &[u64]) -> Option<DockState<Tab>> {
+/// The saved layout of a workspace (`layout.json`), see `parse_layout`.
+pub(super) fn load_layout(dir: &std::path::Path, uids: &[u64]) -> Option<(DockState<Tab>, bool)> {
     let text = std::fs::read_to_string(dir.join("layout.json")).ok()?;
-    let mut d: DockState<Tab> = serde_json::from_str(&text).ok()?;
+    parse_layout(&text, uids)
+}
+
+/// A saved layout with only the consoles that were restored (`uids`); result,
+/// table and diagram tabs are not restored. A layout from before W1b (no
+/// tool window: neither `Problems` nor `Terminal`) is replaced by the default
+/// one; the flag says so, for a note in Output.
+pub(super) fn parse_layout(text: &str, uids: &[u64]) -> Option<(DockState<Tab>, bool)> {
+    let mut d: DockState<Tab> = serde_json::from_str(text).ok()?;
     let (mut results, mut history, mut output, mut record, mut assistant) =
         (false, false, false, false, false);
+    let (mut problems, mut terminal) = (false, false);
     let mut consoles: HashSet<u64> = HashSet::new();
     let mut fresh = false;
     d.retain_tabs(|t| {
-        // Diagrams are not restored (they rebuild from the schema quickly).
-        if matches!(t, Tab::Erd(_)) {
+        // Diagrams are not restored (they rebuild from the schema quickly);
+        // neither are results or tables (they re-run).
+        if matches!(t, Tab::Erd(_) | Tab::Result(_) | Tab::Table(_)) {
             return false;
         }
         let seen = match t {
@@ -160,19 +220,24 @@ pub(super) fn load_layout(dir: &std::path::Path, uids: &[u64]) -> Option<DockSta
                 fresh = !consoles.insert(*u);
                 &mut fresh
             }
-            Tab::Result(_) | Tab::Results => {
-                *t = Tab::Results;
-                &mut results
-            }
+            Tab::Results => &mut results,
+            Tab::Problems => &mut problems,
+            Tab::Terminal => &mut terminal,
             Tab::History => &mut history,
             Tab::Output => &mut output,
             Tab::Record => &mut record,
             Tab::Assistant => &mut assistant,
-            Tab::Erd(_) => unreachable!(),
+            Tab::Erd(_) | Tab::Result(_) | Tab::Table(_) => unreachable!(),
         };
         !std::mem::replace(seen, true)
     });
-    (!consoles.is_empty()).then_some(d)
+    if consoles.is_empty() {
+        return None;
+    }
+    if !(problems || terminal) {
+        return Some((default_dock(uids[0]), true));
+    }
+    Some((d, false))
 }
 
 /// Restored consoles keep their uids; new uids start above them.
@@ -204,31 +269,78 @@ fn remove(tree: &mut Tree<Tab>, tab: Tab) {
     }
 }
 
-/// Insert `tab` into the leaf `node` (before Output when it is there) and focus it.
-fn insert_into(tree: &mut Tree<Tab>, node: NodeIndex, tab: Tab) {
+/// Insert `tab` into the leaf `node` at its place among the tool-window tabs
+/// (Results, Output, Problems, Terminal), else at the end.
+fn insert_into(tree: &mut Tree<Tab>, node: NodeIndex, tab: Tab, focus: bool) {
     if let Some(leaf) = tree[node].get_leaf_mut() {
-        let at = leaf
-            .tabs()
-            .iter()
-            .position(|t| *t == Tab::Output)
-            .unwrap_or(leaf.len());
+        let rank = |t: &Tab| TOOL_TABS.iter().position(|x| x == t);
+        let at = match rank(&tab) {
+            Some(r) => leaf
+                .tabs()
+                .iter()
+                .position(|t| rank(t).is_some_and(|x| x > r))
+                .unwrap_or(leaf.len()),
+            None => leaf.len(),
+        };
         leaf.insert_tab(at, tab);
-        let _ = leaf.set_active_tab(at);
+        if focus {
+            let _ = leaf.set_active_tab(at);
+        }
     }
 }
 
-/// The leaf results go to: one that already has results, the placeholder,
-/// or Output; otherwise a new leaf under the consoles.
-fn results_leaf(tree: &mut Tree<Tab>) -> NodeIndex {
-    if let Some((n, _)) = find(tree, |t| matches!(t, Tab::Result(_) | Tab::Results))
-        .or_else(|| find(tree, |t| *t == Tab::Output))
-    {
-        return n;
-    }
-    let console = find(tree, |t| matches!(t, Tab::Console(_)))
+/// The leaf of the editor area: the one with a console (or a table / ERD).
+fn editor_leaf(tree: &Tree<Tab>) -> NodeIndex {
+    find(tree, |t| matches!(t, Tab::Console(_)))
+        .or_else(|| find(tree, |t| matches!(t, Tab::Table(_) | Tab::Erd(_))))
         .map(|(n, _)| n)
-        .unwrap_or(NodeIndex::root());
-    tree.split_below(console, 0.5, vec![Tab::Results])[1]
+        .unwrap_or(NodeIndex::root())
+}
+
+/// The tool-window leaf: the one holding any of its tabs.
+fn tool_leaf(tree: &Tree<Tab>) -> Option<NodeIndex> {
+    TOOL_TABS
+        .iter()
+        .find_map(|t| tree.find_tab(t))
+        .map(|(n, _)| n)
+}
+
+/// Put a tool-window tab in its leaf, or start the tool window under the
+/// editor area with it.
+fn place_tool_tab(tree: &mut Tree<Tab>, tab: Tab, focus: bool) {
+    match tool_leaf(tree) {
+        Some(n) => insert_into(tree, n, tab, focus),
+        None => {
+            let editor = editor_leaf(tree);
+            tree.split_below(editor, EDITOR_FRACTION, vec![tab]);
+        }
+    }
+}
+
+/// Collapse or expand a leaf, keeping egui_dock's per-split bookkeeping (the
+/// split fraction is left alone, so expanding restores the old height).
+fn set_leaf_collapsed(tree: &mut Tree<Tab>, node: NodeIndex, collapsed: bool) {
+    if !tree[node].is_leaf() || tree[node].is_collapsed() == collapsed {
+        return;
+    }
+    tree[node].set_collapsed(collapsed);
+    let mut parent = node.parent();
+    while let Some(at) = parent {
+        parent = at.parent();
+        let (l, r) = (at.left(), at.right());
+        let (lc, rc) = (
+            tree[l].collapsed_leaf_count(),
+            tree[r].collapsed_leaf_count(),
+        );
+        let count = if tree[at].is_horizontal() {
+            lc.max(rc)
+        } else {
+            lc + rc
+        };
+        tree[at].set_collapsed_leaf_count(count);
+        let both = tree[l].is_collapsed() && tree[r].is_collapsed();
+        tree[at].set_collapsed(both);
+    }
 }
 
 impl DBreakApp {
@@ -243,22 +355,24 @@ impl DBreakApp {
             .find_map(|(ci, c)| c.tabs.iter().position(|t| t.uid == uid).map(|ti| (ci, ti)))
     }
 
-    /// Make the dock match the app state: live consoles / results, History and
-    /// Output visibility, the placeholder, and which result is in front.
+    /// Make the dock match the app state: live consoles / tables, the tool
+    /// window tabs, History / Output / Record / Assistant visibility, and
+    /// which result is in front.
     fn sync_dock(&mut self) {
         let Some(mut dock) = self.dock.take() else {
             return;
         };
         let consoles: HashSet<u64> = self.consoles.iter().map(|c| c.uid).collect();
-        let results: HashSet<u64> = self
+        let tables: HashSet<u64> = self
             .consoles
             .iter()
-            .flat_map(|c| c.tabs.iter().map(|t| t.uid))
+            .flat_map(|c| c.tabs.iter().filter(|t| t.in_editor_area()).map(|t| t.uid))
             .collect();
         let erds: HashSet<u64> = self.erds.iter().map(|v| v.uid).collect();
         dock.retain_tabs(|t| match t {
             Tab::Console(u) => consoles.contains(u),
-            Tab::Result(u) => results.contains(u),
+            Tab::Table(u) => tables.contains(u),
+            Tab::Result(_) => false,
             Tab::Erd(u) => erds.contains(u),
             _ => true,
         });
@@ -267,43 +381,46 @@ impl DBreakApp {
         for c in &self.consoles {
             if tree.find_tab(&Tab::Console(c.uid)).is_none() {
                 match find(tree, |t| matches!(t, Tab::Console(_))) {
-                    Some((n, _)) => insert_into(tree, n, Tab::Console(c.uid)),
+                    Some((n, _)) => insert_into(tree, n, Tab::Console(c.uid), true),
                     None => {
                         if tree.is_empty() {
                             *tree = Tree::new(vec![Tab::Console(c.uid)]);
                         } else {
-                            tree.split_above(NodeIndex::root(), 0.42, vec![Tab::Console(c.uid)]);
+                            tree.split_above(
+                                NodeIndex::root(),
+                                EDITOR_FRACTION,
+                                vec![Tab::Console(c.uid)],
+                            );
                         }
                     }
                 }
             }
         }
 
+        // Tables from the explorer sit next to the consoles.
         for c in &self.consoles {
-            for t in &c.tabs {
-                if tree.find_tab(&Tab::Result(t.uid)).is_none() {
-                    let n = results_leaf(tree);
-                    insert_into(tree, n, Tab::Result(t.uid));
+            for t in c.tabs.iter().filter(|t| t.in_editor_area()) {
+                if tree.find_tab(&Tab::Table(t.uid)).is_none() {
+                    let n = editor_leaf(tree);
+                    insert_into(tree, n, Tab::Table(t.uid), true);
                 }
             }
-        }
-        if results.is_empty() {
-            if tree.find_tab(&Tab::Results).is_none() {
-                let n = results_leaf(tree);
-                insert_into(tree, n, Tab::Results);
-            }
-        } else {
-            remove(tree, Tab::Results);
         }
 
-        match (self.show_log, tree.find_tab(&Tab::Output).is_some()) {
-            (true, false) => {
-                let n = results_leaf(tree);
-                if let Some(leaf) = tree[n].get_leaf_mut() {
-                    leaf.append_tab(Tab::Output);
-                    let _ = leaf.set_active_tab(leaf.len() - 1);
-                }
+        // The tool window: Results (bottom placement only), Problems, Terminal.
+        let bottom = self.results_placement == ResultsPlacement::Bottom;
+        match (bottom, tree.find_tab(&Tab::Results).is_some()) {
+            (true, false) => place_tool_tab(tree, Tab::Results, false),
+            (false, true) => remove(tree, Tab::Results),
+            _ => {}
+        }
+        for t in [Tab::Problems, Tab::Terminal] {
+            if tree.find_tab(&t).is_none() {
+                place_tool_tab(tree, t, false);
             }
+        }
+        match (self.show_log, tree.find_tab(&Tab::Output).is_some()) {
+            (true, false) => place_tool_tab(tree, Tab::Output, true),
             (false, true) => remove(tree, Tab::Output),
             _ => {}
         }
@@ -316,8 +433,8 @@ impl DBreakApp {
         }
         match (self.show_record, tree.find_tab(&Tab::Record).is_some()) {
             (true, false) => {
-                // Next to the results, on the right.
-                let n = results_leaf(tree);
+                // Right of the results.
+                let n = tool_leaf(tree).unwrap_or_else(|| editor_leaf(tree));
                 tree.split_right(n, 0.68, vec![Tab::Record]);
             }
             (false, true) => remove(tree, Tab::Record),
@@ -328,7 +445,9 @@ impl DBreakApp {
             tree.find_tab(&Tab::Assistant).is_some(),
         ) {
             (true, false) => {
-                tree.split_right(NodeIndex::root(), 0.66, vec![Tab::Assistant]);
+                // In the editor area, right of the consoles.
+                let n = editor_leaf(tree);
+                tree.split_right(n, 0.62, vec![Tab::Assistant]);
             }
             (false, true) => remove(tree, Tab::Assistant),
             _ => {}
@@ -342,16 +461,34 @@ impl DBreakApp {
                 && let Some(parent) = n.parent()
                 && let egui_dock::Node::Vertical(split) = &mut tree[parent]
             {
-                split.fraction = if self.results_in_editor { 0.7 } else { 0.42 };
+                split.fraction = if self.results_in_editor {
+                    0.7
+                } else {
+                    EDITOR_FRACTION
+                };
+            }
+        }
+
+        // Inline results live in the console tab: the editor area gets most
+        // of the height; back to the default split for the bottom pane.
+        if self.results_placement != self.placement_applied {
+            self.placement_applied = self.results_placement;
+            if let Some((n, _)) = find(tree, |t| matches!(t, Tab::Console(_)))
+                && n.is_left()
+                && let Some(parent) = n.parent()
+                && let egui_dock::Node::Vertical(split) = &mut tree[parent]
+            {
+                split.fraction = match self.results_placement {
+                    ResultsPlacement::Inline => 0.74,
+                    ResultsPlacement::Bottom => EDITOR_FRACTION,
+                };
             }
         }
 
         // Diagrams open next to the consoles, which get more room for them.
         for v in &self.erds {
             if tree.find_tab(&Tab::Erd(v.uid)).is_none() {
-                let n = find(tree, |t| matches!(t, Tab::Console(_) | Tab::Erd(_)))
-                    .map(|(n, _)| n)
-                    .unwrap_or(NodeIndex::root());
+                let n = editor_leaf(tree);
                 // The `sqlite` demo shows the result rows and the diagram side by side.
                 let beside = self.demo.as_deref() == Some("sqlite");
                 if beside {
@@ -373,6 +510,20 @@ impl DBreakApp {
                 }
             }
         }
+
+        // One-shot requests from the rest of the app.
+        if let Some(c) = self.tool_collapse.take()
+            && let Some(n) = tool_leaf(tree)
+        {
+            let collapsed = c.unwrap_or(!tree[n].is_collapsed());
+            set_leaf_collapsed(tree, n, collapsed);
+        }
+        if let Some(t) = self.focus_tool.take()
+            && let Some(at) = tree.find_tab(&t)
+        {
+            let _ = tree.set_active_tab(at.0, at.1);
+            set_leaf_collapsed(tree, at.0, false);
+        }
         if std::mem::take(&mut self.focus_assistant)
             && let Some(at) = tree.find_tab(&Tab::Assistant)
         {
@@ -390,15 +541,40 @@ impl DBreakApp {
             let _ = tree.set_active_tab(at.0, at.1);
         }
 
-        // Bring a console's newly active result to the front once.
-        for c in &mut self.consoles {
-            let uid = c.tabs.get(c.active_tab).map(|t| t.uid);
-            if uid.is_some() && uid != c.shown_uid {
-                if let Some(at) = uid.and_then(|u| tree.find_tab(&Tab::Result(u))) {
-                    let _ = tree.set_active_tab(at.0, at.1);
+        // Bring a console's newly active result to the front once: a table
+        // tab in the editor area, or the Results tab for console results.
+        let active = self.active;
+        for (ci, c) in self.consoles.iter_mut().enumerate() {
+            let cur = c
+                .tabs
+                .get(c.active_tab)
+                .map(|t| (t.uid, t.in_editor_area()));
+            if let Some((uid, editor)) = cur {
+                if !editor {
+                    c.results_uid = Some(uid);
                 }
-                c.shown_uid = uid;
+                if Some(uid) != c.shown_uid {
+                    let target = if editor {
+                        Some(Tab::Table(uid))
+                    } else if ci == active {
+                        Some(Tab::Results)
+                    } else {
+                        None
+                    };
+                    if let Some(at) = target.and_then(|t| tree.find_tab(&t)) {
+                        let _ = tree.set_active_tab(at.0, at.1);
+                        if !editor {
+                            set_leaf_collapsed(tree, at.0, false);
+                        }
+                    }
+                    c.shown_uid = Some(uid);
+                }
             }
+        }
+        if let Some(uid) = self.focus_table.take()
+            && let Some(at) = tree.find_tab(&Tab::Table(uid))
+        {
+            let _ = tree.set_active_tab(at.0, at.1);
         }
         self.dock = Some(dock);
     }
@@ -427,6 +603,7 @@ impl DBreakApp {
             ai: self.ai.clone(),
             mcp: self.mcp.settings.clone(),
             export_dir: self.export_dir.clone(),
+            results_placement: self.results_placement,
         };
         let ws_changed = self.workspace_file().to_toml() != self.ws_saved;
         if json == self.layout_saved && settings == self.settings_saved && !ws_changed {
@@ -546,7 +723,7 @@ impl DBreakApp {
                 DockArea::new(&mut dock)
                     .id(egui::Id::unique("dbreak_dock"))
                     .style(style)
-                    .show_leaf_collapse_buttons(false)
+                    .show_leaf_collapse_buttons(true)
                     .show_leaf_close_all_buttons(false)
                     .show_inside(ui, &mut viewer);
             });
@@ -987,7 +1164,20 @@ impl DBreakApp {
                     });
                 ui.end_row();
                 ui.label(RichText::new("Results").color(p.text_dim));
-                ui.checkbox(&mut self.results_in_editor, "also under the editor");
+                let mut place = self.results_placement;
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut place, ResultsPlacement::Bottom, "Bottom pane")
+                        .on_hover_text("console results in the Results tab of the tool window");
+                    ui.selectable_value(&mut place, ResultsPlacement::Inline, "Under editor")
+                        .on_hover_text("console results inside the console tab, under the text");
+                });
+                self.results_placement = place;
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(
+                    &mut self.results_in_editor,
+                    "also a preview per statement (notebook)",
+                );
                 ui.end_row();
                 ui.label(RichText::new("Terminal").color(p.text_dim));
                 let choices = terminal::terminal_choices();
@@ -1239,9 +1429,30 @@ impl DBreakApp {
             ),
             cmd(
                 icon::NOTEBOOK,
-                "Toggle results in editor",
+                "Toggle results in editor (notebook previews)",
                 "",
                 Action::ToggleNotebook,
+            ),
+            cmd(
+                icon::ROWS,
+                match self.results_placement {
+                    ResultsPlacement::Bottom => "Results placement: under the editor (inline)",
+                    ResultsPlacement::Inline => "Results placement: bottom pane",
+                },
+                "",
+                Action::TogglePlacement,
+            ),
+            cmd(
+                icon::CARET_UP_DOWN,
+                "Collapse / expand the tool window",
+                "⌘J",
+                Action::ToggleToolWindow,
+            ),
+            cmd(
+                icon::WARNING,
+                "Show problems (linter)",
+                "",
+                Action::ShowProblems,
             ),
             cmd(
                 icon::ARROWS_CLOCKWISE,
@@ -1462,6 +1673,15 @@ impl DBreakApp {
                 self.set_theme(ctx, t);
             }
             Action::ToggleNotebook => self.results_in_editor = !self.results_in_editor,
+            Action::TogglePlacement => {
+                self.results_placement = self.results_placement.toggled();
+                self.log(
+                    format!("results placement: {}", self.results_placement.label()),
+                    false,
+                );
+            }
+            Action::ToggleToolWindow => self.tool_collapse = Some(None),
+            Action::ShowProblems => self.focus_tool = Some(Tab::Problems),
             Action::ReloadSchema => {
                 if let Some(si) = self.csrc(self.active) {
                     self.reload_schema(si);
@@ -1561,6 +1781,9 @@ pub(super) enum Action {
     ToggleSide,
     ToggleTheme,
     ToggleNotebook,
+    TogglePlacement,
+    ToggleToolWindow,
+    ShowProblems,
     ReloadSchema,
     Tx(TxMode),
     Connect,
@@ -1599,6 +1822,25 @@ pub(super) fn table_icon(kind: &str) -> &'static str {
         "PARTITIONED TABLE" => icon::SQUARES_FOUR,
         _ => icon::TABLE,
     }
+}
+
+/// Dock-tab / strip title of a result: state glyph, title, dirty dot.
+pub(super) fn result_title(t: &ResultTab) -> String {
+    let glyph = if t.running {
+        icon::CIRCLE_NOTCH
+    } else if t.error.is_some() {
+        icon::WARNING_CIRCLE
+    } else if t.ddl.is_some() {
+        icon::CODE
+    } else if t.plan.is_some() {
+        icon::TREE_STRUCTURE
+    } else if t.table().is_some() {
+        icon::TABLE
+    } else {
+        icon::ROWS
+    };
+    let dirty = if t.pending.is_empty() { "" } else { "  ●" };
+    format!("{glyph}  {}{dirty}", t.title)
 }
 
 /// 1-based line and column of a console's caret.
@@ -1653,6 +1895,10 @@ fn dock_style(style: &egui::Style, p: &Palette) -> egui_dock::Style {
     s.buttons.close_tab_color = p.text_faint;
     s.buttons.close_tab_active_color = p.text;
     s.buttons.close_tab_bg_fill = p.surface2;
+    s.buttons.collapse_tabs_color = p.text_faint;
+    s.buttons.collapse_tabs_active_color = p.text;
+    s.buttons.collapse_tabs_bg_fill = p.surface2;
+    s.buttons.collapse_tabs_border_color = p.border;
     s.overlay.selection_color = p.accent.gamma_multiply(0.35);
     s.overlay.button_color = p.surface2;
     s.overlay.button_border_stroke = Stroke::new(1.0, p.border);
@@ -1666,7 +1912,7 @@ struct Viewer<'a> {
 }
 
 /// True when the pointer was pressed inside this ui this frame.
-fn pressed_inside(ui: &egui::Ui) -> bool {
+pub(super) fn pressed_inside(ui: &egui::Ui) -> bool {
     ui.ui_contains_pointer() && ui.input(|i| i.pointer.any_pressed())
 }
 
@@ -1715,28 +1961,33 @@ impl TabViewer for Viewer<'_> {
                 }
                 None => "console".to_owned(),
             },
-            Tab::Result(uid) => match app.find_result(uid) {
-                Some((ci, ti)) => {
-                    let t = &app.consoles[ci].tabs[ti];
-                    let glyph = if t.running {
-                        icon::CIRCLE_NOTCH
-                    } else if t.error.is_some() {
-                        icon::WARNING_CIRCLE
-                    } else if t.ddl.is_some() {
-                        icon::CODE
-                    } else if t.plan.is_some() {
-                        icon::TREE_STRUCTURE
-                    } else if t.table().is_some() {
-                        icon::TABLE
-                    } else {
-                        icon::ROWS
-                    };
-                    let dirty = if t.pending.is_empty() { "" } else { "  ●" };
-                    format!("{glyph}  {}{dirty}", t.title)
-                }
+            Tab::Result(uid) | Tab::Table(uid) => match app.find_result(uid) {
+                Some((ci, ti)) => result_title(&app.consoles[ci].tabs[ti]),
                 None => "result".to_owned(),
             },
-            Tab::Results => format!("{}  Results", icon::ROWS),
+            Tab::Results => {
+                let c = &app.consoles[app.active];
+                let n = c.tabs.iter().filter(|t| !t.in_editor_area()).count();
+                let count = if n > 0 {
+                    format!(" ({n})")
+                } else {
+                    String::new()
+                };
+                if app.consoles.len() > 1 {
+                    format!("{}  Results{count} · {}", icon::ROWS, c.name)
+                } else {
+                    format!("{}  Results{count}", icon::ROWS)
+                }
+            }
+            Tab::Problems => {
+                let n = app.problem_count();
+                if n > 0 {
+                    format!("{}  Problems ({n})", icon::WARNING)
+                } else {
+                    format!("{}  Problems", icon::WARNING)
+                }
+            }
+            Tab::Terminal => format!("{}  Terminal", icon::TERMINAL),
             Tab::History => format!("{}  History", icon::CLOCK_COUNTER_CLOCKWISE),
             Tab::Output => format!("{}  Output", icon::TERMINAL_WINDOW),
             Tab::Record => format!("{}  Record", icon::SIDEBAR_SIMPLE),
@@ -1763,7 +2014,8 @@ impl TabViewer for Viewer<'_> {
                     app.active = prev.min(app.consoles.len() - 1);
                 }
             }
-            Tab::Result(uid) => {
+            Tab::Result(_) => {}
+            Tab::Table(uid) => {
                 let Some((ci, ti)) = app.find_result(uid) else {
                     return;
                 };
@@ -1778,15 +2030,9 @@ impl TabViewer for Viewer<'_> {
                     app.active = prev.min(app.consoles.len() - 1);
                 }
             }
-            Tab::Results => {
-                w::empty_state(
-                    ui,
-                    icon::ROWS,
-                    "No results yet",
-                    "Run a statement, or open a table from the explorer.",
-                    &[("⌘↵", "run at caret"), ("⌘K", "go to table")],
-                );
-            }
+            Tab::Results => app.results_panel(ui),
+            Tab::Problems => app.problems_view(ui),
+            Tab::Terminal => app.terminal_placeholder(ui),
             Tab::History => {
                 egui::Frame::new()
                     .inner_margin(Margin::same(S2 as i8))
@@ -1800,7 +2046,7 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
-        if let Tab::Result(uid) = *tab
+        if let Tab::Table(uid) = *tab
             && response.hovered()
             && let Some((ci, ti)) = self.app.find_result(uid)
         {
@@ -1821,11 +2067,12 @@ impl TabViewer for Viewer<'_> {
                     app.active = ci;
                 }
             }
-            Tab::Result(uid) => {
+            Tab::Table(uid) => {
                 if let Some((ci, ti)) = app.find_result(uid) {
                     app.active = ci;
                     app.consoles[ci].active_tab = ti;
                     app.consoles[ci].shown_uid = Some(uid);
+                    app.focus_result = Some(uid);
                 }
             }
             _ => {}
@@ -1834,7 +2081,7 @@ impl TabViewer for Viewer<'_> {
 
     fn is_closeable(&self, tab: &Tab) -> bool {
         match tab {
-            Tab::Results => false,
+            Tab::Results | Tab::Problems | Tab::Terminal => false,
             Tab::Console(_) => self.app.consoles.len() > 1,
             _ => true,
         }
@@ -1850,13 +2097,14 @@ impl TabViewer for Viewer<'_> {
                 }
                 _ => OnCloseResponse::Ignore,
             },
-            Tab::Result(uid) => {
+            Tab::Table(uid) => {
                 if let Some((ci, ti)) = app.find_result(uid) {
                     app.close_result(ci, ti);
                 }
                 OnCloseResponse::Close
             }
-            Tab::Results => OnCloseResponse::Ignore,
+            Tab::Result(_) => OnCloseResponse::Close,
+            Tab::Results | Tab::Problems | Tab::Terminal => OnCloseResponse::Ignore,
             Tab::History | Tab::Output | Tab::Record | Tab::Assistant => OnCloseResponse::Close,
             Tab::Erd(uid) => {
                 app.erds.retain(|v| v.uid != uid);
@@ -1871,5 +2119,117 @@ impl TabViewer for Viewer<'_> {
 
     fn scroll_bars(&self, _tab: &Tab) -> [bool; 2] {
         [false, false]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A layout as the app writes it: rects of a never-drawn tree are
+    /// infinite (JSON `null`), drawn ones are finite.
+    fn to_json(d: &DockState<Tab>) -> String {
+        serde_json::to_string(d)
+            .unwrap()
+            .replace("\"x\":null", "\"x\":0.0")
+            .replace("\"y\":null", "\"y\":0.0")
+    }
+
+    fn tabs_of(d: &DockState<Tab>) -> Vec<Tab> {
+        d.main_surface()
+            .iter()
+            .filter_map(|n| n.get_leaf())
+            .flat_map(|l| l.tabs().iter().copied())
+            .collect()
+    }
+
+    #[test]
+    fn default_layout_has_editor_area_and_tool_window() {
+        let d = default_dock(7);
+        let tree = d.main_surface();
+        let (console, _) = tree.find_tab(&Tab::Console(7)).unwrap();
+        let (results, _) = tree.find_tab(&Tab::Results).unwrap();
+        assert_ne!(console, results);
+        for t in TOOL_TABS {
+            assert_eq!(tree.find_tab(&t).map(|(n, _)| n), Some(results));
+        }
+    }
+
+    #[test]
+    fn pre_w1b_layout_is_replaced_by_the_default_once() {
+        // A V1-era layout: console above, result tabs + Output below.
+        let mut old = DockState::new(vec![Tab::Console(1)]);
+        old.main_surface_mut().split_below(
+            NodeIndex::root(),
+            0.42,
+            vec![Tab::Result(120), Tab::Results, Tab::Output],
+        );
+        let text = to_json(&old);
+        let (d, migrated) = parse_layout(&text, &[1]).unwrap();
+        assert!(migrated);
+        assert_eq!(tabs_of(&d), tabs_of(&default_dock(1)));
+        // Saved again, it now loads as is.
+        let again = to_json(&d);
+        let (_, migrated) = parse_layout(&again, &[1]).unwrap();
+        assert!(!migrated);
+    }
+
+    #[test]
+    fn saved_layout_drops_tables_results_and_diagrams() {
+        let mut d = default_dock(3);
+        let tree = d.main_surface_mut();
+        let (n, _) = tree.find_tab(&Tab::Console(3)).unwrap();
+        insert_into(tree, n, Tab::Table(200), true);
+        insert_into(tree, n, Tab::Erd(201), false);
+        let text = to_json(&d);
+        let (d, migrated) = parse_layout(&text, &[3]).unwrap();
+        assert!(!migrated);
+        let tabs = tabs_of(&d);
+        assert!(
+            !tabs
+                .iter()
+                .any(|t| matches!(t, Tab::Table(_) | Tab::Erd(_)))
+        );
+        assert!(tabs.contains(&Tab::Console(3)));
+    }
+
+    #[test]
+    fn tool_tabs_keep_their_order_when_reinserted() {
+        let mut d = DockState::new(vec![Tab::Console(1)]);
+        let tree = d.main_surface_mut();
+        place_tool_tab(tree, Tab::Terminal, false);
+        place_tool_tab(tree, Tab::Output, false);
+        place_tool_tab(tree, Tab::Results, false);
+        place_tool_tab(tree, Tab::Problems, false);
+        let n = tool_leaf(tree).unwrap();
+        assert_eq!(tree[n].get_leaf().unwrap().tabs(), TOOL_TABS.as_slice());
+    }
+
+    #[test]
+    fn collapsing_the_tool_window_keeps_the_split_fraction() {
+        let mut d = default_dock(1);
+        let tree = d.main_surface_mut();
+        let n = tool_leaf(tree).unwrap();
+        set_leaf_collapsed(tree, n, true);
+        assert!(tree[n].is_collapsed());
+        assert_eq!(tree[NodeIndex::root()].collapsed_leaf_count(), 1);
+        set_leaf_collapsed(tree, n, false);
+        assert!(!tree[n].is_collapsed());
+        assert_eq!(tree[NodeIndex::root()].collapsed_leaf_count(), 0);
+        if let egui_dock::Node::Vertical(s) = &tree[NodeIndex::root()] {
+            assert_eq!(s.fraction, EDITOR_FRACTION);
+        } else {
+            panic!("root is a vertical split");
+        }
+    }
+
+    #[test]
+    fn results_placement_defaults_to_bottom_and_reads_old_settings() {
+        let s: Settings = serde_json::from_str(r#"{"theme":"dark","side":null}"#).unwrap();
+        assert_eq!(s.results_placement, ResultsPlacement::Bottom);
+        let s: Settings =
+            serde_json::from_str(r#"{"theme":"dark","side":null,"results_placement":"inline"}"#)
+                .unwrap();
+        assert_eq!(s.results_placement, ResultsPlacement::Inline);
     }
 }

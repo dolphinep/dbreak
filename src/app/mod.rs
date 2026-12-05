@@ -33,10 +33,11 @@ mod shell;
 mod sources;
 mod table;
 mod terminal;
+mod toolwin;
 use assistant::{Ask, Assistant};
 use confirm::{Check, Confirm};
 use grid::{KeyMark, grid, plan_view, stats_panel};
-use shell::{Settings, SideView, Tab};
+use shell::{ResultsPlacement, Settings, SideView, Tab};
 use sources::{SourceEditor, SourceState};
 use table::Nav;
 
@@ -201,9 +202,24 @@ struct ResultTab {
     record_edit: Option<Editing>,
     /// Frame the viewer popup was last drawn in (+1; 0 = never).
     viewer_frame: u64,
+    /// W1b: opened from the explorer (a DDL tab): lives in the editor area.
+    editor_tab: bool,
 }
 
 impl ResultTab {
+    /// W1b: shown as a tab of the editor area (tables opened from the
+    /// explorer, DDL) rather than in the console's Results.
+    fn in_editor_area(&self) -> bool {
+        self.editor_tab
+            || matches!(
+                self.source,
+                Source::Table {
+                    from_console: false,
+                    ..
+                }
+            )
+    }
+
     fn table(&self) -> Option<(&str, &str, bool)> {
         match &self.source {
             Source::Table {
@@ -325,6 +341,8 @@ struct Console {
     uid: u64,
     /// The result uid last brought to the front in the dock.
     shown_uid: Option<u64>,
+    /// W1b: the console result in front in the Results tab.
+    results_uid: Option<u64>,
     name: String,
     db: DbHandle,
     connected: bool,
@@ -371,6 +389,7 @@ impl Console {
         Self {
             uid,
             shown_uid: None,
+            results_uid: None,
             name,
             db: DbHandle::spawn(move || ctx.request_repaint()),
             connected: false,
@@ -439,6 +458,15 @@ pub struct DBreakApp {
     param_values: std::collections::BTreeMap<String, String>,
     /// Show each statement's result under the editor (notebook-like) as well.
     results_in_editor: bool,
+    /// W1b: console results in the bottom tool window or inside the console tab.
+    results_placement: ResultsPlacement,
+    /// W1b: one-shot dock requests: bring a table tab / a tool tab to the
+    /// front, collapse (`Some(true)`), expand or toggle (`None`) the tool window.
+    focus_table: Option<u64>,
+    focus_tool: Option<Tab>,
+    /// Placement the editor / tool window split was last sized for.
+    placement_applied: ResultsPlacement,
+    tool_collapse: Option<Option<bool>>,
     log: Vec<LogLine>,
     show_log: bool,
     autorun: bool,
@@ -722,10 +750,10 @@ impl DBreakApp {
         }
         shell::reserve_uids(consoles.iter().map(|c| c.uid).max().unwrap_or(1));
         let uids: Vec<u64> = consoles.iter().map(|c| c.uid).collect();
-        let dock = ws_dir
+        let (dock, layout_migrated) = ws_dir
             .as_deref()
             .and_then(|d| shell::load_layout(d, &uids))
-            .unwrap_or_else(|| shell::default_dock(uids[0]));
+            .unwrap_or_else(|| (shell::default_dock(uids[0]), false));
         let snippets = files::load_snippets(ws_dir.as_deref());
         // The console in front of the restored layout is the active one.
         let front = dock.main_surface().iter().find_map(|n| {
@@ -753,6 +781,16 @@ impl DBreakApp {
             param_prompt: None,
             param_values: std::collections::BTreeMap::new(),
             results_in_editor: false,
+            // DBREAK_RESULTS=inline|bottom overrides the setting (demos, shots).
+            results_placement: match crate::env::var("RESULTS").as_deref() {
+                Some("inline") => ResultsPlacement::Inline,
+                Some("bottom") => ResultsPlacement::Bottom,
+                _ => settings.results_placement,
+            },
+            focus_table: None,
+            focus_tool: None,
+            placement_applied: settings.results_placement,
+            tool_collapse: None,
             log: Vec::new(),
             show_log: true,
             autorun: crate::env::var_os("AUTORUN").is_some(),
@@ -807,6 +845,13 @@ impl DBreakApp {
             ai: settings_ai,
             mcp: mcp::McpState::new(settings_mcp),
         };
+        if layout_migrated {
+            app.log(
+                "layout: the saved layout is from before the editor area / tool window split \
+                 (W1b); started from the default layout",
+                false,
+            );
+        }
         // Sources from the environment (PG*, DBREAK_SQLITE / _MYSQL)
         // connect at once (demos); saved sources connect when opened in the
         // explorer or used by a console.
@@ -920,6 +965,42 @@ impl DBreakApp {
                 c.editor = text.into();
                 c.cursor = Some(caret..caret);
                 self.execute_at_caret();
+                self.demo_state = 3;
+            }
+            return;
+        }
+        // W1b "layout": three tables from the explorer beside the console,
+        // a query's result in the bottom Results pane, a linter finding in
+        // Problems.
+        if mode == "layout" {
+            if self.demo_state == 0
+                && !self.tables().is_empty()
+                && self.consoles[self.active].connected
+            {
+                self.show_log = true;
+                for t in ["menu", "orders", "notes"] {
+                    self.open_table("public".into(), t.into());
+                }
+                let text = "select m.name, count(o.id) as orders\n\
+                            from menu m\n\
+                            left join orders o on o.menu_id = m.id\n\
+                            group by m.name\n\
+                            order by orders desc;\n\n\
+                            -- the linter flags this one (see Problems)\n\
+                            delete from orders;\n";
+                let c = &mut self.consoles[self.active];
+                c.editor = text.into();
+                c.cursor = Some(3..3);
+                self.execute_at_caret();
+                self.demo_state = 1;
+            } else if self.demo_state == 1
+                && self.consoles[self.active]
+                    .tabs
+                    .iter()
+                    .all(|t| t.page.is_some() && !t.running)
+                && self.consoles[self.active].pending.is_empty()
+            {
+                self.focus_console = Some(self.consoles[self.active].uid);
                 self.demo_state = 3;
             }
             return;
@@ -1973,9 +2054,10 @@ impl DBreakApp {
             return false;
         };
         self.active = ci;
-        self.focus_console = Some(self.consoles[ci].uid);
         self.consoles[ci].active_tab = ti;
-        self.focus_result = Some(self.consoles[ci].tabs[ti].uid);
+        let uid = self.consoles[ci].tabs[ti].uid;
+        self.focus_result = Some(uid);
+        self.focus_table = Some(uid);
         true
     }
 
@@ -2147,6 +2229,7 @@ impl DBreakApp {
             title: format!("DDL {name}"),
             ddl: Some(text),
             ddl_note: Some(d.ddl_note().to_owned()),
+            editor_tab: true,
             ..Default::default()
         });
         self.consoles[self.active].active_tab = self.consoles[self.active].tabs.len() - 1;
@@ -2562,7 +2645,16 @@ impl DBreakApp {
             0.0
         };
         let avail = ui.available_height();
-        let editor_h = if self.results_in_editor {
+        // W1b "inline" placement: the Results panel under the editor.
+        let inline_panel = !self.results_in_editor
+            && self.results_placement == ResultsPlacement::Inline
+            && self.consoles[self.active]
+                .tabs
+                .iter()
+                .any(|t| !t.in_editor_area());
+        let editor_h = if inline_panel {
+            ((avail - reserve) * 0.4).max(80.0)
+        } else if self.results_in_editor {
             // Fit the text (plus a spare line), at most a third of the pane.
             let lines = self.consoles[self.active].editor.lines().count().max(1) + 1;
             let line_h = ui.text_style_height(&TextStyle::Monospace) + 1.0;
@@ -2689,6 +2781,10 @@ impl DBreakApp {
                     self.inline_results(ui);
                 }
             });
+        if inline_panel {
+            ui.separator();
+            self.results_panel(ui);
+        }
 
         // Recompute candidates when the user typed (text or caret changed).
         let caret = self.consoles[self.active]
@@ -3906,6 +4002,9 @@ impl DBreakApp {
         if ctx.input_mut(|i| i.consume_key(cmd_shift, Key::O)) {
             self.show_log = !self.show_log;
         }
+        if ctx.input_mut(|i| i.consume_key(cmd, Key::J)) {
+            self.tool_collapse = Some(None);
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) {
             let c = &self.consoles[self.active];
             if let Some(t) = c.tabs.get(c.active_tab)
@@ -3959,6 +4058,7 @@ impl DBreakApp {
                         "settings-ai",
                         "about",
                         "confirm",
+                        "layout",
                     ]
                     .contains(&m) =>
             {
