@@ -263,6 +263,8 @@ pub(super) enum ExplorerAct {
     Properties(usize),
     /// W2c: Import from CSV… into a new table of a schema / an existing table.
     Import(usize, import_dialog::ImportInto),
+    /// W2c: Find usages = Find in files with `qualifier.name`.
+    FindUsages(Option<String>, String),
 }
 
 impl DBreakApp {
@@ -1441,6 +1443,7 @@ impl DBreakApp {
                 ExplorerAct::FilterColumn(si, s, n, c) => self.filter_by_column(si, &s, &n, &c),
                 ExplorerAct::ExternalTerminal(si) => self.open_external_terminal_for(si),
                 ExplorerAct::Import(si, into) => self.open_import(si, into, None),
+                ExplorerAct::FindUsages(q, name) => self.find_usages(q, name),
                 ExplorerAct::Properties(si) => {
                     self.props_source = Some(self.sources[si].ds.id.clone());
                 }

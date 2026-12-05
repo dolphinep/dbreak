@@ -263,6 +263,9 @@ impl DBreakApp {
         if item(ui, icon::GRAPH, "Show in ERD") {
             acts.push(ExplorerAct::ErdTable(si, s.clone(), n.clone()));
         }
+        if item(ui, icon::MAGNIFYING_GLASS, "Find usages") {
+            acts.push(ExplorerAct::FindUsages(Some(s.clone()), n.clone()));
+        }
         if item(ui, icon::GRAPH, "ERD of table + neighbours") {
             let key = format!("{s}.{n}");
             acts.push(ExplorerAct::Erd(
@@ -323,6 +326,12 @@ impl DBreakApp {
         }
         if item(ui, icon::GRAPH, "Show in ERD") {
             acts.push(ExplorerAct::ErdTable(si, t.schema.clone(), t.name.clone()));
+        }
+        if item(ui, icon::MAGNIFYING_GLASS, "Find usages") {
+            acts.push(ExplorerAct::FindUsages(
+                Some(t.name.clone()),
+                column.to_owned(),
+            ));
         }
     }
 

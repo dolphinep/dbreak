@@ -27,6 +27,7 @@ mod confirm;
 mod erd;
 mod export_dialog;
 mod files;
+mod find_panel;
 mod grid;
 mod import_dialog;
 mod mcp;
@@ -212,6 +213,10 @@ struct ResultTab {
     viewer_frame: u64,
     /// W1b: opened from the explorer (a DDL tab): lives in the editor area.
     editor_tab: bool,
+    /// W2c: scroll this column into view once the page has it (Go to column).
+    goto_col: Option<String>,
+    /// W2c: header highlighted since this time (egui seconds).
+    flash_col: Option<(String, f64)>,
 }
 
 impl ResultTab {
@@ -376,6 +381,8 @@ struct Console {
     run_hint: RunHint,
     /// W1a: DML sent in the open manual transaction (Commit asks first).
     tx_writes: Vec<String>,
+    /// W2c: select this byte range and scroll it into view (Find in files).
+    goto: Option<Range<usize>>,
     in_tx: bool,
     tabs: Vec<ResultTab>,
     active_tab: usize,
@@ -414,6 +421,7 @@ impl Console {
             editor_prev: (0, 0),
             run_hint: RunHint::default(),
             tx_writes: Vec::new(),
+            goto: None,
             in_tx: false,
             tabs: Vec::new(),
             active_tab: 0,
@@ -542,6 +550,9 @@ pub struct DBreakApp {
     rename_dlg: Option<menus::RenameDlg>,
     /// W2c: the Import from CSV window.
     import_dlg: Option<import_dialog::ImportDialog>,
+    /// W2c: Find in files (the tool window's `Find` tab).
+    find: find_panel::FindPanel,
+    show_find: bool,
     /// W2b: the Properties window (data source id).
     props_source: Option<String>,
     /// W2b: refresh this source's explorer once that console is idle.
@@ -862,6 +873,8 @@ impl DBreakApp {
             guard_confirm: None,
             rename_dlg: None,
             import_dlg: None,
+            find: Default::default(),
+            show_find: false,
             props_source: None,
             reload_after: None,
             snippets,
@@ -1092,6 +1105,57 @@ impl DBreakApp {
                 self.demo_t0 = ctx.input(|i| i.time);
             } else if self.demo_state == 1 && ctx.input(|i| i.time) - self.demo_t0 > 0.6 {
                 // The window has settled on its size.
+                self.demo_state = 3;
+            }
+            ctx.request_repaint();
+            return;
+        }
+        // W2c "find": usages of menu.price across the console, snippets and
+        // schema objects (a view and a function in `reports`) in the Find tab.
+        // "goto": the palette with a column query.
+        // "goto-col": what picking `shop.reviews.body` does — the table opens
+        // with the column scrolled into view and its header flashing.
+        if mode == "goto-col" {
+            let now = ctx.input(|i| i.time);
+            if self.demo_state == 0 && !self.tables().is_empty() {
+                self.goto_column(0, "shop", "reviews", "body");
+                self.demo_state = 1;
+                self.demo_t0 = now;
+            } else if self.demo_state == 1 && now - self.demo_t0 > 0.5 {
+                self.demo_state = 3;
+            }
+            ctx.request_repaint();
+            return;
+        }
+        if mode == "find" || mode == "goto" {
+            let now = ctx.input(|i| i.time);
+            let routines = self.sources.first().is_some_and(|s| !s.routines.is_empty());
+            if self.demo_state == 0 && !self.tables().is_empty() && (routines || now > 6.0) {
+                if mode == "find" {
+                    let text = "-- weekly report\n\
+                                select m.name, m.price, sum(o.qty) as sold\n\
+                                from menu m\n\
+                                join orders o on o.menu_id = m.id\n\
+                                group by m.name, m.price\n\
+                                order by sold desc;\n\n\
+                                update menu set price = price * 1.05 where id = :id;\n";
+                    let c = &mut self.consoles[self.active];
+                    c.editor = text.into();
+                    c.cursor = Some(3..3);
+                    self.find_usages(Some("menu".into()), "price".into());
+                    self.tool_top_fraction = Some(0.42);
+                } else {
+                    self.palette.open_with("price");
+                }
+                self.demo_state = 1;
+                self.demo_t0 = now;
+            } else if self.demo_state == 1
+                && self.find.running.is_none()
+                && now - self.demo_t0 > 0.8
+            {
+                if mode == "find" {
+                    self.find.sel = 1;
+                }
                 self.demo_state = 3;
             }
             ctx.request_repaint();
@@ -2782,6 +2846,24 @@ impl DBreakApp {
         } else {
             (avail - reserve).max(80.0)
         };
+        // W2c: Find in files put the caret on a match: select it, focus.
+        let goto = self.consoles[self.active].goto.take();
+        if let Some(g) = &goto {
+            let ctx = ui.ctx().clone();
+            let mut state =
+                egui::text_edit::TextEditState::load(&ctx, editor_id).unwrap_or_default();
+            let text = &self.consoles[self.active].editor;
+            let a = text[..g.start.min(text.len())].chars().count();
+            let b = text[..g.end.min(text.len())].chars().count();
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(a),
+                    egui::text::CCursor::new(b),
+                )));
+            state.store(&ctx, editor_id);
+            ctx.memory_mut(|m| m.request_focus(editor_id));
+        }
         let font = TextStyle::Monospace.resolve(ui.style());
         let gutter = 44.0;
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
@@ -2814,6 +2896,15 @@ impl DBreakApp {
                             .show(ui)
                     })
                     .inner;
+                if let Some(g) = &goto {
+                    let text = &self.consoles[self.active].editor;
+                    let a = text[..g.start.min(text.len())].chars().count();
+                    let r = out.galley.pos_from_cursor(egui::text::CCursor::new(a));
+                    let r = r
+                        .translate(out.galley_pos.to_vec2())
+                        .expand2(egui::vec2(0.0, 40.0));
+                    ui.scroll_to_rect(r, Some(egui::Align::Center));
+                }
                 // W1a: tint the statement Cmd+Enter would run + a mint bar in
                 // the gutter (caret from this frame, else the last known one).
                 let c = &mut self.consoles[self.active];
@@ -4075,6 +4166,11 @@ impl eframe::App for DBreakApp {
             self.log(line, false);
         }
         self.drain_responses();
+        self.poll_find();
+        // ⌘⇧F before anything that takes ⌘F (find in a result).
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::F)) {
+            self.open_find(None, None);
+        }
         self.ai_poll();
         self.tick_mcp();
         let ctx = ui.ctx().clone();
@@ -4208,6 +4304,7 @@ impl DBreakApp {
                         "import",
                         "find",
                         "goto",
+                        "goto-col",
                     ]
                     .contains(&m) =>
             {

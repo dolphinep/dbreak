@@ -908,6 +908,7 @@ fn header_cell(
     hidden_count: usize,
     freeze: bool,
     out: &mut Vec<HeaderAction>,
+    mark: (f32, bool),
 ) {
     let p = pal(ui);
     let col = &page.columns[c];
@@ -958,6 +959,20 @@ fn header_cell(
         }
     });
     let rect = r.response.rect.union(ui.max_rect());
+    // W2c Go to column: scroll the header into view, flash it for a second.
+    if mark.1 {
+        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+    }
+    if mark.0 > 0.0 {
+        ui.painter()
+            .rect_filled(rect, 3.0, p.accent.gamma_multiply(0.35 * mark.0));
+        ui.painter().rect_stroke(
+            rect.shrink(0.5),
+            3.0,
+            egui::Stroke::new(1.5, p.accent.gamma_multiply(mark.0)),
+            egui::StrokeKind::Inside,
+        );
+    }
     let resp = ui.interact(rect, ui.scope_id().with(("hdr", c)), Sense::click());
     let resp =
         resp.on_hover_text("click: sort · ⇧click: add a sort key · right-click: column menu");
@@ -1342,6 +1357,27 @@ pub(super) fn grid(
         .scroll_to
         .take()
         .and_then(|r| view.iter().position(|&x| x == r));
+    // W2c: Go to column (palette / Find in files) once the page has it.
+    let now = ui.input(|i| i.time);
+    let mut scroll_col = None;
+    if let Some(name) = &t.goto_col
+        && let Some(c) = page.columns.iter().position(|c| &c.name == name)
+    {
+        scroll_col = Some(c);
+        t.flash_col = Some((name.clone(), now));
+        t.goto_col = None;
+    }
+    const FLASH_SECS: f64 = 1.2;
+    let flash: Option<(usize, f32)> = match &t.flash_col {
+        Some((name, t0)) if now - t0 < FLASH_SECS => {
+            ui.ctx().request_repaint();
+            page.columns
+                .iter()
+                .position(|c| &c.name == name)
+                .map(|c| (c, (1.0 - (now - t0) / FLASH_SECS) as f32))
+        }
+        _ => None,
+    };
     let widths_for = |cols: &[usize]| -> Vec<f32> {
         cols.iter()
             .map(|&c| {
@@ -1378,7 +1414,13 @@ pub(super) fn grid(
     let sort = opts.sort.clone();
     let freeze_on = opts.freeze;
     let header = |ui: &mut egui::Ui, c: usize, out: &mut Vec<HeaderAction>| {
-        header_cell(ui, page, c, keys, &sort, hidden_count, freeze_on, out);
+        let alpha = if flash.is_some_and(|(fc, _)| fc == c) {
+            flash.map(|f| f.1).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let mark = (alpha, scroll_col == Some(c));
+        header_cell(ui, page, c, keys, &sort, hidden_count, freeze_on, out, mark);
     };
     // The table state is keyed by the visible columns, so hiding one starts
     // fresh from the saved widths instead of shifting them.

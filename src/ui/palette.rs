@@ -98,7 +98,7 @@ impl CommandPalette {
                     );
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut self.query)
-                            .hint_text("Type a command or a table name…")
+                            .hint_text("Type a command, table, column, function or file…")
                             .frame(Frame::NONE)
                             .desired_width(f32::INFINITY)
                             .font(egui::TextStyle::Body),
@@ -137,11 +137,20 @@ impl CommandPalette {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        ui.label(
-                                            RichText::new(it.detail)
-                                                .size(FS_SMALL)
-                                                .color(p.text_faint),
-                                        );
+                                        // W2c: the kind as a badge (column,
+                                        // view, function, query file, …).
+                                        Frame::new()
+                                            .fill(p.surface2)
+                                            .stroke(Stroke::new(1.0, p.border))
+                                            .corner_radius(CornerRadius::same(RADIUS))
+                                            .inner_margin(Margin::symmetric(5, 0))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(it.detail)
+                                                        .size(FS_SMALL - 1.0)
+                                                        .color(p.text_dim),
+                                                );
+                                            });
                                         if !it.keys.is_empty() {
                                             key_hint(ui, it.keys);
                                         }

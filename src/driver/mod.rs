@@ -193,7 +193,6 @@ pub trait Driver {
 }
 
 /// W2c: one function / procedure with its definition text.
-#[allow(dead_code)] // read by Go to anything / Find in files (next commit)
 #[derive(Debug, Clone, Default)]
 pub struct RoutineInfo {
     pub schema: String,

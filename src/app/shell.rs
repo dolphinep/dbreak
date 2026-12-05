@@ -43,6 +43,8 @@ pub(super) enum Tab {
     Erd(u64),
     /// The AI chat (V6).
     Assistant,
+    /// W2c tool window: Find in files (⌘⇧F), shown on demand.
+    Find,
 }
 
 /// Left side panel views (activity bar).
@@ -178,8 +180,16 @@ fn write_config(dir: &std::path::Path, file: &str, body: &str) {
     }
 }
 
-/// Tabs of the bottom tool window, in order.
+/// Tabs of the bottom tool window in a fresh layout, in order.
 const TOOL_TABS: [Tab; 4] = [Tab::Results, Tab::Output, Tab::Problems, Tab::Terminal];
+/// Every tool-window tab, in order (W2c: `Find` is shown on demand).
+const TOOL_ORDER: [Tab; 5] = [
+    Tab::Results,
+    Tab::Output,
+    Tab::Problems,
+    Tab::Terminal,
+    Tab::Find,
+];
 
 /// Share of the height the editor area gets in a fresh layout.
 const EDITOR_FRACTION: f32 = 0.52;
@@ -206,7 +216,7 @@ pub(super) fn parse_layout(text: &str, uids: &[u64]) -> Option<(DockState<Tab>, 
     let mut d: DockState<Tab> = serde_json::from_str(text).ok()?;
     let (mut results, mut history, mut output, mut record, mut assistant) =
         (false, false, false, false, false);
-    let (mut problems, mut terminal) = (false, false);
+    let (mut problems, mut terminal, mut find) = (false, false, false);
     let mut consoles: HashSet<u64> = HashSet::new();
     let mut fresh = false;
     d.retain_tabs(|t| {
@@ -227,6 +237,7 @@ pub(super) fn parse_layout(text: &str, uids: &[u64]) -> Option<(DockState<Tab>, 
             Tab::Results => &mut results,
             Tab::Problems => &mut problems,
             Tab::Terminal => &mut terminal,
+            Tab::Find => &mut find,
             Tab::History => &mut history,
             Tab::Output => &mut output,
             Tab::Record => &mut record,
@@ -277,7 +288,7 @@ fn remove(tree: &mut Tree<Tab>, tab: Tab) {
 /// (Results, Output, Problems, Terminal), else at the end.
 fn insert_into(tree: &mut Tree<Tab>, node: NodeIndex, tab: Tab, focus: bool) {
     if let Some(leaf) = tree[node].get_leaf_mut() {
-        let rank = |t: &Tab| TOOL_TABS.iter().position(|x| x == t);
+        let rank = |t: &Tab| TOOL_ORDER.iter().position(|x| x == t);
         let at = match rank(&tab) {
             Some(r) => leaf
                 .tabs()
@@ -303,7 +314,7 @@ fn editor_leaf(tree: &Tree<Tab>) -> NodeIndex {
 
 /// The tool-window leaf: the one holding any of its tabs.
 fn tool_leaf(tree: &Tree<Tab>) -> Option<NodeIndex> {
-    TOOL_TABS
+    TOOL_ORDER
         .iter()
         .find_map(|t| tree.find_tab(t))
         .map(|(n, _)| n)
@@ -426,6 +437,11 @@ impl DBreakApp {
         match (self.show_log, tree.find_tab(&Tab::Output).is_some()) {
             (true, false) => place_tool_tab(tree, Tab::Output, true),
             (false, true) => remove(tree, Tab::Output),
+            _ => {}
+        }
+        match (self.show_find, tree.find_tab(&Tab::Find).is_some()) {
+            (true, false) => place_tool_tab(tree, Tab::Find, true),
+            (false, true) => remove(tree, Tab::Find),
             _ => {}
         }
         match (self.show_history, tree.find_tab(&Tab::History).is_some()) {
@@ -744,6 +760,7 @@ impl DBreakApp {
         let tree = dock.main_surface();
         self.show_history = tree.find_tab(&Tab::History).is_some();
         self.show_log = tree.find_tab(&Tab::Output).is_some();
+        self.show_find = tree.find_tab(&Tab::Find).is_some();
         self.show_record = tree.find_tab(&Tab::Record).is_some();
         self.show_assistant = tree.find_tab(&Tab::Assistant).is_some();
         self.dock = Some(dock);
@@ -1694,14 +1711,24 @@ impl DBreakApp {
         }
         for t in self.tables() {
             let name = format!("{}.{}", t.schema, t.name);
+            let view = t.kind.contains("VIEW");
             v.push((
                 PaletteItem {
                     icon: table_icon(&t.kind),
-                    label: format!("Go to table {name}"),
-                    detail: "table",
+                    label: if view {
+                        format!("Go to view {name}")
+                    } else {
+                        format!("Go to table {name}")
+                    },
+                    detail: if view { "view" } else { "table" },
                     keys: "",
                 },
-                Action::OpenTable(t.schema.clone(), t.name.clone()),
+                if view {
+                    // W2c: a view opens its DDL.
+                    Action::ShowDdl(t.schema.clone(), t.name.clone())
+                } else {
+                    Action::OpenTable(t.schema.clone(), t.name.clone())
+                },
             ));
             v.push((
                 PaletteItem {
@@ -1713,6 +1740,57 @@ impl DBreakApp {
                 Action::ShowDdl(t.schema.clone(), t.name.clone()),
             ));
         }
+        // W2c Go to anything: columns (`table.column`, schema first unless it
+        // is the default one), functions / procedures, saved query files.
+        for t in self.tables() {
+            let prefix = if matches!(t.schema.as_str(), "public" | "main") {
+                t.name.clone()
+            } else {
+                format!("{}.{}", t.schema, t.name)
+            };
+            for c in &t.columns {
+                v.push((
+                    PaletteItem {
+                        icon: if c.is_pk { icon::KEY } else { icon::COLUMNS },
+                        label: format!("{prefix}.{}", c.name),
+                        detail: "column",
+                        keys: "",
+                    },
+                    Action::GotoColumn(t.schema.clone(), t.name.clone(), c.name.clone()),
+                ));
+            }
+        }
+        if let Some(i) = si {
+            for r in &self.sources[i].routines {
+                let proc = r.kind == "PROCEDURE";
+                v.push((
+                    PaletteItem {
+                        icon: icon::FUNCTION,
+                        label: format!("{}.{}({})", r.schema, r.name, r.args),
+                        detail: if proc { "procedure" } else { "function" },
+                        keys: "",
+                    },
+                    Action::OpenRoutine(r.schema.clone(), r.name.clone()),
+                ));
+            }
+        }
+        for f in &self.query_files {
+            v.push((
+                PaletteItem {
+                    icon: icon::FILE_SQL,
+                    label: f.clone(),
+                    detail: "query file",
+                    keys: "",
+                },
+                Action::OpenQuery(f.clone()),
+            ));
+        }
+        v.push(cmd(
+            icon::MAGNIFYING_GLASS,
+            "Find in files…",
+            "⌘⇧F",
+            Action::FindInFiles,
+        ));
         v
     }
 
@@ -1850,6 +1928,18 @@ impl DBreakApp {
             Action::Ask(a) => self.ask(a),
             Action::CopyConnCommand => self.copy_connection_command(ctx),
             Action::About => self.about_open = true,
+            Action::GotoColumn(s, t, c) => {
+                if let Some(si) = self.csrc(self.active) {
+                    self.goto_column(si, &s, &t, &c);
+                }
+            }
+            Action::OpenRoutine(s, n) => {
+                if let Some(si) = self.csrc(self.active) {
+                    self.open_routine_ddl(si, &s, &n);
+                }
+            }
+            Action::OpenQuery(f) => self.open_query(&f),
+            Action::FindInFiles => self.open_find(None, None),
             Action::ImportCsv => {
                 if let Some(si) = self.csrc(self.active) {
                     let schema = self.default_schema(si);
@@ -1878,6 +1968,12 @@ pub(super) enum Action {
     Run,
     /// W2c: the Import from CSV window (new table in the default schema).
     ImportCsv,
+    /// W2c Go to anything: schema, table, column.
+    GotoColumn(String, String, String),
+    /// W2c: a function / procedure's DDL (schema, name).
+    OpenRoutine(String, String),
+    OpenQuery(String),
+    FindInFiles,
     ToggleAssistant,
     Ask(Ask),
     Explain(bool),
@@ -2100,6 +2196,14 @@ impl TabViewer for Viewer<'_> {
                 }
             }
             Tab::Terminal => format!("{}  Terminal", icon::TERMINAL),
+            Tab::Find => {
+                let n: usize = app.find.groups.iter().map(|g| g.hits.len()).sum();
+                if n > 0 {
+                    format!("{}  Find ({n})", icon::MAGNIFYING_GLASS)
+                } else {
+                    format!("{}  Find", icon::MAGNIFYING_GLASS)
+                }
+            }
             Tab::History => format!("{}  History", icon::CLOCK_COUNTER_CLOCKWISE),
             Tab::Output => format!("{}  Output", icon::TERMINAL_WINDOW),
             Tab::Record => format!("{}  Record", icon::SIDEBAR_SIMPLE),
@@ -2152,6 +2256,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Results => app.results_panel(ui),
             Tab::Problems => app.problems_view(ui),
             Tab::Terminal => app.terminal_view(ui),
+            Tab::Find => app.find_view(ui),
             Tab::History => {
                 egui::Frame::new()
                     .inner_margin(Margin::same(S2 as i8))
@@ -2224,7 +2329,9 @@ impl TabViewer for Viewer<'_> {
             }
             Tab::Result(_) => OnCloseResponse::Close,
             Tab::Results | Tab::Problems | Tab::Terminal => OnCloseResponse::Ignore,
-            Tab::History | Tab::Output | Tab::Record | Tab::Assistant => OnCloseResponse::Close,
+            Tab::History | Tab::Output | Tab::Record | Tab::Assistant | Tab::Find => {
+                OnCloseResponse::Close
+            }
             Tab::Erd(uid) => {
                 app.erds.retain(|v| v.uid != uid);
                 OnCloseResponse::Close
