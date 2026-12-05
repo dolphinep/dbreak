@@ -226,6 +226,17 @@ impl Dialect for Mysql {
             format!("`{}`", s.replace('`', "``"))
         }
     }
+    fn quote_name(&self, s: &str) -> String {
+        let q = self.quote_ident(s);
+        if q == s && crate::sql::is_reserved(s) {
+            format!("`{s}`")
+        } else {
+            q
+        }
+    }
+    fn transactional_ddl(&self) -> bool {
+        false
+    }
     /// MySQL treats `\` as an escape in string literals (unless
     /// NO_BACKSLASH_ESCAPES), so both the quote and the backslash are doubled.
     fn literal(&self, v: Option<&str>) -> String {

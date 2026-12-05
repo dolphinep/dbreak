@@ -120,6 +120,23 @@ pub trait Dialect: Sync {
     fn binds_parameters(&self) -> bool {
         false
     }
+    /// W3a: an identifier for DDL — [`Dialect::quote_ident`], and reserved
+    /// SQL words (`user`, `order`) quoted too.
+    #[allow(dead_code)]
+    fn quote_name(&self, s: &str) -> String {
+        let q = self.quote_ident(s);
+        if q == s && crate::sql::is_reserved(s) {
+            format!("\"{s}\"")
+        } else {
+            q
+        }
+    }
+    /// W3a: DDL statements run inside BEGIN / COMMIT and roll back on error
+    /// (PostgreSQL, SQLite); MySQL commits each one implicitly.
+    #[allow(dead_code)]
+    fn transactional_ddl(&self) -> bool {
+        true
+    }
 }
 
 /// The dialect of an engine.
