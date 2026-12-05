@@ -40,6 +40,8 @@ rmcp = { version = "3.12", default-features = false, features = ["server", "tran
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 rust_xlsxwriter = { version = "0.105.0", default-features = false }
+portable-pty = "0.9.0"
+vt100 = "0.18.1"
 
 [profile.release]
 opt-level = 3
