@@ -1,0 +1,450 @@
+//! W1a: the confirmation dialog in front of risky writes, plus the
+//! dangerous-statement linter's findings (`crate::lint`).
+//!
+//! Asked before: a grid Submit that deletes rows or updates more than one; DML /
+//! DDL from a console on a `staging` source; Truncate / Drop from the explorer;
+//! Commit of a manual transaction that ran DML; and any statement the linter
+//! flags. "Don't ask again for this source" is saved in workspace.toml
+//! (`no_confirm`), never offered for prod, and never silences an UPDATE /
+//! DELETE without WHERE.
+
+use egui::{Color32, Key, RichText};
+
+use super::*;
+use crate::lint::{self, Finding};
+
+/// How `run_checked` treats the confirmation step.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Check {
+    /// Ask when the rules say so.
+    Normal,
+    /// Always ask (explorer Truncate / Drop), even with "don't ask again".
+    Always,
+    /// Already confirmed: send.
+    Confirmed,
+}
+
+/// What runs when the dialog is answered with Run.
+pub(super) enum ConfirmWhat {
+    Run {
+        console: u64,
+        statements: Vec<sql::Statement>,
+    },
+    Submit {
+        result: u64,
+    },
+    Commit {
+        console: u64,
+    },
+}
+
+pub(super) struct Confirm {
+    pub what: ConfirmWhat,
+    pub title: String,
+    pub reason: String,
+    /// The SQL that will be sent (the dialog shows the first 20 lines).
+    pub sql: String,
+    pub rows: Option<u64>,
+    pub source_id: String,
+    pub findings: Vec<Finding>,
+    /// Show the "don't ask again" checkbox.
+    pub offer_skip: bool,
+    pub skip: bool,
+}
+
+/// Lines of SQL shown in the dialog.
+const PREVIEW_LINES: usize = 20;
+
+/// First `n` lines of `sql`, plus how many were left out.
+pub(super) fn preview_lines(sql: &str, n: usize) -> (String, usize) {
+    let lines: Vec<&str> = sql.lines().collect();
+    let shown = lines.iter().take(n).copied().collect::<Vec<_>>().join("\n");
+    (shown, lines.len().saturating_sub(n))
+}
+
+impl DBreakApp {
+    /// Linter findings for statements about to run in console `ci`, with row
+    /// estimates from that console's source.
+    pub(super) fn lint_statements(&self, ci: usize, statements: &[sql::Statement]) -> Vec<Finding> {
+        let tables: &[TableInfo] = self
+            .csrc(ci)
+            .map(|i| self.sources[i].tables.as_slice())
+            .unwrap_or(&[]);
+        let estimate = |schema: Option<&str>, name: &str| {
+            tables
+                .iter()
+                .filter(|t| t.name.eq_ignore_ascii_case(name))
+                .find(|t| schema.is_none_or(|s| t.schema.eq_ignore_ascii_case(s)))
+                .and_then(|t| t.row_estimate)
+        };
+        statements
+            .iter()
+            .flat_map(|st| lint::check(&st.text, &estimate))
+            .collect()
+    }
+
+    /// The dialog to show before running `statements` in console `ci`, if any.
+    pub(super) fn confirm_for_run(
+        &self,
+        ci: usize,
+        statements: &[sql::Statement],
+        check: Check,
+    ) -> Option<Confirm> {
+        if check == Check::Confirmed {
+            return None;
+        }
+        let si = self.csrc(ci)?;
+        let ds = &self.sources[si].ds;
+        let findings = self.lint_statements(ci, statements);
+        let d = db::dialect(ds.kind);
+        let writes = statements.iter().filter(|st| !d.is_read(&st.text)).count();
+        let staging = ds.group == Group::Staging && writes > 0;
+        let skip = ds.no_confirm && ds.group != Group::Prod;
+        let hard = findings.iter().any(Finding::always_ask);
+        let ask = hard || check == Check::Always || (!skip && (staging || !findings.is_empty()));
+        if !ask {
+            return None;
+        }
+        let reason = if staging {
+            format!(
+                "{} is a staging data source: {writes} statement{} will change data or schema.",
+                ds.name,
+                if writes == 1 { "" } else { "s" }
+            )
+        } else if findings.is_empty() {
+            format!("This changes {} for good.", ds.name)
+        } else {
+            "The statement looks dangerous. Check it before it runs.".to_owned()
+        };
+        Some(Confirm {
+            what: ConfirmWhat::Run {
+                console: self.consoles[ci].uid,
+                statements: statements.to_vec(),
+            },
+            title: if findings.is_empty() {
+                "Run on staging?".into()
+            } else {
+                "Run this statement?".into()
+            },
+            reason,
+            sql: statements
+                .iter()
+                .map(|s| format!("{};", s.text.trim()))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            rows: None,
+            source_id: ds.id.clone(),
+            findings,
+            offer_skip: ds.group != Group::Prod && !hard,
+            skip: false,
+        })
+    }
+
+    /// Grid submit: ask when it deletes rows or updates more than one.
+    pub(super) fn confirm_for_submit(
+        &self,
+        ci: usize,
+        ti: usize,
+        dml: &[db::Dml],
+    ) -> Option<Confirm> {
+        let si = self.csrc(ci)?;
+        let ds = &self.sources[si].ds;
+        let t = &self.consoles[ci].tabs[ti];
+        let deletes = t.pending.deleted.len();
+        let updates: BTreeSet<usize> = t
+            .pending
+            .cells
+            .keys()
+            .map(|(r, _)| *r)
+            .filter(|r| !t.pending.deleted.contains(r))
+            .collect();
+        if deletes == 0 && updates.len() <= 1 {
+            return None;
+        }
+        if ds.no_confirm && ds.group != Group::Prod {
+            return None;
+        }
+        let mut what = Vec::new();
+        if deletes > 0 {
+            what.push(format!(
+                "delete {deletes} row{}",
+                if deletes == 1 { "" } else { "s" }
+            ));
+        }
+        if !updates.is_empty() {
+            what.push(format!(
+                "update {} row{}",
+                updates.len(),
+                if updates.len() == 1 { "" } else { "s" }
+            ));
+        }
+        if !t.pending.inserted.is_empty() {
+            what.push(format!("insert {}", t.pending.inserted.len()));
+        }
+        Some(Confirm {
+            what: ConfirmWhat::Submit { result: t.uid },
+            title: "Submit changes?".into(),
+            reason: format!("This will {} in {}.", what.join(", "), ds.name),
+            sql: dml
+                .iter()
+                .map(|d| format!("{};", d.preview))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            rows: Some(dml.iter().map(|d| d.expected).sum()),
+            source_id: ds.id.clone(),
+            findings: Vec::new(),
+            offer_skip: ds.group != Group::Prod,
+            skip: false,
+        })
+    }
+
+    /// Commit button / palette: ask when the manual transaction ran DML.
+    pub(super) fn request_commit(&mut self) {
+        let ci = self.active;
+        let c = &self.consoles[ci];
+        let ask = !c.tx_writes.is_empty()
+            && self.csrc(ci).is_some_and(|si| {
+                let ds = &self.sources[si].ds;
+                !(ds.no_confirm && ds.group != Group::Prod)
+            });
+        if !ask {
+            self.consoles[ci].tx_writes.clear();
+            self.consoles[ci].db.send(Request::Commit);
+            return;
+        }
+        let Some(si) = self.csrc(ci) else {
+            return;
+        };
+        let ds = &self.sources[si].ds;
+        let n = c.tx_writes.len();
+        self.confirm = Some(Confirm {
+            what: ConfirmWhat::Commit { console: c.uid },
+            title: "Commit the transaction?".into(),
+            reason: format!(
+                "{n} statement{} in this transaction changed data in {}. Commit makes them permanent.",
+                if n == 1 { "" } else { "s" },
+                ds.name
+            ),
+            sql: c
+                .tx_writes
+                .iter()
+                .map(|s| format!("{};", s.trim()))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            rows: None,
+            source_id: ds.id.clone(),
+            findings: Vec::new(),
+            offer_skip: ds.group != Group::Prod,
+            skip: false,
+        });
+    }
+
+    /// Explorer Truncate… / Drop…: build the statement and ask, always.
+    pub(super) fn table_danger(&mut self, si: usize, schema: &str, name: &str, drop: bool) {
+        let ci = self.console_for_source(si);
+        let d = self.dialect_of(ci);
+        let table = format!("{}.{}", d.quote_ident(schema), d.quote_ident(name));
+        let text = if drop {
+            format!("drop table {table}")
+        } else if d.name() == "SQLite" {
+            // SQLite has no TRUNCATE; an unqualified DELETE is its fast path.
+            format!("delete from {table}")
+        } else {
+            format!("truncate table {table}")
+        };
+        let st = sql::Statement {
+            range: 0..text.len(),
+            text,
+        };
+        self.run_checked(vec![st], Check::Always);
+        if let Some(c) = &mut self.confirm {
+            c.title = if drop {
+                "Drop table?"
+            } else {
+                "Truncate table?"
+            }
+            .into();
+            c.rows = self.sources[si]
+                .tables
+                .iter()
+                .find(|t| t.schema == schema && t.name == name)
+                .and_then(|t| t.row_estimate)
+                .map(|n| n.max(0) as u64);
+        }
+    }
+
+    pub(super) fn confirm_window(&mut self, ctx: &egui::Context) {
+        let Some(c) = &mut self.confirm else {
+            return;
+        };
+        let p = crate::ui::tokens::pal_ctx(ctx);
+        let src = self.sources.iter().find(|s| s.ds.id == c.source_id);
+        let (src_name, src_label, src_rgb, prod) = match src {
+            Some(s) => (
+                s.ds.name.clone(),
+                s.ds.label(),
+                s.ds.rgb(),
+                s.ds.group == Group::Prod,
+            ),
+            None => (String::new(), String::new(), [0x88; 3], false),
+        };
+        let danger = !c.findings.is_empty() || prod;
+        let mut answer: Option<bool> = None;
+        egui::Window::new(format!("{}  {}", icon::WARNING, c.title))
+            .id(egui::Id::unique("confirm_dialog"))
+            .fade_in(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_max_width(520.0);
+                ui.horizontal(|ui| {
+                    let col = Color32::from_rgb(src_rgb[0], src_rgb[1], src_rgb[2]);
+                    ui.label(RichText::new(icon::DATABASE).color(col));
+                    ui.label(RichText::new(&src_name).strong().color(col));
+                    ui.label(RichText::new(&src_label).size(FS_SMALL).color(p.text_faint));
+                });
+                ui.add_space(S2);
+                ui.label(&c.reason);
+                for f in &c.findings {
+                    ui.add_space(S1);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(icon::WARNING_OCTAGON).color(p.danger));
+                        ui.label(RichText::new(&f.message).strong().color(p.danger));
+                    });
+                }
+                ui.add_space(S2);
+                let (shown, more) = preview_lines(&c.sql, PREVIEW_LINES);
+                egui::Frame::new()
+                    .fill(p.surface2)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .corner_radius(4)
+                    .inner_margin(Margin::same(S2 as i8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(480.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(260.0)
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(&shown).monospace().size(12.0))
+                                        .wrap(),
+                                );
+                                if more > 0 {
+                                    ui.label(
+                                        RichText::new(format!("… {more} more lines"))
+                                            .size(FS_SMALL)
+                                            .color(p.text_faint),
+                                    );
+                                }
+                            });
+                    });
+                if let Some(n) = c.rows {
+                    ui.add_space(S1);
+                    ui.label(
+                        RichText::new(format!("Rows affected: {n}"))
+                            .size(FS_SMALL)
+                            .color(p.text_dim),
+                    );
+                }
+                ui.add_space(S2);
+                if c.offer_skip {
+                    ui.checkbox(&mut c.skip, "Don't ask again for this source");
+                } else if c.findings.iter().any(Finding::always_ask) {
+                    ui.label(
+                        RichText::new("UPDATE / DELETE without WHERE is always confirmed.")
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
+                    );
+                } else if prod {
+                    ui.label(
+                        RichText::new("Prod data sources always ask.")
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
+                    );
+                }
+                ui.add_space(S2);
+                ui.horizontal(|ui| {
+                    let label = RichText::new(format!("{}  Run", icon::PLAY));
+                    let b = if danger {
+                        egui::Button::new(label.color(Color32::WHITE)).fill(p.danger)
+                    } else {
+                        egui::Button::new(label.color(p.on_accent)).fill(p.accent)
+                    };
+                    if ui.add(b).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            answer = Some(false);
+        }
+        let Some(yes) = answer else {
+            return;
+        };
+        let Some(c) = self.confirm.take() else {
+            return;
+        };
+        if !yes {
+            self.log("cancelled", false);
+            return;
+        }
+        if c.skip
+            && c.offer_skip
+            && let Some(s) = self.sources.iter_mut().find(|s| s.ds.id == c.source_id)
+        {
+            s.ds.no_confirm = true;
+            let name = s.ds.name.clone();
+            self.log(
+                format!("{name}: confirmations off (turn back on in the data source editor)"),
+                false,
+            );
+            self.save_workspace_if_changed();
+        }
+        match c.what {
+            ConfirmWhat::Run {
+                console,
+                statements,
+            } => {
+                if let Some(ci) = self.find_console(console) {
+                    let prev = self.active;
+                    self.active = ci;
+                    self.run_checked(statements, Check::Confirmed);
+                    self.active = if prev < self.consoles.len() { prev } else { ci };
+                }
+            }
+            ConfirmWhat::Submit { result } => {
+                if let Some((ci, ti)) = self.find_result(result) {
+                    let prev = self.active;
+                    self.active = ci;
+                    self.submit_checked(ti, true);
+                    self.active = if prev < self.consoles.len() { prev } else { ci };
+                }
+            }
+            ConfirmWhat::Commit { console } => {
+                if let Some(ci) = self.find_console(console) {
+                    self.consoles[ci].tx_writes.clear();
+                    self.consoles[ci].db.send(Request::Commit);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_keeps_twenty_lines() {
+        let sql: String = (1..=25)
+            .map(|i| format!("delete from t where id = {i};\n"))
+            .collect();
+        let (shown, more) = preview_lines(&sql, 20);
+        assert_eq!(shown.lines().count(), 20);
+        assert_eq!(more, 5);
+        assert_eq!(preview_lines("select 1", 20), ("select 1".into(), 0));
+    }
+}

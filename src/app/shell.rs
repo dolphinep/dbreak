@@ -777,7 +777,7 @@ impl DBreakApp {
                 )
                 .clicked()
                 {
-                    self.consoles[self.active].db.send(Request::Commit);
+                    self.request_commit();
                 }
                 if w::icon_label_button(
                     ui,
@@ -1495,7 +1495,7 @@ impl DBreakApp {
             Action::PickWorkspace => self.palette.open_with("workspace: "),
             Action::NewWorkspace => self.new_workspace = Some(String::new()),
             Action::Workspace(name) => self.switch_workspace(ctx, &name, false),
-            Action::Commit => self.consoles[self.active].db.send(Request::Commit),
+            Action::Commit => self.request_commit(),
             Action::Cancel => self.cancel_running(),
             Action::Rollback => self.consoles[self.active].db.send(Request::Rollback),
             Action::OpenTable(s, n) => self.open_table(s, n),

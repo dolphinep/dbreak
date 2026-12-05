@@ -230,6 +230,8 @@ impl SourceEditor {
 pub(super) enum ExplorerAct {
     /// Source, schema, table, always a new tab (else reuse an open one).
     OpenTable(usize, String, String, bool),
+    /// W1a: Truncate… (false) / Drop… (true) through the confirmation dialog.
+    Danger(usize, String, String, bool),
     Ddl(usize, String, String),
     Paste(String),
     Connect(usize),
@@ -1145,6 +1147,19 @@ impl DBreakApp {
                         label(ui, "Safety");
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut e.draft.read_only, "read-only");
+                            if e.draft.group != Group::Prod {
+                                let mut ask = !e.draft.no_confirm;
+                                if ui
+                                    .checkbox(&mut ask, "confirm risky writes")
+                                    .on_hover_text(
+                                        "the dialog before deletes, multi-row updates, Truncate / Drop, \
+                                         Commit and linter warnings (UPDATE / DELETE without WHERE always asks)",
+                                    )
+                                    .changed()
+                                {
+                                    e.draft.no_confirm = !ask;
+                                }
+                            }
                             if e.draft.guarded() {
                                 ui.label(
                                     RichText::new("writes need a confirmation")
@@ -1408,6 +1423,7 @@ impl DBreakApp {
                         self.open_table_new_tab(s, n);
                     }
                 }
+                ExplorerAct::Danger(si, s, n, drop) => self.table_danger(si, &s, &n, drop),
                 ExplorerAct::Ddl(si, s, n) => {
                     self.console_for_source(si);
                     self.open_ddl(&s, &n);
@@ -1779,6 +1795,24 @@ impl DBreakApp {
                                 d.quote_ident(&key.1)
                             )));
                             ui.close();
+                        }
+                        if t.kind == "TABLE" {
+                            ui.separator();
+                            let p = pal(ui);
+                            if ui
+                                .button(RichText::new(format!("{}  Truncate…", icon::ERASER)).color(p.danger))
+                                .clicked()
+                            {
+                                acts.push(ExplorerAct::Danger(si, key.0.clone(), key.1.clone(), false));
+                                ui.close();
+                            }
+                            if ui
+                                .button(RichText::new(format!("{}  Drop…", icon::TRASH)).color(p.danger))
+                                .clicked()
+                            {
+                                acts.push(ExplorerAct::Danger(si, key.0.clone(), key.1.clone(), true));
+                                ui.close();
+                            }
                         }
                     });
                 }

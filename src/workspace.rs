@@ -189,6 +189,10 @@ pub struct DataSource {
     /// background (V6), e.g. `cloud-sql-proxy my-project:asia-southeast1:db`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub pre_connect: String,
+    /// W1a: "Don't ask again for this source" in the confirmation dialog.
+    /// Never honoured for prod, and never for UPDATE / DELETE without WHERE.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_confirm: bool,
 }
 
 impl Default for DataSource {
@@ -208,6 +212,7 @@ impl Default for DataSource {
             ssh: None,
             path: String::new(),
             pre_connect: String::new(),
+            no_confirm: false,
         }
     }
 }

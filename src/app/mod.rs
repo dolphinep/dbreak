@@ -23,6 +23,7 @@ use crate::ui::{CommandPalette, Palette, PaletteItem, Theme, ToastKind, Toasts, 
 
 mod about;
 mod assistant;
+mod confirm;
 mod erd;
 mod files;
 mod grid;
@@ -32,6 +33,7 @@ mod sources;
 mod table;
 mod terminal;
 use assistant::{Ask, Assistant};
+use confirm::{Check, Confirm};
 use grid::{KeyMark, grid, plan_view, stats_panel};
 use shell::{Settings, SideView, Tab};
 use sources::{SourceEditor, SourceState};
@@ -345,6 +347,8 @@ struct Console {
     /// W1a: the statement Cmd+Enter would run (byte range), cached by
     /// (text hash, caret / selection) so `split` runs only when they change.
     run_hint: RunHint,
+    /// W1a: DML sent in the open manual transaction (Commit asks first).
+    tx_writes: Vec<String>,
     in_tx: bool,
     tabs: Vec<ResultTab>,
     active_tab: usize,
@@ -381,6 +385,7 @@ impl Console {
             completion_sel: 0,
             editor_prev: (0, 0),
             run_hint: RunHint::default(),
+            tx_writes: Vec::new(),
             in_tx: false,
             tabs: Vec::new(),
             active_tab: 0,
@@ -455,6 +460,8 @@ pub struct DBreakApp {
     logo: Option<egui::TextureHandle>,
     /// W1a: the About window is open.
     about_open: bool,
+    /// W1a: the confirmation dialog in front of a risky write.
+    confirm: Option<Confirm>,
     /// Save layout / settings to ~/.config/dbreak (off in demo runs).
     persist: bool,
     layout_saved: String,
@@ -755,6 +762,7 @@ impl DBreakApp {
             palette: CommandPalette::default(),
             logo: load_logo(&cc.egui_ctx),
             about_open: false,
+            confirm: None,
             persist,
             layout_saved: String::new(),
             layout_checked_at: 0.0,
@@ -883,6 +891,20 @@ impl DBreakApp {
                             limit 10;\n\n\
                             select count(*) from orders;\n";
                 let caret = text.find("left join").unwrap_or(0) + 5;
+                let c = &mut self.consoles[self.active];
+                c.editor = text.into();
+                c.cursor = Some(caret..caret);
+                self.execute_at_caret();
+                self.demo_state = 3;
+            }
+            return;
+        }
+        // W1a "confirm": a DELETE without WHERE from the console stops at the
+        // confirmation dialog (red linter warning, SQL, source). Nothing runs.
+        if mode == "confirm" {
+            if self.demo_state == 0 && !self.tables().is_empty() {
+                let text = "-- tidy up the test orders\ndelete from orders;\n";
+                let caret = text.find("orders;").unwrap_or(0);
                 let c = &mut self.consoles[self.active];
                 c.editor = text.into();
                 c.cursor = Some(caret..caret);
@@ -1223,7 +1245,7 @@ impl DBreakApp {
         self.consoles[self.active].tabs[tab].preview = Some(preview);
         self.demo_state = 1;
         if mode == "submit" {
-            self.submit(tab);
+            self.submit_checked(tab, true);
             self.demo_state = 2;
         }
     }
@@ -1370,7 +1392,7 @@ impl DBreakApp {
             match mode {
                 "filter" => self.load(tab, Some(0)),
                 "export" => self.start_export(tab, export::Format::Csv),
-                "fk" => self.submit(tab),
+                "fk" => self.submit_checked(tab, true),
                 _ => {}
             }
             self.demo_state = state;
@@ -1597,6 +1619,9 @@ impl DBreakApp {
             }
             Response::Tx { in_tx, note } => {
                 self.consoles[ci].in_tx = in_tx;
+                if !in_tx {
+                    self.consoles[ci].tx_writes.clear();
+                }
                 if !note.is_empty() {
                     self.log(format!("{name}: {note}"), false);
                 }
@@ -1737,6 +1762,12 @@ impl DBreakApp {
     }
 
     fn run_bound(&mut self, statements: Vec<sql::Statement>) {
+        self.run_checked(statements, Check::Normal);
+    }
+
+    /// `run_bound` with the W1a confirmation step: prod guard first, then the
+    /// dialog (linter findings, staging writes, explorer Truncate / Drop).
+    fn run_checked(&mut self, statements: Vec<sql::Statement>, check: Check) {
         // Prod guard: refuse DML / DDL before anything reaches the server.
         if let Some(message) = self.guard_check(self.active, &statements) {
             self.log(message.clone(), false);
@@ -1748,6 +1779,10 @@ impl DBreakApp {
             return;
         }
         self.consoles[self.active].guard_block = None;
+        if let Some(c) = self.confirm_for_run(self.active, &statements, check) {
+            self.confirm = Some(c);
+            return;
+        }
         self.ensure_console(self.active);
         let c = &mut self.consoles[self.active];
         c.queue.extend(statements);
@@ -1808,6 +1843,9 @@ impl DBreakApp {
         self.consoles[ci].chain_current = Some(st.clone());
         // Engines with real bind parameters get `:name` as placeholders.
         let d = self.dialect_of(ci);
+        if (self.tx_mode == TxMode::Manual || self.consoles[ci].in_tx) && !d.is_read(&st.text) {
+            self.consoles[ci].tx_writes.push(st.text.clone());
+        }
         let (text, params) = if d.binds_parameters() && !sql::parameters(&st.text).is_empty() {
             let (text, names) = d.placeholders(&st.text);
             let params: Vec<Option<String>> = names
@@ -2095,6 +2133,12 @@ impl DBreakApp {
     }
 
     fn submit(&mut self, tab: usize) {
+        self.submit_checked(tab, false);
+    }
+
+    /// Submit staged edits; unless `confirmed`, deletes or multi-row updates
+    /// go through the W1a confirmation dialog first.
+    fn submit_checked(&mut self, tab: usize, confirmed: bool) {
         let Some(t) = self.consoles[self.active].tabs.get(tab) else {
             return;
         };
@@ -2117,7 +2161,17 @@ impl DBreakApp {
         }
         match build_dml(t, self.dialect()) {
             Ok(statements) => {
+                if !confirmed
+                    && let Some(c) = self.confirm_for_submit(self.active, tab, &statements)
+                {
+                    self.confirm = Some(c);
+                    return;
+                }
                 let commit = self.tx_mode == TxMode::Auto;
+                if !commit {
+                    let previews = statements.iter().map(|d| d.preview.clone());
+                    self.consoles[self.active].tx_writes.extend(previews);
+                }
                 let id = self.new_request(tab);
                 self.log(
                     format!(
@@ -3869,6 +3923,7 @@ impl eframe::App for DBreakApp {
         self.param_window(&ctx);
         self.keymap(&ctx);
         self.about_window(&ctx);
+        self.confirm_window(&ctx);
         self.maybe_screenshot(&ctx);
     }
 
@@ -3962,6 +4017,7 @@ impl DBreakApp {
                         "ai-error",
                         "settings-ai",
                         "about",
+                        "confirm",
                     ]
                     .contains(&m) =>
             {
