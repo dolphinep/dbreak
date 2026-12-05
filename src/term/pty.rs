@@ -271,4 +271,38 @@ mod tests {
         assert!(t.exited());
         assert_eq!(t.snapshot(0).row_text(0), "hi");
     }
+
+    /// A full-screen program on the alternate screen: `vim` draws its `~`
+    /// lines and status, `:q` returns to the normal screen.
+    #[test]
+    #[ignore]
+    fn live_vim_uses_the_alternate_screen() {
+        let wait = |t: &Terminal, f: &dyn Fn(&TermState) -> bool| {
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_secs(5) {
+                if f(&t.snapshot(0)) {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            false
+        };
+        let t = Terminal::spawn(
+            SpawnOptions {
+                shell: Some("vim".into()),
+                args: vec!["-u".into(), "NONE".into(), "-N".into()],
+                cwd: std::env::temp_dir(),
+                rows: 10,
+                cols: 40,
+                ..Default::default()
+            },
+            || {},
+        )
+        .unwrap();
+        assert!(wait(&t, &|s| s.alt_screen && s.row_text(1).starts_with('~')));
+        t.write(b"ityped\x1b");
+        assert!(wait(&t, &|s| s.row_text(0) == "typed"));
+        t.write(b":q!\r");
+        assert!(wait(&t, &|_| t.exited()));
+    }
 }

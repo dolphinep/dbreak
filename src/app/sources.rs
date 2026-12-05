@@ -241,6 +241,8 @@ pub(super) enum ExplorerAct {
     Duplicate(usize),
     Delete(usize),
     NewConsole(usize),
+    /// W2a: a terminal tab with this source's environment.
+    Terminal(usize),
     Toggle(egui::Id),
     /// V4: diagram of a schema, or of a table with its neighbours.
     Erd(usize, erd::Scope, Option<String>),
@@ -1447,6 +1449,7 @@ impl DBreakApp {
                     let id = self.sources[si].ds.id.clone();
                     self.new_console_bound(&id);
                 }
+                ExplorerAct::Terminal(si) => self.open_terminal_for(si),
                 ExplorerAct::Erd(si, scope, select) => {
                     let id = self.sources[si].ds.id.clone();
                     self.open_erd(&id, scope, crate::erd::canvas::Mode::Diagram, select);
@@ -1554,6 +1557,13 @@ impl DBreakApp {
                 .clicked()
             {
                 acts.push(ExplorerAct::NewConsole(si));
+                ui.close();
+            }
+            if ui
+                .button(format!("{}  Open terminal here", icon::TERMINAL))
+                .clicked()
+            {
+                acts.push(ExplorerAct::Terminal(si));
                 ui.close();
             }
             if ui

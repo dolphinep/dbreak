@@ -279,6 +279,11 @@ impl DBreakApp {
             self.notify(ToastKind::Error, "no data source for this console");
             return;
         };
+        self.open_terminal_for(si);
+    }
+
+    /// The same for data source `si` (explorer menu).
+    pub(super) fn open_terminal_for(&mut self, si: usize) {
         let ds = self.sources[si].ds.clone();
         let cwd = self.terminal_dir();
         let mut type_in = Vec::new();
@@ -423,10 +428,18 @@ impl DBreakApp {
                         }
                         ui.add_space(S2);
                         ui.horizontal(|ui| {
-                            if w::primary_button(ui, true, icon::TERMINAL_WINDOW, "Open terminal here")
+                            if w::primary_button(ui, true, icon::TERMINAL, "Open terminal here")
+                                .on_hover_text("a terminal tab inside DBreak")
                                 .clicked()
                             {
                                 act = Some(0);
+                            }
+                            if ui
+                                .button(format!("{}  External", icon::ARROW_SQUARE_OUT))
+                                .on_hover_text("your terminal app, same environment")
+                                .clicked()
+                            {
+                                act = Some(3);
                             }
                             if ui
                                 .button(format!("{}  Copy connection command", icon::COPY))
@@ -450,6 +463,10 @@ impl DBreakApp {
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
         match act {
             Some(0) => self.open_terminal(),
+            Some(3) => {
+                self.open_external_terminal();
+                self.terminal_menu = None;
+            }
             Some(1) => {
                 self.copy_connection_command(ctx);
                 self.terminal_menu = None;
@@ -461,8 +478,7 @@ impl DBreakApp {
                 self.terminal_menu = None;
             }
             _ => {
-                // Demo shots keep the popup on screen.
-                if (clicked_out || esc) && self.demo.as_deref() != Some("terminal") {
+                if clicked_out || esc {
                     self.terminal_menu = None;
                 }
             }
@@ -493,9 +509,6 @@ impl DBreakApp {
         );
         if r.clicked() {
             self.terminal_menu = if on { None } else { Some(rect.top()) };
-        }
-        if self.demo.as_deref() == Some("terminal") && self.terminal_menu.is_none() {
-            self.terminal_menu = Some(rect.top());
         }
     }
 }
@@ -574,6 +587,14 @@ mod tests {
                     "/data/my shop.sqlite".to_owned()
                 )
             ]
+        );
+    }
+
+    #[test]
+    fn pre_connect_runs_in_the_background_of_the_tab() {
+        assert_eq!(
+            pre_connect_line("cloud-sql-proxy shop --port 5433"),
+            "( cloud-sql-proxy shop --port 5433 ) &"
         );
     }
 

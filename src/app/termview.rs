@@ -393,6 +393,158 @@ impl DBreakApp {
     }
 }
 
+// ------------------------------------------------------------ demos
+
+/// The 16-colour / 256-colour / truecolor test the `terminal-colors` demo
+/// runs (plain POSIX sh).
+const COLOR_TEST: &str = r#"e=$(printf '\033')
+printf 'ANSI 16\n'
+for i in 0 1 2 3 4 5 6 7; do printf "${e}[3${i}m color$i ${e}[0m"; done; printf '\n'
+for i in 0 1 2 3 4 5 6 7; do printf "${e}[1;3${i}m  bold$i ${e}[0m"; done; printf '\n'
+for i in 0 1 2 3 4 5 6 7; do printf "${e}[4${i}m        ${e}[0m"; done; printf '\n'
+for i in 0 1 2 3 4 5 6 7; do printf "${e}[10${i}m        ${e}[0m"; done; printf '\n'
+printf "${e}[1mbold${e}[0m ${e}[2mdim${e}[0m ${e}[3mitalic${e}[0m ${e}[4munderline${e}[0m ${e}[7minverse${e}[0m  ภาษาไทย ok\n"
+printf '\n256 colours\n'
+i=16
+while [ $i -lt 232 ]; do
+  printf "${e}[48;5;${i}m  ${e}[0m"
+  i=$((i+1))
+  if [ $(( (i-16) % 36 )) -eq 0 ]; then printf '\n'; fi
+done
+i=232
+while [ $i -lt 256 ]; do printf "${e}[48;5;${i}m   ${e}[0m"; i=$((i+1)); done; printf '\n'
+printf '\ntruecolor\n'
+c=0
+while [ $c -lt 72 ]; do
+  r=$((255 - c * 255 / 71)); g=$((c * 510 / 71)); b=$((c * 255 / 71))
+  if [ $g -gt 255 ]; then g=$((510 - g)); fi
+  printf "${e}[48;2;${r};${g};${b}m ${e}[0m"
+  c=$((c+1))
+done
+printf '  24-bit\n'
+"#;
+
+impl DBreakApp {
+    /// Demo shell: `/bin/sh` with a plain prompt, a throwaway HOME and a
+    /// folder under the temp dir — no rc files, no home path, no host name
+    /// on screen. `psql` from Homebrew's keg-only libpq is put on PATH.
+    fn demo_term_spec(&mut self, label: &str, env: Vec<(String, String)>) -> Option<TermSpec> {
+        let home = std::env::temp_dir().join("dbreak-demo-term");
+        let cwd = home.join("breakfast");
+        std::fs::create_dir_all(&cwd).ok()?;
+        let mut env = env;
+        let mut path = std::env::var("PATH").unwrap_or_default();
+        for keg in ["/opt/homebrew/opt/libpq/bin", "/usr/local/opt/libpq/bin"] {
+            if Path::new(keg).join("psql").exists() {
+                path = format!("{keg}:{path}");
+            }
+        }
+        env.extend([
+            ("HOME".to_owned(), home.to_string_lossy().into_owned()),
+            ("PS1".to_owned(), "dbreak $ ".to_owned()),
+            ("ENV".to_owned(), String::new()),
+            (
+                "BASH_SILENCE_DEPRECATION_WARNING".to_owned(),
+                "1".to_owned(),
+            ),
+            ("PATH".to_owned(), path),
+        ]);
+        Some(TermSpec {
+            label: label.to_owned(),
+            cwd,
+            env,
+            type_in: Vec::new(),
+            shell: Some("/bin/sh".into()),
+            args: Some(Vec::new()),
+        })
+    }
+
+    /// W2a demos. `terminal`: a tab for the demo source, `psql` (env only,
+    /// password from a throwaway `.pgpass`) and `\dt`. `terminal-colors`:
+    /// the colour test. demo_state 3 = ready for the shot.
+    pub(super) fn term_demo(&mut self, mode: &str) {
+        let screen_has = |app: &Self, needle: &str| {
+            app.terms.get(app.term_active).is_some_and(|t| {
+                let st = t.term.snapshot(0);
+                (0..st.rows).any(|r| st.row_text(r).contains(needle))
+            })
+        };
+        match self.demo_state {
+            0 => {
+                let env = if mode == "terminal" {
+                    if self.tables().is_empty() {
+                        return;
+                    }
+                    let Some(si) = self.csrc(self.active) else {
+                        return;
+                    };
+                    let ds = self.sources[si].ds.clone();
+                    let mut env = super::terminal::env_vars(&ds);
+                    // psql reads the password from this file (demo DB only).
+                    let home = std::env::temp_dir().join("dbreak-demo-term");
+                    let pass = home.join("pgpass");
+                    if let Some(pw) = self.secrets.get(&ds.id)
+                        && std::fs::create_dir_all(&home).is_ok()
+                        && std::fs::write(
+                            &pass,
+                            format!("{}:{}:*:{}:{pw}\n", ds.host, ds.port, ds.user),
+                        )
+                        .is_ok()
+                    {
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            let _ = std::fs::set_permissions(
+                                &pass,
+                                std::fs::Permissions::from_mode(0o600),
+                            );
+                        }
+                        env.push(("PGPASSFILE".into(), pass.to_string_lossy().into_owned()));
+                    }
+                    env.push(("PAGER".into(), "cat".into()));
+                    (ds.name, env)
+                } else {
+                    ("sh".to_owned(), Vec::new())
+                };
+                let Some(spec) = self.demo_term_spec(&env.0, env.1) else {
+                    return;
+                };
+                if mode == "terminal-colors" {
+                    let _ = std::fs::write(spec.cwd.join("colors.sh"), COLOR_TEST);
+                }
+                self.tool_top_fraction = Some(if mode == "terminal" { 0.34 } else { 0.2 });
+                self.spawn_term(spec);
+                self.demo_state = 1;
+            }
+            // Start typing once the grid follows the pane (no resize mid-shot).
+            1 if screen_has(self, "dbreak $")
+                && self
+                    .terms
+                    .get(self.term_active)
+                    .is_some_and(|t| Some(t.term.size()) == self.term_last_size) =>
+            {
+                let line: &[u8] = if mode == "terminal" {
+                    b"psql\r"
+                } else {
+                    b"clear; sh colors.sh\r"
+                };
+                self.terms[self.term_active].term.write(line);
+                self.demo_state = 2;
+            }
+            2 if mode == "terminal" && (screen_has(self, "=>") || screen_has(self, "=#")) => {
+                self.terms[self.term_active].term.write(b"\\dt\r");
+                self.demo_state = 4;
+            }
+            2 if mode != "terminal" && screen_has(self, "24-bit") => self.demo_state = 3,
+            4 if screen_has(self, "rows)") => self.demo_state = 3,
+            _ => {}
+        }
+        // Shells answer on their own thread; keep polling.
+        self.ctx
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
+
 /// Map an egui key to a terminal key.
 fn term_key(k: egui::Key) -> Option<TKey> {
     use egui::Key as K;

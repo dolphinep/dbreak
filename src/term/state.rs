@@ -131,7 +131,6 @@ impl TermState {
     }
 
     /// The text of one row, trailing blanks trimmed.
-    #[allow(dead_code)] // the demo driver reads it (next commit)
     pub fn row_text(&self, row: u16) -> String {
         let mut s = String::new();
         for c in 0..self.cols {

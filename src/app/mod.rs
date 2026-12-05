@@ -559,6 +559,8 @@ pub struct DBreakApp {
     term_focus_req: bool,
     /// Last grid size (rows, cols), for new terminals.
     term_last_size: Option<(u16, u16)>,
+    /// One-shot: the editor area's share of the height (terminal demos).
+    tool_top_fraction: Option<f32>,
 
     // ---- V6 assistant
     assistant: Assistant,
@@ -659,8 +661,6 @@ impl DBreakApp {
                 if demo.as_deref() == Some("terminal") {
                     ds.name = format!("{}-prod", info.database);
                     ds.group = Group::Prod;
-                    ds.pre_connect =
-                        "cloud-sql-proxy shop-prod:asia-southeast1:shop --port 55439".into();
                 }
                 sources.insert(0, SourceState::new(ds, false, &ctx));
             }
@@ -858,6 +858,7 @@ impl DBreakApp {
             term_uid: 0,
             term_focus_req: false,
             term_last_size: None,
+            tool_top_fraction: None,
             assistant: Assistant::default(),
             show_assistant: false,
             focus_assistant: false,
@@ -950,6 +951,11 @@ impl DBreakApp {
             "erd" | "erd-light" | "erd-focus" | "graph" | "erd-export"
         ) {
             self.erd_demo(ctx, &mode);
+            return;
+        }
+        // W2a "terminal" / "terminal-colors": the built-in terminal.
+        if mode == "terminal" || mode == "terminal-colors" {
+            self.term_demo(&mode);
             return;
         }
         // W1a "highlight": three statements, the caret in the second; its
@@ -4117,6 +4123,8 @@ impl DBreakApp {
                         "about",
                         "confirm",
                         "layout",
+                        "terminal",
+                        "terminal-colors",
                     ]
                     .contains(&m) =>
             {

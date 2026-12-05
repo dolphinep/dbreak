@@ -524,6 +524,14 @@ impl DBreakApp {
             let _ = tree.set_active_tab(at.0, at.1);
             set_leaf_collapsed(tree, at.0, false);
         }
+        // W2a terminal demos: give the tool window most of the height.
+        if let Some(top) = self.tool_top_fraction.take()
+            && let Some(n) = tool_leaf(tree)
+            && let Some(parent) = n.parent()
+            && let egui_dock::Node::Vertical(split) = &mut tree[parent]
+        {
+            split.fraction = top;
+        }
         if std::mem::take(&mut self.focus_assistant)
             && let Some(at) = tree.find_tab(&Tab::Assistant)
         {
@@ -1241,6 +1249,7 @@ impl DBreakApp {
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         let p = pal(ui);
+        let mut open_term = false;
         let small = |t: String, c: Color32| RichText::new(t).size(tokens::FS_SMALL + 0.5).color(c);
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = S2;
@@ -1255,6 +1264,18 @@ impl DBreakApp {
                         None => (p.text_faint, "offline".into()),
                     };
                     ui.label(small(t, c));
+                    if ui
+                        .add(
+                            egui::Button::new(small(icon::TERMINAL.into(), p.text_dim))
+                                .frame_when_inactive(false),
+                        )
+                        .on_hover_text(
+                            "Open terminal here: a shell with this data source's environment",
+                        )
+                        .clicked()
+                    {
+                        open_term = true;
+                    }
                     if st.ds.guarded() {
                         let ro = st
                             .writes_until
@@ -1346,6 +1367,9 @@ impl DBreakApp {
                 }
             });
         });
+        if open_term {
+            self.open_terminal();
+        }
     }
 
     // ---------------------------------------------------- command palette
@@ -1493,9 +1517,16 @@ impl DBreakApp {
             ),
             cmd(
                 icon::TERMINAL_WINDOW,
-                "Open terminal here",
+                "Open terminal here (this data source's environment)",
                 "",
                 Action::OpenTerminal,
+            ),
+            cmd(icon::TERMINAL, "New terminal", "", Action::NewTerminal),
+            cmd(
+                icon::ARROW_SQUARE_OUT,
+                "Open in external terminal",
+                "",
+                Action::OpenExternalTerminal,
             ),
             cmd(
                 icon::COPY,
@@ -1760,6 +1791,8 @@ impl DBreakApp {
             }
             Action::ToggleCompact => self.grid_prefs.compact = !self.grid_prefs.compact,
             Action::OpenTerminal => self.open_terminal(),
+            Action::NewTerminal => self.new_plain_terminal(),
+            Action::OpenExternalTerminal => self.open_external_terminal(),
             Action::ToggleAssistant => self.show_assistant = !self.show_assistant,
             Action::Ask(a) => self.ask(a),
             Action::CopyConnCommand => self.copy_connection_command(ctx),
@@ -1824,6 +1857,8 @@ pub(super) enum Action {
     ToggleCompact,
     ToggleFreeze,
     OpenTerminal,
+    NewTerminal,
+    OpenExternalTerminal,
     CopyConnCommand,
     About,
 }
