@@ -108,6 +108,7 @@ Crate ที่ตรง egui 0.38 แล้ว: `egui_dock 0.23`, `egui-phospho
 | **V4** ✅ | ERD + graph | C18–C20 บน painter ของ egui, auto-layout, export PNG/SVG | demo DB 3 ตาราง + DB จริงของปิง 50+ ตาราง ยังลื่น (60 fps) — **เสร็จ 5 ธ.ค. 2026** (schema `shop` 12 ตาราง + เทส layout 200 ตาราง; DB จริงของปิงยังไม่ได้ลอง) |
 | **V5** ✅ | Dialects | D21 trait + SQLite + MySQL (Mongo ตัดแล้ว), D22 | สลับ DB แล้ว tree/กริด/DDL/explain ทำงาน · เทสต่อ dialect — **เสร็จ 5 ธ.ค. 2026** (`Driver` + `Dialect` traits, PG ย้ายเข้า `src/driver/` ไม่เปลี่ยนพฤติกรรม, SQLite + MySQL 8, เทส live แบบ opt-in) |
 | **V6** ✅ | Terminal + AI + MCP | E23–24, F25–27 | เปิด cloud-sql-proxy ในแอป → ต่อ DB → ถาม AI ให้เขียน query → รัน read-only · Claude Code ต่อ MCP ของแอปได้ — **เสร็จ 5 ธ.ค. 2026** (ปุ่มเปิด terminal ข้างนอก + pre-connect command, Assistant: Claude API / Ollama, MCP: `--mcp` stdio + HTTP ในแอป, read-only ทั้งหมด; terminal ในแอปเลื่อนไป) |
+| **v3 / W1** | ใช้ทุกวัน (แผน v3) | แผนเต็มที่ `planning/datafastz-v3.md` ใน repo ช่อง (ข้อ 1–11 ของปิง + linter) · **W1a ✅ 6 ธ.ค. 2026**: rename DataFastz → DBreak + โลโก้แพนเค้ก, double-click ไม่เปิดแท็บซ้ำ, highlight statement ที่ Cmd+Enter จะรัน, confirmation dialog + linter, Export window (CSV/TSV/JSON/SQL/Markdown/xlsx) · W1 ที่เหลือ: แท็บตารางโซนบน + ผลโซนล่าง (ข้อ 10), transpose ทั้งตาราง (ข้อ 6), ERD โชว์/สลับ source (ข้อ 11ก) | ดูเกณฑ์ W1 ในไฟล์แผน v3 |
 
 **ต่อจากนี้ (หลัง V6):**
 1. Terminal ในแอป (PTY + render เอง หรือ crate ที่เข้ากับ egui) — แทนปุ่มเปิด terminal ข้างนอก

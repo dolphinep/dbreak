@@ -1,4 +1,77 @@
-# DataFastz devlog
+# DBreak devlog (DataFastz until 5 Dec 2026)
+
+## W1a — rename to DBreak, confirmations, export window (Dec 2026)
+
+First phase of the v3 plan (`planning/datafastz-v3.md` in the channel repo):
+the owner renamed the product **DBreak** ("ดีเบรก", DB + breakfast) and picked
+the pancake-stack logo, then the everyday UX items 1, 7, 8 and 9 of the v3
+list.
+
+### What was built
+
+- **Rename** in one commit: crate/binary, window title, MCP server name,
+  `application_name`, MySQL `program_name`, docs, demo scripts. `src/env.rs`
+  reads every switch as `DBREAK_<X>`, else `DATAFASTZ_<X>` with a queued note
+  that the app prints to Output on the first frame (stderr for `--mcp`).
+- **Config move** `~/.config/datafastz` → `~/.config/dbreak`: one `rename` when
+  the old exists and the new does not; "both exist" leaves both alone and says
+  so; unattended runs never do it. **Keychain**: entries move lazily — a
+  missing password under `dbreak` is read once under `datafastz`, saved under
+  the new service and the old entry deleted.
+- **Logo**: tiled SVG + 1024 px PNG = window icon; the tile-less mark at 20 px
+  in the top bar (reads better small) and in a new **About** window (logo
+  click or palette). The cylinder logo stays as `docs/logo-old.svg`.
+- **Tab reuse**: `find_table_tab` (tested) looks through every console's
+  tabs for an explorer-opened tab of the same source + schema + table.
+- **Run-statement highlight**: a painter slot reserved before the TextEdit is
+  filled after layout, so the tint sits *under* the glyphs; `RunHint` caches
+  `select_to_run` by (text hash, cursor).
+- **Confirmation + linter**: `src/lint.rs` (pure, tested) and
+  `src/app/confirm.rs`. `run_bound` became `run_checked(statements, Check)`
+  (prod guard first, then the dialog); submit became `submit_checked`. DML run
+  in a manual transaction is collected per console so Commit can show it.
+- **Export window**: `export::Format` grew TSV / Markdown / Xlsx and an
+  `Options` struct (defaults byte-for-byte the old CSV, tested). Whole-result
+  exports pass the options to the db worker; Excel and transposed output are
+  buffered and written by `Writer::finish_bytes`.
+
+### What broke, and the fix
+
+- **zsh does not split `$FILES`.** The first bulk rename ran `perl -pi` on one
+  "file" named after the whole list; nothing changed. `xargs` fixed it.
+- **`std::env::var` call sites differ** (`Result` vs `Option`, `.ok()`
+  chains). A blanket regex left `.ok_or(())` noise; each site was cleaned by
+  hand so the helper returns a plain `Option`.
+- **A demo shot created `~/.config/dbreak`.** Query history was saved even in
+  demo runs (an old leak), so the first screenshot made the new folder — and
+  the owner's real migration would then have hit "both exist". History now
+  loads and saves only when the run persists; the stray folder was removed.
+- **CTE + DELETE.** `with x as (select 1) delete from t` looked like a SELECT
+  to the linter; the write verb now wins over the SELECTs inside CTEs.
+- **TSV quoting**: with the shared delimited writer, TSV now also quotes a
+  field that contains `"` (CSV rules); copy-as TSV from the grid is unchanged.
+
+### Decisions
+
+- **Dialog wording**: why it asks comes first, then red linter lines, then the
+  exact SQL (first 20 lines), then rows. Run is red when something is flagged
+  or the source is prod, mint otherwise. Esc = Cancel.
+- **"Don't ask again" is per source** and lives in `workspace.toml`
+  (`no_confirm`), so it travels with the workspace; it is never offered for
+  prod and never silences a WHERE-less UPDATE / DELETE. The connection editor
+  has the matching toggle.
+- **Truncate / Drop always ask**, even with "don't ask again" — they are rare
+  and one click from the explorer. SQLite has no TRUNCATE: it gets `delete
+  from`.
+- **Submit asks for deletes or more than one updated row**: a single-cell edit
+  stays one click.
+- **The `confirm` demo** uses a console `delete from orders;` (WHERE-less, so
+  the red warning shows) and never runs it; the old `submit` / `fk` demos
+  bypass the dialog so their shots did not change.
+- **Excel via `rust_xlsxwriter`** (no default features): ~20 s more on a cold
+  build, nothing on incremental ones, so it shipped in the same commit.
+- **Selected rows** = the page rows between the selection's first and last row
+  (page order), all columns except the hidden row id.
 
 ## V6 — assistant, terminal, MCP (Dec 2026)
 

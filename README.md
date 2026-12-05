@@ -12,6 +12,50 @@ like one release at a time. Named after the channel, breakfastz.
 
 ![DBreak V1: the new shell, connected, a console with a result and the explorer open](docs/screenshots/v1-shell.png)
 
+## W1a — DBreak
+
+The project has a new name: **DBreak** (say "dee-break": DB + breakfast) and a
+new logo — three fluffy pancakes (a data stack) with a fried egg on top. The
+first v3 phase (`docs/PLAN.md` → v3) is the everyday stuff:
+
+- **Rename.** Binary `dbreak`, switches `DBREAK_*` (the old `DATAFASTZ_*` names
+  still work for one release and print a deprecation line in Output), config in
+  `~/.config/dbreak` — moved once from `~/.config/datafastz` on the first start
+  (Output says what happened; nothing moves when both exist), keychain service
+  `dbreak` (a password missing there is read once from the old `datafastz`
+  service and saved again), Postgres `application_name=dbreak`.
+- **No duplicate table tabs.** Double-click (or Open) on a table that already
+  has a tab for the same source + schema + table switches to that tab and its
+  console. ⌘ double-click or *Open in new tab* opens another.
+- **What will Cmd+Enter run?** The statement under the caret (or the
+  statements the selection touches) gets a faint tint and a mint bar in the
+  gutter, every frame.
+- **Confirmation dialog + linter.** One dialog — source name and colour, why it
+  asks, the SQL that will be sent, rows when known — before a grid Submit that
+  deletes rows or updates more than one, DML / DDL from a console on a
+  `staging` source, the new **Truncate…** / **Drop…** in the table menu, and
+  Commit of a manual transaction that ran DML. The linter adds red warnings for
+  UPDATE / DELETE without WHERE, DROP, TRUNCATE, ALTER … DROP COLUMN, and a
+  SELECT without LIMIT on a table estimated at over a million rows.
+  *Don't ask again for this source* is saved in `workspace.toml` (and a toggle
+  in the connection editor); it is never offered for prod and never silences a
+  WHERE-less UPDATE / DELETE.
+- **Export window.** CSV, TSV, JSON, SQL INSERT, SQL UPDATE, Markdown table and
+  Excel `.xlsx`; the current page, the whole result (streamed through the
+  server-side cursor) or the selected rows; delimiter, header row, quote all,
+  null as, transpose; to a file (native save dialog, last folder remembered),
+  the clipboard or a new console (SQL formats); a 5-row preview; and a
+  **Downloads** button for the old one-click save. ERD SVG / PNG export uses
+  the same save dialog.
+
+![W1a: the statement under the caret is tinted, with a mint bar in the gutter](docs/screenshots/w1-highlight.png)
+
+![W1a: DELETE without WHERE stops at the confirmation dialog with a red warning](docs/screenshots/w1-confirm.png)
+
+![W1a: the Export window — CSV with ";" and NULL, preview of 5 rows](docs/screenshots/w1-export.png)
+
+![W1a: About DBreak with the new logo](docs/screenshots/w1-about.png)
+
 ## V6 — assistant, terminal, MCP
 
 The last phase connects DBreak to the tools around it. Three pieces:
@@ -451,13 +495,15 @@ Developer switches: `DBREAK_AUTORUN=1` runs the console once after connecting,
 `DBREAK_DEMO=stage|submit|table:<name>|ddl:<name>|complete|history|plan|chain|palette` scripts grid
 edits / an explorer-opened table / a DDL tab / the completion popup / a second console with the history panel and a parameter prompt / an explain-analyze plan / a failing chain with results in editor / the command palette (used for the screenshots in `docs/` and smoke tests).
 V2 adds `sort|newrow|transpose|record|viewer|viewer-image|filter|export|fk` (the `v2-*.png` shots; `fk` tries a delete that a foreign key refuses, and is rolled back),
-and `DBREAK_EXPORT_DIR=dir` changes where whole-result exports are written.
+and `DBREAK_EXPORT_DIR=dir` changes the Downloads folder of the Export window's one-click button.
 V3 adds `sources` (a dev and a prod copy of the env source), `readonly` (an UPDATE refused on prod), `readonly-allow` (the same, then writes allowed and the statement rerun) and `editor` (the connection editor after Test connection) — the `v3-*.png` shots.
 V4 adds `erd` (the `shop` schema with `shop.orders` selected), `erd-light`, `erd-focus` (orders + 1 hop), `graph` and `erd-export` (writes `$DBREAK_ERD_OUT`, default `docs/screenshots/v4-erd.svg`, plus a PNG when `DBREAK_ERD_PNG=path` is set, then quits) — the `v4-*` shots; they need `demo/seed-erd.sql`, which `demo/up.sh` loads.
 Demo and screenshot runs never read or write the saved workspace and never touch the keychain (passwords stay in memory);
 `DBREAK_KEEP_STATE=1` makes them persist anyway (use it with a throwaway `HOME`).
 `DBREAK_KNOWN_HOSTS=file` checks SSH host keys against another known_hosts file.
 V5 adds `sqlite`, `mysql` and `engines`; V6 adds `assistant`, `ai-error`, `settings-ai` and `terminal` (the `v6-*.png` shots; the assistant answers from canned replies, no network, no key).
+W1a adds `highlight`, `confirm` (nothing is run), `about`, and `export` now opens the Export window (the `w1-*.png` shots).
+The pre-rename `DATAFASTZ_*` names are still read when the `DBREAK_*` one is unset (deprecated; a line in Output says so).
 `--workspace <name>` (or `-w`) opens a workspace other than `default`; `--mcp` runs the MCP server on stdio instead of the window.
 
 The SSH tunnel has a live test that is ignored by default:

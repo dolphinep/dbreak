@@ -1,8 +1,13 @@
 # DBreak — notes for AI agents working in this repo
 
 A database IDE in Rust (eframe/egui 0.38), built for the breakfastz channel as a
-clean-room study of how DataGrip behaves. Read `README.md` (status per release)
-and `docs/PLAN.md` (v2 roadmap) before changing anything.
+clean-room study of how DataGrip behaves. **DBreak** ("ดีเบรก", DB + breakfast)
+was called DataFastz until 5 Dec 2026: the binary is `dbreak`, switches are
+`DBREAK_*` (old `DATAFASTZ_*` names are a deprecated fallback in `src/env.rs`,
+remove them next release), config is `~/.config/dbreak` (moved once from
+`~/.config/datafastz`), keychain service `dbreak` (old `datafastz` entries move
+lazily). Read `README.md` (status per release) and `docs/PLAN.md` (v2 roadmap +
+the v3 row) before changing anything.
 
 ## Rules
 - **Clean-room.** Never open, copy, quote or commit decompiled JetBrains code; use
@@ -43,7 +48,9 @@ and the MCP HTTP server never starts in them. `dbreak --mcp [--workspace <name>]
 throwaway `HOME` when testing). Never call the real Claude API / Ollama from tests (fixtures only).
 Live engine tests are `#[ignore]`: `DBREAK_TEST_MYSQL=mysql://… DBREAK_TEST_PG=postgres://… cargo test live -- --ignored`;
 `DBREAK_KEEP_STATE=1` lets demo/screenshot runs persist (only with a throwaway `HOME`);
-`DBREAK_KNOWN_HOSTS=file` for SSH host keys. Demo/screenshot runs and tests never touch
+`DBREAK_KNOWN_HOSTS=file` for SSH host keys.
+W1a: demos `highlight`, `confirm` (stops at the dialog, runs nothing), `about`, and `export` (now the Export
+window) → the `w1-*.png` shots; `v1-shell.png` = `DBREAK_AUTORUN=1` with no demo. Demo/screenshot runs and tests never touch
 the OS keychain (passwords stay in memory) — keep it that way, a prompt blocks unattended runs.
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
@@ -66,7 +73,10 @@ editor) · `src/app/files.rs` (consoles as .sql files, Queries panel, snippets, 
 `src/app/erd.rs` (ERD dock tab: toolbar, side pane, positions in `<ws>/erd/<source>.json`, export, demos) ·
 `src/erd/` (V4, pure + tested: `model.rs` schema → tables + relations, `layout.rs` layered auto-layout,
 `geom.rs` cards / edges / crow's feet, `graph.rs` force layout, `svg.rs`, `png.rs` via resvg; `canvas.rs` egui painter) ·
-`src/app/terminal.rs` (V6 open terminal here: env, pre-connect, scripts) · `src/app/assistant.rs` (V6 Assistant dock
+`src/env.rs` (W1a: `DBREAK_*` / deprecated `DATAFASTZ_*` lookup, config dir move, Output notes) ·
+`src/lint.rs` (W1a dangerous-statement linter, pure) · `src/app/confirm.rs` (W1a confirmation dialog: submit /
+staging / truncate-drop / commit / linter) · `src/app/export_dialog.rs` (W1a Export window + save picker) ·
+`src/app/about.rs` · `src/app/terminal.rs` (V6 open terminal here: env, pre-connect, scripts) · `src/app/assistant.rs` (V6 Assistant dock
 tab, quick asks, settings, demos) · `src/app/mcp.rs` (in-app MCP HTTP toggle, Settings → MCP) · `src/ai/` (V6: `mod.rs`
 `AiProvider` trait + job thread, `claude.rs` Messages API SSE, `ollama.rs`, `fake.rs` canned demo replies,
 `context.rs` schema summary under a token budget) · `src/mcp/` (V6: `tools.rs` pure tool layer + read-only check,
