@@ -94,6 +94,8 @@ pub enum Cmd {
     GridSelectAll,
     GridMove,
     GridOpenCell,
+    GoToReferenced,
+    RelatedRows,
     // ERD
     ErdFit,
     ErdZoomIn,
@@ -358,6 +360,20 @@ pub static DEFS: &[Def] = &[
         "Open the cell viewer / close the selection",
         A::Grid,
         &["Enter", "Escape"],
+    ),
+    d(
+        Cmd::GoToReferenced,
+        "grid.go_to_referenced",
+        "Go to the row a foreign key points at",
+        A::Grid,
+        &["cmd+ArrowDown"],
+    ),
+    d(
+        Cmd::RelatedRows,
+        "grid.related_rows",
+        "Related rows (tables that point at this row)",
+        A::Grid,
+        &["cmd+shift+ArrowDown"],
     ),
     d(Cmd::ErdFit, "erd.fit", "Fit diagram", A::Erd, &["F"]),
     d(

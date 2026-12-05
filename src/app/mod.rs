@@ -37,6 +37,7 @@ mod import_dialog;
 mod keymap_page;
 mod mcp;
 mod menus;
+mod navigate;
 mod shell;
 mod sources;
 mod table;
@@ -46,7 +47,7 @@ mod titlebar;
 mod toolwin;
 use assistant::{Ask, Assistant};
 use confirm::{Check, Confirm};
-use grid::{KeyMark, grid, plan_view, stats_panel};
+use grid::{KeyMark, grid, plan_view};
 use shell::{ResultsPlacement, Settings, SideView, Tab};
 use sources::{SourceEditor, SourceState};
 use table::Nav;
@@ -222,6 +223,12 @@ struct ResultTab {
     goto_col: Option<String>,
     /// W2c: header highlighted since this time (egui seconds).
     flash_col: Option<(String, f64)>,
+    /// W4b: data row glowing since this time (Go to referenced row).
+    flash_row: Option<(usize, f64)>,
+    /// W4b: select and flash the first row when the next page lands.
+    flash_on_load: bool,
+    /// W4b: whole-table statistics of a column (side pane).
+    col_stats: Option<navigate::StatsState>,
 }
 
 impl ResultTab {
@@ -403,6 +410,8 @@ struct Console {
     pending: HashMap<u64, usize>,
     /// `select count(*)` requests -> tab index (fills an "N+" total).
     counts: HashMap<u64, usize>,
+    /// W4b: one-off requests that feed no result tab (counts, statistics).
+    aux: HashMap<u64, navigate::Aux>,
     /// Statements waiting their turn: one runs at a time so an error can
     /// stop the chain (DataGrip asks Stop / Retry / Ignore inline).
     queue: VecDeque<sql::Statement>,
@@ -444,6 +453,7 @@ impl Console {
             active_tab: 0,
             pending: HashMap::new(),
             counts: HashMap::new(),
+            aux: HashMap::new(),
             queue: VecDeque::new(),
             chain_id: None,
             chain_current: None,
@@ -643,6 +653,10 @@ pub struct DBreakApp {
 
     // ---- V6 MCP server
     mcp: mcp::McpState,
+
+    // ---- W4b data navigation
+    /// The Related rows popover.
+    related: Option<navigate::RelatedPopup>,
 }
 
 impl DBreakApp {
@@ -954,6 +968,7 @@ impl DBreakApp {
             focus_assistant: false,
             ai: settings_ai,
             mcp: mcp::McpState::new(settings_mcp),
+            related: None,
         };
         app.load_favorites();
         if let Some(note) = keymap_page::load_keymap(app.persist) {
@@ -1481,6 +1496,11 @@ impl DBreakApp {
             }
             return;
         }
+        // W4b data navigation demos (see `navigate::nav_demo`).
+        if matches!(mode.as_str(), "fk-nav" | "related" | "colstats") {
+            self.nav_demo(&mode);
+            return;
+        }
         // V2 data-table demos (see `v2_demo`).
         if matches!(
             mode.as_str(),
@@ -1824,6 +1844,18 @@ impl DBreakApp {
     }
 
     fn handle_console_response(&mut self, ci: usize, r: Response) {
+        // W4b: counts and statistics answer outside the result tabs.
+        let aux_id = match &r {
+            Response::Rows { id, .. } => Some(*id),
+            Response::Error { id: Some(id), .. } => Some(*id),
+            _ => None,
+        };
+        if let Some(id) = aux_id
+            && let Some(a) = self.consoles[ci].aux.remove(&id)
+        {
+            self.aux_response(ci, a, r);
+            return;
+        }
         let name = self.consoles[ci].name.clone();
         match r {
             Response::Connected(_) => {
@@ -1914,6 +1946,15 @@ impl DBreakApp {
                         t.sel_end = None;
                         if std::mem::take(&mut t.clear_on_load) {
                             t.pending.clear();
+                        }
+                        // W4b: the row a foreign key pointed at glows.
+                        if std::mem::take(&mut t.flash_on_load)
+                            && t.page.as_ref().is_some_and(|pg| !pg.rows.is_empty())
+                        {
+                            t.selected = Some((0, 0));
+                            t.scroll_to = Some(0);
+                            t.flash_row = Some((0, self.ctx.input(|i| i.time)));
+                            t.select_after_load = None;
                         }
                         // Go to row: select the row once its page is here.
                         if let Some(abs) = t.select_after_load.take()
@@ -2340,6 +2381,12 @@ impl DBreakApp {
 
     /// Always a new tab (Cmd+double-click, "Open in new tab").
     fn open_table_new_tab(&mut self, schema: String, name: String) {
+        self.open_table_with(schema, name, Vec::new());
+    }
+
+    /// A new table tab with filter chips (W4b: a followed foreign key glows
+    /// its row once the page is in).
+    fn open_table_with(&mut self, schema: String, name: String, chips: Vec<view::Chip>) {
         if self.csrc(self.active).is_none() {
             return;
         }
@@ -2358,11 +2405,14 @@ impl DBreakApp {
                 order: Vec::new(),
                 filter: String::new(),
             },
+            flash_on_load: !chips.is_empty(),
+            chips,
             ..Default::default()
         });
         let tab = self.consoles[self.active].tabs.len() - 1;
         self.consoles[self.active].active_tab = tab;
         self.focus_result = self.consoles[self.active].tabs.last().map(|t| t.uid);
+        self.focus_table = self.focus_result;
         self.reload_page(tab, 0);
     }
 
@@ -3390,6 +3440,8 @@ impl DBreakApp {
                                     sort: t.sort.clone(),
                                     table_name: String::new(),
                                     transposed: false,
+                                    fk_cols: &[],
+                                    has_incoming: false,
                                 };
                                 let _ = grid(ui, t, opts, &view_rows);
                             },
@@ -3447,6 +3499,8 @@ impl DBreakApp {
         }
         self.resolve_pk(active);
         let keys = self.key_marks(active);
+        let (fk_cols, has_incoming) = self.fk_marks(active);
+        let mut stats_act = navigate::StatsAct::default();
         let dialect = self.dialect();
 
         if let Some(text) = self.consoles[self.active].tabs[active].ddl.clone() {
@@ -3732,7 +3786,7 @@ impl DBreakApp {
                             ui,
                             &mut stats_open,
                             icon::CHART_BAR,
-                            "column statistics of the selected column over this page",
+                            "column statistics of the selected column: this page, and the whole table on demand",
                         );
                         ui.menu_button(w::icon_text(icon::COLUMNS), |ui| {
                             ui.label(RichText::new("columns").size(FS_SMALL).color(p.text_faint));
@@ -3834,10 +3888,6 @@ impl DBreakApp {
                 }
                 t.transpose = transpose;
                 t.record_view = record_view;
-                if t.show_stats {
-                    stats_panel(ui, t);
-                    ui.add_space(S1);
-                }
                 if table::filter_bar(ui, t, server, dialect).apply {
                     o.nav = Some(Nav::Offset(0));
                 }
@@ -3870,55 +3920,75 @@ impl DBreakApp {
                 }
                 // Grid (transposed or not, or the Record view), then the pager.
                 let grid_h = (ui.available_height() - table::PAGER_H).max(60.0);
-                let grid_w = ui.available_width();
-                ui.allocate_ui_with_layout(
-                    egui::vec2(grid_w, grid_h),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |ui| {
-                        ui.set_min_height(grid_h);
-                        if t.record_view {
-                            if let Some(row) = table::record_nav(ui, t, &view_rows) {
-                                egui::ScrollArea::vertical()
-                                    .id_salt(("record_view", t.uid))
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        table::record_form(ui, t, row, editable, "record_view");
-                                    });
-                            } else {
-                                ui.label(RichText::new("no rows").color(p.text_faint));
+                let pane = t.show_stats;
+                let grid_w = if pane {
+                    (ui.available_width() - navigate::STATS_W - S2).max(160.0)
+                } else {
+                    ui.available_width()
+                };
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = S2;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(grid_w, grid_h),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.set_min_height(grid_h);
+                            if t.record_view {
+                                if let Some(row) = table::record_nav(ui, t, &view_rows) {
+                                    egui::ScrollArea::vertical()
+                                        .id_salt(("record_view", t.uid))
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            table::record_form(ui, t, row, editable, "record_view");
+                                        });
+                                } else {
+                                    ui.label(RichText::new("no rows").color(p.text_faint));
+                                }
+                                return;
                             }
-                            return;
-                        }
-                        let sort = match t.server_order() {
-                            Some(order) => order
-                                .iter()
-                                .filter_map(|(name, asc)| {
-                                    t.page.as_ref().and_then(|pg| {
-                                        pg.columns
-                                            .iter()
-                                            .position(|c| &c.name == name)
-                                            .map(|col| view::SortKey { col, asc: *asc })
+                            let sort = match t.server_order() {
+                                Some(order) => order
+                                    .iter()
+                                    .filter_map(|(name, asc)| {
+                                        t.page.as_ref().and_then(|pg| {
+                                            pg.columns
+                                                .iter()
+                                                .position(|c| &c.name == name)
+                                                .map(|col| view::SortKey { col, asc: *asc })
+                                        })
                                     })
-                                })
-                                .collect(),
-                            None => t.sort.clone(),
-                        };
-                        let opts = grid::GridOpts {
-                            editable,
-                            hidden: t.hidden_col(),
-                            keys: &keys,
-                            prefs: &mut prefs,
-                            freeze,
-                            compact,
-                            has_keys,
-                            sort,
-                            table_name: table_name.clone(),
-                            transposed: t.transpose,
-                        };
-                        let action = grid(ui, t, opts, &view_rows);
-                        o.grid = Some(action);
-                    },
-                );
+                                    .collect(),
+                                None => t.sort.clone(),
+                            };
+                            let opts = grid::GridOpts {
+                                editable,
+                                hidden: t.hidden_col(),
+                                keys: &keys,
+                                prefs: &mut prefs,
+                                freeze,
+                                compact,
+                                has_keys,
+                                sort,
+                                table_name: table_name.clone(),
+                                transposed: t.transpose,
+                                fk_cols: &fk_cols,
+                                has_incoming,
+                            };
+                            let action = grid(ui, t, opts, &view_rows);
+                            o.grid = Some(action);
+                        },
+                    );
+                    if pane {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(navigate::STATS_W, grid_h),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.set_min_height(grid_h);
+                                stats_act = navigate::stats_pane(ui, t);
+                            },
+                        );
+                    }
+                });
                 let shown = view_rows.len();
                 let pg = table::pager(ui, t, shown, page_size);
                 if pg.nav.is_some() {
@@ -4049,6 +4119,20 @@ impl DBreakApp {
         }
         if let Some(a) = o.ai.take() {
             self.ask(a);
+        }
+        // W4b: foreign keys, Related rows, whole-table statistics.
+        if let Some(g) = &o.grid {
+            if let Some((r, c)) = g.go_fk {
+                self.follow_fk(active, r, c);
+            } else if let Some((r, at)) = g.related {
+                self.open_related(active, r, at);
+            }
+        }
+        if let Some(col) = stats_act.compute {
+            self.compute_stats(active, col);
+        }
+        if stats_act.cancel {
+            self.cancel_stats(active);
         }
         if let Some(m) = o.blocked {
             self.log(m, true);
@@ -4283,6 +4367,7 @@ impl eframe::App for DBreakApp {
         self.import_window(&ctx);
         self.compare_window(&ctx);
         self.confirm_window(&ctx);
+        self.related_window(&ctx);
         self.maybe_screenshot(&ctx);
     }
 
@@ -4405,6 +4490,9 @@ impl DBreakApp {
                         "format",
                         "multicursor",
                         "keymap",
+                        "fk-nav",
+                        "related",
+                        "colstats",
                     ]
                     .contains(&m) =>
             {

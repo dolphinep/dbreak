@@ -19,6 +19,10 @@ pub(super) struct GridAction {
     /// Toast text after a copy.
     pub(super) copied: Option<String>,
     pub(super) add_row: bool,
+    /// W4b: follow the foreign key of this cell (data row, column).
+    pub(super) go_fk: Option<(usize, usize)>,
+    /// W4b: Related rows of this data row, popover at this point.
+    pub(super) related: Option<(usize, egui::Pos2)>,
 }
 
 /// Inputs of one grid frame besides the tab itself.
@@ -38,6 +42,10 @@ pub(super) struct GridOpts<'a> {
     pub(super) table_name: String,
     /// W1b: columns as rows, rows as columns.
     pub(super) transposed: bool,
+    /// W4b: page columns that are (part of) a foreign key.
+    pub(super) fk_cols: &'a [bool],
+    /// W4b: other tables point at this one (Related rows).
+    pub(super) has_incoming: bool,
 }
 
 /// Key role of a result column, for the header icon.
@@ -245,114 +253,6 @@ pub(super) fn plan_view(ui: &mut egui::Ui, t: &ResultTab, compact: bool) {
 
 /// Count / nulls / distinct / min / max (/ avg) of the selected column over
 /// the loaded page — client-side, no query.
-pub(super) fn stats_panel(ui: &mut egui::Ui, t: &ResultTab) {
-    let Some(page) = &t.page else {
-        return;
-    };
-    let p = pal(ui);
-    let Some((_, col)) = t.selected else {
-        ui.label(
-            RichText::new(format!(
-                "{}  select a cell to see its column's statistics",
-                icon::CHART_BAR
-            ))
-            .color(p.text_faint),
-        );
-        return;
-    };
-    let Some(c) = page.columns.get(col) else {
-        return;
-    };
-    let values: Vec<Option<&str>> = page
-        .rows
-        .iter()
-        .map(|r| r.get(col).and_then(|v| v.as_deref()))
-        .collect();
-    let n = values.len();
-    let nulls = values.iter().filter(|v| v.is_none()).count();
-    let present: Vec<&str> = values.iter().flatten().copied().collect();
-    let distinct = present.iter().collect::<BTreeSet<_>>().len();
-    // R5 checked the type *name* with the value test, so numeric columns were
-    // compared as text; V1 checks the Postgres type.
-    let numeric = is_numeric_type(c);
-    let (min, max, avg) = if numeric {
-        let nums: Vec<f64> = present
-            .iter()
-            .filter_map(|v| v.parse::<f64>().ok())
-            .collect();
-        let min = nums.iter().cloned().fold(f64::INFINITY, f64::min);
-        let max = nums.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-        let avg = if nums.is_empty() {
-            None
-        } else {
-            Some(nums.iter().sum::<f64>() / nums.len() as f64)
-        };
-        let fmt = |v: f64| {
-            if nums.is_empty() {
-                "-".to_owned()
-            } else {
-                trim_float(v)
-            }
-        };
-        (fmt(min), fmt(max), avg.map(trim_float))
-    } else {
-        (
-            present
-                .iter()
-                .min()
-                .map(|v| (*v).to_owned())
-                .unwrap_or_else(|| "-".into()),
-            present
-                .iter()
-                .max()
-                .map(|v| (*v).to_owned())
-                .unwrap_or_else(|| "-".into()),
-            None,
-        )
-    };
-    egui::Frame::new()
-        .fill(p.surface)
-        .stroke(egui::Stroke::new(1.0, p.border))
-        .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
-        .corner_radius(CornerRadius::same(crate::ui::tokens::RADIUS))
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(icon::CHART_BAR).color(p.accent_text));
-                ui.label(RichText::new(&c.name).family(semibold()).color(p.text));
-                ui.label(
-                    RichText::new(&c.type_name)
-                        .monospace()
-                        .size(FS_SMALL)
-                        .color(p.text_faint),
-                );
-                w::vsep(ui);
-                let stat = |ui: &mut egui::Ui, k: &str, v: String| {
-                    ui.label(RichText::new(k).size(FS_SMALL).color(p.text_faint));
-                    ui.label(RichText::new(v).monospace().color(p.text));
-                    ui.add_space(S1);
-                };
-                stat(ui, "rows", n.to_string());
-                stat(ui, "nulls", nulls.to_string());
-                stat(ui, "distinct", distinct.to_string());
-                stat(ui, "min", min.chars().take(40).collect());
-                stat(ui, "max", max.chars().take(40).collect());
-                if let Some(a) = avg {
-                    stat(ui, "avg", a);
-                }
-                ui.label(
-                    RichText::new("this page only")
-                        .size(FS_SMALL)
-                        .color(p.text_faint),
-                );
-            });
-        });
-}
-
-fn trim_float(v: f64) -> String {
-    let s = format!("{v:.4}");
-    s.trim_end_matches('0').trim_end_matches('.').to_owned()
-}
-
 /// Data rows of the page in display order: client sort and client filter
 /// applied, staged new rows at the top or right below the row they were
 /// added under. Indices are *data* rows (`page.rows` index, then
@@ -583,6 +483,8 @@ enum CellAction {
     RevertRow(usize),
     Copy(CopyAs),
     FilterBy(usize, Option<String>),
+    GoFk(usize, usize),
+    Related(usize, egui::Pos2),
 }
 
 enum HeaderAction {
@@ -623,6 +525,13 @@ struct Cells<'a> {
     dragging: bool,
     n_db: usize,
     actions: Vec<CellAction>,
+    /// W4b: foreign-key columns, Related rows available.
+    fk_cols: &'a [bool],
+    has_incoming: bool,
+    /// W4b: glowing data row and its strength (0..1).
+    flash: Option<(usize, f32)>,
+    /// W4b: where the selected cell was drawn (popover anchor).
+    sel_rect: Option<egui::Rect>,
 }
 
 impl Cells<'_> {
@@ -640,6 +549,10 @@ impl Cells<'_> {
             Some(p.row_deleted)
         } else if r >= self.n_db {
             Some(p.row_inserted)
+        } else if let Some((fr, a)) = self.flash
+            && fr == r
+        {
+            Some(p.yolk.gamma_multiply(0.12 + 0.33 * a))
         } else if self.selected.is_some_and(|(sr, _)| sr == r) {
             Some(p.row_selected)
         } else {
@@ -704,6 +617,7 @@ impl Cells<'_> {
                 egui::StrokeKind::Inside,
             );
         } else if self.selected == Some((r, c)) {
+            self.sel_rect = Some(rect);
             ui.painter().rect_stroke(
                 rect.shrink(0.5),
                 2.0,
@@ -755,8 +669,18 @@ impl Cells<'_> {
                 let one_line = v.lines().next().unwrap_or("");
                 let short: String = one_line.chars().take(400).collect();
                 let right = self.numeric[c] || (type_name.is_empty() && is_numeric(v));
-                let mut text =
-                    RichText::new(short).color(if is_deleted { p.text_dim } else { p.text });
+                let is_fk = self.fk_cols.get(c).copied().unwrap_or(false);
+                let mut text = RichText::new(short).color(if is_deleted {
+                    p.text_dim
+                } else if is_fk {
+                    p.accent_text
+                } else {
+                    p.text
+                });
+                if is_fk && ui.rect_contains_pointer(rect) && ui.input(|i| i.modifiers.command) {
+                    text = text.underline();
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 if right {
                     text = text.monospace();
                 }
@@ -791,7 +715,13 @@ impl Cells<'_> {
                 i.pointer.primary_down(),
             )
         });
-        if pressed && resp.is_pointer_button_down_on() {
+        let command = ui.input(|i| i.modifiers.command);
+        let fk_here = self.fk_cols.get(c).copied().unwrap_or(false) && value.is_some();
+        if pressed && resp.is_pointer_button_down_on() && command && fk_here && !is_inserted {
+            // W4b: ⌘-click follows the foreign key.
+            self.actions.push(CellAction::Press(r, c, false));
+            self.actions.push(CellAction::GoFk(r, c));
+        } else if pressed && resp.is_pointer_button_down_on() {
             self.actions.push(CellAction::Press(r, c, shift));
         } else if self.dragging && down && ui.rect_contains_pointer(rect) {
             self.actions.push(CellAction::DragOver(r, c));
@@ -806,6 +736,7 @@ impl Cells<'_> {
             self.actions.push(CellAction::ContextSelect(r, c));
         }
         let editable = self.editable;
+        let has_incoming = self.has_incoming;
         let mut acts: Vec<CellAction> = Vec::new();
         resp.context_menu(|ui| {
             let mut item =
@@ -855,6 +786,28 @@ impl Cells<'_> {
                     "Revert cell",
                     "",
                     CellAction::RevertCell(r, c),
+                );
+            }
+            if fk_here && !is_inserted {
+                ui.separator();
+                item(
+                    ui,
+                    icon::ARROW_SQUARE_OUT,
+                    "Go to referenced row",
+                    &crate::keymap::label(crate::keymap::Cmd::GoToReferenced),
+                    CellAction::GoFk(r, c),
+                );
+            }
+            if has_incoming && !is_inserted {
+                if !fk_here {
+                    ui.separator();
+                }
+                item(
+                    ui,
+                    icon::TREE_STRUCTURE,
+                    "Related rows…",
+                    &crate::keymap::label(crate::keymap::Cmd::RelatedRows),
+                    CellAction::Related(r, rect.left_bottom()),
                 );
             }
             ui.separator();
@@ -1390,6 +1343,17 @@ pub(super) fn grid(
             })
             .collect()
     };
+    // W4b: a jumped-to row glows for a moment.
+    let flash_row = match t.flash_row {
+        Some((r, t0)) if now - t0 < super::navigate::FLASH_ROW_SECS => {
+            ui.ctx().request_repaint();
+            Some((
+                r,
+                (1.0 - (now - t0) / super::navigate::FLASH_ROW_SECS) as f32,
+            ))
+        }
+        _ => None,
+    };
     let ResultTab {
         pending, editing, ..
     } = t;
@@ -1408,6 +1372,10 @@ pub(super) fn grid(
         dragging: t.dragging,
         n_db: page.rows.len(),
         actions: Vec::new(),
+        fk_cols: opts.fk_cols,
+        has_incoming: opts.has_incoming,
+        flash: flash_row,
+        sel_rect: None,
     };
     let mut hacts: Vec<HeaderAction> = Vec::new();
     let keys = opts.keys;
@@ -1550,6 +1518,7 @@ pub(super) fn grid(
         }
     }
     let actions = std::mem::take(&mut cells.actions);
+    let sel_rect = cells.sel_rect;
     drop(cells);
     let names: Vec<String> = page.columns.iter().map(|c| c.name.clone()).collect();
 
@@ -1613,6 +1582,8 @@ pub(super) fn grid(
                     out.copied = Some(label);
                 }
             }
+            CellAction::GoFk(r, c) => out.go_fk = Some((r, c)),
+            CellAction::Related(r, at) => out.related = Some((r, at)),
             CellAction::FilterBy(c, v) => {
                 let col = names[c].clone();
                 out.chip = Some(match v {
@@ -1627,6 +1598,22 @@ pub(super) fn grid(
                         value: String::new(),
                     },
                 });
+            }
+        }
+    }
+    if opts.has_keys && t.editing.is_none() {
+        // W4b: ⌘↓ / ⌘⇧↓ before the arrows move the selection.
+        use crate::keymap::{Cmd, consume};
+        if let Some((r, c)) = t.selected {
+            if ui.input_mut(|i| consume(i, Cmd::GoToReferenced)) {
+                if opts.fk_cols.get(c).copied().unwrap_or(false) {
+                    out.go_fk = Some((r, c));
+                }
+            } else if ui.input_mut(|i| consume(i, Cmd::RelatedRows)) && opts.has_incoming {
+                let at = sel_rect
+                    .map(|r| r.left_bottom())
+                    .unwrap_or_else(|| ui.max_rect().left_top());
+                out.related = Some((r, at));
             }
         }
     }

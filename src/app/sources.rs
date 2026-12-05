@@ -37,6 +37,11 @@ pub(super) struct SourceState {
     pub writes_until: Option<Instant>,
     /// Bumped on every schema load / disconnect (ERD views rebuild on change).
     pub schema_gen: u64,
+    /// W4b: explorer tooltip facts per table (`None` = asked, not answered);
+    /// cleared on every schema load.
+    pub table_stats: HashMap<(String, String), Option<crate::datanav::TableStats>>,
+    /// W4b: request id → table of a pending table-info query.
+    pub stat_reqs: HashMap<u64, (String, String)>,
 }
 
 impl SourceState {
@@ -54,6 +59,8 @@ impl SourceState {
             routines: Vec::new(),
             writes_until: None,
             schema_gen: 0,
+            table_stats: HashMap::new(),
+            stat_reqs: HashMap::new(),
         }
     }
 
@@ -267,6 +274,8 @@ pub(super) enum ExplorerAct {
     FindUsages(Option<String>, String),
     /// W3b: Compare with… (source, schema).
     Compare(usize, Option<String>),
+    /// W4b: fetch the tooltip facts of a table (row estimate, size, …).
+    TableStats(usize, String, String),
 }
 
 impl DBreakApp {
@@ -451,6 +460,20 @@ impl DBreakApp {
         for si in 0..self.sources.len() {
             while let Some(r) = self.sources[si].db.try_recv() {
                 let name = self.sources[si].ds.name.clone();
+                // W4b: table-info answers for the explorer tooltip.
+                let stat_id = match &r {
+                    Response::Rows { id, .. } => Some(*id),
+                    Response::Error { id: Some(id), .. } => Some(*id),
+                    _ => None,
+                };
+                if let Some(key) = stat_id.and_then(|id| self.sources[si].stat_reqs.remove(&id)) {
+                    let st = match r {
+                        Response::Rows { page, .. } => crate::datanav::parse_table_stats(&page),
+                        _ => crate::datanav::TableStats::default(),
+                    };
+                    self.sources[si].table_stats.insert(key, Some(st));
+                    continue;
+                }
                 match r {
                     Response::Connected(label) => {
                         let s = &mut self.sources[si];
@@ -491,6 +514,8 @@ impl DBreakApp {
                             .collect();
                         s.tables = t;
                         s.schema_gen += 1;
+                        s.table_stats.clear();
+                        s.stat_reqs.clear();
                         s.db.send(Request::LoadRoutines);
                     }
                     Response::Routines(r) => self.sources[si].routines = r,
@@ -1432,6 +1457,7 @@ impl DBreakApp {
                 ExplorerAct::OpenTable(si, s, n, new_tab) => {
                     self.open_table_of(si, &s, &n, new_tab);
                 }
+                ExplorerAct::TableStats(si, s, n) => self.request_table_stats(si, s, n),
                 ExplorerAct::Copy(text, what) => {
                     ui.ctx().copy_text(text);
                     self.notify(ToastKind::Info, format!("Copied {what}"));
@@ -1617,8 +1643,8 @@ impl DBreakApp {
                     let key = (t.schema.clone(), t.name.clone());
                     let fks = grid::fk_columns(t);
                     let glyph = shell::table_icon(&t.kind);
-                    let demo_here = si == 0
-                        && (t.schema.as_str(), t.name.as_str()) == menus::DEMO_TABLE;
+                    let demo_here =
+                        si == 0 && (t.schema.as_str(), t.name.as_str()) == menus::DEMO_TABLE;
                     let demo = self.demo_menu().filter(|_| demo_here);
                     let mut header = egui::CollapsingHeader::new(
                         RichText::new(format!("{glyph}  {}", t.name)).color(p.text),
@@ -1735,13 +1761,12 @@ impl DBreakApp {
                             new_tab,
                         ));
                     }
-                    let hr = hr.on_hover_text(match &t.comment {
-                        Some(c) => format!(
-                            "{c}\ndouble-click: open (or switch to its tab) · ⌘ double-click: new tab · right-click: more"
-                        ),
-                        None => "double-click: open (or switch to its tab) · ⌘ double-click: new tab · right-click: more"
-                            .to_owned(),
-                    });
+                    // W4b: size and maintenance times, fetched on first hover.
+                    if hr.hovered() && !s.table_stats.contains_key(&key) {
+                        acts.push(ExplorerAct::TableStats(si, key.0.clone(), key.1.clone()));
+                    }
+                    let hr =
+                        hr.on_hover_text(RichText::new(navigate::table_tooltip(s, t)).monospace());
                     let force = demo == Some(menus::DemoMenu::Table);
                     menus::menu_on(&hr, force, |ui| self.table_menu(ui, si, t, acts));
                 }

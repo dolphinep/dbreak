@@ -7,6 +7,7 @@
 mod ai;
 mod app;
 mod complete;
+mod datanav;
 mod ddl;
 mod driver;
 mod editing;
