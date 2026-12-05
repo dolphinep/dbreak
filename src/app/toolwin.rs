@@ -56,6 +56,7 @@ impl DBreakApp {
             .unwrap_or(last);
         let mut pick: Option<usize> = None;
         let mut close: Option<usize> = None;
+        let mut pin: Option<usize> = None;
         egui::Frame::new()
             .fill(p.surface)
             .inner_margin(Margin::symmetric(S1 as i8, 2))
@@ -70,14 +71,58 @@ impl DBreakApp {
                             for &i in &idx {
                                 let t = &c.tabs[i];
                                 let on = i == cur;
-                                let text = RichText::new(shell::result_title(t))
-                                    .size(12.5)
-                                    .color(if on { p.text } else { p.text_dim });
+                                let title = if t.pinned {
+                                    format!("{} {}", icon::PUSH_PIN, shell::result_title(t))
+                                } else {
+                                    shell::result_title(t)
+                                };
+                                let text = RichText::new(title).size(12.5).color(if on {
+                                    p.text
+                                } else {
+                                    p.text_dim
+                                });
                                 let r = ui
                                     .add(egui::Button::selectable(on, text))
                                     .on_hover_text(t.sql.lines().next().unwrap_or(""));
                                 if r.clicked() {
                                     pick = Some(i);
+                                }
+                                r.context_menu(|ui| {
+                                    let label = if t.pinned {
+                                        "Unpin result"
+                                    } else {
+                                        "Pin result"
+                                    };
+                                    if ui.button(format!("{}  {label}", icon::PUSH_PIN)).clicked() {
+                                        pin = Some(i);
+                                        ui.close();
+                                    }
+                                    if ui.button(format!("{}  Close", icon::X)).clicked() {
+                                        close = Some(i);
+                                        ui.close();
+                                    }
+                                });
+                                if on && ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(icon::PUSH_PIN).size(11.0).color(
+                                                if t.pinned {
+                                                    p.accent_text
+                                                } else {
+                                                    p.text_faint
+                                                },
+                                            ),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_text(if t.pinned {
+                                        "pinned: kept when the console runs again (click to unpin)"
+                                    } else {
+                                        "pin: keep this result when the console runs again"
+                                    })
+                                    .clicked()
+                                {
+                                    pin = Some(i);
                                 }
                                 if r.middle_clicked() {
                                     close = Some(i);
@@ -119,6 +164,11 @@ impl DBreakApp {
             c.results_uid = Some(uid);
             c.shown_uid = Some(uid);
             self.focus_result = Some(uid);
+        }
+        if let Some(i) = pin
+            && let Some(t) = self.consoles[ci].tabs.get_mut(i)
+        {
+            t.pinned = !t.pinned;
         }
         if let Some(i) = close {
             self.close_result(ci, i);

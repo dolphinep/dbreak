@@ -632,6 +632,8 @@ pub(super) fn pager(
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum VTab {
     Text,
+    /// W4b: JSON as an editable tree.
+    Tree,
     Json,
     Hex,
     Image,
@@ -646,9 +648,18 @@ pub(super) struct CellViewer {
     pub was_null: bool,
     pub type_name: String,
     pub kind: TypeKind,
-    bytes: Vec<u8>,
+    pub bytes: Vec<u8>,
     is_image: bool,
     texture: Option<Result<egui::TextureHandle, String>>,
+    /// W4b: the JSON value behind the Tree tab (None = raw text invalid).
+    pub tree: Option<serde_json::Value>,
+    /// W4b: key being renamed in the tree, with its text.
+    pub key_edit: Option<super::editors::TreeEdit>,
+    /// W4b: bytes asked for: upload a file / save to a file (app handles).
+    pub want_upload: bool,
+    pub want_download: bool,
+    /// W4b: the bytes were replaced by an upload (Stage sends `text`).
+    pub uploaded: bool,
 }
 
 /// `\x89504e…` (bytea text output) → bytes; anything else → its UTF-8.
@@ -709,10 +720,13 @@ impl CellViewer {
             Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg)
         );
         let json = pretty_json(&text);
+        let tree: Option<serde_json::Value> = serde_json::from_str(&text).ok();
         let tab = if is_image {
             VTab::Image
         } else if kind == TypeKind::Bytes {
             VTab::Hex
+        } else if kind == TypeKind::Json && tree.is_some() {
+            VTab::Tree
         } else if json.is_some() && (kind == TypeKind::Json || text.starts_with(['{', '['])) {
             VTab::Json
         } else {
@@ -730,6 +744,11 @@ impl CellViewer {
             bytes,
             is_image,
             texture: None,
+            tree: if kind == TypeKind::Json { tree } else { None },
+            key_edit: None,
+            want_upload: false,
+            want_download: false,
+            uploaded: false,
         }
     }
 }
@@ -779,8 +798,10 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
         .default_pos(ctx.content_rect().center() - egui::vec2(280.0, 230.0))
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
+                let is_json = v.kind == TypeKind::Json || v.json.trim_start().starts_with(['{', '[']);
                 let tabs = [
                     (VTab::Text, "Text", true),
+                    (VTab::Tree, "Tree", is_json),
                     (VTab::Json, "JSON", true),
                     (VTab::Hex, "Hex", true),
                     (VTab::Image, "Image", v.is_image),
@@ -792,7 +813,16 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
                     } else {
                         r.on_disabled_hover_text("the bytes are not a PNG or JPEG image")
                     };
-                    if r.clicked() {
+                    if r.clicked() && v.tab != tab {
+                        // W4b: keep the tree and the raw JSON in step.
+                        if tab == VTab::Tree {
+                            v.tree = serde_json::from_str(&v.json).ok();
+                        }
+                        if v.tab == VTab::Tree
+                            && let Some(t) = &v.tree
+                        {
+                            v.json = serde_json::to_string_pretty(t).unwrap_or_default();
+                        }
                         v.tab = tab;
                     }
                 }
@@ -886,7 +916,74 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
                             );
                         });
                 }
+                VTab::Tree => {
+                    let mut changed = false;
+                    match v.tree.as_mut() {
+                        Some(root) => {
+                            ui.label(
+                                RichText::new(
+                                    "click a value to edit it (JSON literals keep their type: 12, true, null, \"text\")",
+                                )
+                                .size(FS_SMALL)
+                                .color(p.text_faint),
+                            );
+                            egui::ScrollArea::vertical()
+                                .max_height(body_h - 20.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    changed =
+                                        super::editors::json_tree(ui, root, editable, &mut v.key_edit);
+                                });
+                        }
+                        None => {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}  not valid JSON — fix it in the JSON tab first",
+                                    icon::WARNING_CIRCLE
+                                ))
+                                .color(p.danger),
+                            );
+                        }
+                    }
+                    if changed && let Some(t) = &v.tree {
+                        v.json = serde_json::to_string_pretty(t).unwrap_or_default();
+                    }
+                }
                 VTab::Hex => {
+                    if v.kind == TypeKind::Bytes {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} bytes · {}",
+                                    with_commas(v.bytes.len()),
+                                    crate::celledit::hex_head(&v.bytes, 8)
+                                ))
+                                .monospace()
+                                .size(FS_SMALL)
+                                .color(p.text_dim),
+                            );
+                            if v.uploaded {
+                                w::chip(ui, None, "uploaded, not staged", p.yolk_text, p.cell_modified);
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui
+                                    .button(format!("{}  Download…", icon::DOWNLOAD_SIMPLE))
+                                    .on_hover_text("save the bytes to a file")
+                                    .clicked()
+                                {
+                                    v.want_download = true;
+                                }
+                                if editable
+                                    && ui
+                                        .button(format!("{}  Upload file…", icon::UPLOAD_SIMPLE))
+                                        .on_hover_text("replace the value with a file's bytes (staged)")
+                                        .clicked()
+                                {
+                                    v.want_upload = true;
+                                }
+                            });
+                        });
+                    }
                     let dump = hex_dump(&v.bytes, 64 * 1024);
                     egui::ScrollArea::both().max_height(body_h).show(ui, |ui| {
                         ui.add(
@@ -943,11 +1040,21 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
             ui.horizontal(|ui| {
                 if editable {
                     let from_json = v.tab == VTab::Json;
-                    if w::primary_button(ui, true, icon::CHECK, "Stage change")
-                        .on_hover_text("stage the edit; Submit sends it")
-                        .clicked()
-                    {
-                        save = Some(Some(if from_json {
+                    let from_tree = v.tab == VTab::Tree;
+                    // W4b: a JSON column only takes valid JSON.
+                    let bad_json = v.kind == TypeKind::Json
+                        && ((from_json && serde_json::from_str::<serde_json::Value>(&v.json).is_err())
+                            || (from_tree && v.tree.is_none()));
+                    let r = w::primary_button(ui, !bad_json, icon::CHECK, "Stage change");
+                    let r = if bad_json {
+                        r.on_disabled_hover_text("not valid JSON")
+                    } else {
+                        r.on_hover_text("stage the edit; Submit sends it")
+                    };
+                    if r.clicked() && !bad_json {
+                        save = Some(Some(if from_tree {
+                            v.tree.as_ref().map(|t| t.to_string()).unwrap_or_default()
+                        } else if from_json {
                             v.json.clone()
                         } else {
                             v.text.clone()
@@ -964,7 +1071,9 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
                     );
                 }
                 if ui.button(format!("{}  Copy", icon::COPY)).clicked() {
-                    let text = if v.tab == VTab::Json {
+                    let text = if v.tab == VTab::Tree {
+                        v.tree.as_ref().map(|t| t.to_string()).unwrap_or_default()
+                    } else if v.tab == VTab::Json {
                         v.json.clone()
                     } else {
                         v.text.clone()
@@ -1264,6 +1373,9 @@ pub(super) fn record_form(
             buf,
             fresh: true,
             orig_null,
+            kind: crate::celledit::EditorKind::Text,
+            cal: None,
+            popup: None,
         });
     }
     if let Some(c) = viewer {

@@ -42,6 +42,10 @@ pub(super) struct SourceState {
     pub table_stats: HashMap<(String, String), Option<crate::datanav::TableStats>>,
     /// W4b: request id → table of a pending table-info query.
     pub stat_reqs: HashMap<u64, (String, String)>,
+    /// W4b: PostgreSQL enum labels by type name (`dish_kind` and
+    /// `cafe.dish_kind`), for the enum cell editor; loaded after the schema.
+    pub enums: HashMap<String, Vec<String>>,
+    pub enum_req: Option<u64>,
 }
 
 impl SourceState {
@@ -61,6 +65,8 @@ impl SourceState {
             schema_gen: 0,
             table_stats: HashMap::new(),
             stat_reqs: HashMap::new(),
+            enums: HashMap::new(),
+            enum_req: None,
         }
     }
 
@@ -466,6 +472,13 @@ impl DBreakApp {
                     Response::Error { id: Some(id), .. } => Some(*id),
                     _ => None,
                 };
+                if stat_id.is_some() && stat_id == self.sources[si].enum_req {
+                    self.sources[si].enum_req = None;
+                    if let Response::Rows { page, .. } = r {
+                        self.sources[si].enums = super::editors::enum_map(&page);
+                    }
+                    continue;
+                }
                 if let Some(key) = stat_id.and_then(|id| self.sources[si].stat_reqs.remove(&id)) {
                     let st = match r {
                         Response::Rows { page, .. } => crate::datanav::parse_table_stats(&page),
@@ -516,6 +529,22 @@ impl DBreakApp {
                         s.schema_gen += 1;
                         s.table_stats.clear();
                         s.stat_reqs.clear();
+                        // W4b: enum labels for the enum cell editor.
+                        if s.ds.kind == crate::workspace::Kind::Postgres {
+                            let id = self.next_id;
+                            self.next_id += 1;
+                            let s = &mut self.sources[si];
+                            s.enum_req = Some(id);
+                            s.db.send(Request::Run {
+                                id,
+                                sql: super::editors::PG_ENUMS_SQL.into(),
+                                params: Vec::new(),
+                                offset: 0,
+                                page_size: 20_000,
+                                mode: RunMode::Console,
+                            });
+                        }
+                        let s = &mut self.sources[si];
                         s.db.send(Request::LoadRoutines);
                     }
                     Response::Routines(r) => self.sources[si].routines = r,

@@ -27,6 +27,7 @@ mod compare;
 mod confirm;
 mod design;
 mod editor;
+mod editors;
 mod erd;
 mod export_dialog;
 mod files;
@@ -143,6 +144,12 @@ struct Editing {
     fresh: bool,
     /// The cell was NULL: leaving the buffer empty keeps it NULL.
     orig_null: bool,
+    /// W4b: the editor this column gets (text, calendar, boolean, enum).
+    kind: crate::celledit::EditorKind,
+    /// W4b: month shown in the calendar (year, month).
+    cal: Option<(i32, u32)>,
+    /// W4b: the editor popup's rect last frame (clicks inside keep editing).
+    popup: Option<egui::Rect>,
 }
 
 #[derive(Default)]
@@ -229,6 +236,8 @@ struct ResultTab {
     flash_on_load: bool,
     /// W4b: whole-table statistics of a column (side pane).
     col_stats: Option<navigate::StatsState>,
+    /// W4b: kept when the console runs again (unpinned results are replaced).
+    pinned: bool,
 }
 
 impl ResultTab {
@@ -1501,6 +1510,11 @@ impl DBreakApp {
             self.nav_demo(&mode);
             return;
         }
+        // W4b cell editor demos (see `editors::editors_demo`).
+        if matches!(mode.as_str(), "editors" | "json-tree" | "pinned") {
+            self.editors_demo(&mode);
+            return;
+        }
         // V2 data-table demos (see `v2_demo`).
         if matches!(
             mode.as_str(),
@@ -2201,6 +2215,10 @@ impl DBreakApp {
             return;
         }
         self.ensure_console(self.active);
+        // W4b: a new run replaces the console's idle, unpinned results.
+        if self.consoles[self.active].chain_id.is_none() {
+            self.drop_unpinned(self.active);
+        }
         let c = &mut self.consoles[self.active];
         c.queue.extend(statements);
         c.chain_error = None;
@@ -3442,6 +3460,7 @@ impl DBreakApp {
                                     transposed: false,
                                     fk_cols: &[],
                                     has_incoming: false,
+                                    enums: &[],
                                 };
                                 let _ = grid(ui, t, opts, &view_rows);
                             },
@@ -3500,6 +3519,7 @@ impl DBreakApp {
         self.resolve_pk(active);
         let keys = self.key_marks(active);
         let (fk_cols, has_incoming) = self.fk_marks(active);
+        let enum_labels = self.enum_labels(active);
         let mut stats_act = navigate::StatsAct::default();
         let dialect = self.dialect();
 
@@ -3973,6 +3993,7 @@ impl DBreakApp {
                                 transposed: t.transpose,
                                 fk_cols: &fk_cols,
                                 has_incoming,
+                                enums: &enum_labels,
                             };
                             let action = grid(ui, t, opts, &view_rows);
                             o.grid = Some(action);
@@ -4368,6 +4389,7 @@ impl eframe::App for DBreakApp {
         self.compare_window(&ctx);
         self.confirm_window(&ctx);
         self.related_window(&ctx);
+        self.viewer_io();
         self.maybe_screenshot(&ctx);
     }
 
@@ -4493,6 +4515,9 @@ impl DBreakApp {
                         "fk-nav",
                         "related",
                         "colstats",
+                        "editors",
+                        "json-tree",
+                        "pinned",
                     ]
                     .contains(&m) =>
             {
@@ -4653,7 +4678,7 @@ fn insert_row(t: &mut ResultTab, columns: &HashMap<(String, String), Vec<ColumnI
     let new_row = page.rows.len() + t.pending.inserted.len();
     t.pending.push_insert(row, after);
     t.scroll_to = Some(new_row);
-    grid::start_edit(t, new_row, first);
+    grid::start_edit(t, new_row, first, None);
 }
 
 fn clone_row(t: &mut ResultTab, row: usize) {

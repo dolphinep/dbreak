@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use super::*;
+use crate::celledit::EditorKind;
 use crate::ui::tokens::semibold;
 use crate::view::{self, Kind, SortKey};
 
@@ -46,6 +47,8 @@ pub(super) struct GridOpts<'a> {
     pub(super) fk_cols: &'a [bool],
     /// W4b: other tables point at this one (Related rows).
     pub(super) has_incoming: bool,
+    /// W4b: enum labels per page column (PostgreSQL enum types, MySQL enum).
+    pub(super) enums: &'a [Option<Vec<String>>],
 }
 
 /// Key role of a result column, for the header icon.
@@ -532,6 +535,8 @@ struct Cells<'a> {
     flash: Option<(usize, f32)>,
     /// W4b: where the selected cell was drawn (popover anchor).
     sel_rect: Option<egui::Rect>,
+    /// W4b: enum columns (a caret shows on editable ones).
+    enums: &'a [Option<Vec<String>>],
 }
 
 impl Cells<'_> {
@@ -629,6 +634,15 @@ impl Cells<'_> {
         if let Some(e) = self.editing.as_mut()
             && e.row == r
             && e.col == c
+            && e.kind != EditorKind::Text
+        {
+            // W4b: calendar / boolean / enum editors.
+            special_editor(ui, rect, e, p, &mut self.actions);
+            return;
+        }
+        if let Some(e) = self.editing.as_mut()
+            && e.row == r
+            && e.col == c
         {
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut e.buf)
@@ -665,9 +679,26 @@ impl Cells<'_> {
                 ui.label(RichText::new("default").italics().color(p.accent_text))
                     .on_hover_text("the column default is used on insert");
             }
+            Some(v) if page.columns[c].kind == TypeKind::Bool => {
+                // W4b: booleans as a check box glyph + the word.
+                let on = crate::celledit::bool_value(Some(v));
+                let (glyph, word) = match on {
+                    Some(true) => (icon::CHECK_SQUARE, "true"),
+                    Some(false) => (icon::SQUARE, "false"),
+                    None => (icon::QUESTION, v),
+                };
+                let col = if is_deleted { p.text_dim } else { p.text };
+                ui.label(RichText::new(glyph).color(if on == Some(true) {
+                    p.accent_text
+                } else {
+                    p.text_faint
+                }));
+                ui.label(RichText::new(word).color(col));
+            }
             Some(v) => {
                 let one_line = v.lines().next().unwrap_or("");
-                let short: String = one_line.chars().take(400).collect();
+                // W4b: never cut a Thai tone mark / vowel off its consonant.
+                let short = crate::celledit::clip_chars(one_line, 400).to_owned();
                 let right = self.numeric[c] || (type_name.is_empty() && is_numeric(v));
                 let is_fk = self.fk_cols.get(c).copied().unwrap_or(false);
                 let mut text = RichText::new(short).color(if is_deleted {
@@ -688,7 +719,7 @@ impl Cells<'_> {
                     text = text.strikethrough();
                 }
                 let tip = |ui: &mut egui::Ui| {
-                    let shown: String = v.chars().take(600).collect();
+                    let shown = crate::celledit::clip_chars(v, 600);
                     ui.label(RichText::new(shown).monospace());
                 };
                 if right {
@@ -702,6 +733,16 @@ impl Cells<'_> {
             None => {
                 ui.label(RichText::new("NULL").italics().color(p.text_faint));
             }
+        }
+        // W4b: enum cells of an editable result show their dropdown caret.
+        if self.editable && !is_deleted && self.enums.get(c).is_some_and(|l| l.is_some()) {
+            ui.painter().text(
+                rect.right_center() - egui::vec2(8.0, 0.0),
+                egui::Align2::RIGHT_CENTER,
+                icon::CARET_DOWN,
+                egui::FontId::proportional(11.0),
+                p.text_faint,
+            );
         }
         let resp = ui.interact(
             rect,
@@ -848,6 +889,312 @@ impl Cells<'_> {
             }
         });
         self.actions.extend(acts);
+    }
+}
+
+/// W4b: the calendar / boolean / enum editor of the cell being edited.
+/// Enter or a pick commits, Escape cancels; a click outside the cell and
+/// its popup commits a date and drops a boolean / enum edit.
+fn special_editor(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    e: &mut Editing,
+    p: &Palette,
+    actions: &mut Vec<CellAction>,
+) {
+    use crate::celledit::{self as ce, DateParts};
+    let (r, c) = (e.row, e.col);
+    let esc = ui.input(|i| i.key_pressed(Key::Escape));
+    if esc {
+        actions.push(CellAction::Cancel);
+        return;
+    }
+    let outside = ui.input(|i| {
+        i.pointer.any_pressed()
+            && i.pointer
+                .press_origin()
+                .is_some_and(|o| !rect.contains(o) && !e.popup.is_some_and(|pr| pr.contains(o)))
+    });
+    let popup_at = rect.left_bottom() + egui::vec2(0.0, 2.0);
+    let area = |id: (&str, usize, usize)| {
+        egui::Area::new(egui::Id::unique(id))
+            .order(egui::Order::Foreground)
+            .fade_in(false)
+            .constrain(true)
+            .fixed_pos(popup_at)
+    };
+    match e.kind.clone() {
+        EditorKind::Bool => {
+            let cur = ce::bool_value(Some(&e.buf));
+            let null_now = e.buf == NULL_TEXT;
+            let mut pick: Option<Option<&str>> = None;
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (label, v, on) in [
+                ("true", Some("true"), cur == Some(true)),
+                ("false", Some("false"), cur == Some(false)),
+                ("NULL", None, null_now),
+            ] {
+                if ui
+                    .add(egui::Button::selectable(
+                        on,
+                        RichText::new(label).size(FS_SMALL),
+                    ))
+                    .clicked()
+                {
+                    pick = Some(v);
+                }
+            }
+            if ui.input(|i| i.key_pressed(Key::Space)) {
+                let next = ce::bool_cycle(cur, true);
+                e.buf = match next {
+                    Some(true) => "true".into(),
+                    Some(false) => "false".into(),
+                    None => NULL_TEXT.into(),
+                };
+            }
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                let v = (e.buf != NULL_TEXT).then(|| e.buf.clone());
+                actions.push(CellAction::Commit(r, c, v));
+            } else if let Some(v) = pick {
+                actions.push(CellAction::Commit(r, c, v.map(str::to_owned)));
+            } else if outside {
+                actions.push(CellAction::Cancel);
+            }
+        }
+        EditorKind::Enum(labels) => {
+            ui.label(RichText::new(&e.buf).color(p.text));
+            ui.painter().text(
+                rect.right_center() - egui::vec2(8.0, 0.0),
+                egui::Align2::RIGHT_CENTER,
+                icon::CARET_UP,
+                egui::FontId::proportional(11.0),
+                p.accent_text,
+            );
+            let mut pick: Option<Option<String>> = None;
+            let res = area(("enum_editor", r, c)).show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_min_width(rect.width().max(140.0));
+                    for l in &labels {
+                        let on = &e.buf == l;
+                        if ui
+                            .add(egui::Button::selectable(on, RichText::new(l).monospace()))
+                            .clicked()
+                        {
+                            pick = Some(Some(l.clone()));
+                        }
+                    }
+                    ui.separator();
+                    if ui
+                        .add(egui::Button::selectable(
+                            e.buf == NULL_TEXT,
+                            RichText::new("NULL").italics().color(p.text_faint),
+                        ))
+                        .clicked()
+                    {
+                        pick = Some(None);
+                    }
+                });
+            });
+            e.popup = Some(res.response.rect);
+            // ↑ / ↓ walk the labels, Enter takes the current one.
+            let (up, down, enter) = ui.input(|i| {
+                (
+                    i.key_pressed(Key::ArrowUp),
+                    i.key_pressed(Key::ArrowDown),
+                    i.key_pressed(Key::Enter),
+                )
+            });
+            if up || down {
+                let at = labels.iter().position(|l| l == &e.buf);
+                let n = labels.len();
+                let next = match (at, down) {
+                    (Some(i), true) => (i + 1) % n,
+                    (Some(i), false) => (i + n - 1) % n,
+                    (None, _) => 0,
+                };
+                e.buf = labels[next].clone();
+            }
+            if let Some(v) = pick {
+                actions.push(CellAction::Commit(r, c, v));
+            } else if enter {
+                let v = (e.buf != NULL_TEXT).then(|| e.buf.clone());
+                actions.push(CellAction::Commit(r, c, v));
+            } else if outside {
+                actions.push(CellAction::Cancel);
+            }
+        }
+        EditorKind::Date { time } => {
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut e.buf)
+                    .desired_width(f32::INFINITY)
+                    .font(TextStyle::Monospace)
+                    .hint_text(if time {
+                        "YYYY-MM-DD HH:MM:SS"
+                    } else {
+                        "YYYY-MM-DD"
+                    })
+                    .background_color(p.bg),
+            );
+            if e.fresh {
+                resp.request_focus();
+                e.fresh = false;
+            }
+            let parsed = DateParts::parse(&e.buf);
+            let today = chrono::Local::now().date_naive();
+            let (cy, cm) = e.cal.unwrap_or_else(|| {
+                let d = parsed.as_ref().map(|p| p.date).unwrap_or(today);
+                (chrono::Datelike::year(&d), chrono::Datelike::month(&d))
+            });
+            let mut commit: Option<Option<String>> = None;
+            let mut new_buf: Option<String> = None;
+            let mut month = (cy, cm);
+            let res = area(("date_editor", r, c)).show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                    ui.horizontal(|ui| {
+                        if ui.small_button(icon::CARET_LEFT).clicked() {
+                            month = ce::shift_month(cy, cm, -1);
+                        }
+                        let name = chrono::NaiveDate::from_ymd_opt(cy, cm, 1)
+                            .map(|d| d.format("%B %Y").to_string())
+                            .unwrap_or_default();
+                        ui.add_sized(
+                            [150.0, 18.0],
+                            egui::Label::new(RichText::new(name).family(semibold())),
+                        );
+                        if ui.small_button(icon::CARET_RIGHT).clicked() {
+                            month = ce::shift_month(cy, cm, 1);
+                        }
+                    });
+                    let cell = egui::vec2(28.0, 22.0);
+                    egui::Grid::new(("cal", r, c))
+                        .spacing(egui::vec2(2.0, 2.0))
+                        .show(ui, |ui| {
+                            for d in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
+                                ui.add_sized(
+                                    cell,
+                                    egui::Label::new(
+                                        RichText::new(d).size(FS_SMALL).color(p.text_faint),
+                                    ),
+                                );
+                            }
+                            ui.end_row();
+                            for (i, day) in ce::month_grid(cy, cm).into_iter().enumerate() {
+                                match day {
+                                    Some(d) => {
+                                        let date = chrono::NaiveDate::from_ymd_opt(cy, cm, d);
+                                        let on = parsed.as_ref().map(|p| p.date) == date;
+                                        let mut text = RichText::new(d.to_string()).monospace();
+                                        if date == Some(today) {
+                                            text = text.underline().color(p.accent_text);
+                                        }
+                                        if ui
+                                            .add_sized(cell, egui::Button::selectable(on, text))
+                                            .clicked()
+                                            && let Some(date) = date
+                                        {
+                                            let mut parts =
+                                                parsed.clone().unwrap_or_else(|| DateParts {
+                                                    date,
+                                                    time: if time {
+                                                        "00:00:00".into()
+                                                    } else {
+                                                        String::new()
+                                                    },
+                                                    tz: String::new(),
+                                                });
+                                            parts.date = date;
+                                            new_buf = Some(parts.render());
+                                        }
+                                    }
+                                    None => {
+                                        ui.allocate_exact_size(cell, Sense::hover());
+                                    }
+                                }
+                                if i % 7 == 6 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                    if time {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(icon::CLOCK).color(p.text_faint));
+                            let base = parsed.clone();
+                            let (mut h, mut m, mut s) =
+                                base.as_ref().map(|b| b.hms()).unwrap_or((0, 0, 0));
+                            let a = ui.add(egui::DragValue::new(&mut h).range(0..=23));
+                            ui.label(":");
+                            let b = ui.add(egui::DragValue::new(&mut m).range(0..=59));
+                            ui.label(":");
+                            let cc = ui.add(egui::DragValue::new(&mut s).range(0..=59));
+                            if (a.changed() || b.changed() || cc.changed())
+                                && let Some(mut parts) = base.clone()
+                            {
+                                parts.set_hms(h, m, s);
+                                new_buf = Some(parts.render());
+                            }
+                            if let Some(tz) = base.as_ref().map(|b| b.tz.trim().to_owned())
+                                && !tz.is_empty()
+                            {
+                                ui.label(
+                                    RichText::new(format!("tz {tz}"))
+                                        .monospace()
+                                        .size(FS_SMALL)
+                                        .color(p.text_faint),
+                                )
+                                .on_hover_text("the timezone text is kept as typed");
+                            }
+                        });
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Now").clicked() {
+                            let now = chrono::Local::now();
+                            new_buf = Some(if time {
+                                now.format("%Y-%m-%d %H:%M:%S%:z").to_string()
+                            } else {
+                                now.format("%Y-%m-%d").to_string()
+                            });
+                        }
+                        if ui.small_button("NULL").clicked() {
+                            commit = Some(None);
+                        }
+                        let ok = parsed.is_some() || e.buf.trim().is_empty();
+                        if !ok {
+                            ui.label(RichText::new("not a date").size(FS_SMALL).color(p.danger));
+                        }
+                        if ui
+                            .add_enabled(ok, egui::Button::new(format!("{}  OK", icon::CHECK)))
+                            .on_hover_text("stage the value (↵)")
+                            .clicked()
+                        {
+                            commit = Some((!e.buf.trim().is_empty()).then(|| e.buf.clone()));
+                        }
+                    });
+                });
+            });
+            e.popup = Some(res.response.rect);
+            if month != (cy, cm) {
+                e.cal = Some(month);
+            }
+            if let Some(b) = new_buf {
+                e.buf = b;
+                e.fresh = true;
+            }
+            let enter = ui.input(|i| i.key_pressed(Key::Enter));
+            if let Some(v) = commit {
+                actions.push(CellAction::Commit(r, c, v));
+            } else if enter || outside {
+                let v = e.buf.trim();
+                if v.is_empty() {
+                    actions.push(CellAction::Commit(r, c, None));
+                } else if DateParts::parse(v).is_some() || outside {
+                    actions.push(CellAction::Commit(r, c, Some(e.buf.clone())));
+                }
+            }
+        }
+        EditorKind::Text => {}
     }
 }
 
@@ -1285,7 +1632,9 @@ pub(super) fn grid(
     };
     let p = pal(ui);
     let mono = ui.text_style_height(&TextStyle::Monospace);
-    let row_h = if opts.compact { mono + 3.0 } else { mono + 9.0 };
+    // W4b: compact keeps 2.5 px above / below the line box so stacked Thai
+    // marks (ปั้น) and below vowels (ปู่) are not clipped by the cell.
+    let row_h = if opts.compact { mono + 5.0 } else { mono + 9.0 };
     let vis = visible_cols(page, opts.hidden, opts.prefs);
     let mut vis_pos = vec![usize::MAX; page.columns.len()];
     for (i, &c) in vis.iter().enumerate() {
@@ -1376,6 +1725,7 @@ pub(super) fn grid(
         has_incoming: opts.has_incoming,
         flash: flash_row,
         sel_rect: None,
+        enums: opts.enums,
     };
     let mut hacts: Vec<HeaderAction> = Vec::new();
     let keys = opts.keys;
@@ -1544,6 +1894,19 @@ pub(super) fn grid(
     for a in actions {
         match a {
             CellAction::Press(r, c, shift) => {
+                // W4b: a click on another cell ends a calendar / boolean / enum editor.
+                if let Some(e) = &t.editing
+                    && (e.row, e.col) != (r, c)
+                    && e.kind != crate::celledit::EditorKind::Text
+                {
+                    let (er, ec) = (e.row, e.col);
+                    let date = matches!(e.kind, crate::celledit::EditorKind::Date { .. });
+                    let v = (!e.buf.trim().is_empty()).then(|| e.buf.clone());
+                    t.editing = None;
+                    if date {
+                        set_cell(t, er, ec, v);
+                    }
+                }
                 if shift && t.selected.is_some() {
                     t.sel_end = Some((r, c));
                 } else {
@@ -1561,7 +1924,10 @@ pub(super) fn grid(
                 t.selected = Some((r, c));
                 t.sel_end = None;
             }
-            CellAction::Edit(r, c) => start_edit(t, r, c),
+            CellAction::Edit(r, c) => {
+                let labels = opts.enums.get(c).cloned().flatten();
+                start_edit(t, r, c, labels.as_deref());
+            }
             CellAction::Viewer(r, c) => open_viewer(t, r, c),
             CellAction::Commit(r, c, v) => {
                 t.editing = None;
@@ -1693,16 +2059,21 @@ fn keyboard(
     t.scroll_to = Some(nr);
 }
 
-/// Start the inline editor on a cell.
-pub(super) fn start_edit(t: &mut ResultTab, r: usize, c: usize) {
+/// Start the inline editor on a cell; W4b: the editor follows the column
+/// type (`labels` = the enum labels of the column, when known).
+pub(super) fn start_edit(t: &mut ResultTab, r: usize, c: usize, labels: Option<&[String]>) {
     let Some(page) = t.page.as_ref() else {
         return;
     };
-    let cur = cell_value(t, page, r, c);
+    let col = &page.columns[c];
+    let kind = crate::celledit::editor_for(&col.type_name, col.kind, labels);
+    let cur = cell_value(t, page, r, c).filter(|v| *v != DEFAULT_TEXT);
     let orig_null = cur.is_none();
-    let buf = cur
-        .map(str::to_owned)
-        .unwrap_or_else(|| NULL_TEXT.to_owned());
+    let buf = match (&kind, cur) {
+        (_, Some(v)) => v.to_owned(),
+        (crate::celledit::EditorKind::Date { .. }, None) => String::new(),
+        (_, None) => NULL_TEXT.to_owned(),
+    };
     t.selected = Some((r, c));
     t.sel_end = None;
     t.editing = Some(Editing {
@@ -1711,6 +2082,9 @@ pub(super) fn start_edit(t: &mut ResultTab, r: usize, c: usize) {
         buf,
         fresh: true,
         orig_null,
+        kind,
+        cal: None,
+        popup: None,
     });
 }
 
@@ -1784,5 +2158,63 @@ mod tests {
         let vp = egui::Rect::from_min_size(egui::pos2(1e6, 0.0), egui::vec2(900.0, 300.0));
         let (rows, _) = transposed_window(vp, head, row, 500, 7);
         assert!(rows.is_empty() && rows.end == 500);
+    }
+}
+
+#[cfg(test)]
+mod thai_tests {
+    use crate::ui::tokens::{FS_BODY, FS_MONO};
+    use egui::{Color32, FontFamily, FontId};
+
+    /// Lay out `text` with the app's fonts; returns (advance width, line
+    /// height, ink top, ink bottom) relative to the line box.
+    fn measure(text: &str, size: f32, family: FontFamily) -> (f32, f32, f32, f32) {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        let mut out = (0.0, 0.0, 0.0, 0.0);
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let g = ui.painter().layout_no_wrap(
+                text.to_owned(),
+                FontId::new(size, family.clone()),
+                Color32::WHITE,
+            );
+            out = (
+                g.size().x,
+                g.size().y,
+                g.mesh_bounds.min.y,
+                g.mesh_bounds.max.y,
+            );
+        });
+        full.textures_delta.clear();
+        out
+    }
+
+    #[test]
+    fn thai_marks_add_no_width() {
+        // Above / below marks sit on their consonant (zero advance).
+        let (plain, ..) = measure("ปน", FS_BODY, FontFamily::Proportional);
+        let (marked, ..) = measure("ปั้น", FS_BODY, FontFamily::Proportional);
+        assert!((plain - marked).abs() < 0.5, "{plain} vs {marked}");
+    }
+
+    #[test]
+    fn stacked_thai_marks_fit_the_compact_row() {
+        // The compact grid row is the monospace line height + 5 px and the
+        // text is centred, so ink may spill 2.5 px above / below the line box
+        // (mesh bounds carry ~1 px of glyph padding). ฎ / ฏ with a below
+        // vowel (ฎุ) still lose about 1 px in compact mode only.
+        let mono = measure("x", FS_MONO, FontFamily::Monospace).1;
+        for (size, fam) in [
+            (FS_BODY, FontFamily::Proportional),
+            (FS_MONO, FontFamily::Monospace),
+        ] {
+            let (_, h, top, bottom) = measure("ปั้นสิบนึ่ง ญู ปู่ กุ้ง", size, fam);
+            let spill = ((mono + 5.0) - h) / 2.0;
+            assert!(top >= -spill - 0.01, "top {top} spill {spill}");
+            assert!(
+                bottom <= h + spill + 0.01,
+                "bottom {bottom} h {h} spill {spill}"
+            );
+        }
     }
 }

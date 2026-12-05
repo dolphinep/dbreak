@@ -725,10 +725,12 @@ impl DBreakApp {
             return;
         }
         c.tabs.remove(ti);
-        c.pending.retain(|_, t| *t != ti);
-        for t in c.pending.values_mut() {
-            if *t > ti {
-                *t -= 1;
+        for map in [&mut c.pending, &mut c.counts] {
+            map.retain(|_, t| *t != ti);
+            for t in map.values_mut() {
+                if *t > ti {
+                    *t -= 1;
+                }
             }
         }
         if c.active_tab > ti || c.active_tab >= c.tabs.len() {

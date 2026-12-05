@@ -6,6 +6,7 @@
 
 mod ai;
 mod app;
+mod celledit;
 mod complete;
 mod datanav;
 mod ddl;
