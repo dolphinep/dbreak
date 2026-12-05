@@ -42,6 +42,10 @@ hyper-util = { version = "0.1", features = ["tokio", "service"] }
 rust_xlsxwriter = { version = "0.105.0", default-features = false }
 portable-pty = "0.9.0"
 vt100 = "0.18.1"
+# W2c: COPY FROM STDIN sink (tokio-postgres) and Find in files regex.
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+bytes = "1"
+regex = "1"
 
 [profile.release]
 opt-level = 3

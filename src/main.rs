@@ -12,6 +12,7 @@ mod driver;
 mod env;
 mod erd;
 mod export;
+mod import;
 mod lint;
 mod mcp;
 mod plan;

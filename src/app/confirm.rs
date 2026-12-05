@@ -40,6 +40,8 @@ pub(super) enum ConfirmWhat {
     DeleteSource {
         id: String,
     },
+    /// W2c: start the import of the open Import window.
+    Import,
 }
 
 pub(super) struct Confirm {
@@ -432,6 +434,7 @@ impl DBreakApp {
                     self.consoles[ci].db.send(Request::Commit);
                 }
             }
+            ConfirmWhat::Import => self.start_import(true),
             ConfirmWhat::DeleteSource { id } => {
                 if let Some(si) = self.src_index(&id) {
                     self.delete_source(si);

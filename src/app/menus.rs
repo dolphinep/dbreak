@@ -208,6 +208,12 @@ impl DBreakApp {
         if item(ui, icon::EXPORT, "Export all tables…") {
             acts.push(ExplorerAct::ExportSchema(si, schema.to_owned()));
         }
+        if item(ui, icon::UPLOAD_SIMPLE, "Import from CSV…") {
+            acts.push(ExplorerAct::Import(
+                si,
+                import_dialog::ImportInto::NewIn(schema.to_owned()),
+            ));
+        }
         ui.separator();
         if item(ui, icon::COPY_SIMPLE, "Copy name") {
             acts.push(ExplorerAct::Copy(schema.to_owned(), "schema name"));
@@ -272,11 +278,12 @@ impl DBreakApp {
         if item(ui, icon::EXPORT, "Export data…") {
             acts.push(ExplorerAct::ExportTable(si, s.clone(), n.clone()));
         }
-        ui.add_enabled_ui(false, |ui| {
-            let _ = ui.button(format!("{}  Import from CSV…", icon::UPLOAD_SIMPLE));
-        })
-        .response
-        .on_disabled_hover_text("W2c: Import CSV comes in the next phase");
+        if t.kind == "TABLE" && item(ui, icon::UPLOAD_SIMPLE, "Import from CSV…") {
+            acts.push(ExplorerAct::Import(
+                si,
+                import_dialog::ImportInto::Table(s.clone(), n.clone()),
+            ));
+        }
         if t.kind == "TABLE" {
             ui.separator();
             if danger_item(ui, icon::CURSOR_TEXT, "Rename…") {

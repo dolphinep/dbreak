@@ -983,6 +983,7 @@ name = "dbreak"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "chrono",
  "eframe",
  "egui",
@@ -990,6 +991,7 @@ dependencies = [
  "egui_dock",
  "egui_extras",
  "env_logger",
+ "futures-util",
  "hyper",
  "hyper-util",
  "image",
@@ -999,6 +1001,7 @@ dependencies = [
  "native-tls",
  "portable-pty",
  "postgres-native-tls",
+ "regex",
  "reqwest",
  "resvg",
  "rfd",

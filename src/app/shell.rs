@@ -1618,6 +1618,14 @@ impl DBreakApp {
                 ));
             }
         }
+        if si.is_some() {
+            v.push(cmd(
+                icon::UPLOAD_SIMPLE,
+                "Import from CSV…",
+                "",
+                Action::ImportCsv,
+            ));
+        }
         for st in &self.sources {
             v.push((
                 PaletteItem {
@@ -1842,6 +1850,12 @@ impl DBreakApp {
             Action::Ask(a) => self.ask(a),
             Action::CopyConnCommand => self.copy_connection_command(ctx),
             Action::About => self.about_open = true,
+            Action::ImportCsv => {
+                if let Some(si) = self.csrc(self.active) {
+                    let schema = self.default_schema(si);
+                    self.open_import(si, import_dialog::ImportInto::NewIn(schema), None);
+                }
+            }
             Action::ToggleFreeze => {
                 self.grid_prefs.freeze_first = !self.grid_prefs.freeze_first;
             }
@@ -1862,6 +1876,8 @@ impl DBreakApp {
 #[derive(Clone)]
 pub(super) enum Action {
     Run,
+    /// W2c: the Import from CSV window (new table in the default schema).
+    ImportCsv,
     ToggleAssistant,
     Ask(Ask),
     Explain(bool),

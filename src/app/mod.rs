@@ -28,6 +28,7 @@ mod erd;
 mod export_dialog;
 mod files;
 mod grid;
+mod import_dialog;
 mod mcp;
 mod menus;
 mod shell;
@@ -539,6 +540,8 @@ pub struct DBreakApp {
     guard_confirm: Option<(usize, Option<u64>)>,
     /// W2b: the Rename… window of the explorer.
     rename_dlg: Option<menus::RenameDlg>,
+    /// W2c: the Import from CSV window.
+    import_dlg: Option<import_dialog::ImportDialog>,
     /// W2b: the Properties window (data source id).
     props_source: Option<String>,
     /// W2b: refresh this source's explorer once that console is idle.
@@ -858,6 +861,7 @@ impl DBreakApp {
             source_editor: None,
             guard_confirm: None,
             rename_dlg: None,
+            import_dlg: None,
             props_source: None,
             reload_after: None,
             snippets,
@@ -1069,6 +1073,25 @@ impl DBreakApp {
                 self.demo_t0 = now;
             } else if self.demo_state == 1 && now - self.demo_t0 > 0.6 {
                 // The popup has faded in.
+                self.demo_state = 3;
+            }
+            ctx.request_repaint();
+            return;
+        }
+        // W2c "import": the Import window on demo/import-sample.csv → a new
+        // table in public, mapping + preview on screen. Nothing is imported.
+        if mode == "import" {
+            if self.demo_state == 0 && !self.tables().is_empty() {
+                let path = std::path::PathBuf::from("demo/import-sample.csv");
+                self.open_import(
+                    0,
+                    import_dialog::ImportInto::NewIn("public".into()),
+                    Some(path),
+                );
+                self.demo_state = 1;
+                self.demo_t0 = ctx.input(|i| i.time);
+            } else if self.demo_state == 1 && ctx.input(|i| i.time) - self.demo_t0 > 0.6 {
+                // The window has settled on its size.
                 self.demo_state = 3;
             }
             ctx.request_repaint();
@@ -1855,6 +1878,10 @@ impl DBreakApp {
                 if let Some(id) = id {
                     self.chain_done(ci, id, Some(message));
                 }
+            }
+            Response::Routines(_) => {}
+            r @ (Response::ImportProgress { .. } | Response::Imported { .. }) => {
+                self.import_response(r);
             }
             Response::ExportProgress { id, rows } => {
                 if let Some(&tab) = self.consoles[ci].pending.get(&id)
@@ -4069,8 +4096,9 @@ impl eframe::App for DBreakApp {
         self.param_window(&ctx);
         self.keymap(&ctx);
         self.about_window(&ctx);
-        self.confirm_window(&ctx);
         self.export_window(&ctx);
+        self.import_window(&ctx);
+        self.confirm_window(&ctx);
         self.maybe_screenshot(&ctx);
     }
 
@@ -4177,6 +4205,9 @@ impl DBreakApp {
                         "menus:schema",
                         "menus:column",
                         "menus:rename",
+                        "import",
+                        "find",
+                        "goto",
                     ]
                     .contains(&m) =>
             {

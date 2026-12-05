@@ -31,6 +31,8 @@ pub(super) struct SourceState {
     pub failed: Option<String>,
     pub tables: Vec<TableInfo>,
     pub columns: HashMap<(String, String), Vec<ColumnInfo>>,
+    /// W2c: functions / procedures (Go to anything, Find in files).
+    pub routines: Vec<db::RoutineInfo>,
     /// Guarded sources: writes allowed until then.
     pub writes_until: Option<Instant>,
     /// Bumped on every schema load / disconnect (ERD views rebuild on change).
@@ -49,6 +51,7 @@ impl SourceState {
             failed: None,
             tables: Vec::new(),
             columns: HashMap::new(),
+            routines: Vec::new(),
             writes_until: None,
             schema_gen: 0,
         }
@@ -258,6 +261,8 @@ pub(super) enum ExplorerAct {
     FilterColumn(usize, String, String, String),
     ExternalTerminal(usize),
     Properties(usize),
+    /// W2c: Import from CSV… into a new table of a schema / an existing table.
+    Import(usize, import_dialog::ImportInto),
 }
 
 impl DBreakApp {
@@ -462,6 +467,7 @@ impl DBreakApp {
                         s.connected = None;
                         s.tables.clear();
                         s.columns.clear();
+                        s.routines.clear();
                         s.schema_gen += 1;
                         self.log(format!("{name}: disconnected"), false);
                     }
@@ -481,7 +487,9 @@ impl DBreakApp {
                             .collect();
                         s.tables = t;
                         s.schema_gen += 1;
+                        s.db.send(Request::LoadRoutines);
                     }
+                    Response::Routines(r) => self.sources[si].routines = r,
                     Response::Error { message, .. } => self.log(format!("{name}: {message}"), true),
                     _ => {}
                 }
@@ -1362,6 +1370,32 @@ impl DBreakApp {
             }
         });
         search_box(ui, &mut self.explorer_filter, "Filter tables…");
+        // W2c: a .csv dropped on the window while the explorer is open.
+        let hovering = ui.ctx().input(|i| {
+            i.raw
+                .hovered_files
+                .iter()
+                .any(|f| f.path.as_deref().is_some_and(import_dialog::is_csv_path))
+        });
+        if hovering {
+            ui.label(
+                RichText::new(format!(
+                    "{}  Drop to import into a new table",
+                    icon::UPLOAD_SIMPLE
+                ))
+                .color(p.accent_text),
+            );
+        }
+        let dropped = ui.ctx().input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .find(|p| import_dialog::is_csv_path(p))
+        });
+        if let Some(path) = dropped {
+            self.import_dropped(path);
+        }
         ui.add_space(S1);
         if self.sources.is_empty() {
             w::empty_state(
@@ -1406,6 +1440,7 @@ impl DBreakApp {
                 ExplorerAct::Rename(si, s, n) => self.start_rename(si, &s, &n),
                 ExplorerAct::FilterColumn(si, s, n, c) => self.filter_by_column(si, &s, &n, &c),
                 ExplorerAct::ExternalTerminal(si) => self.open_external_terminal_for(si),
+                ExplorerAct::Import(si, into) => self.open_import(si, into, None),
                 ExplorerAct::Properties(si) => {
                     self.props_source = Some(self.sources[si].ds.id.clone());
                 }

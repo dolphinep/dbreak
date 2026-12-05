@@ -173,6 +173,37 @@ pub trait Driver {
     fn canceller(&self) -> Option<Canceller> {
         None
     }
+    /// W2c: stream `chunks` (CSV text) into `sql` (`COPY … FROM STDIN`);
+    /// `None` when the engine has no COPY (the import falls back to INSERTs).
+    /// `progress` gets the chunk index done; `cancel` aborts between chunks.
+    fn copy_in<'a>(
+        &'a mut self,
+        _sql: &'a str,
+        _chunks: Vec<(Vec<u8>, usize)>,
+        _progress: &'a dyn Fn(usize),
+        _cancel: &'a std::sync::atomic::AtomicBool,
+    ) -> Option<DbFuture<'a, (u64, bool)>> {
+        None
+    }
+    /// W2c: functions and procedures (for Go to anything / Find in files);
+    /// empty where the engine has none.
+    fn load_routines(&mut self) -> DbFuture<'_, Vec<RoutineInfo>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+/// W2c: one function / procedure with its definition text.
+#[allow(dead_code)] // read by Go to anything / Find in files (next commit)
+#[derive(Debug, Clone, Default)]
+pub struct RoutineInfo {
+    pub schema: String,
+    pub name: String,
+    /// `FUNCTION`, `PROCEDURE`, `AGGREGATE`, `WINDOW`.
+    pub kind: String,
+    /// Argument list as the engine prints it (`p_id integer`).
+    pub args: String,
+    /// `CREATE … FUNCTION …` text, when the engine gives it.
+    pub definition: String,
 }
 
 /// A whole-result export, as handed to [`Driver::export`].
@@ -479,6 +510,15 @@ pub enum Request {
         fetch: usize,
         cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     },
+    /// W2c: functions / procedures of the session's database.
+    LoadRoutines,
+    /// W2c: Import from CSV — read the file, run the prelude (CREATE /
+    /// TRUNCATE) and the rows in one transaction; `cancel` rolls it back.
+    Import {
+        id: u64,
+        job: crate::import::Job,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -626,6 +666,24 @@ pub enum Response {
     ExportProgress {
         id: u64,
         rows: usize,
+    },
+    /// W2c: functions / procedures (answer to `LoadRoutines`).
+    Routines(Vec<RoutineInfo>),
+    /// W2c: an import wrote this many rows so far (of `total`).
+    ImportProgress {
+        id: u64,
+        rows: usize,
+        total: usize,
+    },
+    /// W2c: the import ended: committed, cancelled (rolled back) or failed
+    /// (`error`, rolled back). `method` = "COPY" or "INSERT".
+    Imported {
+        id: u64,
+        rows: usize,
+        cancelled: bool,
+        error: Option<String>,
+        method: &'static str,
+        elapsed_ms: u128,
     },
     /// The export finished (or was cancelled; the file keeps what was written).
     Exported {
@@ -841,6 +899,42 @@ fn worker(
                 }
                 None => not_connected(Some(id)),
             },
+            Request::LoadRoutines => match &mut session {
+                Some(s) => match rt.block_on(s.driver.load_routines()) {
+                    Ok(r) => Response::Routines(r),
+                    Err(e) => {
+                        log::warn!("routines not loaded: {}", describe(&e));
+                        Response::Routines(Vec::new())
+                    }
+                },
+                None => Response::Routines(Vec::new()),
+            },
+            Request::Import { id, job, cancel } => match &mut session {
+                Some(s) => {
+                    let progress = |rows: usize, total: usize| {
+                        let _ = tx.send(Response::ImportProgress { id, rows, total });
+                        repaint();
+                    };
+                    let (rows, cancelled, error, method) =
+                        run_import(&rt, s, &job, &cancel, &progress);
+                    Response::Imported {
+                        id,
+                        rows,
+                        cancelled,
+                        error,
+                        method,
+                        elapsed_ms: started.elapsed().as_millis(),
+                    }
+                }
+                None => Response::Imported {
+                    id,
+                    rows: 0,
+                    cancelled: false,
+                    error: Some("not connected".into()),
+                    method: "INSERT",
+                    elapsed_ms: 0,
+                },
+            },
             Request::Submit {
                 id,
                 statements,
@@ -1002,6 +1096,99 @@ async fn submit(
             let _ = session.driver.batch("ROLLBACK").await;
             session.in_tx = false;
             Err((e, Some(current)))
+        }
+    }
+}
+
+/// Rows per COPY chunk (one progress step).
+const COPY_CHUNK: usize = 5_000;
+
+/// W2c: run one import on the session: read + parse the whole file, BEGIN,
+/// prelude, rows (COPY where the driver has it, else batched INSERTs),
+/// COMMIT; ROLLBACK on error or cancel. Returns (rows, cancelled, error,
+/// method). MySQL commits DDL implicitly, so a created table survives a
+/// cancel there.
+fn run_import(
+    rt: &tokio::runtime::Runtime,
+    s: &mut Session,
+    job: &crate::import::Job,
+    cancel: &std::sync::atomic::AtomicBool,
+    progress: &dyn Fn(usize, usize),
+) -> (usize, bool, Option<String>, &'static str) {
+    use std::sync::atomic::Ordering;
+    let mut method = "INSERT";
+    if s.in_tx {
+        return (
+            0,
+            false,
+            Some("a transaction is open in this console: commit or roll back first".into()),
+            method,
+        );
+    }
+    let text = match crate::import::read_text(&job.path, None) {
+        Ok((t, _, _)) => t,
+        Err(e) => return (0, false, Some(format!("cannot read the file: {e}")), method),
+    };
+    let recs = crate::import::data_records(&text, &job.csv);
+    drop(text);
+    let total = recs.len();
+    let d = s.driver.dialect();
+    let result: anyhow::Result<(usize, bool)> = rt.block_on(async {
+        s.driver.batch("BEGIN").await?;
+        for p in &job.prelude {
+            s.driver.batch(p).await?;
+        }
+        progress(0, total);
+        if job.copy {
+            let sql = crate::import::copy_sql(d, &job.table, &job.columns);
+            let chunks: Vec<(Vec<u8>, usize)> = recs
+                .chunks(COPY_CHUNK)
+                .map(|c| (crate::import::copy_chunk(c, &job.columns, job), c.len()))
+                .collect();
+            let sizes: Vec<usize> = chunks.iter().map(|c| c.1).collect();
+            let step = |i: usize| progress(sizes[..=i.min(sizes.len() - 1)].iter().sum(), total);
+            if let Some(fut) = s.driver.copy_in(&sql, chunks, &step, cancel) {
+                method = "COPY";
+                let (n, stopped) = fut.await?;
+                return Ok((n as usize, stopped));
+            }
+        }
+        let per = crate::import::batch_size(job.engine, job.columns.len(), job.batch_rows);
+        let mut done = 0usize;
+        for chunk in recs.chunks(per) {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok((done, true));
+            }
+            let dml = Dml {
+                sql: crate::import::insert_sql(d, &job.table, &job.columns, chunk.len()),
+                preview: String::new(),
+                params: chunk
+                    .iter()
+                    .flat_map(|r| crate::import::record_params(r, &job.columns, job))
+                    .collect(),
+                expected: chunk.len() as u64,
+            };
+            s.driver.execute_dml(&dml).await?;
+            done += chunk.len();
+            progress(done, total);
+        }
+        Ok((done, false))
+    });
+    match result {
+        Ok((rows, false)) => match rt.block_on(s.driver.batch("COMMIT")) {
+            Ok(()) => (rows, false, None, method),
+            Err(e) => {
+                let _ = rt.block_on(s.driver.batch("ROLLBACK"));
+                (0, false, Some(describe(&e)), method)
+            }
+        },
+        Ok((_, true)) => {
+            let _ = rt.block_on(s.driver.batch("ROLLBACK"));
+            (0, true, None, method)
+        }
+        Err(e) => {
+            let _ = rt.block_on(s.driver.batch("ROLLBACK"));
+            (0, false, Some(describe(&e)), method)
         }
     }
 }

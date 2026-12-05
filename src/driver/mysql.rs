@@ -603,6 +603,54 @@ fn action_code(s: &str) -> String {
 /// view falls back to one generated from the catalog.
 const SHOW_CREATE_MAX: usize = 300;
 
+/// W2c: stored functions / procedures of the current database, with a
+/// definition built from the catalog (no `SHOW CREATE`, which needs more
+/// privileges than reading the schema).
+async fn load_routines(conn: &mut Conn) -> anyhow::Result<Vec<RoutineInfo>> {
+    let rows: Vec<Row> = conn
+        .query(
+            "select r.routine_schema, r.routine_name, r.routine_type, \
+               coalesce((select group_concat(concat(coalesce(p.parameter_mode, ''), ' ', \
+                   p.parameter_name, ' ', p.dtd_identifier) order by p.ordinal_position separator ', ') \
+                 from information_schema.parameters p \
+                 where p.specific_schema = r.routine_schema and p.specific_name = r.specific_name \
+                   and p.ordinal_position > 0), ''), \
+               coalesce(r.dtd_identifier, ''), coalesce(r.routine_definition, '') \
+             from information_schema.routines r \
+             where r.routine_schema = coalesce(database(), r.routine_schema) \
+               and r.routine_schema not in ('mysql', 'information_schema', 'performance_schema', 'sys') \
+             order by 1, 2",
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let (schema, name, kind) = (cell_s(r, 0), cell_s(r, 1), cell_s(r, 2));
+            let args = cell_s(r, 3).trim().to_owned();
+            let returns = cell_s(r, 4);
+            let ret = if kind == "FUNCTION" && !returns.is_empty() {
+                format!(" returns {returns}")
+            } else {
+                String::new()
+            };
+            let definition = format!(
+                "create {} {}.{}({args}){ret}\n{}",
+                kind.to_ascii_lowercase(),
+                MYSQL.quote_ident(&schema),
+                MYSQL.quote_ident(&name),
+                cell_s(r, 5)
+            );
+            RoutineInfo {
+                schema,
+                name,
+                kind,
+                args,
+                definition,
+            }
+        })
+        .collect())
+}
+
 async fn load_schema(conn: &mut Conn) -> anyhow::Result<Vec<TableInfo>> {
     // The chosen database, or every user schema when none is set.
     let db: Option<String> = conn.query_first("select database()").await?;
@@ -986,6 +1034,9 @@ impl Driver for MysqlDriver {
         progress: &'a dyn Fn(usize),
     ) -> DbFuture<'a, (usize, bool)> {
         Box::pin(export(&mut self.conn, &self.opts, job, progress))
+    }
+    fn load_routines(&mut self) -> DbFuture<'_, Vec<RoutineInfo>> {
+        Box::pin(load_routines(&mut self.conn))
     }
     fn canceller(&self) -> Option<Canceller> {
         let opts = self.opts.clone();

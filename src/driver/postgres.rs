@@ -161,6 +161,61 @@ impl Driver for PgDriver {
     ) -> DbFuture<'a, (usize, bool)> {
         Box::pin(export(&self.client, job, in_tx, progress))
     }
+    fn copy_in<'a>(
+        &'a mut self,
+        sql: &'a str,
+        chunks: Vec<(Vec<u8>, usize)>,
+        progress: &'a dyn Fn(usize),
+        cancel: &'a std::sync::atomic::AtomicBool,
+    ) -> Option<DbFuture<'a, (u64, bool)>> {
+        Some(Box::pin(async move {
+            use futures_util::SinkExt;
+            use std::sync::atomic::Ordering;
+            let sink = self.client.copy_in::<_, bytes::Bytes>(sql).await?;
+            futures_util::pin_mut!(sink);
+            for (i, (data, _)) in chunks.into_iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    // Dropping the sink without finish() aborts the COPY.
+                    return Ok((0, true));
+                }
+                sink.send(bytes::Bytes::from(data)).await?;
+                progress(i);
+            }
+            let n = sink.as_mut().finish().await?;
+            Ok((n, false))
+        }))
+    }
+    fn load_routines(&mut self) -> DbFuture<'_, Vec<RoutineInfo>> {
+        Box::pin(async move {
+            let rows = self
+                .client
+                .query(
+                    "select n.nspname::text, p.proname::text, \
+                       case p.prokind when 'p' then 'PROCEDURE' when 'a' then 'AGGREGATE' \
+                         when 'w' then 'WINDOW' else 'FUNCTION' end, \
+                       pg_get_function_identity_arguments(p.oid), \
+                       case when p.prokind in ('f', 'p') then pg_get_functiondef(p.oid) else '' end \
+                     from pg_proc p join pg_namespace n on n.oid = p.pronamespace \
+                     where n.nspname not in ('pg_catalog', 'information_schema') \
+                       and n.nspname not like 'pg_toast%' and n.nspname not like 'pg_temp%' \
+                       and not exists (select 1 from pg_depend d \
+                         where d.objid = p.oid and d.deptype = 'e') \
+                     order by 1, 2",
+                    &[],
+                )
+                .await?;
+            Ok(rows
+                .iter()
+                .map(|r| RoutineInfo {
+                    schema: r.get(0),
+                    name: r.get(1),
+                    kind: r.get(2),
+                    args: r.get::<_, Option<String>>(3).unwrap_or_default(),
+                    definition: r.get::<_, Option<String>>(4).unwrap_or_default(),
+                })
+                .collect())
+        })
+    }
     /// PostgreSQL's cancel request: a separate connection that names the
     /// backend; the running statement fails with "canceling statement".
     fn canceller(&self) -> Option<Canceller> {
@@ -691,6 +746,131 @@ mod live_tests {
     /// The worker against the demo PostgreSQL: `demo/up.sh`, then
     /// `DBREAK_TEST_PG=postgres://breakfast:breakfast@127.0.0.1:55439/breakfast
     /// cargo test pg_live -- --ignored`. Read-only: touches no rows.
+    /// W2c: COPY FROM STDIN through the worker against the demo database.
+    /// Writes: creates and drops `public.w2c_live_import` (nothing else).
+    #[test]
+    #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
+    fn pg_live_import_uses_copy() {
+        use crate::import::{CsvOptions, Guess, Job, Target, create_table_sql};
+        let Some(url) = crate::env::var("TEST_PG") else {
+            eprintln!("DBREAK_TEST_PG not set; skipped");
+            return;
+        };
+        let u = crate::workspace::parse_url(&url).expect("DBREAK_TEST_PG");
+        let info = ConnectionInfo {
+            host: u.host.unwrap_or_else(|| "127.0.0.1".into()),
+            port: u.port.unwrap_or(5432),
+            user: u.user.unwrap_or_default(),
+            password: u.password.unwrap_or_default(),
+            database: u.database.unwrap_or_default(),
+            ssl: SslMode::Disable,
+            ..Default::default()
+        };
+        let h = DbHandle::spawn(|| {});
+        let wait = |h: &DbHandle| {
+            for _ in 0..3000 {
+                if let Some(r) = h.try_recv() {
+                    return r;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("no response")
+        };
+        h.send(Request::Connect(info));
+        assert!(matches!(wait(&h), Response::Connected(_)));
+        let dir = std::env::temp_dir().join(format!("dbreak-pg-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("x.csv");
+        let mut text = String::from("id,name,spicy,price\n");
+        for i in 1..=12_000 {
+            text.push_str(&format!("{i},\"เมนู, {i}\",{},{}.5\n", i % 2 == 0, i));
+        }
+        text.push_str("12001,\\N,,\n");
+        std::fs::write(&csv, text).unwrap();
+        let t = |i, n: &str, ty: &str, guess| Target {
+            file_col: i,
+            name: n.into(),
+            type_name: ty.into(),
+            guess,
+            nullable: true,
+        };
+        let columns = vec![
+            t(0, "id", "integer", Guess::Int),
+            t(1, "name", "text", Guess::Text),
+            t(2, "spicy", "boolean", Guess::Bool),
+            t(3, "price", "numeric", Guess::Float),
+        ];
+        let table = "public.w2c_live_import";
+        let job = Job {
+            path: csv,
+            csv: CsvOptions::default(),
+            engine: Engine::Postgres,
+            table: table.into(),
+            prelude: vec![
+                format!("drop table if exists {table}"),
+                create_table_sql(&PG, table, &columns),
+            ],
+            columns,
+            copy: true,
+            batch_rows: 500,
+        };
+        let started = std::time::Instant::now();
+        h.send(Request::Import {
+            id: 1,
+            job,
+            cancel: Default::default(),
+        });
+        loop {
+            match wait(&h) {
+                Response::ImportProgress { .. } => {}
+                Response::Imported {
+                    rows,
+                    error,
+                    method,
+                    ..
+                } => {
+                    assert_eq!((rows, error, method), (12_001, None, "COPY"));
+                    break;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        eprintln!("COPY 12001 rows in {} ms", started.elapsed().as_millis());
+        h.send(Request::Run {
+            id: 2,
+            sql: format!(
+                "select count(*), count(*) filter (where spicy), sum(price), \
+                 (select name from {table} where id = 12001) from {table}"
+            ),
+            params: Vec::new(),
+            offset: 0,
+            page_size: 10,
+            mode: RunMode::Console,
+        });
+        match wait(&h) {
+            Response::Rows { page, .. } => assert_eq!(
+                page.rows[0],
+                vec![
+                    Some("12001".into()),
+                    Some("6000".into()),
+                    Some("72012000.0".into()),
+                    Some("\\N".into())
+                ]
+            ),
+            other => panic!("{other:?}"),
+        }
+        h.send(Request::Run {
+            id: 3,
+            sql: format!("drop table {table}"),
+            params: Vec::new(),
+            offset: 0,
+            page_size: 10,
+            mode: RunMode::Console,
+        });
+        let _ = wait(&h);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
     fn pg_live_paging_plan_and_read_only() {

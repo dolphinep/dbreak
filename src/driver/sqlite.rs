@@ -1117,6 +1117,116 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// W2c: Import from CSV through the worker (batched INSERTs), then a
+    /// cancelled one that rolls back.
+    #[test]
+    fn sqlite_import_inserts_in_batches_and_cancel_rolls_back() {
+        use crate::import::{CsvOptions, Guess, Job, Target, create_table_sql};
+        let dir = std::env::temp_dir().join(format!("dbreak-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("menu.csv");
+        let mut text = String::from("id,name,spicy\n");
+        for i in 1..=1203 {
+            text.push_str(&format!(
+                "{i},\"ข้าว, {i}\",{}\n",
+                if i % 2 == 0 { "yes" } else { "" }
+            ));
+        }
+        std::fs::write(&csv, text).unwrap();
+        let h = session("import", false);
+        let t = |i, n: &str, ty: &str, guess| Target {
+            file_col: i,
+            name: n.into(),
+            type_name: ty.into(),
+            guess,
+            nullable: true,
+        };
+        let columns = vec![
+            t(0, "id", "INTEGER", Guess::Int),
+            t(1, "name", "TEXT", Guess::Text),
+            t(2, "spicy", "INTEGER", Guess::Bool),
+        ];
+        let mut job = Job {
+            path: csv.clone(),
+            csv: CsvOptions::default(),
+            engine: Engine::Sqlite,
+            table: "main.menu".into(),
+            prelude: vec![create_table_sql(&SQLITE, "main.menu", &columns)],
+            columns,
+            copy: true,
+            batch_rows: 500,
+        };
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        h.send(Request::Import {
+            id: 9,
+            job: job.clone(),
+            cancel: cancel.clone(),
+        });
+        let mut progress = Vec::new();
+        loop {
+            match wait(&h) {
+                Response::ImportProgress { rows, total, .. } => {
+                    assert_eq!(total, 1203);
+                    progress.push(rows);
+                }
+                Response::Imported {
+                    rows,
+                    cancelled,
+                    error,
+                    method,
+                    ..
+                } => {
+                    assert_eq!(
+                        (rows, cancelled, error, method),
+                        (1203, false, None, "INSERT")
+                    );
+                    break;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(progress, vec![0, 500, 1000, 1203]);
+        match run(
+            &h,
+            "select count(*), sum(spicy), max(name) from menu",
+            0,
+            RunMode::Console,
+        ) {
+            Response::Rows { page, .. } => assert_eq!(
+                page.rows[0],
+                vec![
+                    Some("1203".into()),
+                    Some("601".into()),
+                    Some("ข้าว, 999".into())
+                ]
+            ),
+            other => panic!("{other:?}"),
+        }
+        // Cancelled before the first batch: nothing new is kept.
+        job.prelude = Vec::new();
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        h.send(Request::Import {
+            id: 10,
+            job,
+            cancel,
+        });
+        loop {
+            match wait(&h) {
+                Response::ImportProgress { .. } => {}
+                Response::Imported { cancelled, .. } => {
+                    assert!(cancelled);
+                    break;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        match run(&h, "select count(*) from menu", 0, RunMode::Console) {
+            Response::Rows { page, .. } => assert_eq!(page.rows[0][0].as_deref(), Some("1203")),
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn sqlite_bind_parameters_and_plan() {
         let h = session("params", false);
