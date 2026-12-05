@@ -1,6 +1,6 @@
 //! The data-table furniture around the grid: filter bar with chips, find
 //! bar, error banner, export progress, pagination bar, the cell viewer popup
-//! and the record form (transpose view and the Record panel).
+//! and the record form (Record view and the Record panel).
 
 use super::*;
 use crate::ui::tokens::semibold;
@@ -1069,7 +1069,7 @@ fn json_highlight(text: &str, font: egui::FontId, p: &Palette) -> egui::text::La
 
 // ------------------------------------------------------------ record form
 
-/// One row as `column | value`, editable: the transpose view and the
+/// One row as `column | value`, editable: the Record view and the
 /// Record panel. Long text wraps, JSON is pretty-printed.
 pub(super) fn record_form(
     ui: &mut egui::Ui,

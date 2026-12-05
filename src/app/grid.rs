@@ -36,6 +36,8 @@ pub(super) struct GridOpts<'a> {
     pub(super) sort: Vec<SortKey>,
     /// Table name used by "Copy as INSERT".
     pub(super) table_name: String,
+    /// W1b: columns as rows, rows as columns.
+    pub(super) transposed: bool,
 }
 
 /// Key role of a result column, for the header icon.
@@ -1097,6 +1099,212 @@ fn table_part(
     (out.state.clamped_offset().y, seen_widths)
 }
 
+/// Width of the `column | type` column of the transposed grid.
+const T_NAME_W: f32 = 210.0;
+/// Width of one row-as-column in the transposed grid.
+const T_COL_W: f32 = 170.0;
+
+/// Index ranges of the cells inside `viewport` (content coordinates) of a
+/// transposed grid: (display rows shown as columns, visible columns shown
+/// as rows). Only these are laid out, so a 500-row page stays cheap.
+pub(super) fn transposed_window(
+    viewport: egui::Rect,
+    head_h: f32,
+    row_h: f32,
+    n_rows: usize,
+    n_cols: usize,
+) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
+    let span = |lo: f32, hi: f32, size: f32, n: usize| {
+        let a = ((lo.max(0.0)) / size).floor() as usize;
+        let b = ((hi.max(0.0)) / size).ceil() as usize + 1;
+        a.min(n)..b.min(n)
+    };
+    (
+        span(
+            viewport.min.x - T_NAME_W,
+            viewport.max.x - T_NAME_W,
+            T_COL_W,
+            n_rows,
+        ),
+        span(
+            viewport.min.y - head_h,
+            viewport.max.y - head_h,
+            row_h,
+            n_cols,
+        ),
+    )
+}
+
+/// W1b transposed grid: every visible column is a row (the first column
+/// shows name and type, with the usual sort / hide menu), every row of the
+/// page is a column `#n`. Cells are the grid's own, addressed by the real (row,
+/// column), so edits, selection, find and filter work unchanged.
+#[allow(clippy::too_many_arguments)]
+fn transposed_part(
+    ui: &mut egui::Ui,
+    salt: u64,
+    vis: &[usize],
+    cells: &mut Cells<'_>,
+    view: &[usize],
+    row_h: f32,
+    header: &dyn Fn(&mut egui::Ui, usize, &mut Vec<HeaderAction>),
+    header_actions: &mut Vec<HeaderAction>,
+    scroll_to: Option<usize>,
+    height: f32,
+) {
+    let p = cells.p;
+    let rh = row_h + 14.0;
+    let head_h = row_h + 6.0;
+    let n = view.len();
+    let total = egui::vec2(
+        T_NAME_W + n as f32 * T_COL_W,
+        head_h + vis.len() as f32 * rh,
+    );
+    egui::ScrollArea::both()
+        .id_salt(("transposed", salt))
+        .auto_shrink([false, false])
+        .max_height(height)
+        .show_viewport(ui, |ui, vp| {
+            let (rect, _) = ui.allocate_exact_size(total, Sense::hover());
+            let origin = rect.min;
+            let clip = ui.clip_rect();
+            let (rows, cols) = transposed_window(vp, head_h, rh, n, vis.len());
+            let body_clip = egui::Rect::from_min_max(
+                egui::pos2(clip.min.x + T_NAME_W, clip.min.y + head_h),
+                clip.max,
+            );
+            let at = |d: usize, i: usize| {
+                egui::Rect::from_min_size(
+                    origin + egui::vec2(T_NAME_W + d as f32 * T_COL_W, head_h + i as f32 * rh),
+                    egui::vec2(T_COL_W, rh),
+                )
+            };
+            // Body: stripes, cells, grid lines.
+            for i in cols.clone() {
+                let c = vis[i];
+                if i % 2 == 1 {
+                    let band = egui::Rect::from_min_max(
+                        egui::pos2(clip.min.x, at(0, i).min.y),
+                        egui::pos2(clip.max.x, at(0, i).max.y),
+                    );
+                    ui.painter().with_clip_rect(body_clip).rect_filled(
+                        band,
+                        0.0,
+                        p.surface.gamma_multiply(0.5),
+                    );
+                }
+                for d in rows.clone() {
+                    let r = view[d];
+                    let cr = at(d, i);
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(cr)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center))
+                            .id_salt(("tcell", r, c)),
+                    );
+                    child.set_clip_rect(cr.intersect(body_clip));
+                    child.add_space(S1 + 2.0);
+                    cells.cell(&mut child, d, r, c);
+                }
+            }
+            for d in rows.clone() {
+                let x = at(d, 0).min.x;
+                ui.painter().with_clip_rect(body_clip).vline(
+                    x,
+                    clip.y_range(),
+                    egui::Stroke::new(1.0, p.border.gamma_multiply(0.6)),
+                );
+            }
+            if let Some(d) = scroll_to.filter(|&d| d < n) {
+                let first = cols.start.min(vis.len().saturating_sub(1));
+                ui.scroll_to_rect(at(d, first), Some(egui::Align::Center));
+            }
+            // Sticky header: `#n` per row of the page; click selects the row.
+            let top = clip.min.y;
+            let head = egui::Rect::from_min_max(
+                egui::pos2(clip.min.x, top),
+                egui::pos2(clip.max.x, top + head_h),
+            );
+            ui.painter().rect_filled(head, 0.0, p.surface);
+            ui.painter()
+                .hline(head.x_range(), head.max.y, egui::Stroke::new(1.0, p.border));
+            let head_clip = egui::Rect::from_min_max(
+                egui::pos2(clip.min.x + T_NAME_W, top),
+                egui::pos2(clip.max.x, top + head_h),
+            );
+            for d in rows.clone() {
+                let r = view[d];
+                let x = at(d, 0).min.x;
+                let hr = egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(T_COL_W, head_h));
+                let painter = ui.painter().with_clip_rect(head_clip);
+                if let Some(bg) = cells.row_bg(r) {
+                    painter.rect_filled(hr, 0.0, bg);
+                }
+                let (text, col) = if r >= cells.n_db {
+                    (format!("{}  new", icon::PLUS), p.success)
+                } else if cells.pending.deleted.contains(&r) {
+                    (
+                        format!("{}  #{}", icon::MINUS, cells.page.offset + r + 1),
+                        p.danger,
+                    )
+                } else {
+                    (format!("#{}", cells.page.offset + r + 1), p.text_dim)
+                };
+                painter.text(
+                    hr.left_center() + egui::vec2(S2, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    text,
+                    egui::FontId::monospace(FS_SMALL + 1.0),
+                    col,
+                );
+                let resp = ui.interact(
+                    hr.intersect(head_clip),
+                    ui.scope_id().with(("thead", r)),
+                    Sense::click(),
+                );
+                if resp.clicked() {
+                    let c = vis.first().copied().unwrap_or(0);
+                    cells.actions.push(CellAction::ContextSelect(r, c));
+                }
+            }
+            // Sticky first column: name + type (sort on click, column menu).
+            let left = clip.min.x;
+            let name_clip = egui::Rect::from_min_max(
+                egui::pos2(left, clip.min.y + head_h),
+                egui::pos2(left + T_NAME_W, clip.max.y),
+            );
+            ui.painter().rect_filled(name_clip, 0.0, p.surface);
+            ui.painter().vline(
+                name_clip.max.x,
+                clip.y_range(),
+                egui::Stroke::new(1.0, p.border),
+            );
+            for i in cols {
+                let y = at(0, i).min.y;
+                let nr = egui::Rect::from_min_size(egui::pos2(left, y), egui::vec2(T_NAME_W, rh));
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(nr.shrink2(egui::vec2(S2, 0.0)))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center))
+                        .id_salt(("tname", vis[i])),
+                );
+                child.set_clip_rect(nr.intersect(name_clip));
+                header(&mut child, vis[i], header_actions);
+            }
+            // Corner.
+            let corner =
+                egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(T_NAME_W, head_h));
+            ui.painter().rect_filled(corner, 0.0, p.surface);
+            ui.painter().text(
+                corner.left_center() + egui::vec2(S2, 0.0),
+                egui::Align2::LEFT_CENTER,
+                format!("column  ·  {n} rows"),
+                egui::FontId::proportional(FS_SMALL),
+                p.text_faint,
+            );
+        });
+}
+
 pub(super) fn grid(
     ui: &mut egui::Ui,
     t: &mut ResultTab,
@@ -1184,7 +1392,11 @@ pub(super) fn grid(
     let height = ui.available_height();
     let width = ui.available_width();
     let mut new_widths: Vec<(usize, f32)> = Vec::new();
-    if opts.freeze && vis.len() > 1 {
+    if opts.transposed {
+        transposed_part(
+            ui, vis_key, &vis, &mut cells, view, row_h, &header, &mut hacts, scroll_to, height,
+        );
+    } else if opts.freeze && vis.len() > 1 {
         let left_cols = &vis[..1];
         let right_cols = &vis[1..];
         let lw = widths_for(left_cols);
@@ -1521,5 +1733,27 @@ mod tests {
         assert!(is_numeric_type(&pg("numeric")));
         assert!(!is_numeric_type(&pg("text")));
         assert!(!is_numeric_type(&pg("timestamptz")));
+    }
+
+    #[test]
+    fn transposed_window_lays_out_only_the_visible_cells() {
+        let (head, row) = (30.0, 40.0);
+        // Scrolled to the far left / top: the first row-columns and columns.
+        let vp = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 300.0));
+        let (rows, cols) = transposed_window(vp, head, row, 500, 7);
+        assert_eq!(rows.start, 0);
+        assert!(rows.end >= ((900.0 - T_NAME_W) / T_COL_W) as usize + 1);
+        assert!(rows.end < 10);
+        assert_eq!(cols, 0..7);
+        // Scrolled right: the window moves, never past the page.
+        let vp = egui::Rect::from_min_size(
+            egui::pos2(T_NAME_W + 100.0 * T_COL_W, 0.0),
+            egui::vec2(900.0, 300.0),
+        );
+        let (rows, _) = transposed_window(vp, head, row, 500, 7);
+        assert_eq!(rows.start, 100);
+        let vp = egui::Rect::from_min_size(egui::pos2(1e6, 0.0), egui::vec2(900.0, 300.0));
+        let (rows, _) = transposed_window(vp, head, row, 500, 7);
+        assert!(rows.is_empty() && rows.end == 500);
     }
 }

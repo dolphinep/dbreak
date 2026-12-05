@@ -182,8 +182,11 @@ struct ResultTab {
     chips: Vec<view::Chip>,
     chip_draft: table::ChipDraft,
     find: Option<table::Find>,
-    /// Show the selected row as `column | value` instead of the grid.
+    /// W1b: the whole page transposed (columns as rows, rows as columns).
     transpose: bool,
+    /// W1b Record view: the selected row as `column | value` instead of the
+    /// grid (what `transpose` did before W1b).
+    record_view: bool,
     viewer: Option<table::CellViewer>,
     banner: Option<table::Banner>,
     /// Other corner of a range selection (`selected` is the anchor).
@@ -1389,7 +1392,13 @@ impl DBreakApp {
                         "select 1 as id, 'DBreak logo' as name, '\\x89504e47…'::bytea as photo"
                             .into();
                 }
-                _ => self.open_table("public".into(), "menu".into()),
+                _ => {
+                    self.open_table("public".into(), "menu".into());
+                    // W1b: a table-only shot; fold the empty tool window.
+                    if matches!(mode, "transpose" | "record") {
+                        self.tool_collapse = Some(Some(true));
+                    }
+                }
             }
             self.demo_state = 1;
             return;
@@ -1433,13 +1442,24 @@ impl DBreakApp {
                         insert_row(t, sources::cols_in(&self.sources, si));
                     }
                     "transpose" => {
-                        t.selected = Some((2, tags));
-                        set_cell(t, 2, name, Some("ข้าวไข่เจียว".into()));
+                        // W1b: the whole page transposed, sorted and filtered
+                        // on the server; a staged edit follows after the reload.
+                        if let Source::Table { order, .. } = &mut t.source {
+                            *order = vec![("price".into(), false)];
+                        }
+                        t.chips = vec![view::Chip {
+                            col: "calories".into(),
+                            op: view::Op::Ge,
+                            value: "300".into(),
+                        }];
                         t.transpose = true;
+                        state = 2;
                     }
                     "record" => {
+                        // W1b Record view: one row as column | value.
                         t.selected = Some((4, name));
-                        self.show_record = true;
+                        set_cell(t, 4, name, Some("ข้าวผัดอเมริกัน".into()));
+                        t.record_view = true;
                     }
                     "viewer" => {
                         t.selected = Some((1, tags));
@@ -1482,7 +1502,7 @@ impl DBreakApp {
                 }
             }
             match mode {
-                "filter" => self.load(tab, Some(0)),
+                "filter" | "transpose" => self.load(tab, Some(0)),
                 "export" => {
                     // W1a: the Export window over the table, CSV with options.
                     let uid = self.consoles[self.active].tabs[tab].uid;
@@ -1516,6 +1536,13 @@ impl DBreakApp {
                     self.demo_state = 4;
                 }
                 "export" => self.demo_state = 3,
+                "transpose" => {
+                    let name = self.demo_col(tab, "name");
+                    let t = &mut self.consoles[ci].tabs[tab];
+                    set_cell(t, 2, name, Some("ข้าวไข่เจียว".into()));
+                    t.selected = Some((2, name));
+                    self.demo_state = 3;
+                }
                 "fk" if t.banner.is_some() => {
                     if let Some(b) = &mut t.banner {
                         b.open = true;
@@ -3093,6 +3120,7 @@ impl DBreakApp {
                                     has_keys: false,
                                     sort: t.sort.clone(),
                                     table_name: String::new(),
+                                    transposed: false,
                                 };
                                 let _ = grid(ui, t, opts, &view_rows);
                             },
@@ -3324,6 +3352,7 @@ impl DBreakApp {
                 let cur_offset = t.page.as_ref().map(|pg| pg.offset).unwrap_or(0);
                 let mut stats_open = t.show_stats;
                 let mut transpose = t.transpose;
+                let mut record_view = t.record_view;
                 let page_for_export = t.page.clone().expect("checked");
                 let view_rows = grid::display_rows(t, !server);
                 ui.horizontal(|ui| {
@@ -3416,13 +3445,19 @@ impl DBreakApp {
                             ui,
                             &mut transpose,
                             icon::ARROWS_LEFT_RIGHT,
-                            "transpose: the selected row as column | value",
+                            "transpose: columns as rows, rows as columns (edit, sort and filter as usual)",
+                        );
+                        w::icon_toggle(
+                            ui,
+                            &mut record_view,
+                            icon::IDENTIFICATION_CARD,
+                            "Record view: the selected row as column | value, in place of the grid",
                         );
                         w::icon_toggle(
                             ui,
                             &mut show_record,
                             icon::SIDEBAR_SIMPLE,
-                            "Record panel: the selected row on the right",
+                            "Record panel: the selected row in a dock tab beside the results",
                         );
                         w::icon_toggle(
                             ui,
@@ -3523,7 +3558,13 @@ impl DBreakApp {
                     ui.add_space(S1);
                 }
                 t.show_stats = stats_open;
+                if transpose && !t.transpose {
+                    record_view = false;
+                } else if record_view && !t.record_view {
+                    transpose = false;
+                }
                 t.transpose = transpose;
+                t.record_view = record_view;
                 if t.show_stats {
                     stats_panel(ui, t);
                     ui.add_space(S1);
@@ -3555,7 +3596,7 @@ impl DBreakApp {
                     }
                     ui.add_space(S1);
                 }
-                // Grid (or one row transposed), then the pager.
+                // Grid (transposed or not, or the Record view), then the pager.
                 let grid_h = (ui.available_height() - table::PAGER_H).max(60.0);
                 let grid_w = ui.available_width();
                 ui.allocate_ui_with_layout(
@@ -3563,13 +3604,13 @@ impl DBreakApp {
                     egui::Layout::top_down(egui::Align::LEFT),
                     |ui| {
                         ui.set_min_height(grid_h);
-                        if t.transpose {
+                        if t.record_view {
                             if let Some(row) = table::record_nav(ui, t, &view_rows) {
                                 egui::ScrollArea::vertical()
-                                    .id_salt(("transpose", t.uid))
+                                    .id_salt(("record_view", t.uid))
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
-                                        table::record_form(ui, t, row, editable, "transpose");
+                                        table::record_form(ui, t, row, editable, "record_view");
                                     });
                             } else {
                                 ui.label(RichText::new("no rows").color(p.text_faint));
@@ -3600,6 +3641,7 @@ impl DBreakApp {
                             has_keys,
                             sort,
                             table_name: table_name.clone(),
+                            transposed: t.transpose,
                         };
                         let action = grid(ui, t, opts, &view_rows);
                         o.grid = Some(action);
@@ -3756,7 +3798,7 @@ impl DBreakApp {
             let si = self.csrc(self.active);
             let t = &mut self.consoles[self.active].tabs[active];
             if t.editable() {
-                t.transpose = false;
+                t.record_view = false;
                 insert_row(t, sources::cols_in(&self.sources, si));
             }
         }

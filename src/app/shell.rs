@@ -1379,9 +1379,15 @@ impl DBreakApp {
             cmd(icon::PLUS, "New console", "⌘T", Action::NewConsole),
             cmd(
                 icon::ARROWS_LEFT_RIGHT,
-                "Toggle transpose view (focused result)",
+                "Toggle transpose: columns as rows (focused result)",
                 "",
                 Action::Transpose,
+            ),
+            cmd(
+                icon::IDENTIFICATION_CARD,
+                "Toggle record view (focused result)",
+                "",
+                Action::RecordView,
             ),
             cmd(
                 icon::SIDEBAR_SIMPLE,
@@ -1737,6 +1743,13 @@ impl DBreakApp {
             Action::Transpose => {
                 if let Some(t) = self.focused_result_mut() {
                     t.transpose = !t.transpose;
+                    t.record_view &= !t.transpose;
+                }
+            }
+            Action::RecordView => {
+                if let Some(t) = self.focused_result_mut() {
+                    t.record_view = !t.record_view;
+                    t.transpose &= !t.record_view;
                 }
             }
             Action::ToggleRecord => self.show_record = !self.show_record,
@@ -1805,6 +1818,7 @@ pub(super) enum Action {
     ShowGraph,
     ShowErdSchema(String),
     Transpose,
+    RecordView,
     ToggleRecord,
     FindInResult,
     ToggleCompact,
