@@ -561,7 +561,16 @@ impl DBreakApp {
         let p = pal(ui);
         ui.horizontal_centered(|ui| {
             if let Some(tex) = &self.logo {
-                ui.add(egui::Image::from_texture(tex).fit_to_exact_size(vec2(22.0, 22.0)));
+                let r = ui
+                    .add(
+                        egui::Image::from_texture(tex)
+                            .fit_to_exact_size(vec2(20.0, 20.0))
+                            .sense(egui::Sense::click()),
+                    )
+                    .on_hover_text("About DBreak");
+                if r.clicked() {
+                    self.about_open = true;
+                }
             }
             ui.label(RichText::new("DBreak").family(semibold()).size(14.5));
             ui.add_space(S2);
@@ -1272,6 +1281,7 @@ impl DBreakApp {
                 "",
                 Action::CopyConnCommand,
             ),
+            cmd(icon::INFO, "About DBreak", "", Action::About),
             cmd(
                 icon::SHARE_NETWORK,
                 "Show relationship graph",
@@ -1515,6 +1525,7 @@ impl DBreakApp {
             Action::ToggleAssistant => self.show_assistant = !self.show_assistant,
             Action::Ask(a) => self.ask(a),
             Action::CopyConnCommand => self.copy_connection_command(ctx),
+            Action::About => self.about_open = true,
             Action::ToggleFreeze => {
                 self.grid_prefs.freeze_first = !self.grid_prefs.freeze_first;
             }
@@ -1572,6 +1583,7 @@ pub(super) enum Action {
     ToggleFreeze,
     OpenTerminal,
     CopyConnCommand,
+    About,
 }
 
 pub(super) fn table_icon(kind: &str) -> &'static str {

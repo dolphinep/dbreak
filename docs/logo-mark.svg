@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="DBreak">
+  <!-- DBreak mark: three fluffy pancakes = data stack, round egg white inside the top with a domed yolk = breakfast. Own work, breakfastz 2026. -->
+  
+  <defs>
+    <linearGradient id="side" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#F2DF8E"/><stop offset="0.45" stop-color="#F8ECB4"/><stop offset="1" stop-color="#E2BE4E"/></linearGradient>
+    <linearGradient id="sideTop" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#D4832F"/><stop offset="0.4" stop-color="#E9B055" stop-opacity="0.9"/><stop offset="1" stop-color="#F3DE8C" stop-opacity="0"/></linearGradient>
+    <radialGradient id="top" cx="0.5" cy="0.45" r="0.62"><stop offset="0" stop-color="#E29D4A"/><stop offset="0.7" stop-color="#D4832F"/><stop offset="1" stop-color="#ECB862"/></radialGradient>
+    <radialGradient id="white" cx="0.5" cy="0.42" r="0.72"><stop offset="0" stop-color="#FFFFFF"/><stop offset="0.78" stop-color="#F8F6F1"/><stop offset="1" stop-color="#E6E0D4"/></radialGradient>
+    <radialGradient id="yolk" cx="0.36" cy="0.3" r="0.78"><stop offset="0" stop-color="#FFD591"/><stop offset="0.4" stop-color="#FFA94D"/><stop offset="1" stop-color="#E0702A"/></radialGradient>
+    <radialGradient id="shadow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#8A6A3A" stop-opacity="0.45"/><stop offset="1" stop-color="#8A6A3A" stop-opacity="0"/></radialGradient>
+  </defs>
+  <path d="M44 144v22a84 38 0 0 0 168 0V144" fill="url(#side)"/>
+  <path d="M44 144v13a84 38 0 0 0 168 0V144" fill="url(#sideTop)" opacity="0.9"/>
+  <ellipse cx="128" cy="144" rx="84" ry="38" fill="url(#top)"/>
+  <path d="M44 116v22a84 38 0 0 0 168 0V116" fill="url(#side)"/>
+  <path d="M44 116v13a84 38 0 0 0 168 0V116" fill="url(#sideTop)" opacity="0.9"/>
+  <ellipse cx="128" cy="116" rx="84" ry="38" fill="url(#top)"/>
+  <path d="M44 88v22a84 38 0 0 0 168 0V88" fill="url(#side)"/>
+  <path d="M44 88v13a84 38 0 0 0 168 0V88" fill="url(#sideTop)" opacity="0.9"/>
+  <ellipse cx="128" cy="88" rx="84" ry="38" fill="url(#top)"/>
+  <ellipse cx="128" cy="88" rx="78" ry="35" fill="url(#white)"/>
+  <ellipse cx="130" cy="96" rx="40" ry="20" fill="url(#shadow)"/>
+  <path d="M94 92a34 30 0 1 1 68 0a34 16 0 0 1 -68 0z" fill="url(#yolk)"/>
+  <ellipse cx="128" cy="92" rx="34" ry="16" fill="#E0702A" opacity="0.25"/>
+  <ellipse cx="116" cy="74" rx="11" ry="6" fill="#FFF3CC" opacity="0.85"/>
+</svg>

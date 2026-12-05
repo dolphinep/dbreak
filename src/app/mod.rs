@@ -21,6 +21,7 @@ use crate::ui::tokens::{FS_SMALL, S1, S2, S3};
 use crate::ui::widgets as w;
 use crate::ui::{CommandPalette, Palette, PaletteItem, Theme, ToastKind, Toasts, icon, pal};
 
+mod about;
 mod assistant;
 mod erd;
 mod files;
@@ -448,6 +449,8 @@ pub struct DBreakApp {
     toasts: Toasts,
     palette: CommandPalette,
     logo: Option<egui::TextureHandle>,
+    /// W1a: the About window is open.
+    about_open: bool,
     /// Save layout / settings to ~/.config/dbreak (off in demo runs).
     persist: bool,
     layout_saved: String,
@@ -747,6 +750,7 @@ impl DBreakApp {
             toasts: Toasts::default(),
             palette: CommandPalette::default(),
             logo: load_logo(&cc.egui_ctx),
+            about_open: false,
             persist,
             layout_saved: String::new(),
             layout_checked_at: 0.0,
@@ -859,6 +863,14 @@ impl DBreakApp {
             "erd" | "erd-light" | "erd-focus" | "graph" | "erd-export"
         ) {
             self.erd_demo(ctx, &mode);
+            return;
+        }
+        // W1a "about": the About window over the connected shell.
+        if mode == "about" {
+            if self.demo_state == 0 && !self.tables().is_empty() {
+                self.about_open = true;
+                self.demo_state = 3;
+            }
             return;
         }
         // "ddl:<name>": open the DDL tab of a public table.
@@ -1224,7 +1236,7 @@ impl DBreakApp {
                     self.execute_at_caret();
                 }
                 "viewer-image" => {
-                    let hex: String = include_bytes!("../../docs/logo.png")
+                    let hex: String = include_bytes!("../../docs/logo-mark.png")
                         .iter()
                         .map(|b| format!("{b:02x}"))
                         .collect();
@@ -3766,6 +3778,7 @@ impl eframe::App for DBreakApp {
         self.new_workspace_window(&ctx);
         self.param_window(&ctx);
         self.keymap(&ctx);
+        self.about_window(&ctx);
         self.maybe_screenshot(&ctx);
     }
 
@@ -3858,6 +3871,7 @@ impl DBreakApp {
                         "assistant",
                         "ai-error",
                         "settings-ai",
+                        "about",
                     ]
                     .contains(&m) =>
             {
@@ -4226,9 +4240,10 @@ fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str) {
         });
 }
 
-/// The DBreak mark for the top bar (docs/logo.png).
+/// The DBreak mark without its tile (docs/logo-mark.png, 256 px), for the
+/// top bar and the About window; the tiled logo is the window icon.
 fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let img = image::load_from_memory(include_bytes!("../../docs/logo.png")).ok()?;
+    let img = image::load_from_memory(include_bytes!("../../docs/logo-mark.png")).ok()?;
     let img = img.into_rgba8();
     let (w, h) = img.dimensions();
     let color = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());

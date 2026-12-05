@@ -1,0 +1,71 @@
+//! W1a: About DBreak (logo, version, what the name means). Opened from the
+//! top-bar logo or the palette.
+
+use egui::{Key, RichText, vec2};
+
+use super::*;
+use crate::ui::tokens::{FS_HEADING, S4};
+
+impl DBreakApp {
+    pub(super) fn about_window(&mut self, ctx: &egui::Context) {
+        if !self.about_open {
+            return;
+        }
+        let p = crate::ui::tokens::pal_ctx(ctx);
+        let mut open = true;
+        egui::Window::new("About DBreak")
+            .id(egui::Id::unique("about_dbreak"))
+            .fade_in(false)
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.vertical_centered(|ui| {
+                    ui.add_space(S2);
+                    if let Some(tex) = &self.logo {
+                        ui.add(
+                            egui::Image::from_texture(tex).fit_to_exact_size(vec2(112.0, 112.0)),
+                        );
+                    }
+                    ui.add_space(S2);
+                    ui.label(
+                        RichText::new("DBreak")
+                            .family(crate::ui::tokens::semibold())
+                            .size(FS_HEADING + 7.0),
+                    );
+                    ui.label(
+                        RichText::new(format!("version {}", env!("CARGO_PKG_VERSION")))
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
+                    );
+                    ui.add_space(S3);
+                    ui.label(
+                        "DB + breakfast: a database IDE in Rust, made for the breakfastz channel.",
+                    );
+                    ui.add_space(S1);
+                    ui.label(
+                        RichText::new(
+                            "PostgreSQL · MySQL · SQLite — consoles, an editable grid, ERD, \
+                             an assistant and an MCP server.",
+                        )
+                        .size(FS_SMALL)
+                        .color(p.text_dim),
+                    );
+                    ui.add_space(S3);
+                    ui.label(
+                        RichText::new(
+                            "A clean-room study of how database IDEs behave. MIT licence; fonts under the OFL.",
+                        )
+                        .size(FS_SMALL)
+                        .color(p.text_faint),
+                    );
+                    ui.add_space(S4);
+                });
+            });
+        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.about_open = false;
+        }
+    }
+}

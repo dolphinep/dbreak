@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="DataFastz">
+  <!-- DataFastz mark: a database cylinder (navy "backend" tile, mint lines) with a yolk-yellow bolt through it. Own work, breakfastz 2026. -->
+  <rect width="256" height="256" rx="48" fill="#15213A"/>
+  <g fill="none" stroke="#A6E6D9" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="128" cy="72" rx="64" ry="24"/>
+    <path d="M64 72v112c0 13.3 28.7 24 64 24s64-10.7 64-24V72"/>
+    <path d="M64 128c0 13.3 28.7 24 64 24s64-10.7 64-24"/>
+  </g>
+  <path d="M146 44 92 142h38l-14 70 62-108h-40z" fill="#FFC800" stroke="#2A0F08" stroke-width="8" stroke-linejoin="round"/>
+</svg>
