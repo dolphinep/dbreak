@@ -342,6 +342,9 @@ struct Console {
     completion_sel: usize,
     /// Editor text / caret of the previous frame, to notice typing.
     editor_prev: (usize, usize),
+    /// W1a: the statement Cmd+Enter would run (byte range), cached by
+    /// (text hash, caret / selection) so `split` runs only when they change.
+    run_hint: RunHint,
     in_tx: bool,
     tabs: Vec<ResultTab>,
     active_tab: usize,
@@ -377,6 +380,7 @@ impl Console {
             completion: None,
             completion_sel: 0,
             editor_prev: (0, 0),
+            run_hint: RunHint::default(),
             in_tx: false,
             tabs: Vec::new(),
             active_tab: 0,
@@ -863,6 +867,28 @@ impl DBreakApp {
             "erd" | "erd-light" | "erd-focus" | "graph" | "erd-export"
         ) {
             self.erd_demo(ctx, &mode);
+            return;
+        }
+        // W1a "highlight": three statements, the caret in the second; its
+        // tint + gutter bar show what Cmd+Enter runs (and it is run).
+        if mode == "highlight" {
+            if self.demo_state == 0 && !self.tables().is_empty() {
+                let text = "-- Cmd+Enter runs the tinted statement\n\
+                            select id, name, price from menu where price > 80 order by price;\n\n\
+                            select m.name, count(o.id) as orders\n  \
+                            from menu m\n  \
+                            left join orders o on o.menu_id = m.id\n  \
+                            group by m.name\n  \
+                            order by orders desc\n  \
+                            limit 10;\n\n\
+                            select count(*) from orders;\n";
+                let caret = text.find("left join").unwrap_or(0) + 5;
+                let c = &mut self.consoles[self.active];
+                c.editor = text.into();
+                c.cursor = Some(caret..caret);
+                self.execute_at_caret();
+                self.demo_state = 3;
+            }
             return;
         }
         // W1a "about": the About window over the connected shell.
@@ -2480,6 +2506,8 @@ impl DBreakApp {
             .max_height(editor_h)
             .auto_shrink([false, true])
             .show(ui, |ui| {
+                // W1a: a slot under the text for the run-statement tint.
+                let hint_slot = ui.painter().add(egui::Shape::Noop);
                 // The gutter is space beside the editor (a TextEdit without a
                 // frame ignores its left margin), numbers painted into it.
                 let out = ui
@@ -2498,6 +2526,38 @@ impl DBreakApp {
                             .show(ui)
                     })
                     .inner;
+                // W1a: tint the statement Cmd+Enter would run + a mint bar in
+                // the gutter (caret from this frame, else the last known one).
+                let c = &mut self.consoles[self.active];
+                let cursor = match out.cursor_range {
+                    Some(r) => {
+                        let chars = r.as_sorted_char_range();
+                        char_to_byte(&c.editor, chars.start.0)..char_to_byte(&c.editor, chars.end.0)
+                    }
+                    None => c.cursor.clone().unwrap_or(c.editor.len()..c.editor.len()),
+                };
+                if let Some(range) = c.run_hint.get(&c.editor, cursor) {
+                    let a = c.editor[..range.start.min(c.editor.len())].chars().count();
+                    let b = c.editor[..range.end.min(c.editor.len())].chars().count();
+                    let ra = out.galley.pos_from_cursor(egui::text::CCursor::new(a));
+                    let rb = out.galley.pos_from_cursor(egui::text::CCursor::new(b));
+                    let top = out.galley_pos.y + ra.top() - 1.0;
+                    let bottom = out.galley_pos.y + rb.bottom() + 1.0;
+                    let full = ui.clip_rect();
+                    let tint = egui::Rect::from_x_y_ranges(
+                        (out.galley_pos.x - S1)..=full.right(),
+                        top..=bottom,
+                    );
+                    ui.painter().set(
+                        hint_slot,
+                        egui::Shape::rect_filled(tint, 2.0, p.accent.gamma_multiply(0.08)),
+                    );
+                    let bar = egui::Rect::from_x_y_ranges(
+                        (out.galley_pos.x - S1 - 2.0)..=(out.galley_pos.x - S1),
+                        top..=bottom,
+                    );
+                    ui.painter().rect_filled(bar, 0.0, p.accent);
+                }
                 // Line numbers in the gutter (one per logical line).
                 let painter = ui.painter();
                 let mut line = 1usize;
@@ -4350,6 +4410,42 @@ fn clip_error(e: &str) -> String {
     }
 }
 
+/// Cache of the "what would Cmd+Enter run" highlight.
+#[derive(Default)]
+struct RunHint {
+    key: Option<(u64, Range<usize>)>,
+    range: Option<Range<usize>>,
+}
+
+impl RunHint {
+    /// Byte range of the statement(s) `select_to_run` picks for this caret /
+    /// selection, from the first start to the last end; None for an empty
+    /// editor. Recomputed only when the text or the cursor changed.
+    fn get(&mut self, text: &str, cursor: Range<usize>) -> Option<Range<usize>> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut h);
+        let key = (h.finish(), cursor.clone());
+        if self.key.as_ref() != Some(&key) {
+            self.range = run_hint_range(text, cursor);
+            self.key = Some(key);
+        }
+        self.range.clone()
+    }
+}
+
+/// See `RunHint::get` (pure, tested).
+fn run_hint_range(text: &str, cursor: Range<usize>) -> Option<Range<usize>> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    let sel = (cursor.start != cursor.end).then(|| cursor.clone());
+    let picked = sql::select_to_run(text, cursor.end.min(text.len()), sel);
+    let first = picked.first()?;
+    let last = picked.last()?;
+    Some(first.range.start..last.range.end)
+}
+
 fn char_to_byte(s: &str, char_idx: usize) -> usize {
     s.char_indices()
         .nth(char_idx)
@@ -4526,6 +4622,27 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn run_hint_follows_caret_and_selection() {
+        let text = "select 1;\nselect 2;\n\nselect 3";
+        // Caret inside the second statement.
+        let r = run_hint_range(text, 13..13).unwrap();
+        assert_eq!(&text[r], "select 2");
+        // A selection over the first two picks both.
+        let r = run_hint_range(text, 2..14).unwrap();
+        assert_eq!(&text[r], "select 1;\nselect 2");
+        // Empty editor: nothing.
+        assert_eq!(run_hint_range("  \n", 0..0), None);
+    }
+
+    #[test]
+    fn run_hint_cache_recomputes_on_change() {
+        let mut h = RunHint::default();
+        assert_eq!(h.get("select 1", 0..0), Some(0..8));
+        assert_eq!(h.get("select 1", 0..0), Some(0..8));
+        assert_eq!(h.get("select 1; select 22", 15..15), Some(10..19));
     }
 
     #[test]
