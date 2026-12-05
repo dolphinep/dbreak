@@ -32,7 +32,7 @@ PGHOST=127.0.0.1 PGPORT=55439 PGUSER=breakfast PGPASSWORD=breakfast PGDATABASE=b
 ```
 Dev switches (`README.md` → Run): `DBREAK_AUTORUN=1`, `DBREAK_EDITOR="…"`,
 `DBREAK_SCREENSHOT=path.png`, `DBREAK_THEME=light|dark`,
-`DBREAK_DEMO=stage|submit|table:<t>|ddl:<t>|complete|history|plan|chain|palette`,
+`DBREAK_DEMO=stage|submit|table:<t>|ddl:<t>|complete|history|plan|chain|palette` (W2c: `import|find|goto|goto-col`),
 V2: `sort|newrow|transpose|record|viewer|viewer-image|filter|export|fk`;
 `DBREAK_EXPORT_DIR=dir` for whole-result exports (shoot `export` with it).
 V3: `sources|readonly|readonly-allow|editor` (the `v3-*.png` shots); `--workspace <name>`;
@@ -73,6 +73,15 @@ Explorer right-click menus on 4 levels live in `src/app/menus.rs` (menus push `E
 writes go through `run_explorer_write` (prod guard + confirmation always + schema refresh) or the confirmation dialog
 (`ConfirmWhat::DeleteSource`). Demos `menus` (table menu → `w2-menu-table.png`), `menus:source` (→ `w2-menu-source.png`),
 `menus:schema`, `menus:column`, `menus:rename` (stops at the dialog); `w2-titlebar.png` = `DBREAK_AUTORUN=1`.
+W2c: Import from CSV = `src/import.rs` (pure: decode, parser, sniffer, type guesses, CREATE / INSERT / COPY text) +
+`src/app/import_dialog.rs` (window, guard + `ConfirmWhat::Import`) + `Request::Import` in the driver worker (one
+transaction, progress, cancel = rollback; `Driver::copy_in` = PostgreSQL COPY, else 500-row INSERTs). Find in files =
+`src/find.rs` (pure: query → regex, line search, usage query) + `src/app/find_panel.rs` (`Tab::Find`, on-demand tool tab;
+search thread; Go to column / routine DDL). `Driver::load_routines` (PG, MySQL; sources ask after each schema load).
+Demos `import` (window over `demo/import-sample.csv`; imports nothing, no DB side effects → `w2-import.png`), `find`,
+`goto`, `goto-col` (→ `w2-find.png`, `w2-goto.png`, `w2-goto-col.png`; want `demo/seed-w2c.sql`, the `reports` schema
+with a view + function, loaded by `up.sh`). The live test `pg_live_import_uses_copy` creates and drops
+`public.w2c_live_import` in the demo DB.
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
@@ -95,7 +104,8 @@ editor) · `src/app/files.rs` (consoles as .sql files, Queries panel, snippets, 
 `src/erd/` (V4, pure + tested: `model.rs` schema → tables + relations, `layout.rs` layered auto-layout,
 `geom.rs` cards / edges / crow's feet, `graph.rs` force layout, `svg.rs`, `png.rs` via resvg; `canvas.rs` egui painter) ·
 `src/env.rs` (W1a: `DBREAK_*` / deprecated `DATAFASTZ_*` lookup, config dir move, Output notes) ·
-`src/lint.rs` (W1a dangerous-statement linter, pure) · `src/app/confirm.rs` (W1a confirmation dialog: submit /
+`src/import.rs` + `src/app/import_dialog.rs` (W2c Import from CSV) · `src/find.rs` + `src/app/find_panel.rs`
+(W2c Find in files / Go to) · `src/lint.rs` (W1a dangerous-statement linter, pure) · `src/app/confirm.rs` (W1a confirmation dialog: submit /
 staging / truncate-drop / commit / linter) · `src/app/export_dialog.rs` (W1a Export window + save picker) ·
 `src/app/about.rs` · `src/app/toolwin.rs` (W1b tool window: Results strip, Problems) · `src/app/terminal.rs` (V6 env, pre-connect, external terminal scripts + popup) ·
 `src/app/titlebar.rs` (W2b title bar: env / setting rule, viewport builder, drag + window buttons) ·
@@ -114,6 +124,6 @@ introspection, run, export, cancel, read-only; new engine = a new `Kind` + one f
 URL parser, paths, snippets) · `src/secrets.rs` (keychain + session memory) · `src/tunnel.rs` (russh port forward) · `src/sql.rs` (split, select-to-run, identifiers, `:name`
 parameters, read/write classifier) · `src/complete.rs` · `src/ddl.rs` · `src/export.rs` · `src/plan.rs` ·
 `assets/fonts/` (Inter subset without PUA, IBM Plex Mono, IBM Plex Sans Thai Looped; OFL) · `docs/` (logo, screenshots, plan, devlog) ·
-`demo/` (seed, `seed-erd.sql` shop schema, up script; V5: `sqlite.sh` → `demo/shop.sqlite` (git-ignored)
+`demo/` (seed, `seed-erd.sql` shop schema, `seed-w2c.sql` reports schema, `import-sample.csv`, up script; V5: `sqlite.sh` → `demo/shop.sqlite` (git-ignored)
 from `seed-sqlite.sql`, `mysql.sh` → `bfz-datagrip-mysql` (mysql:8, 127.0.0.1:33069, breakfast/breakfast) +
 `seed-mysql.sql`). MongoDB is out of scope.

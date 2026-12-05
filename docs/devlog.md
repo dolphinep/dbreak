@@ -1,5 +1,107 @@
 # DBreak devlog (DataFastz until 5 Dec 2026)
 
+## W2c — Import from CSV, Go to anything, Find in files (Dec 2026)
+
+The §2 extras of the v3 plan that belong to W2. Three commits (release build ~30 s
+incremental, a screenshot run ~10 s, `cargo test` 189 passed / 7 ignored).
+
+### Import: sniffing rules
+
+- **Text.** Read 1 MiB for the dialog (cut at the last full line), the whole
+  file in the worker. UTF-8 only: a BOM is dropped, invalid bytes are decoded
+  lossily and the window says so (no legacy code pages; TIS-620 files need
+  converting first).
+- **Parser.** A small state machine instead of a crate: quoted fields may
+  hold the delimiter, doubled quotes and line breaks; `\r\n` and `\n` both end
+  a record; a blank line is skipped, but a lone `""` is a record with one
+  empty field (a test caught the first version dropping it).
+- **Delimiter.** For each of `,` `;` Tab `|`: parse the first 30 records (of
+  the first 50 lines) and
+  count how many have the same field count (> 1) as the first one; the
+  highest count wins, ties go to more fields, then to that order. `1;2,5;x`
+  is `;` (European decimals), not `,`.
+- **Quote.** `'` only when fields open with it more often than with `"`.
+- **Header.** The first record is a header when every cell is non-empty,
+  distinct and not a number / date / bool, *and* there is no data below it,
+  or some column below it is not text, or every header cell looks like an
+  identifier.
+- **Types** (first 1 000 data rows; empty cells and the null text are NULL and
+  make the column nullable): integers without leading zeros (`007` is a code,
+  stays text) → int, or bigint past i32; anything `f64` parses with digits,
+  `.` and exponent only → float (`inf`, `1,234` stay text); `true/false/t/f/
+  yes/no/y/n` → bool (`0/1` stay int: ambiguous); `YYYY-MM-DD` with a real
+  month/day → date; `date[ T]HH:MM[:SS[.fff]][Z|±HH[:MM]]` → timestamp.
+  Mixed columns widen int → bigint → float and date → timestamp; anything
+  else mixed is text. Per engine: PG `integer/bigint/numeric/boolean/date/
+  timestamp/text`, MySQL `int/bigint/double/boolean/date/datetime(6)/
+  varchar(255)` (or `text` past 255 chars), SQLite `INTEGER/REAL/DATE/
+  TIMESTAMP/TEXT`. Booleans go to MySQL / SQLite as `1` / `0`.
+- **Bug:** the timestamp check sliced `v[..10]` on byte offsets; Thai menu
+  names longer than 16 bytes panicked the first demo run ("not a char
+  boundary"). Now non-ASCII values skip that check; a test keeps it.
+
+### COPY vs INSERT
+
+- One transaction per import, on the source's console session (the
+  introspection session is read-only): `BEGIN` → CREATE / TRUNCATE → rows →
+  `COMMIT`; any error or Cancel → `ROLLBACK`, so a failed import leaves
+  nothing behind — except on MySQL, where `CREATE TABLE` / `TRUNCATE` commit
+  implicitly (said in the window's footer). An open manual transaction in
+  that console refuses the import instead of mixing with it.
+- PostgreSQL: `Driver::copy_in` streams `COPY t (cols) FROM STDIN WITH
+  (FORMAT csv, NULL '\N')` through tokio-postgres' `CopyInSink` in 5 000-row
+  chunks (progress per chunk; dropping the sink without `finish` aborts it).
+  We re-emit the CSV ourselves — every value quoted, NULL as unquoted `\N` —
+  so a cell holding the text `\N` stays text and the user's delimiter /
+  quote / null text never reach the server. Live test: 12 001 rows
+  (Thai text, booleans, numerics, one `\N` text cell) in **~80 ms**.
+- Others: multi-row `INSERT … VALUES (…), (…)` with bind parameters, 500 rows
+  per statement, capped at 65 000 parameters (PG / MySQL wire limit) or
+  32 000 (SQLite) divided by the column count. PostgreSQL's INSERT path (an
+  engine without COPY would use it; also the fallback) casts each placeholder
+  `$n::<column type>` because DML parameters are sent as text. SQLite test:
+  1 203 rows in 3 batches, progress 0 / 500 / 1 000 / 1 203, then a
+  cancelled second run that rolls back.
+- Guard: a closed guarded source refuses (log + toast + message in the
+  window); staging (unless "don't ask again") and prod with writes open go
+  through the W1a dialog with the CREATE / COPY preview (`ConfirmWhat::Import`
+  restarts the import, the window stays open for progress).
+
+### Go to anything / Find in files
+
+- `Driver::load_routines`: PG from `pg_proc` (skips extension members, prints
+  `pg_get_functiondef`), MySQL from `information_schema.routines` +
+  `parameters` with a definition rebuilt from the catalog (no `SHOW CREATE`,
+  which needs more privileges); SQLite has none. Sources ask for them after
+  every schema load (the MCP server's sessions never ask).
+- Palette: one more row per column, view, routine and query file; the fuzzy
+  scorer copes on the demo DB without caching. Column hits open the table and set
+  `goto_col`; the grid consumes it once the page has that column, scrolls
+  the header into view and fades an accent fill over 1.2 s.
+- Find: one regex (escape unless regex, `\b…\b` for whole words, `(?i)`
+  unless match case), line by line over (open consoles, unopened
+  `queries/*.sql` read on the thread, snippets, objects). Objects are
+  searched as text: `schema.name`, one `name.column type` line per column,
+  then the view / routine definition — line numbers then say what a click
+  opens (table / column / DDL). Capped at 2 000 hits; on the demo
+  workspace a search returns before the next frame.
+- Find usages builds `(?:qualifier\.)?name` as a whole-word regex: it finds
+  `menu.price`, `m.price` and bare `price`, which also means
+  `products.price` shows up for "usages of menu.price" — without a SQL
+  resolver we cannot tell aliases apart. Good enough for "where is this
+  used"; a real resolver is W4 material.
+- egui 0.38: `DroppedFile` is a trait now (`path()`), not the old struct;
+  ⌘⇧F is consumed at the top of the frame because the result grid's ⌘F
+  handler would otherwise match it first (egui ignores the extra Shift).
+
+### Left out
+
+- Encodings other than UTF-8; Excel / JSON import; a column-type editor for
+  existing tables; per-row error reports (the whole import rolls back).
+- Find: replace, file masks, search in result grids or history.
+- Drag-and-drop was built, but only checked in code: the screenshot runs
+  cannot drag a file onto the window.
+
 ## W2b — custom title bar, right-click menus (Dec 2026)
 
 Items 3 and 5 of the owner's v3 list. Three commits, ~45 min of agent time

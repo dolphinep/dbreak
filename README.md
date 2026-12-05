@@ -12,6 +12,51 @@ like one release at a time. Named after the channel, breakfastz.
 
 ![DBreak V1: the new shell, connected, a console with a result and the explorer open](docs/screenshots/v1-shell.png)
 
+## W2c — Import from CSV, Go to anything, Find in files
+
+v3 / W2 extras (`docs/PLAN.md` → v3; plan §2 "Import CSV", "Find in files /
+Find usages", "Go to … columns / views / functions"):
+
+- **Import from CSV.** Right-click a table → *Import from CSV…* (into it), a
+  schema → *Import from CSV…* (new table), the palette, or drop a `.csv` on
+  the window while the explorer is open. The window looks like the Export
+  window: the file, the format the sniffer guessed (delimiter `,` `;` Tab `|`,
+  quote, header row, null text), new table (schema + name from the file) or
+  existing table (+ *truncate first*), a mapping grid (include, file column,
+  guessed type, target column, SQL type) and a 10-row preview. Text is UTF-8
+  (a BOM is dropped; other bytes are replaced with a warning). Types come from
+  the first 1 000 rows: bool / int / bigint / float / date / timestamp / text,
+  nullable, longest value; `007` stays text. The import runs in one
+  transaction on the source's console session with a progress bar and Cancel
+  (rollback): PostgreSQL streams `COPY … FROM STDIN` (12 001 rows in ~80 ms
+  on the demo DB), SQLite and MySQL send 500-row `INSERT`s with bind
+  parameters. MySQL commits `CREATE TABLE` by itself, so a cancelled import
+  there keeps the empty table. The prod guard refuses closed sources;
+  staging (and prod with writes open) asks through the confirmation dialog
+  first, which shows the CREATE / COPY statements.
+- **Go to anything (⌘K).** Besides commands and tables the palette now lists
+  every column as `table.column` (schema first outside `public` / `main`),
+  views and functions / procedures (PostgreSQL, MySQL; they open their DDL)
+  and saved query files, each with a badge. Picking a column opens its table,
+  scrolls the column into view and flashes its header.
+- **Find in files (⌘⇧F).** A `Find` tab in the tool window searches the
+  open consoles (unsaved text included), the workspace's `queries/*.sql`,
+  snippets, and schema objects (table and column names, view definitions,
+  function bodies), with match case / whole word / regex. It runs on a
+  thread (Stop), groups hits per file / snippet / object and highlights the
+  match; Enter or a click opens the console at that line (match selected) or
+  the table / column / DDL. *Find usages* on a table or column in the
+  explorer is the same search, pre-filled with `(?:menu\.)?price`-style
+  patterns so both qualified and bare uses show up.
+
+![W2c: Import from CSV — sniffed format, new table, mapping with guessed types, preview with Thai text, a quoted comma and an empty cell](docs/screenshots/w2-import.png)
+
+![W2c: Find usages of menu.price — the console, the menu table, a view and other tables](docs/screenshots/w2-find.png)
+
+![W2c: Go to anything — columns, a view and its DDL for "price"](docs/screenshots/w2-goto.png)
+
+![W2c: picking a column opens the table with the column in view and its header flashing](docs/screenshots/w2-goto-col.png)
+
 ## W2b — custom title bar, right-click menus
 
 v3 / W2 items 3 and 5 (`docs/PLAN.md` → v3):
@@ -30,7 +75,7 @@ v3 / W2 items 3 and 5 (`docs/PLAN.md` → v3):
     `select * from …` · Copy name · Copy qualified name · Paste name into
     console · Show DDL · Show in ERD (the schema's diagram of that source, the
     table selected) · ERD of table + neighbours · Export data… (the Export
-    window on the whole table) · Import from CSV… (disabled until W2c) ·
+    window on the whole table) · Import from CSV… (W2c) ·
     Rename… / Truncate… / Drop… (tables) · Refresh.
   - *Schema:* New console (with `set search_path` / `use` typed in, not run) ·
     ERD of schema · Export all tables… (one CSV per table into a folder you
@@ -618,6 +663,7 @@ W1a adds `highlight`, `confirm` (nothing is run), `about`, and `export` now open
 W1b adds `layout` (three tables beside the console, a result in the bottom pane, a linter finding), `transpose` is the whole-page grid and `record` the Record view, and `erd` draws the prod copy of a dev + prod pair; `DBREAK_RESULTS=inline|bottom` overrides the results placement.
 W2a adds `terminal` (an in-app tab for a prod copy of the env source: `psql` connects from the environment, then `\dt`; it needs `psql` on PATH or Homebrew's `libpq`) and `terminal-colors` (the colour test) — the `w2-*.png` shots; both run `/bin/sh` with a plain prompt in a folder under the temp dir, never your shell's rc files. The V6 popup shot `v6-terminal.png` is kept as it was.
 W2b adds `menus` (a table's right-click menu held open → `w2-menu-table.png`), `menus:source` (→ `w2-menu-source.png`), `menus:schema`, `menus:column` and `menus:rename` (Rename public.menu → menus stops at the confirmation dialog; nothing runs); `DBREAK_TITLEBAR=native|custom` picks the title bar for one run (`w2-titlebar.png` = `DBREAK_AUTORUN=1`, no demo).
+W2c adds `import` (the Import window on `demo/import-sample.csv`, new table `public.import_sample`; nothing is imported → `w2-import.png`), `find` (usages of `menu.price` in the Find tab → `w2-find.png`), `goto` (palette with `price` → `w2-goto.png`) and `goto-col` (`shop.reviews.body` opened from Go to → `w2-goto-col.png`); `find` / `goto` want `demo/seed-w2c.sql` (loaded by `demo/up.sh`).
 The pre-rename `DATAFASTZ_*` names are still read when the `DBREAK_*` one is unset (deprecated; a line in Output says so).
 `--workspace <name>` (or `-w`) opens a workspace other than `default`; `--mcp` runs the MCP server on stdio instead of the window.
 
