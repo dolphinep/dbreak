@@ -63,6 +63,16 @@ is kept, the popup no longer opens by itself) and `terminal-colors` (→ `w2-ter
 Homebrew `libpq` on PATH — never the owner's shell rc, prompt or home path. Crates: `portable-pty` (PTY, MIT) +
 `vt100` 0.18 (parser, MIT); not `egui_term` (stuck on egui 0.31). Limits: no ligatures, no image protocols, full-screen
 TUIs best-effort (W2b: resize edge cases, scroll regions, mouse reporting). Live PTY tests are `#[ignore]` (`cargo test live_ -- --ignored`).
+W2b: custom title bar — macOS keeps the native traffic lights over our top bar (`with_titlebar_shown(false)` +
+`with_fullsize_content_view`, 78 px left inset, none in full screen), Linux/Windows `with_decorations(false)` + our
+min/max/close; empty bar space = `StartDrag`, double-click = maximise. Setting `native_title_bar` (settings.json,
+Settings page + palette, read at start by `main.rs` via `app::titlebar_mode`) restores OS decorations next start;
+`DBREAK_TITLEBAR=native|custom` overrides for one run; demo/screenshot runs ignore the setting. Screenshot runs paint
+stand-in traffic lights (the OS draws the real ones outside the GL framebuffer) — say so wherever the shot is shown.
+Explorer right-click menus on 4 levels live in `src/app/menus.rs` (menus push `ExplorerAct`s; `schema_tree` runs them);
+writes go through `run_explorer_write` (prod guard + confirmation always + schema refresh) or the confirmation dialog
+(`ConfirmWhat::DeleteSource`). Demos `menus` (table menu → `w2-menu-table.png`), `menus:source` (→ `w2-menu-source.png`),
+`menus:schema`, `menus:column`, `menus:rename` (stops at the dialog); `w2-titlebar.png` = `DBREAK_AUTORUN=1`.
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
@@ -88,6 +98,8 @@ editor) · `src/app/files.rs` (consoles as .sql files, Queries panel, snippets, 
 `src/lint.rs` (W1a dangerous-statement linter, pure) · `src/app/confirm.rs` (W1a confirmation dialog: submit /
 staging / truncate-drop / commit / linter) · `src/app/export_dialog.rs` (W1a Export window + save picker) ·
 `src/app/about.rs` · `src/app/toolwin.rs` (W1b tool window: Results strip, Problems) · `src/app/terminal.rs` (V6 env, pre-connect, external terminal scripts + popup) ·
+`src/app/titlebar.rs` (W2b title bar: env / setting rule, viewport builder, drag + window buttons) ·
+`src/app/menus.rs` (W2b explorer menus, rename / export-schema / filter-column / properties, demos) ·
 `src/app/termview.rs` (W2a Terminal tab: terminal strip, cell grid painter, keys / selection / wheel, ANSI palette, demos) ·
 `src/term/` (W2a engine, UI-free: `state.rs` vt100 hooks + `TermState` snapshot + selection text (pure, tested), `input.rs` key → bytes
 (pure, tested), `pty.rs` `Terminal` = portable-pty shell + reader thread, write / resize / snapshot, kill on drop) · `src/app/assistant.rs` (V6 Assistant dock

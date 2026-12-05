@@ -1,5 +1,72 @@
 # DBreak devlog (DataFastz until 5 Dec 2026)
 
+## W2b — custom title bar, right-click menus (Dec 2026)
+
+Items 3 and 5 of the owner's v3 list. Three commits, ~45 min of agent time
+including shots (each release build ~30 s incremental, each screenshot run
+~10 s).
+
+### Title bar: what eframe 0.38 allowed
+
+- Everything the plan asked for exists in egui's `ViewportBuilder`:
+  `with_titlebar_shown(false)` maps to winit's `with_titlebar_transparent`,
+  `with_fullsize_content_view(true)` lets our GL view fill the title-bar
+  strip, `with_title_shown(false)` hides the text. The traffic lights stay
+  native (hover, full-screen green button, ⌥ zoom all come from macOS), so
+  there was no need to fall back to native decorations.
+- The macOS buttons keep the standard 28 px title-bar position; our top bar
+  is 40 px, so they sit ~6 px above its centre line. egui has no way to move
+  them (that needs `NSWindow` button frames via objc); left as is.
+- Drag: a `Sense::click_and_drag` surface for the whole bar is registered
+  *before* its widgets, so buttons and the source chip stay on top;
+  `drag_started` → `ViewportCommand::StartDrag`, double-click →
+  `Maximized(!maximized)` (macOS: zoom). This follows the drag rule only on
+  empty space, as asked.
+- Full screen: `viewport().fullscreen` drops the 78 px inset, because macOS
+  hides the buttons there. **Not tried by hand yet:** the green button,
+  ⌃⌘F, Mission Control, drag-to-other-display, and whether the transparent
+  title-bar strip still drags natively in addition to our StartDrag.
+- Linux / Windows: `with_decorations(false)` + our min / max / close. Not run
+  on those OSes here (no Linux desktop / Windows box in this session);
+  compiled only via `cfg!` branches that also build on macOS.
+- The setting has to be known *before* eframe builds the window, so
+  `main.rs` reads `settings.json` itself (`app::titlebar_mode`); demo and
+  screenshot runs skip the saved settings as always.
+- Quirk: `ctx.request_screenshot` captures our framebuffer only, and macOS
+  draws the traffic lights outside it; `screencapture` needs the Screen
+  Recording permission, which the agent's shell does not have. So screenshot
+  runs paint labelled stand-ins at the standard spot. README says so under
+  the shot.
+
+### Menus
+
+- Four levels as in the plan, all in `src/app/menus.rs`; the existing
+  `ExplorerAct` queue was kept (menus draw with `&self`, actions run after the
+  tree), with new acts for copy, console-with-select, schema console, ERD of
+  a table, export table / schema, rename, filter-by-column, external
+  terminal, properties.
+- Rename: `alter table s.t rename to n` for Postgres and SQLite (both reject
+  a qualified target); MySQL gets `s.n` because an unqualified target moves
+  the table to the session's default database. Tables only (SQLite cannot
+  rename views).
+- Explorer writes now share `run_explorer_write`: the source's console, the
+  prod guard, the dialog with `Check::Always`, and a schema refresh once the
+  console is idle again (there was no refresh after Truncate / Drop before).
+- Delete source moved from its own small window to the W1a dialog
+  (`ConfirmWhat::DeleteSource`, button "Delete", no "don't ask again").
+- Export data… opens (or reuses) the table tab and the Export window with
+  "Whole result" chosen; the preview fills in when the page arrives.
+- Export all tables… sends one `Request::Export` per table (CSV, the Export
+  window's defaults) through the source's console session; each file gets
+  the usual "Saved … rows" toast. Folder picker via `rfd::pick_folder`.
+- Filter by this column puts the filter-bar *draft* chip on that column with
+  an empty value focused (a chip with no value would filter `= ''`).
+- Copy URL builds `postgresql://user@host:port/db?sslmode=…` /
+  `mysql://…` / `sqlite://path`, percent-escaped, never the password; a test
+  reads it back with `parse_url`.
+- Demo menus are held open with `Popup::menu(..).open(true).at_position`
+  and shot 0.6 s later: the first try caught the popup mid fade-in.
+
 ## W2a — built-in terminal (Dec 2026)
 
 Item 2 (a) of the owner's v3 list: a terminal inside the tool window, the

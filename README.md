@@ -12,6 +12,49 @@ like one release at a time. Named after the channel, breakfastz.
 
 ![DBreak V1: the new shell, connected, a console with a result and the explorer open](docs/screenshots/v1-shell.png)
 
+## W2b — custom title bar, right-click menus
+
+v3 / W2 items 3 and 5 (`docs/PLAN.md` → v3):
+
+- **Title bar.** On macOS the native title bar is transparent and the window
+  content fills it: the red / yellow / green buttons stay where macOS puts
+  them, inside DBreak's top bar (the logo moves right of them). Empty top-bar
+  space drags the window; a double-click toggles maximise. In full screen the
+  space for the buttons goes away with them. Linux / Windows: no OS
+  decorations, and the bar draws minimise / maximise / close at the right.
+  Fallback: **Settings → Title bar → use the system title bar** (or the
+  palette's *Title bar: system*) brings the OS title bar back on the next
+  start; `DBREAK_TITLEBAR=native|custom` overrides it for one run.
+- **Right-click menus in the explorer, four levels.**
+  - *Table / view:* Open (reuses its tab) · Open in new tab · New console with
+    `select * from …` · Copy name · Copy qualified name · Paste name into
+    console · Show DDL · Show in ERD (the schema's diagram of that source, the
+    table selected) · ERD of table + neighbours · Export data… (the Export
+    window on the whole table) · Import from CSV… (disabled until W2c) ·
+    Rename… / Truncate… / Drop… (tables) · Refresh.
+  - *Schema:* New console (with `set search_path` / `use` typed in, not run) ·
+    ERD of schema · Export all tables… (one CSV per table into a folder you
+    pick) · Copy name · Refresh.
+  - *Data source:* Connect / Disconnect · New console · Refresh · Edit… ·
+    Duplicate… · Copy URL (never the password) · Open terminal here (in-app) ·
+    Open in external terminal · Properties (read-only summary) · Delete….
+  - *Column* (expand a table): Copy name · Filter by this column (opens the
+    table with the filter draft on that column, value focused) · Show in ERD.
+- **Writes stay guarded.** Rename (`ALTER TABLE … RENAME TO …` per dialect;
+  MySQL keeps the schema on the new name), Truncate and Drop go through the
+  prod guard and always show the confirmation dialog; the explorer refreshes
+  once they ran. Deleting a data source uses the same dialog.
+
+![W2b: the macOS window buttons inside DBreak's top bar](docs/screenshots/w2-titlebar.png)
+
+The three buttons in this shot are stand-ins painted by the screenshot mode:
+macOS draws the real ones outside the app's framebuffer, so a self-taken
+screenshot would show an empty gap there.
+
+![W2b: right-click on a table — open, console, copy, DDL, ERD, export, rename / truncate / drop](docs/screenshots/w2-menu-table.png)
+
+![W2b: right-click on a data source — connect, console, edit, copy URL, terminals, properties, delete](docs/screenshots/w2-menu-source.png)
+
 ## W2a — built-in terminal
 
 The first half of v3 / W2 (`docs/PLAN.md` → v3, item 2 (a)):
@@ -574,6 +617,7 @@ V5 adds `sqlite`, `mysql` and `engines`; V6 adds `assistant`, `ai-error`, `setti
 W1a adds `highlight`, `confirm` (nothing is run), `about`, and `export` now opens the Export window (the `w1-*.png` shots).
 W1b adds `layout` (three tables beside the console, a result in the bottom pane, a linter finding), `transpose` is the whole-page grid and `record` the Record view, and `erd` draws the prod copy of a dev + prod pair; `DBREAK_RESULTS=inline|bottom` overrides the results placement.
 W2a adds `terminal` (an in-app tab for a prod copy of the env source: `psql` connects from the environment, then `\dt`; it needs `psql` on PATH or Homebrew's `libpq`) and `terminal-colors` (the colour test) — the `w2-*.png` shots; both run `/bin/sh` with a plain prompt in a folder under the temp dir, never your shell's rc files. The V6 popup shot `v6-terminal.png` is kept as it was.
+W2b adds `menus` (a table's right-click menu held open → `w2-menu-table.png`), `menus:source` (→ `w2-menu-source.png`), `menus:schema`, `menus:column` and `menus:rename` (Rename public.menu → menus stops at the confirmation dialog; nothing runs); `DBREAK_TITLEBAR=native|custom` picks the title bar for one run (`w2-titlebar.png` = `DBREAK_AUTORUN=1`, no demo).
 The pre-rename `DATAFASTZ_*` names are still read when the `DBREAK_*` one is unset (deprecated; a line in Output says so).
 `--workspace <name>` (or `-w`) opens a workspace other than `default`; `--mcp` runs the MCP server on stdio instead of the window.
 
