@@ -179,6 +179,7 @@ pub trait Driver {
 pub struct ExportJob {
     pub sql: String,
     pub format: crate::export::Format,
+    pub opts: crate::export::Options,
     pub path: std::path::PathBuf,
     pub fetch: usize,
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -473,6 +474,7 @@ pub enum Request {
         id: u64,
         sql: String,
         format: crate::export::Format,
+        opts: crate::export::Options,
         path: std::path::PathBuf,
         fetch: usize,
         cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -796,6 +798,7 @@ fn worker(
                 id,
                 sql,
                 format,
+                opts,
                 path,
                 fetch,
                 cancel,
@@ -808,6 +811,7 @@ fn worker(
                     let job = ExportJob {
                         sql,
                         format,
+                        opts,
                         path: path.clone(),
                         fetch,
                         cancel,

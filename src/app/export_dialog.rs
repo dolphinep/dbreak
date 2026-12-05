@@ -1,0 +1,477 @@
+//! W1a: the Export window — format, scope, per-format options, destination
+//! (file via the native save dialog / clipboard / new console), a 5-row
+//! preview, and a one-click "Downloads" shortcut. ERD exports use the same
+//! destination picker (`pick_save_path`).
+
+use std::path::PathBuf;
+
+use egui::{Key, RichText};
+
+use super::*;
+use crate::export::{Format, Options};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Scope {
+    /// The rows on screen.
+    Page,
+    /// Every row, streamed through a server-side cursor (file only).
+    Whole,
+    /// The selected rows of the page (all columns).
+    Selected,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Dest {
+    File,
+    Clipboard,
+    /// SQL formats: the statements in a new console.
+    Console,
+}
+
+pub(super) struct ExportDialog {
+    /// Result tab uid.
+    pub result: u64,
+    pub format: usize,
+    pub scope: Scope,
+    pub dest: Dest,
+    pub opts: Options,
+    /// The delimiter as typed (one character; `\t` accepted).
+    pub delimiter: String,
+}
+
+impl ExportDialog {
+    pub fn new(result: u64) -> Self {
+        Self {
+            result,
+            format: 0,
+            scope: Scope::Page,
+            dest: Dest::File,
+            opts: Options::default(),
+            delimiter: ",".into(),
+        }
+    }
+}
+
+/// What the dialog decided this frame.
+enum Go {
+    /// Write with the chosen destination.
+    Export,
+    /// Straight to the Downloads folder (today's one-click behaviour).
+    Downloads,
+    Close,
+}
+
+/// Formats offered for a result: SQL UPDATE only with a primary key.
+fn formats(t: &ResultTab) -> Vec<Format> {
+    let table = t
+        .table()
+        .map(|(s, n, _)| format!("{s}.{n}"))
+        .unwrap_or_else(|| "my_table".to_owned());
+    let mut v = vec![
+        Format::Csv,
+        Format::Tsv,
+        Format::Json,
+        Format::Insert(table.clone()),
+    ];
+    if let Some(keys) = t.pk.clone().filter(|k| !k.is_empty()) {
+        v.push(Format::Update { table, keys });
+    }
+    v.push(Format::Markdown);
+    v.push(Format::Xlsx);
+    v
+}
+
+/// Destinations a format / scope combination allows.
+pub(super) fn dest_allowed(format: &Format, scope: Scope, dest: Dest) -> bool {
+    match dest {
+        Dest::File => true,
+        Dest::Clipboard => format.is_text() && scope != Scope::Whole,
+        Dest::Console => format.is_sql() && scope != Scope::Whole,
+    }
+}
+
+/// Page rows of a scope (whole result: the page, for the preview), without
+/// the hidden row-id column.
+fn scope_rows(t: &ResultTab, scope: Scope) -> (Vec<db::Column>, Vec<Vec<Option<String>>>) {
+    let Some(page) = t.page.as_ref() else {
+        return (Vec::new(), Vec::new());
+    };
+    let hidden = t.hidden_col();
+    let keep = |row: &Vec<Option<String>>| -> Vec<Option<String>> {
+        row.iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != hidden)
+            .map(|(_, v)| v.clone())
+            .collect()
+    };
+    let columns = page
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != hidden)
+        .map(|(_, c)| c.clone())
+        .collect();
+    let rows: Vec<Vec<Option<String>>> = match (scope, t.selected) {
+        (Scope::Selected, Some((a, _))) => {
+            let b = t.sel_end.map(|(r, _)| r).unwrap_or(a);
+            page.rows
+                .iter()
+                .skip(a.min(b))
+                .take(a.max(b) - a.min(b) + 1)
+                .map(keep)
+                .collect()
+        }
+        (Scope::Selected, None) => Vec::new(),
+        _ => page.rows.iter().map(keep).collect(),
+    };
+    (columns, rows)
+}
+
+impl DBreakApp {
+    pub(super) fn open_export_dialog(&mut self, result: u64) {
+        self.export_dlg = Some(ExportDialog::new(result));
+    }
+
+    /// Native "save as" starting in the remembered export folder; the folder
+    /// of the chosen file is remembered (settings.json). None = cancelled.
+    /// Demo / screenshot runs never open it: they get the default file.
+    pub(super) fn pick_save_path(&mut self, name: &str, ext: &str) -> Option<PathBuf> {
+        let default = export::file_path(name, ext);
+        if self.demo.is_some() || self.screenshot_path.is_some() {
+            return Some(default);
+        }
+        let file_name = default.file_name()?.to_string_lossy().into_owned();
+        let dir = if self.export_dir.is_empty() {
+            export::save_dir()
+        } else {
+            PathBuf::from(&self.export_dir)
+        };
+        let path = rfd::FileDialog::new()
+            .set_directory(&dir)
+            .set_file_name(&file_name)
+            .add_filter(ext, &[ext])
+            .save_file()?;
+        if let Some(parent) = path.parent() {
+            self.export_dir = parent.to_string_lossy().into_owned();
+        }
+        Some(path)
+    }
+
+    pub(super) fn export_window(&mut self, ctx: &egui::Context) {
+        let Some(uid) = self.export_dlg.as_ref().map(|d| d.result) else {
+            return;
+        };
+        let Some((ci, ti)) = self.find_result(uid) else {
+            self.export_dlg = None;
+            return;
+        };
+        let Some(dlg) = self.export_dlg.as_mut() else {
+            return;
+        };
+        let t = &self.consoles[ci].tabs[ti];
+        let p = crate::ui::tokens::pal_ctx(ctx);
+        let fmts = formats(t);
+        dlg.format = dlg.format.min(fmts.len() - 1);
+        let has_selection = t.selected.is_some();
+        let title = t.title.clone();
+        let mut go: Option<Go> = None;
+        egui::Window::new(format!("{}  Export", icon::EXPORT))
+            .id(egui::Id::unique("export_dialog"))
+            .fade_in(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(560.0);
+                ui.label(RichText::new(&title).size(FS_SMALL).color(p.text_dim));
+                ui.add_space(S2);
+                egui::Grid::new("export_grid")
+                    .num_columns(2)
+                    .spacing([S3, S2])
+                    .show(ui, |ui| {
+                        ui.label("Format");
+                        egui::ComboBox::from_id_salt("export_format")
+                            .selected_text(fmts[dlg.format].label())
+                            .width(200.0)
+                            .show_ui(ui, |ui| {
+                                for (i, f) in fmts.iter().enumerate() {
+                                    ui.selectable_value(&mut dlg.format, i, f.label());
+                                }
+                            });
+                        ui.end_row();
+
+                        ui.label("Rows");
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut dlg.scope, Scope::Page, "Current page");
+                            ui.selectable_value(&mut dlg.scope, Scope::Whole, "Whole result")
+                                .on_hover_text(
+                                    "every row, streamed through a server-side cursor to a file",
+                                );
+                            ui.add_enabled_ui(has_selection, |ui| {
+                                ui.selectable_value(
+                                    &mut dlg.scope,
+                                    Scope::Selected,
+                                    "Selected rows",
+                                )
+                            });
+                        });
+                        ui.end_row();
+
+                        let f = &fmts[dlg.format];
+                        ui.label("Options");
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                if *f == Format::Csv {
+                                    ui.label(RichText::new("delimiter").color(p.text_dim));
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut dlg.delimiter)
+                                            .desired_width(28.0)
+                                            .char_limit(2),
+                                    );
+                                }
+                                if matches!(f, Format::Csv | Format::Tsv | Format::Xlsx) {
+                                    ui.checkbox(&mut dlg.opts.header, "header row");
+                                }
+                                if matches!(f, Format::Csv | Format::Tsv) {
+                                    ui.checkbox(&mut dlg.opts.quote_all, "quote all");
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                if matches!(
+                                    f,
+                                    Format::Csv | Format::Tsv | Format::Markdown | Format::Xlsx
+                                ) {
+                                    ui.label(RichText::new("null as").color(p.text_dim));
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut dlg.opts.null_as)
+                                            .desired_width(70.0)
+                                            .hint_text(if *f == Format::Markdown {
+                                                "NULL"
+                                            } else {
+                                                "(empty)"
+                                            }),
+                                    );
+                                }
+                                if !f.is_sql() {
+                                    ui.checkbox(&mut dlg.opts.transpose, "transpose");
+                                } else {
+                                    dlg.opts.transpose = false;
+                                }
+                            });
+                        });
+                        ui.end_row();
+
+                        ui.label("To");
+                        ui.horizontal(|ui| {
+                            for (d, label) in [
+                                (Dest::File, "File…"),
+                                (Dest::Clipboard, "Clipboard"),
+                                (Dest::Console, "New console"),
+                            ] {
+                                let ok = dest_allowed(f, dlg.scope, d);
+                                ui.add_enabled_ui(ok, |ui| {
+                                    ui.selectable_value(&mut dlg.dest, d, label)
+                                });
+                            }
+                        });
+                        ui.end_row();
+                    });
+                // Keep the destination valid for the format / scope.
+                if !dest_allowed(&fmts[dlg.format], dlg.scope, dlg.dest) {
+                    dlg.dest = Dest::File;
+                }
+                dlg.opts.delimiter = match dlg.delimiter.as_str() {
+                    "\\t" => '\t',
+                    s => s.chars().next().unwrap_or(','),
+                };
+
+                ui.add_space(S2);
+                ui.label(
+                    RichText::new("Preview (5 rows)")
+                        .size(FS_SMALL)
+                        .color(p.text_faint),
+                );
+                let (columns, mut rows) = scope_rows(t, dlg.scope);
+                rows.truncate(5);
+                let f = &fmts[dlg.format];
+                let preview = if *f == Format::Xlsx {
+                    // A workbook is binary: show it as the sheet's table.
+                    let o = Options {
+                        null_as: dlg.opts.null_as.clone(),
+                        transpose: dlg.opts.transpose,
+                        ..Options::default()
+                    };
+                    export::render(&Format::Markdown, &o, &columns, &rows)
+                } else {
+                    export::render(f, &dlg.opts, &columns, &rows)
+                };
+                let preview = match preview {
+                    Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+                    Err(e) => e,
+                };
+                egui::Frame::new()
+                    .fill(p.surface2)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .corner_radius(4)
+                    .inner_margin(Margin::same(S2 as i8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(540.0);
+                        egui::ScrollArea::both().max_height(150.0).show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(preview).monospace().size(11.5))
+                                    .extend(),
+                            );
+                        });
+                    });
+                ui.add_space(S3);
+                ui.horizontal(|ui| {
+                    let label = match dlg.dest {
+                        Dest::File => "Export…",
+                        Dest::Clipboard => "Copy",
+                        Dest::Console => "Open in console",
+                    };
+                    if w::primary_button(ui, true, icon::EXPORT, label).clicked() {
+                        go = Some(Go::Export);
+                    }
+                    if ui
+                        .button(format!("{}  Downloads", icon::DOWNLOAD_SIMPLE))
+                        .on_hover_text(format!("save straight to {}", export::save_dir_label()))
+                        .clicked()
+                    {
+                        go = Some(Go::Downloads);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        go = Some(Go::Close);
+                    }
+                });
+            });
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            go = Some(Go::Close);
+        }
+        let Some(go) = go else {
+            return;
+        };
+        let Some(dlg) = self.export_dlg.take() else {
+            return;
+        };
+        if let Go::Close = go {
+            return;
+        }
+        let format = fmts[dlg.format].clone();
+        let downloads = matches!(go, Go::Downloads);
+        let dest = if downloads { Dest::File } else { dlg.dest };
+        let path = if dest == Dest::File {
+            if downloads {
+                Some(export::file_path(&title, format.ext()))
+            } else {
+                match self.pick_save_path(&title, format.ext()) {
+                    Some(p) => Some(p),
+                    None => {
+                        // Cancelled the native dialog: keep the window open.
+                        self.export_dlg = Some(dlg);
+                        return;
+                    }
+                }
+            }
+        } else {
+            None
+        };
+        // Whole result to a file: stream it through the console's session.
+        if dlg.scope == Scope::Whole {
+            if let Some(path) = path {
+                let prev = self.active;
+                self.active = ci;
+                self.start_export_to(ti, format, dlg.opts.clone(), path);
+                self.active = prev;
+            }
+            return;
+        }
+        let t = &self.consoles[ci].tabs[ti];
+        let (columns, rows) = scope_rows(t, dlg.scope);
+        let n = rows.len();
+        let bytes = match export::render(&format, &dlg.opts, &columns, &rows) {
+            Ok(b) => b,
+            Err(e) => {
+                self.log(format!("export failed: {e}"), true);
+                return;
+            }
+        };
+        let what = format!("{n} row{}", if n == 1 { "" } else { "s" });
+        match (dest, path) {
+            (Dest::File, Some(path)) => {
+                let r = export::write_file(&path, &bytes);
+                match r {
+                    Ok(()) => {
+                        self.log(format!("saved {} ({what})", path.display()), false);
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        self.notify(ToastKind::Success, format!("Saved {name} · {what}"));
+                    }
+                    Err(e) => self.log(format!("export failed: {e}"), true),
+                }
+            }
+            (Dest::Clipboard, _) => {
+                ctx.copy_text(String::from_utf8_lossy(&bytes).into_owned());
+                self.notify(
+                    ToastKind::Info,
+                    format!("Copied {what} as {}", format.label()),
+                );
+            }
+            (Dest::Console, _) => {
+                let id = self.consoles[ci].source.clone();
+                self.new_console_bound(&id);
+                let c = self.active;
+                self.consoles[c].editor = String::from_utf8_lossy(&bytes).into_owned();
+                self.notify(
+                    ToastKind::Info,
+                    format!("{what} as {} in a new console", format.label()),
+                );
+            }
+            (Dest::File, None) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn destinations_follow_format_and_scope() {
+        let ins = Format::Insert("t".into());
+        assert!(dest_allowed(&ins, Scope::Page, Dest::Console));
+        assert!(!dest_allowed(&Format::Csv, Scope::Page, Dest::Console));
+        assert!(!dest_allowed(&Format::Xlsx, Scope::Page, Dest::Clipboard));
+        assert!(!dest_allowed(&Format::Csv, Scope::Whole, Dest::Clipboard));
+        assert!(dest_allowed(&Format::Xlsx, Scope::Whole, Dest::File));
+    }
+
+    #[test]
+    fn selected_scope_takes_the_row_range_without_hidden_columns() {
+        let col = |n: &str| db::Column {
+            name: n.into(),
+            type_name: "text".into(),
+            kind: db::TypeKind::Text,
+        };
+        let row = |v: &str| vec![Some(v.to_owned()), Some(format!("{v}!"))];
+        let t = ResultTab {
+            page: Some(db::Page {
+                columns: vec![col("a"), col("b")],
+                rows: vec![row("1"), row("2"), row("3"), row("4")],
+                offset: 0,
+                page_size: 500,
+                total: 4,
+                precise: true,
+            }),
+            selected: Some((2, 0)),
+            sel_end: Some((1, 1)),
+            ..Default::default()
+        };
+        let (cols, rows) = scope_rows(&t, Scope::Selected);
+        assert_eq!(cols.len(), 2);
+        assert_eq!(rows, vec![row("2"), row("3")]);
+        assert_eq!(scope_rows(&t, Scope::Page).1.len(), 4);
+    }
+}

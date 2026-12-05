@@ -649,8 +649,12 @@ async fn export(
                         Column::new(n.clone(), types.get(i).cloned().unwrap_or_default(), &PG)
                     })
                     .collect();
-                let (w, head) = crate::export::Writer::start(job.format.clone(), columns)
-                    .map_err(anyhow::Error::msg)?;
+                let (w, head) = crate::export::Writer::start_with(
+                    job.format.clone(),
+                    job.opts.clone(),
+                    columns,
+                )
+                .map_err(anyhow::Error::msg)?;
                 file.write_all(head.as_bytes())?;
                 writer = Some(w);
             }
@@ -662,7 +666,7 @@ async fn export(
             progress(w.rows());
         }
         if let Some(w) = &writer {
-            file.write_all(w.finish().as_bytes())?;
+            file.write_all(&w.finish_bytes().map_err(anyhow::Error::msg)?)?;
         }
         file.flush()?;
         client.simple_query("CLOSE _dfz_export").await?;

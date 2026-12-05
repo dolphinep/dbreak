@@ -668,8 +668,9 @@ fn export_blocking(
                 .zip(types)
                 .map(|(n, t)| Column::new(n.clone(), t.clone().unwrap_or_default(), &SQLITE))
                 .collect();
-            let (w, head) = crate::export::Writer::start(job.format.clone(), columns)
-                .map_err(anyhow::Error::msg)?;
+            let (w, head) =
+                crate::export::Writer::start_with(job.format.clone(), job.opts.clone(), columns)
+                    .map_err(anyhow::Error::msg)?;
             file.write_all(head.as_bytes())?;
             *writer = Some(w);
         }
@@ -701,7 +702,7 @@ fn export_blocking(
     }
     flush(&mut batch, &mut writer, &types)?;
     if let Some(w) = &writer {
-        file.write_all(w.finish().as_bytes())?;
+        file.write_all(&w.finish_bytes().map_err(anyhow::Error::msg)?)?;
     }
     file.flush()?;
     Ok((writer.map(|w| w.rows()).unwrap_or(0), cancelled))

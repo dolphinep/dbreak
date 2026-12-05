@@ -902,7 +902,8 @@ async fn export(
     }
     let mut file = std::io::BufWriter::new(std::fs::File::create(&job.path)?);
     let (mut writer, head) =
-        crate::export::Writer::start(job.format.clone(), columns).map_err(anyhow::Error::msg)?;
+        crate::export::Writer::start_with(job.format.clone(), job.opts.clone(), columns)
+            .map_err(anyhow::Error::msg)?;
     file.write_all(head.as_bytes())?;
     let mut batch: Vec<Vec<Option<String>>> = Vec::new();
     let mut cancelled = false;
@@ -936,7 +937,7 @@ async fn export(
             progress(writer.rows());
         }
     }
-    file.write_all(writer.finish().as_bytes())?;
+    file.write_all(&writer.finish_bytes().map_err(anyhow::Error::msg)?)?;
     file.flush()?;
     Ok((writer.rows(), cancelled))
 }

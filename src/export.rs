@@ -2,13 +2,16 @@
 //! JSON, INSERT, Markdown) and the streamed whole-result export (CSV, JSON,
 //! SQL INSERT, SQL UPDATE) written page by page by the db worker.
 
-use crate::driver::{Column, Page, TypeKind};
+#[cfg(test)]
+use crate::driver::Page;
+use crate::driver::{Column, TypeKind};
 use crate::sql::quote_ident;
 
 type Row = [Option<String>];
 
 /// RFC 4180-style CSV: header row, `"` doubled, fields quoted when needed,
 /// NULL as an empty field (an empty string is quoted `""` to stay distinct).
+#[cfg(test)]
 pub fn csv(page: &Page) -> String {
     csv_rows(&page.columns, page.rows.iter().map(|r| r.as_slice()))
 }
@@ -69,6 +72,7 @@ pub fn tsv<'a>(rows: impl Iterator<Item = &'a Row>) -> String {
 
 /// JSON array of objects; numbers and booleans are emitted bare, NULL as
 /// `null`, everything else as a string (values arrive in text format).
+#[cfg(test)]
 pub fn json(page: &Page) -> String {
     json_rows(&page.columns, page.rows.iter().map(|r| r.as_slice()))
 }
@@ -261,10 +265,12 @@ pub fn markdown<'a>(columns: &[Column], rows: impl Iterator<Item = &'a Row>) -> 
 
 // ------------------------------------------------------------ whole result
 
-/// Format of a streamed whole-result export.
+/// Format of an export (W1a: the Export dialog; also the streamed
+/// whole-result export written page by page by the db worker).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Format {
     Csv,
+    Tsv,
     Json,
     /// INSERT statements into this table (`schema.table` or a bare name).
     Insert(String),
@@ -273,39 +279,104 @@ pub enum Format {
         table: String,
         keys: Vec<String>,
     },
+    Markdown,
+    /// Excel workbook (one sheet, header row bold, numbers as numbers).
+    Xlsx,
 }
 
 impl Format {
     pub fn ext(&self) -> &'static str {
         match self {
             Format::Csv => "csv",
+            Format::Tsv => "tsv",
             Format::Json => "json",
             Format::Insert(_) | Format::Update { .. } => "sql",
+            Format::Markdown => "md",
+            Format::Xlsx => "xlsx",
         }
     }
 
     pub fn label(&self) -> &'static str {
         match self {
             Format::Csv => "CSV",
+            Format::Tsv => "TSV",
             Format::Json => "JSON",
             Format::Insert(_) => "SQL INSERT",
             Format::Update { .. } => "SQL UPDATE",
+            Format::Markdown => "Markdown table",
+            Format::Xlsx => "Excel (.xlsx)",
+        }
+    }
+
+    /// SQL statements (can open in a new console).
+    pub fn is_sql(&self) -> bool {
+        matches!(self, Format::Insert(_) | Format::Update { .. })
+    }
+
+    /// Text output (can go to the clipboard).
+    pub fn is_text(&self) -> bool {
+        !matches!(self, Format::Xlsx)
+    }
+}
+
+/// Per-format options from the Export dialog. The defaults reproduce the
+/// pre-W1a output byte for byte.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Options {
+    /// CSV field separator (TSV always uses a tab).
+    pub delimiter: char,
+    /// Column names as the first row (CSV / TSV / Excel).
+    pub header: bool,
+    /// Quote every CSV / TSV field, not only those that need it.
+    pub quote_all: bool,
+    /// Text written for NULL (CSV / TSV / Markdown / Excel). Empty = an empty
+    /// field ("NULL" in Markdown).
+    pub null_as: String,
+    /// Columns become rows (`column`, `#1`, `#2`, …). Buffers the rows.
+    pub transpose: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            delimiter: ',',
+            header: true,
+            quote_all: false,
+            null_as: String::new(),
+            transpose: false,
         }
     }
 }
 
 /// Writes a whole result chunk by chunk (one fetched page at a time), so
-/// the file never needs the full result in memory.
+/// the file never needs the full result in memory — except Excel and
+/// transposed output, which are built in `finish_bytes`.
 pub struct Writer {
     format: Format,
+    opts: Options,
     columns: Vec<Column>,
     keys: Vec<usize>,
     rows: usize,
+    /// Rows kept for Excel / transpose.
+    buffered: Vec<Vec<Option<String>>>,
 }
 
 impl Writer {
-    /// Start an export once the columns are known; returns the file head.
+    /// Start an export with default options; returns the file head.
+    #[allow(dead_code)]
     pub fn start(format: Format, columns: Vec<Column>) -> Result<(Self, String), String> {
+        Self::start_with(format, Options::default(), columns)
+    }
+
+    /// Start an export once the columns are known; returns the file head.
+    pub fn start_with(
+        format: Format,
+        opts: Options,
+        columns: Vec<Column>,
+    ) -> Result<(Self, String), String> {
+        if opts.transpose && format.is_sql() {
+            return Err("SQL statements cannot be transposed".into());
+        }
         let keys: Vec<usize> = match &format {
             Format::Update { keys, .. } => {
                 if keys.is_empty() {
@@ -322,26 +393,68 @@ impl Writer {
             }
             _ => Vec::new(),
         };
-        let head = match &format {
-            Format::Csv => csv_header(&columns),
-            Format::Json => "[".to_owned(),
-            Format::Insert(_) | Format::Update { .. } => String::new(),
+        let w = Self {
+            format,
+            opts,
+            columns,
+            keys,
+            rows: 0,
+            buffered: Vec::new(),
         };
-        Ok((
-            Self {
-                format,
-                columns,
-                keys,
-                rows: 0,
-            },
-            head,
-        ))
+        let head = if w.buffers() { String::new() } else { w.head() };
+        Ok((w, head))
+    }
+
+    fn buffers(&self) -> bool {
+        self.opts.transpose || self.format == Format::Xlsx
+    }
+
+    fn sep(&self) -> char {
+        match self.format {
+            Format::Tsv => '\t',
+            _ => self.opts.delimiter,
+        }
+    }
+
+    fn head(&self) -> String {
+        match &self.format {
+            Format::Csv | Format::Tsv if self.opts.header => {
+                let names: Vec<Option<String>> =
+                    self.columns.iter().map(|c| Some(c.name.clone())).collect();
+                self.delimited(&names)
+            }
+            Format::Json => "[".to_owned(),
+            Format::Markdown => markdown(&self.columns, std::iter::empty()),
+            _ => String::new(),
+        }
+    }
+
+    /// One CSV / TSV line with this writer's separator, quoting and NULL text.
+    fn delimited(&self, row: &[Option<String>]) -> String {
+        let sep = self.sep();
+        let fields: Vec<String> = row
+            .iter()
+            .map(|c| match c {
+                None => self.opts.null_as.clone(),
+                Some(v) if v.is_empty() => "\"\"".into(),
+                Some(v) if self.opts.quote_all || v.contains([sep, '"', '\n', '\r']) => {
+                    format!("\"{}\"", v.replace('"', "\"\""))
+                }
+                Some(v) => v.clone(),
+            })
+            .collect();
+        fields.join(&sep.to_string()) + "\n"
     }
 
     pub fn chunk(&mut self, rows: &[Vec<Option<String>>]) -> String {
+        if self.buffers() {
+            self.buffered.extend_from_slice(rows);
+            self.rows += rows.len();
+            return String::new();
+        }
         let it = rows.iter().map(|r| r.as_slice());
         let out = match &self.format {
-            Format::Csv => rows.iter().map(|r| csv_line(r)).collect(),
+            Format::Csv | Format::Tsv => rows.iter().map(|r| self.delimited(r)).collect(),
             Format::Json => {
                 let mut s = String::new();
                 for (i, r) in rows.iter().enumerate() {
@@ -355,11 +468,30 @@ impl Writer {
             }
             Format::Insert(t) => insert_statements(t, &self.columns, it),
             Format::Update { table, .. } => update_statements(table, &self.columns, &self.keys, it),
+            Format::Markdown => {
+                let null = if self.opts.null_as.is_empty() {
+                    "NULL"
+                } else {
+                    self.opts.null_as.as_str()
+                };
+                let body = markdown(&self.columns, it);
+                // Drop the header lines `markdown` repeats; swap its NULL text.
+                let lines: Vec<&str> = body.lines().skip(2).collect();
+                let mut s = String::new();
+                for l in lines {
+                    s.push_str(&l.replace(" NULL |", &format!(" {null} |")));
+                    s.push('\n');
+                }
+                s
+            }
+            Format::Xlsx => String::new(),
         };
         self.rows += rows.len();
         out
     }
 
+    /// Tail of a text export (see `finish_bytes` for Excel / transpose).
+    #[allow(dead_code)]
     pub fn finish(&self) -> String {
         match self.format {
             Format::Json if self.rows > 0 => "\n]\n".into(),
@@ -368,9 +500,118 @@ impl Writer {
         }
     }
 
+    /// Everything still to write: the tail, or the whole buffered file.
+    pub fn finish_bytes(&self) -> Result<Vec<u8>, String> {
+        if !self.buffers() {
+            return Ok(self.finish().into_bytes());
+        }
+        let (columns, rows) = if self.opts.transpose {
+            transpose(&self.columns, &self.buffered)
+        } else {
+            (self.columns.clone(), self.buffered.clone())
+        };
+        if self.format == Format::Xlsx {
+            return xlsx(&columns, &rows, &self.opts);
+        }
+        let opts = Options {
+            transpose: false,
+            ..self.opts.clone()
+        };
+        let (mut w, head) = Writer::start_with(self.format.clone(), opts, columns)?;
+        let body = w.chunk(&rows);
+        Ok((head + &body + &w.finish()).into_bytes())
+    }
+
     pub fn rows(&self) -> usize {
         self.rows
     }
+}
+
+/// Whole export of some rows in one go (page / selected rows scope).
+pub fn render(
+    format: &Format,
+    opts: &Options,
+    columns: &[Column],
+    rows: &[Vec<Option<String>>],
+) -> Result<Vec<u8>, String> {
+    let (mut w, head) = Writer::start_with(format.clone(), opts.clone(), columns.to_vec())?;
+    let mut out = head.into_bytes();
+    out.extend_from_slice(w.chunk(rows).as_bytes());
+    out.extend(w.finish_bytes()?);
+    Ok(out)
+}
+
+/// Columns become rows: (`column`, `#1`, `#2`, …), every value as text.
+fn transpose(
+    columns: &[Column],
+    rows: &[Vec<Option<String>>],
+) -> (Vec<Column>, Vec<Vec<Option<String>>>) {
+    let text = |name: String| Column {
+        name,
+        type_name: "text".into(),
+        kind: TypeKind::Text,
+    };
+    let mut cols = vec![text("column".into())];
+    cols.extend((1..=rows.len()).map(|i| text(format!("#{i}"))));
+    let out = columns
+        .iter()
+        .enumerate()
+        .map(|(ci, c)| {
+            let mut r = vec![Some(c.name.clone())];
+            r.extend(rows.iter().map(|row| row.get(ci).cloned().flatten()));
+            r
+        })
+        .collect();
+    (cols, out)
+}
+
+/// One worksheet: bold header row (when `opts.header`), numbers as numbers,
+/// NULL as `opts.null_as` (blank when empty).
+fn xlsx(
+    columns: &[Column],
+    rows: &[Vec<Option<String>>],
+    opts: &Options,
+) -> Result<Vec<u8>, String> {
+    use rust_xlsxwriter::{Format as XFormat, Workbook};
+    let err = |e: rust_xlsxwriter::XlsxError| e.to_string();
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    let bold = XFormat::new().set_bold();
+    let mut r0: u32 = 0;
+    if opts.header {
+        for (c, col) in columns.iter().enumerate() {
+            sheet
+                .write_string_with_format(0, c as u16, &col.name, &bold)
+                .map_err(err)?;
+        }
+        r0 = 1;
+    }
+    for (i, row) in rows.iter().enumerate() {
+        let r = r0 + i as u32;
+        for (c, v) in row.iter().enumerate() {
+            let c16 = c as u16;
+            match v {
+                None if opts.null_as.is_empty() => {}
+                None => {
+                    sheet.write_string(r, c16, &opts.null_as).map_err(err)?;
+                }
+                Some(v) => {
+                    let number = columns
+                        .get(c)
+                        .is_some_and(|col| col.kind == TypeKind::Number);
+                    match v.parse::<f64>() {
+                        Ok(n) if number && n.is_finite() => {
+                            sheet.write_number(r, c16, n).map_err(err)?;
+                        }
+                        _ => {
+                            sheet.write_string(r, c16, v).map_err(err)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    book.save_to_buffer().map_err(err)
 }
 
 /// Folder for saved files: `$DBREAK_EXPORT_DIR`, else `~/Downloads`.
@@ -386,7 +627,12 @@ pub fn save_dir() -> std::path::PathBuf {
 
 /// The save folder for display, with the home folder as `~`.
 pub fn save_dir_label() -> String {
-    let dir = save_dir().display().to_string();
+    home_label(&save_dir())
+}
+
+/// A path for display, with the home folder as `~`.
+pub fn home_label(path: &std::path::Path) -> String {
+    let dir = path.display().to_string();
     match std::env::var("HOME") {
         Ok(home) if !home.is_empty() && dir.starts_with(&home) => {
             format!("~{}", &dir[home.len()..])
@@ -406,14 +652,12 @@ pub fn file_path(name: &str, ext: &str) -> std::path::PathBuf {
     save_dir().join(format!("{safe}-{stamp}.{ext}"))
 }
 
-/// Where "Save" puts files: `~/Downloads/<name>-<timestamp>.<ext>`.
-pub fn save(name: &str, ext: &str, body: &str) -> std::io::Result<std::path::PathBuf> {
-    let path = file_path(name, ext);
+/// Write an export file, creating its folder first.
+pub fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(&path, body)?;
-    Ok(path)
+    std::fs::write(path, bytes)
 }
 
 #[cfg(test)]
@@ -534,5 +778,69 @@ mod tests {
             w.chunk(&p.rows[1..])
                 .starts_with("update menu set name = NULL")
         );
+    }
+
+    #[test]
+    fn options_change_the_delimiter_quoting_and_nulls() {
+        let p = page();
+        let o = Options {
+            delimiter: ';',
+            quote_all: true,
+            null_as: "NULL".into(),
+            ..Options::default()
+        };
+        let out =
+            String::from_utf8(render(&Format::Csv, &o, &p.columns, &p.rows).unwrap()).unwrap();
+        assert_eq!(
+            out,
+            "\"id\";\"name\";\"tags\"\n\"1\";\"a,b\";\"{\"\"n\"\":1}\"\n\"2\";NULL;\"\"\n"
+        );
+        let o = Options {
+            header: false,
+            ..Options::default()
+        };
+        let out =
+            String::from_utf8(render(&Format::Tsv, &o, &p.columns, &p.rows).unwrap()).unwrap();
+        assert_eq!(out, "1\ta,b\t\"{\"\"n\"\":1}\"\n2\t\t\"\"\n");
+    }
+
+    #[test]
+    fn default_options_match_the_old_csv() {
+        let p = page();
+        let out = render(&Format::Csv, &Options::default(), &p.columns, &p.rows).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), csv(&p));
+    }
+
+    #[test]
+    fn transpose_turns_columns_into_rows() {
+        let p = page();
+        let o = Options {
+            transpose: true,
+            ..Options::default()
+        };
+        let out =
+            String::from_utf8(render(&Format::Csv, &o, &p.columns, &p.rows).unwrap()).unwrap();
+        assert_eq!(
+            out,
+            "column,#1,#2\nid,1,2\nname,\"a,b\",\ntags,\"{\"\"n\"\":1}\",\"\"\n"
+        );
+        assert!(render(&Format::Insert("t".into()), &o, &p.columns, &p.rows).is_err());
+    }
+
+    #[test]
+    fn markdown_streams_with_one_header() {
+        let p = page();
+        let (mut w, head) =
+            Writer::start_with(Format::Markdown, Options::default(), p.columns.clone()).unwrap();
+        let body = head + &w.chunk(&p.rows[..1]) + &w.chunk(&p.rows[1..]) + &w.finish();
+        assert_eq!(body, markdown(&p.columns, rows(&p)));
+    }
+
+    #[test]
+    fn xlsx_is_a_zip_workbook() {
+        let p = page();
+        let bytes = render(&Format::Xlsx, &Options::default(), &p.columns, &p.rows).unwrap();
+        assert_eq!(&bytes[..2], b"PK");
+        assert!(bytes.len() > 1000);
     }
 }

@@ -339,9 +339,10 @@ impl DBreakApp {
         let v = &self.erds[vi];
         let svg = v.svg(p);
         let name = v.file_name();
+        // W1a: the same destination picker as the Export window.
+        let path = self.pick_save_path(&name, if png { "png" } else { "svg" })?;
         if png {
             let (tx, rx) = channel();
-            let path = export::file_path(&name, "png");
             let ctx = self.ctx.clone();
             std::thread::spawn(move || {
                 let r = crate::erd::png::from_svg(&svg, 2.0).and_then(|bytes| {
@@ -358,7 +359,8 @@ impl DBreakApp {
             self.notify(ToastKind::Info, "rendering PNG…");
             None
         } else {
-            match export::save(&name, "svg", &svg) {
+            let saved = export::write_file(&path, svg.as_bytes()).map(|_| path);
+            match saved {
                 Ok(path) => {
                     self.notify(ToastKind::Success, format!("Saved {}", home_label(&path)));
                     Some(path)

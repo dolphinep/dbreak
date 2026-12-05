@@ -25,6 +25,7 @@ mod about;
 mod assistant;
 mod confirm;
 mod erd;
+mod export_dialog;
 mod files;
 mod grid;
 mod mcp;
@@ -107,9 +108,9 @@ struct ResultOut {
     submit: bool,
     want_preview: bool,
     blocked: Option<String>,
-    export_file: Option<(&'static str, String)>,
     copied: Option<String>,
-    start_export: Option<export::Format>,
+    /// W1a: open the Export window for this result.
+    open_export: bool,
     count: bool,
     page_size: Option<usize>,
     goto: Option<usize>,
@@ -462,6 +463,10 @@ pub struct DBreakApp {
     about_open: bool,
     /// W1a: the confirmation dialog in front of a risky write.
     confirm: Option<Confirm>,
+    /// W1a: the Export window.
+    export_dlg: Option<export_dialog::ExportDialog>,
+    /// Last folder chosen in a save dialog (settings.json; "" = Downloads).
+    export_dir: String,
     /// Save layout / settings to ~/.config/dbreak (off in demo runs).
     persist: bool,
     layout_saved: String,
@@ -562,6 +567,7 @@ impl DBreakApp {
         let ctx = cc.egui_ctx.clone();
         let demo = crate::env::var("DEMO");
         let settings_terminal = settings.terminal.clone();
+        let settings_export_dir = settings.export_dir.clone();
         let settings_ai = settings.ai.clone();
         let settings_mcp = settings.mcp.clone();
 
@@ -763,6 +769,8 @@ impl DBreakApp {
             logo: load_logo(&cc.egui_ctx),
             about_open: false,
             confirm: None,
+            export_dlg: None,
+            export_dir: settings_export_dir,
             persist,
             layout_saved: String::new(),
             layout_checked_at: 0.0,
@@ -1391,7 +1399,15 @@ impl DBreakApp {
             }
             match mode {
                 "filter" => self.load(tab, Some(0)),
-                "export" => self.start_export(tab, export::Format::Csv),
+                "export" => {
+                    // W1a: the Export window over the table, CSV with options.
+                    let uid = self.consoles[self.active].tabs[tab].uid;
+                    self.open_export_dialog(uid);
+                    if let Some(d) = &mut self.export_dlg {
+                        d.delimiter = ";".into();
+                        d.opts.null_as = "NULL".into();
+                    }
+                }
                 "fk" => self.submit_checked(tab, true),
                 _ => {}
             }
@@ -1415,7 +1431,7 @@ impl DBreakApp {
                     });
                     self.demo_state = 4;
                 }
-                "export" if t.export_done.is_some() => self.demo_state = 3,
+                "export" => self.demo_state = 3,
                 "fk" if t.banner.is_some() => {
                     if let Some(b) = &mut t.banner {
                         b.open = true;
@@ -1707,7 +1723,8 @@ impl DBreakApp {
                     .and_then(|tab| self.consoles[ci].tabs.get_mut(tab))
                 {
                     t.export = None;
-                    t.export_done = Some(format!("{msg} → {}", export::save_dir_label()));
+                    let dir = path.parent().map(export::home_label).unwrap_or_default();
+                    t.export_done = Some(format!("{msg} → {dir}"));
                 }
             }
         }
@@ -3135,10 +3152,6 @@ impl DBreakApp {
         let mut compact = self.grid_prefs.compact;
         let mut show_record = self.show_record;
         let page_size = self.page_size;
-        let pk_cols = self.consoles[self.active].tabs[active]
-            .pk
-            .clone()
-            .filter(|pk| !pk.is_empty());
         let mut o = ResultOut::default();
         {
             let t = &mut self.consoles[self.active].tabs[active];
@@ -3345,87 +3358,16 @@ impl DBreakApp {
                         })
                         .response
                         .on_hover_text("columns: show / hide, freeze, row density");
-                        ui.menu_button(w::icon_text(icon::EXPORT), |ui| {
-                            ui.label(
-                                RichText::new("whole result — streamed to a file")
-                                    .size(FS_SMALL)
-                                    .color(p.text_faint),
-                            );
-                            let busy = t.export.is_some();
-                            let table = t
-                                .table()
-                                .map(|(s, n, _)| format!("{s}.{n}"))
-                                .unwrap_or_else(|| "my_table".to_owned());
-                            let mut fmts = vec![
-                                export::Format::Csv,
-                                export::Format::Json,
-                                export::Format::Insert(table.clone()),
-                            ];
-                            if let Some(keys) = &pk_cols {
-                                fmts.push(export::Format::Update {
-                                    table,
-                                    keys: keys.clone(),
-                                });
-                            }
-                            for f in fmts {
-                                if ui
-                                    .add_enabled(
-                                        !busy,
-                                        egui::Button::new(format!(
-                                            "{}  {}",
-                                            icon::DOWNLOAD_SIMPLE,
-                                            f.label()
-                                        )),
-                                    )
-                                    .clicked()
-                                {
-                                    o.start_export = Some(f);
-                                    ui.close();
-                                }
-                            }
-                            if pk_cols.is_none() {
-                                ui.label(
-                                    RichText::new("SQL UPDATE needs a table with a primary key")
-                                        .size(FS_SMALL)
-                                        .color(p.text_faint),
-                                );
-                            }
-                            ui.separator();
-                            ui.label(
-                                RichText::new("current page")
-                                    .size(FS_SMALL)
-                                    .color(p.text_faint),
-                            );
-                            if ui.button(format!("{}  Copy as CSV", icon::COPY)).clicked() {
-                                ui.ctx().copy_text(export::csv(&page_for_export));
-                                o.copied = Some("CSV copied".into());
-                                ui.close();
-                            }
-                            if ui.button(format!("{}  Copy as JSON", icon::COPY)).clicked() {
-                                ui.ctx().copy_text(export::json(&page_for_export));
-                                o.copied = Some("JSON copied".into());
-                                ui.close();
-                            }
-                            if ui
-                                .button(format!("{}  Save CSV to Downloads", icon::DOWNLOAD_SIMPLE))
-                                .clicked()
-                            {
-                                o.export_file = Some(("csv", export::csv(&page_for_export)));
-                                ui.close();
-                            }
-                            if ui
-                                .button(format!(
-                                    "{}  Save JSON to Downloads",
-                                    icon::DOWNLOAD_SIMPLE
-                                ))
-                                .clicked()
-                            {
-                                o.export_file = Some(("json", export::json(&page_for_export)));
-                                ui.close();
-                            }
-                        })
-                        .response
-                        .on_hover_text("export");
+                        if ui
+                            .add_enabled(
+                                t.export.is_none(),
+                                egui::Button::new(w::icon_text(icon::EXPORT)),
+                            )
+                            .on_hover_text("Export… (CSV, TSV, JSON, SQL, Markdown, Excel)")
+                            .clicked()
+                        {
+                            o.open_export = true;
+                        }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
@@ -3705,22 +3647,9 @@ impl DBreakApp {
         if let Some(m) = o.copied {
             self.notify(ToastKind::Info, m);
         }
-        if let Some((ext, body)) = o.export_file {
-            let title = self.consoles[self.active].tabs[active].title.clone();
-            match export::save(&title, ext, &body) {
-                Ok(path) => {
-                    self.log(format!("saved {}", path.display()), false);
-                    let name = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    self.notify(ToastKind::Success, format!("Saved {name} to Downloads"));
-                }
-                Err(e) => self.log(format!("export failed: {e}"), true),
-            }
-        }
-        if let Some(f) = o.start_export {
-            self.start_export(active, f);
+        if o.open_export {
+            let uid = self.consoles[self.active].tabs[active].uid;
+            self.open_export_dialog(uid);
         }
         if o.add_row {
             let si = self.csrc(self.active);
@@ -3777,14 +3706,19 @@ impl DBreakApp {
         }
     }
 
-    /// Stream the whole result of a tab to a file through its console's
+    /// Stream the whole result of a tab to `path` through its console's
     /// connection (`Request::Export`), with progress and Cancel.
-    fn start_export(&mut self, tab: usize, format: export::Format) {
+    fn start_export_to(
+        &mut self,
+        tab: usize,
+        format: export::Format,
+        opts: export::Options,
+        path: std::path::PathBuf,
+    ) {
         let Some(t) = self.consoles[self.active].tabs.get(tab) else {
             return;
         };
         let sql = t.base_select(self.dialect());
-        let path = export::file_path(&t.title, format.ext());
         let label = format.label();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let id = self.new_request(tab);
@@ -3801,6 +3735,7 @@ impl DBreakApp {
             id,
             sql,
             format,
+            opts,
             path,
             fetch: 1000,
             cancel,
@@ -3924,6 +3859,7 @@ impl eframe::App for DBreakApp {
         self.keymap(&ctx);
         self.about_window(&ctx);
         self.confirm_window(&ctx);
+        self.export_window(&ctx);
         self.maybe_screenshot(&ctx);
     }
 

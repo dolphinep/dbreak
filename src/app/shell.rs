@@ -55,6 +55,9 @@ pub(super) struct Settings {
     /// In-app MCP server (V6; HTTP off by default).
     #[serde(default)]
     pub mcp: super::mcp::McpSettings,
+    /// Last folder picked in an export save dialog (W1a; "" = Downloads).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub export_dir: String,
 }
 
 impl Default for Settings {
@@ -66,6 +69,7 @@ impl Default for Settings {
             terminal: String::new(),
             ai: crate::ai::AiSettings::default(),
             mcp: Default::default(),
+            export_dir: String::new(),
         }
     }
 }
@@ -422,6 +426,7 @@ impl DBreakApp {
             terminal: self.terminal_app.clone(),
             ai: self.ai.clone(),
             mcp: self.mcp.settings.clone(),
+            export_dir: self.export_dir.clone(),
         };
         let ws_changed = self.workspace_file().to_toml() != self.ws_saved;
         if json == self.layout_saved && settings == self.settings_saved && !ws_changed {
