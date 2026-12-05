@@ -747,7 +747,7 @@ impl DBreakApp {
             page_size: db::DEFAULT_PAGE_SIZE,
             tx_mode: TxMode::Auto,
             next_id: 1,
-            history: load_history(),
+            history: if persist { load_history() } else { Vec::new() },
             show_history: false,
             history_filter: String::new(),
             param_prompt: None,
@@ -870,7 +870,10 @@ impl DBreakApp {
             let drop = self.history.len() - HISTORY_LIMIT;
             self.history.drain(0..drop);
         }
-        save_history(&self.history);
+        // Demo / screenshot runs never write the owner's config folder.
+        if self.persist {
+            save_history(&self.history);
+        }
     }
 
     /// Scripted edits for DBREAK_DEMO (see field docs).
@@ -2302,7 +2305,9 @@ impl DBreakApp {
         });
         if clear {
             self.history.clear();
-            save_history(&self.history);
+            if self.persist {
+                save_history(&self.history);
+            }
         }
         search_box(ui, &mut self.history_filter, "Filter history…");
         ui.add_space(S1);
