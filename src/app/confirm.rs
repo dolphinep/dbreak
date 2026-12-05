@@ -36,6 +36,10 @@ pub(super) enum ConfirmWhat {
     Commit {
         console: u64,
     },
+    /// W2b: remove a data source from the workspace (no SQL).
+    DeleteSource {
+        id: String,
+    },
 }
 
 pub(super) struct Confirm {
@@ -241,8 +245,7 @@ impl DBreakApp {
 
     /// Explorer Truncate… / Drop…: build the statement and ask, always.
     pub(super) fn table_danger(&mut self, si: usize, schema: &str, name: &str, drop: bool) {
-        let ci = self.console_for_source(si);
-        let d = self.dialect_of(ci);
+        let d = db::dialect(self.sources[si].ds.kind);
         let table = format!("{}.{}", d.quote_ident(schema), d.quote_ident(name));
         let text = if drop {
             format!("drop table {table}")
@@ -252,18 +255,13 @@ impl DBreakApp {
         } else {
             format!("truncate table {table}")
         };
-        let st = sql::Statement {
-            range: 0..text.len(),
-            text,
+        let title = if drop {
+            "Drop table?"
+        } else {
+            "Truncate table?"
         };
-        self.run_checked(vec![st], Check::Always);
+        self.run_explorer_write(si, text, title);
         if let Some(c) = &mut self.confirm {
-            c.title = if drop {
-                "Drop table?"
-            } else {
-                "Truncate table?"
-            }
-            .into();
             c.rows = self.sources[si]
                 .tables
                 .iter()
@@ -364,7 +362,12 @@ impl DBreakApp {
                 }
                 ui.add_space(S2);
                 ui.horizontal(|ui| {
-                    let label = RichText::new(format!("{}  Run", icon::PLAY));
+                    let label = match c.what {
+                        ConfirmWhat::DeleteSource { .. } => {
+                            RichText::new(format!("{}  Delete", icon::TRASH))
+                        }
+                        _ => RichText::new(format!("{}  Run", icon::PLAY)),
+                    };
                     let b = if danger {
                         egui::Button::new(label.color(Color32::WHITE)).fill(p.danger)
                     } else {
@@ -427,6 +430,11 @@ impl DBreakApp {
                 if let Some(ci) = self.find_console(console) {
                     self.consoles[ci].tx_writes.clear();
                     self.consoles[ci].db.send(Request::Commit);
+                }
+            }
+            ConfirmWhat::DeleteSource { id } => {
+                if let Some(si) = self.src_index(&id) {
+                    self.delete_source(si);
                 }
             }
         }

@@ -29,6 +29,7 @@ mod export_dialog;
 mod files;
 mod grid;
 mod mcp;
+mod menus;
 mod shell;
 mod sources;
 mod table;
@@ -488,6 +489,8 @@ pub struct DBreakApp {
     demo: Option<String>,
     demo_state: u8,
     demo_force_complete: bool,
+    /// W2b: when the current demo step started (seconds, egui time).
+    demo_t0: f64,
 
     // ---- V1 shell
     theme: Theme,
@@ -534,7 +537,12 @@ pub struct DBreakApp {
     source_editor: Option<SourceEditor>,
     /// (source index, console uid to re-run in) waiting for "allow writes".
     guard_confirm: Option<(usize, Option<u64>)>,
-    delete_confirm: Option<usize>,
+    /// W2b: the Rename… window of the explorer.
+    rename_dlg: Option<menus::RenameDlg>,
+    /// W2b: the Properties window (data source id).
+    props_source: Option<String>,
+    /// W2b: refresh this source's explorer once that console is idle.
+    reload_after: Option<(u64, String)>,
     snippets: Vec<Snippet>,
     query_files: Vec<String>,
     query_scan_at: f64,
@@ -820,6 +828,7 @@ impl DBreakApp {
             screenshot_requested: false,
             demo,
             demo_state: 0,
+            demo_t0: 0.0,
             demo_force_complete: false,
             theme,
             dock: Some(dock),
@@ -848,7 +857,9 @@ impl DBreakApp {
             secrets,
             source_editor: None,
             guard_confirm: None,
-            delete_confirm: None,
+            rename_dlg: None,
+            props_source: None,
+            reload_after: None,
             snippets,
             query_files: Vec::new(),
             query_scan_at: f64::NEG_INFINITY,
@@ -1036,6 +1047,31 @@ impl DBreakApp {
                 self.focus_console = Some(self.consoles[self.active].uid);
                 self.demo_state = 3;
             }
+            return;
+        }
+        // W2b "menus:rename": Rename… on public.menu → menus stops at the
+        // confirmation dialog (nothing runs).
+        if mode == "menus:rename" {
+            if self.demo_state == 0 && !self.tables().is_empty() {
+                let text = menus::rename_sql(self.sources[0].ds.kind, "public", "menu", "menus");
+                self.run_explorer_write(0, text, "Rename table?");
+                self.demo_state = 3;
+            }
+            return;
+        }
+        // W2b "menus[:source|schema|column]": a right-click menu of the
+        // explorer held open (see `menus::demo_menu_of`). A few frames pass
+        // between steps so the popup has its size before the shot.
+        if menus::demo_menu_of(&mode).is_some() {
+            let now = ctx.input(|i| i.time);
+            if self.demo_state == 0 && !self.tables().is_empty() {
+                self.demo_state = 1;
+                self.demo_t0 = now;
+            } else if self.demo_state == 1 && now - self.demo_t0 > 0.6 {
+                // The popup has faded in.
+                self.demo_state = 3;
+            }
+            ctx.request_repaint();
             return;
         }
         // W1a "about": the About window over the connected shell.
@@ -4017,6 +4053,7 @@ impl eframe::App for DBreakApp {
         let ctx = ui.ctx().clone();
         self.tick_sources(&ctx);
         self.tick_erds();
+        self.tick_reload_after();
         self.autosave_consoles(&ctx, false);
         if self.demo.is_some() {
             let active = self.consoles[self.active].active_tab;
@@ -4026,7 +4063,8 @@ impl eframe::App for DBreakApp {
         self.terminal_popup(&ctx);
         self.source_editor_window(&ctx);
         self.guard_confirm_window(&ctx);
-        self.delete_confirm_window(&ctx);
+        self.rename_window(&ctx);
+        self.properties_window(&ctx);
         self.new_workspace_window(&ctx);
         self.param_window(&ctx);
         self.keymap(&ctx);
@@ -4133,6 +4171,12 @@ impl DBreakApp {
                         "layout",
                         "terminal",
                         "terminal-colors",
+                        "menus",
+                        "menus:table",
+                        "menus:source",
+                        "menus:schema",
+                        "menus:column",
+                        "menus:rename",
                     ]
                     .contains(&m) =>
             {

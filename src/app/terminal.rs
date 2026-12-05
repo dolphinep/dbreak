@@ -308,6 +308,11 @@ impl DBreakApp {
             self.notify(ToastKind::Error, "no data source for this console");
             return;
         };
+        self.open_external_terminal_for(si);
+    }
+
+    /// The same for data source `si` (explorer menu, W2b).
+    pub(super) fn open_external_terminal_for(&mut self, si: usize) {
         let ds = self.sources[si].ds.clone();
         if self.demo.is_some() || self.screenshot_path.is_some() {
             self.log("demo run: the terminal was not opened", false);

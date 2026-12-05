@@ -249,6 +249,40 @@ impl DataSource {
         }
     }
 
+    /// A connection URL without the password (W2b "Copy URL"); SQLite gives
+    /// `sqlite://` + the file path. `parse_url` reads the networked ones back.
+    pub fn url(&self) -> String {
+        match self.kind {
+            Kind::Sqlite => format!("sqlite://{}", self.path),
+            Kind::Postgres | Kind::Mysql => {
+                let scheme = if self.kind == Kind::Mysql {
+                    "mysql"
+                } else {
+                    "postgresql"
+                };
+                let host = if self.host.contains(':') {
+                    format!("[{}]", self.host)
+                } else {
+                    self.host.clone()
+                };
+                let user = if self.user.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}@", url_escape(&self.user))
+                };
+                let mut u = format!(
+                    "{scheme}://{user}{host}:{}/{}",
+                    self.port,
+                    url_escape(&self.database)
+                );
+                if self.kind == Kind::Postgres {
+                    u.push_str(&format!("?sslmode={}", self.ssl.label()));
+                }
+                u
+            }
+        }
+    }
+
     /// The same source under a new id and name (passwords are not copied).
     pub fn duplicate(&self, id: String) -> Self {
         let mut d = self.clone();
@@ -256,6 +290,19 @@ impl DataSource {
         d.name = format!("{} copy", self.name);
         d
     }
+}
+
+/// Percent-escape everything outside the URL "unreserved" set.
+fn url_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 fn parse_hex(s: &str) -> Option<[u8; 3]> {
@@ -737,5 +784,43 @@ mod tests {
         assert_eq!(file_stem("my report"), "my_report");
         assert_eq!(file_stem("../etc"), "_etc");
         assert_eq!(file_stem("  "), "console");
+    }
+
+    #[test]
+    fn url_has_no_password_and_parses_back() {
+        let ds = DataSource {
+            name: "shop".into(),
+            host: "db.internal".into(),
+            port: 5433,
+            user: "app user".into(),
+            database: "shop/main".into(),
+            ssl: SslMode::Require,
+            ..Default::default()
+        };
+        let u = ds.url();
+        assert_eq!(
+            u,
+            "postgresql://app%20user@db.internal:5433/shop%2Fmain?sslmode=require"
+        );
+        let p = parse_url(&u).unwrap();
+        assert_eq!(p.user.as_deref(), Some("app user"));
+        assert_eq!(p.database.as_deref(), Some("shop/main"));
+        assert_eq!(p.port, Some(5433));
+        assert_eq!(p.password, None);
+
+        let my = DataSource {
+            kind: Kind::Mysql,
+            port: 3306,
+            ..ds.clone()
+        };
+        assert!(my.url().starts_with("mysql://app%20user@db.internal:3306/"));
+        assert_eq!(parse_url(&my.url()).unwrap().kind, Some(Kind::Mysql));
+
+        let lite = DataSource {
+            kind: Kind::Sqlite,
+            path: "demo/shop.sqlite".into(),
+            ..Default::default()
+        };
+        assert_eq!(lite.url(), "sqlite://demo/shop.sqlite");
     }
 }

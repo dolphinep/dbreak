@@ -18,6 +18,9 @@ pub(super) struct ChipDraft {
     pub col: usize,
     pub op: Op,
     pub value: String,
+    /// W2b "Filter by this column": put the draft on this column and focus
+    /// its value once the page (and its columns) are in.
+    pub focus_col: Option<String>,
 }
 
 impl Default for ChipDraft {
@@ -26,6 +29,7 @@ impl Default for ChipDraft {
             col: 0,
             op: Op::Eq,
             value: String::new(),
+            focus_col: None,
         }
     }
 }
@@ -156,6 +160,17 @@ pub(super) fn filter_bar(
         }
         // Draft chip: column · operator · value · add.
         let d = &mut t.chip_draft;
+        let mut focus_value = false;
+        if let Some(col) = d.focus_col.take()
+            && let Some(i) = names.iter().position(|n| *n == col)
+        {
+            d.col = i;
+            if d.op.unary() {
+                d.op = Op::Eq;
+            }
+            d.value.clear();
+            focus_value = true;
+        }
         let choices: Vec<usize> = (0..names.len()).filter(|&i| Some(i) != hidden).collect();
         if !choices.contains(&d.col) {
             d.col = choices.first().copied().unwrap_or(0);
@@ -191,6 +206,9 @@ pub(super) fn filter_bar(
                         .desired_width(110.0)
                         .font(TextStyle::Monospace),
                 );
+                if focus_value {
+                    r.request_focus();
+                }
                 add |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             }
             add |= w::icon_button(ui, icon::PLUS, "add this filter").clicked();

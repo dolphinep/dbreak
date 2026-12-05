@@ -246,6 +246,18 @@ pub(super) enum ExplorerAct {
     Toggle(egui::Id),
     /// V4: diagram of a schema, or of a table with its neighbours.
     Erd(usize, erd::Scope, Option<String>),
+    // ---- W2b menus
+    /// Text for the clipboard, and what it is (for the toast).
+    Copy(String, &'static str),
+    ConsoleSelect(usize, String, String),
+    SchemaConsole(usize, String),
+    ErdTable(usize, String, String),
+    ExportTable(usize, String, String),
+    ExportSchema(usize, String),
+    Rename(usize, String, String),
+    FilterColumn(usize, String, String, String),
+    ExternalTerminal(usize),
+    Properties(usize),
 }
 
 impl DBreakApp {
@@ -1334,45 +1346,6 @@ impl DBreakApp {
         }
     }
 
-    /// Delete confirmation.
-    pub(super) fn delete_confirm_window(&mut self, ctx: &egui::Context) {
-        let Some(si) = self.delete_confirm else {
-            return;
-        };
-        let Some(name) = self.sources.get(si).map(|s| s.ds.name.clone()) else {
-            self.delete_confirm = None;
-            return;
-        };
-        let mut answer = None;
-        egui::Window::new(format!("{}  Delete data source?", icon::TRASH))
-            .id(egui::Id::unique("delete_source"))
-            .fade_in(false)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.label(format!(
-                    "Remove {name} from this workspace and its password from the keychain? \
-                     The database itself is not touched."
-                ));
-                ui.add_space(S2);
-                ui.horizontal(|ui| {
-                    if ui.button(format!("{}  Delete", icon::TRASH)).clicked() {
-                        answer = Some(true);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        answer = Some(false);
-                    }
-                });
-            });
-        if let Some(yes) = answer {
-            self.delete_confirm = None;
-            if yes {
-                self.delete_source(si);
-            }
-        }
-    }
-
     // ----------------------------------------------------------- explorer
 
     pub(super) fn schema_tree(&mut self, ui: &mut egui::Ui) {
@@ -1419,11 +1392,22 @@ impl DBreakApp {
         for a in acts {
             match a {
                 ExplorerAct::OpenTable(si, s, n, new_tab) => {
-                    let id = self.sources[si].ds.id.clone();
-                    if new_tab || !self.activate_table_tab(&id, &s, &n) {
-                        self.console_for_source(si);
-                        self.open_table_new_tab(s, n);
-                    }
+                    self.open_table_of(si, &s, &n, new_tab);
+                }
+                ExplorerAct::Copy(text, what) => {
+                    ui.ctx().copy_text(text);
+                    self.notify(ToastKind::Info, format!("Copied {what}"));
+                }
+                ExplorerAct::ConsoleSelect(si, s, n) => self.console_select(si, &s, &n),
+                ExplorerAct::SchemaConsole(si, s) => self.schema_console(si, &s),
+                ExplorerAct::ErdTable(si, s, n) => self.erd_table(si, &s, &n),
+                ExplorerAct::ExportTable(si, s, n) => self.export_table(si, &s, &n),
+                ExplorerAct::ExportSchema(si, s) => self.export_schema(si, &s),
+                ExplorerAct::Rename(si, s, n) => self.start_rename(si, &s, &n),
+                ExplorerAct::FilterColumn(si, s, n, c) => self.filter_by_column(si, &s, &n, &c),
+                ExplorerAct::ExternalTerminal(si) => self.open_external_terminal_for(si),
+                ExplorerAct::Properties(si) => {
+                    self.props_source = Some(self.sources[si].ds.id.clone());
                 }
                 ExplorerAct::Danger(si, s, n, drop) => self.table_danger(si, &s, &n, drop),
                 ExplorerAct::Ddl(si, s, n) => {
@@ -1444,7 +1428,7 @@ impl DBreakApp {
                 ExplorerAct::Reload(si) => self.reload_schema(si),
                 ExplorerAct::Edit(si) => self.open_editor(si),
                 ExplorerAct::Duplicate(si) => self.duplicate_source(si),
-                ExplorerAct::Delete(si) => self.delete_confirm = Some(si),
+                ExplorerAct::Delete(si) => self.request_delete_source(si),
                 ExplorerAct::NewConsole(si) => {
                     let id = self.sources[si].ds.id.clone();
                     self.new_console_bound(&id);
@@ -1538,61 +1522,8 @@ impl DBreakApp {
         if r.double_clicked() {
             acts.push(ExplorerAct::Toggle(id));
         }
-        r.context_menu(|ui| {
-            let connected = s.connected.is_some() || s.connecting;
-            if connected {
-                if ui.button(format!("{}  Disconnect", icon::PLUGS)).clicked() {
-                    acts.push(ExplorerAct::Disconnect(si));
-                    ui.close();
-                }
-            } else if ui
-                .button(format!("{}  Connect", icon::PLUGS_CONNECTED))
-                .clicked()
-            {
-                acts.push(ExplorerAct::Connect(si));
-                ui.close();
-            }
-            if ui
-                .button(format!("{}  New console here", icon::FILE_SQL))
-                .clicked()
-            {
-                acts.push(ExplorerAct::NewConsole(si));
-                ui.close();
-            }
-            if ui
-                .button(format!("{}  Open terminal here", icon::TERMINAL))
-                .clicked()
-            {
-                acts.push(ExplorerAct::Terminal(si));
-                ui.close();
-            }
-            if ui
-                .button(format!("{}  Reload schema", icon::ARROWS_CLOCKWISE))
-                .clicked()
-            {
-                acts.push(ExplorerAct::Reload(si));
-                ui.close();
-            }
-            ui.separator();
-            if ui
-                .button(format!("{}  Edit…", icon::PENCIL_SIMPLE))
-                .clicked()
-            {
-                acts.push(ExplorerAct::Edit(si));
-                ui.close();
-            }
-            if ui
-                .button(format!("{}  Duplicate…", icon::COPY_SIMPLE))
-                .clicked()
-            {
-                acts.push(ExplorerAct::Duplicate(si));
-                ui.close();
-            }
-            if ui.button(format!("{}  Delete…", icon::TRASH)).clicked() {
-                acts.push(ExplorerAct::Delete(si));
-                ui.close();
-            }
-        });
+        let force = self.demo_menu() == Some(menus::DemoMenu::Source) && si == 0;
+        menus::menu_on(&r, force, |ui| self.source_menu(ui, si, acts));
     }
 
     fn source_body(&self, ui: &mut egui::Ui, si: usize, filter: &str, acts: &mut Vec<ExplorerAct>) {
@@ -1645,11 +1576,17 @@ impl DBreakApp {
                     let key = (t.schema.clone(), t.name.clone());
                     let fks = grid::fk_columns(t);
                     let glyph = shell::table_icon(&t.kind);
-                    let header = egui::CollapsingHeader::new(
+                    let demo_here = si == 0
+                        && (t.schema.as_str(), t.name.as_str()) == menus::DEMO_TABLE;
+                    let demo = self.demo_menu().filter(|_| demo_here);
+                    let mut header = egui::CollapsingHeader::new(
                         RichText::new(format!("{glyph}  {}", t.name)).color(p.text),
                     )
-                    .id_salt((sid, &key))
-                    .show(ui, |ui| {
+                    .id_salt((sid, &key));
+                    if demo == Some(menus::DemoMenu::Column) {
+                        header = header.open(Some(true));
+                    }
+                    let header = header.show(ui, |ui| {
                         egui::CollapsingHeader::new(
                             RichText::new(format!("columns  {}", t.columns.len()))
                                 .color(p.text_dim),
@@ -1680,9 +1617,17 @@ impl DBreakApp {
                                 if let Some(cm) = &c.comment {
                                     tip.push_str(cm);
                                 }
-                                if !tip.is_empty() {
-                                    r.response.on_hover_text(tip);
-                                }
+                                let r = r.response.interact(Sense::click());
+                                let r = if tip.is_empty() {
+                                    r
+                                } else {
+                                    r.on_hover_text(tip)
+                                };
+                                let force = demo == Some(menus::DemoMenu::Column)
+                                    && c.name == menus::DEMO_COLUMN;
+                                menus::menu_on(&r, force, |ui| {
+                                    self.column_menu(ui, si, t, &c.name, acts)
+                                });
                             }
                         });
                         if !t.constraints.is_empty() {
@@ -1756,89 +1701,15 @@ impl DBreakApp {
                         None => "double-click: open (or switch to its tab) · ⌘ double-click: new tab · right-click: more"
                             .to_owned(),
                     });
-                    hr.context_menu(|ui| {
-                        if ui.button(format!("{}  Open table", icon::TABLE)).clicked() {
-                            acts.push(ExplorerAct::OpenTable(
-                                si,
-                                key.0.clone(),
-                                key.1.clone(),
-                                false,
-                            ));
-                            ui.close();
-                        }
-                        if ui.button(format!("{}  Open in new tab", icon::PLUS)).clicked() {
-                            acts.push(ExplorerAct::OpenTable(
-                                si,
-                                key.0.clone(),
-                                key.1.clone(),
-                                true,
-                            ));
-                            ui.close();
-                        }
-                        if ui.button(format!("{}  Show DDL", icon::CODE)).clicked() {
-                            acts.push(ExplorerAct::Ddl(si, key.0.clone(), key.1.clone()));
-                            ui.close();
-                        }
-                        if ui
-                            .button(format!("{}  Show in ERD (with neighbours)", icon::GRAPH))
-                            .clicked()
-                        {
-                            let q = format!("{}.{}", key.0, key.1);
-                            acts.push(ExplorerAct::Erd(
-                                si,
-                                erd::Scope::Focus {
-                                    table: q.clone(),
-                                    hops: 1,
-                                },
-                                Some(q),
-                            ));
-                            ui.close();
-                        }
-                        if ui
-                            .button(format!("{}  Paste name into console", icon::CLIPBOARD_TEXT))
-                            .clicked()
-                        {
-                            let d = db::dialect(s.ds.kind);
-                            acts.push(ExplorerAct::Paste(format!(
-                                "{}.{}",
-                                d.quote_ident(&key.0),
-                                d.quote_ident(&key.1)
-                            )));
-                            ui.close();
-                        }
-                        if t.kind == "TABLE" {
-                            ui.separator();
-                            let p = pal(ui);
-                            if ui
-                                .button(RichText::new(format!("{}  Truncate…", icon::ERASER)).color(p.danger))
-                                .clicked()
-                            {
-                                acts.push(ExplorerAct::Danger(si, key.0.clone(), key.1.clone(), false));
-                                ui.close();
-                            }
-                            if ui
-                                .button(RichText::new(format!("{}  Drop…", icon::TRASH)).color(p.danger))
-                                .clicked()
-                            {
-                                acts.push(ExplorerAct::Danger(si, key.0.clone(), key.1.clone(), true));
-                                ui.close();
-                            }
-                        }
-                    });
+                    let force = demo == Some(menus::DemoMenu::Table);
+                    menus::menu_on(&hr, force, |ui| self.table_menu(ui, si, t, acts));
                 }
             });
-            schema_header.header_response.context_menu(|ui| {
-                if ui
-                    .button(format!("{}  ERD of schema", icon::GRAPH))
-                    .clicked()
-                {
-                    acts.push(ExplorerAct::Erd(
-                        si,
-                        erd::Scope::Schema(schema.to_owned()),
-                        None,
-                    ));
-                    ui.close();
-                }
+            let force = si == 0
+                && schema == menus::DEMO_TABLE.0
+                && self.demo_menu() == Some(menus::DemoMenu::Schema);
+            menus::menu_on(&schema_header.header_response, force, |ui| {
+                self.schema_menu(ui, si, schema, acts)
             });
         }
     }
