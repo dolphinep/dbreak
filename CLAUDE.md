@@ -82,6 +82,16 @@ Demos `import` (window over `demo/import-sample.csv`; imports nothing, no DB sid
 `goto`, `goto-col` (→ `w2-find.png`, `w2-goto.png`, `w2-goto-col.png`; want `demo/seed-w2c.sql`, the `reports` schema
 with a view + function, loaded by `up.sh`). The live test `pg_live_import_uses_copy` creates and drops
 `public.w2c_live_import` in the demo DB.
+W3a: ERD Design mode = `src/erd/design.rs` (pure: `Design` document with stable ids + `origin` names, portable
+`PType`, `.design.json` v1, `from_schema`, `diff` → ordered `Change`s; only `tracked` tables are ever dropped) +
+`src/erd/ddl_gen.rs` (pure: `ddl_for(changes, dialect)` PG / MySQL / SQLite, rebuild-needed notes, `script`) +
+`src/app/design.rs` (`DesignState` in `ErdView.design`: undo/redo, side pane editors, Pending DDL pane, Apply via
+`ConfirmWhat::ApplyDesign` + `Request::ApplyDdl` (one transaction when `Dialect::transactional_ddl`), autosave to
+`<ws>/erd/<name>.design.json`, demos). Canvas: `Canvas::design` turns on column ports (drag = `Output::link`) and
+clickable edges. Demos `design` (blank, 3 tables + 2 FKs → `w3-design.png`) and `design-alter` (seeded from `shop`,
+rename + add → `w3-design-alter.png`); both stop before Apply (no DB side effects, nothing saved). Acceptance:
+`sqlite_live_design_apply_and_read_back` (temp file, always runs) and `pg_live_design_apply_and_read_back`
+(`#[ignore]`, creates and drops the scratch schema `w3_live` in the demo DB).
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
@@ -101,8 +111,10 @@ stats) · `src/app/table.rs` (filter bar, find, pager, banner, cell viewer, reco
 `src/app/sources.rs` (data sources: explorer roots, console binding, prod guard, connection
 editor) · `src/app/files.rs` (consoles as .sql files, Queries panel, snippets, workspace switch) ·
 `src/app/erd.rs` (ERD dock tab: toolbar, side pane, positions in `<ws>/erd/<source>.json`, export, demos) ·
+`src/app/design.rs` (W3a Design mode: editors, Pending DDL, Apply, `.design.json`) ·
 `src/erd/` (V4, pure + tested: `model.rs` schema → tables + relations, `layout.rs` layered auto-layout,
-`geom.rs` cards / edges / crow's feet, `graph.rs` force layout, `svg.rs`, `png.rs` via resvg; `canvas.rs` egui painter) ·
+`geom.rs` cards / edges / crow's feet, `graph.rs` force layout, `svg.rs`, `png.rs` via resvg; `canvas.rs` egui painter;
+W3a `design.rs` document + diff, `ddl_gen.rs` DDL per dialect) ·
 `src/env.rs` (W1a: `DBREAK_*` / deprecated `DATAFASTZ_*` lookup, config dir move, Output notes) ·
 `src/import.rs` + `src/app/import_dialog.rs` (W2c Import from CSV) · `src/find.rs` + `src/app/find_panel.rs`
 (W2c Find in files / Go to) · `src/lint.rs` (W1a dangerous-statement linter, pure) · `src/app/confirm.rs` (W1a confirmation dialog: submit /

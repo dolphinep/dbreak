@@ -12,6 +12,53 @@ like one release at a time. Named after the channel, breakfastz.
 
 ![DBreak V1: the new shell, connected, a console with a result and the explorer open](docs/screenshots/v1-shell.png)
 
+## W3a — ERD Design mode
+
+v3 / W3 (`docs/PLAN.md` → v3; plan item 11 (ข)). The owner's call: start from
+a blank design, then edit existing tables on top.
+
+- **Design toggle** in the ERD toolbar. With no design yet the canvas offers
+  *New blank design* (a name), *Design from current schema* (seeded from the
+  live tables, card positions taken from the read-only diagram) and the saved
+  designs of the workspace. The read-only ERD is unchanged when the toggle is
+  off.
+- **Canvas.** `+ Table`, then click: a card with an `id` key appears there.
+  Every column row has a dot on each edge: drag it onto a column of another
+  table (or the same one) = a new foreign key, with a small popup for
+  *on delete* / *on update*. Click an FK line to select it (side pane: name,
+  rules, delete). Right-click a card: add column / delete table. Delete or
+  Backspace removes the selection, ⌘Z / ⇧⌘Z undo and redo over the whole
+  document (one step per text field or drag).
+- **Side pane.** The selected table: name, comment, columns (name, type as
+  text with a menu of portable types — integer, serial, numeric(p,s),
+  varchar(n), timestamptz, uuid, json… rendered per engine —, null, PK,
+  default, reorder, delete), unique flags, indexes (name, columns, unique) and
+  its FKs. A rename in place keeps the column's identity, so the diff says
+  `RENAME COLUMN`, not drop + add.
+- **Pending DDL** (bottom of the side pane): the design diffed against the
+  live schema of the data source, as statements in its dialect, updated on
+  every edit, with the list of changes. PostgreSQL and MySQL get
+  `ALTER TABLE … RENAME COLUMN`, `ALTER COLUMN … TYPE` / `MODIFY COLUMN`,
+  `ADD CONSTRAINT … FOREIGN KEY`; SQLite gets `ADD`, `RENAME` and `DROP
+  COLUMN`, and a commented *table rebuild needed* block for the rest (never
+  run). Statements are ordered by dependency: FK and index drops, table drops
+  children first, renames, column changes, new tables parents first (an FK
+  cycle becomes a later `ADD CONSTRAINT`; SQLite folds it into the CREATE),
+  new indexes and FKs. Reserved words are quoted (`"user"`, `` `order` ``).
+  **Apply** goes through the prod guard and the confirmation dialog, runs on
+  the source's console session in one transaction where the engine has
+  transactional DDL (PostgreSQL, SQLite; MySQL commits each statement, the
+  dialog says so) and refreshes the explorer and the diagram; after it the
+  pane is empty. **Copy DDL** and **Save as .sql** (the usual save picker).
+- **Files.** A design is `<workspace>/erd/<name>.design.json` (version 1,
+  stable key order), autosaved a moment after each change; *Save* writes it
+  at once. A design only ever drops tables it created or was seeded with, so
+  drawing a blank design over a schema with other tables never drops them.
+
+![W3a: a blank design — three tables and two FKs, the breads table in the side pane, CREATE TABLE statements in the Pending DDL pane](docs/screenshots/w3-design.png)
+
+![W3a: designed from the shop schema — customers.full_name renamed in place and phone added; the pane shows RENAME COLUMN + ADD COLUMN](docs/screenshots/w3-design-alter.png)
+
 ## W2c — Import from CSV, Go to anything, Find in files
 
 v3 / W2 extras (`docs/PLAN.md` → v3; plan §2 "Import CSV", "Find in files /

@@ -1,5 +1,99 @@
 # DBreak devlog (DataFastz until 5 Dec 2026)
 
+## W3a — ERD Design mode (Dec 2026)
+
+Item 11 (ข) of the v3 plan, the first half of W3 (schema compare is W3b). The
+owner chose "start from blank, then ALTER on top". Three commits (release
+build ~30 s incremental, a screenshot run ~12 s, `cargo test` 216 passed /
+8 ignored; the live PG acceptance test runs in ~0.2 s).
+
+### Model decisions
+
+- **One document, stable ids.** A `Design` holds tables → columns / indexes /
+  FKs, each with a numeric id; indexes and FKs point at column and table ids,
+  so a rename never breaks them. Tables and columns seeded from (or applied
+  to) the database remember their database name in `origin`. The diff
+  matches by `origin` first, then by name: a rename in place is a `RENAME`,
+  a new column with an old name is still an add.
+- **The live schema is a Design too.** `Design::from_schema` turns the
+  introspected `TableInfo`s of one schema into the same shape (views left out,
+  FKs to other schemas left out), so the diff compares like with like. Fields
+  only the live side knows (PK constraint name, the constraint behind a
+  unique flag, "this index is a UNIQUE constraint") are `#[serde(skip)]`.
+- **FKs and indexes match by meaning**, not by name (columns, target, rules /
+  columns, unique). SQLite invents FK names (`fk_orders_0`), so name matching
+  would have shown every SQLite FK as drop + add after the first Apply.
+- **Types: portable enum + raw text.** `PType` (integer, serial, numeric(p,s),
+  varchar(n), timestamptz, uuid, json, bytes…) renders per engine; a column's
+  `raw` text wins when set. Seeded columns keep the engine's own spelling in
+  `raw`, so an untouched column can never look changed. W2c's `import::Guess`
+  did not fit (no serial / varchar(n) / uuid / json / numeric precision).
+- **Comparing types and defaults.** `norm_type` folds spellings
+  (`character varying(20)` = `varchar(20)`, `int4` = `integer`); `serial`
+  equals an integer whose default is `nextval(…)`; `'new'::text` equals
+  `'new'`. Without these an applied design still showed ALTERs — the PG
+  acceptance test caught it.
+- **Drops are opt-in.** `tracked` lists the database tables the design owns
+  (seeded or applied). A table missing from the design is dropped only if it
+  is tracked, so a blank design over `public` never drops `menu`.
+- **Ordering.** FK drops, index drops, table drops (children first),
+  renames, column changes, creates (parents first, Kahn; a cycle is broken at
+  its first table and the back edge becomes a later `ADD CONSTRAINT`), new
+  indexes, new FKs. The 3-table chain test lists the design child-first and
+  expects `a, b, c`.
+
+### SQLite limits
+
+SQLite has `ADD COLUMN`, `RENAME COLUMN`, `DROP COLUMN` (3.35+, the bundled
+library is newer) and `CREATE/DROP INDEX`; nothing else changes a table in
+place. Type / null / default changes, a new PK, adding or dropping an FK on an
+existing table and dropping a UNIQUE constraint come out as a commented
+`-- table rebuild needed: …` block with the four steps, marked not runnable;
+Apply skips them and the dialog says how many. A `NOT NULL` column without a
+default cannot be added either (same note). FKs of tables created in the same
+batch are folded into their `CREATE TABLE` (SQLite checks FKs at run time, so
+a cycle is fine). The brief said DROP COLUMN should be a rebuild note too; we
+emit the real statement because the engine supports it (it fails cleanly, in
+the transaction, on an indexed / key column).
+
+### Apply
+
+`Request::ApplyDdl` runs on the source's console session (like Import):
+`BEGIN`, each statement, `COMMIT`, or `ROLLBACK` on the first error when
+`Dialect::transactional_ddl` (PostgreSQL, SQLite); one by one on MySQL, whose
+DDL commits implicitly — the confirmation says so and a failure reports how
+many statements ran. It refuses while the user's own transaction is open. The
+prod guard refuses closed sources before the dialog. On success the document
+is marked applied (`origin` = current names, `tracked` = all tables) and the
+schema reloads; the Pending pane is then empty.
+
+### What broke, and the fix
+
+- **Grid text fields one character wide.** `TextEdit::desired_width` is
+  capped by the cell's available width, which an egui `Grid` takes from the
+  previous frame's column width — so the name and default columns never grew.
+  `ui.add_sized` fixes the size.
+- **Cycle ordering.** The first Kahn version appended a whole cycle at the end
+  in design order, deferring two FKs instead of one; breaking the cycle at one
+  table and continuing gives a single `ADD CONSTRAINT`.
+- **SQLite test could not connect.** The SQLite driver never creates a file;
+  the acceptance test writes an empty one first (an empty file is a valid
+  database).
+- **Keys in the wrong tab.** Delete / ⌘Z are only taken when the pointer is
+  over the ERD tab and no text field has focus, so Backspace in another split
+  never deletes a table.
+
+### Left out (and why)
+
+- Schema compare dev vs prod → migration script (W3b, needs two live schemas).
+- CHECK constraints, generated columns, views, sequences and enums are not
+  modelled; the diff leaves them alone (CHECKs survive ALTERs).
+- Moving a table to another schema; MySQL `AUTO_INCREMENT` changes on an
+  existing column; SQLite rebuilds done for you.
+- The drag-to-FK gesture, the FK popup and Apply were not tried by hand (no
+  pointer automation here); the diff + DDL + Apply path is covered by the
+  SQLite and PG acceptance tests.
+
 ## W2c — Import from CSV, Go to anything, Find in files (Dec 2026)
 
 The §2 extras of the v3 plan that belong to W2. Three commits (release build ~30 s
