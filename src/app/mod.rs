@@ -23,6 +23,7 @@ use crate::ui::{CommandPalette, Palette, PaletteItem, Theme, ToastKind, Toasts, 
 
 mod about;
 mod assistant;
+mod chart;
 mod compare;
 mod confirm;
 mod design;
@@ -135,6 +136,8 @@ struct ResultOut {
     grid: Option<grid::GridAction>,
     /// Explain / Fix from the error banner (V6).
     ai: Option<Ask>,
+    /// W4b: "Ask about this result".
+    ask_result: bool,
 }
 
 struct Editing {
@@ -238,6 +241,8 @@ struct ResultTab {
     col_stats: Option<navigate::StatsState>,
     /// W4b: kept when the console runs again (unpinned results are replaced).
     pinned: bool,
+    /// W4b: shown as a chart instead of the grid.
+    chart: Option<chart::ChartView>,
 }
 
 impl ResultTab {
@@ -1508,6 +1513,11 @@ impl DBreakApp {
         // W4b data navigation demos (see `navigate::nav_demo`).
         if matches!(mode.as_str(), "fk-nav" | "related" | "colstats") {
             self.nav_demo(&mode);
+            return;
+        }
+        // W4b chart demos (see `chart::chart_demo`).
+        if matches!(mode.as_str(), "chart" | "ask-result") {
+            self.chart_demo(&mode);
             return;
         }
         // W4b cell editor demos (see `editors::editors_demo`).
@@ -3694,6 +3704,7 @@ impl DBreakApp {
                 let elapsed = t.elapsed_ms;
                 let cur_offset = t.page.as_ref().map(|pg| pg.offset).unwrap_or(0);
                 let mut stats_open = t.show_stats;
+                let mut chart_on = t.chart.is_some();
                 let mut transpose = t.transpose;
                 let mut record_view = t.record_view;
                 let page_for_export = t.page.clone().expect("checked");
@@ -3808,6 +3819,23 @@ impl DBreakApp {
                             icon::CHART_BAR,
                             "column statistics of the selected column: this page, and the whole table on demand",
                         );
+                        w::icon_toggle(
+                            ui,
+                            &mut chart_on,
+                            icon::CHART_LINE,
+                            "Chart: bar / line / scatter of this page, in place of the grid",
+                        );
+                        if ui
+                            .button(w::icon_text(icon::SPARKLE))
+                            .on_hover_text(if self.ai.share_sample_rows {
+                                "Ask about this result: columns, types, the statement and up to 20 sample rows go to the Assistant"
+                            } else {
+                                "Ask about this result: columns, types and the statement go to the Assistant (sample rows off in Settings)"
+                            })
+                            .clicked()
+                        {
+                            o.ask_result = true;
+                        }
                         ui.menu_button(w::icon_text(icon::COLUMNS), |ui| {
                             ui.label(RichText::new("columns").size(FS_SMALL).color(p.text_faint));
                             let hidden = t.hidden_col();
@@ -3901,6 +3929,16 @@ impl DBreakApp {
                     ui.add_space(S1);
                 }
                 t.show_stats = stats_open;
+                if chart_on && t.chart.is_none() {
+                    t.chart = Some(chart::ChartView::guess(&page_for_export));
+                    t.record_view = false;
+                    record_view = false;
+                } else if !chart_on {
+                    t.chart = None;
+                }
+                if record_view && !t.record_view {
+                    t.chart = None;
+                }
                 if transpose && !t.transpose {
                     record_view = false;
                 } else if record_view && !t.record_view {
@@ -3953,6 +3991,10 @@ impl DBreakApp {
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             ui.set_min_height(grid_h);
+                            if t.chart.is_some() {
+                                chart::chart_view(ui, t);
+                                return;
+                            }
                             if t.record_view {
                                 if let Some(row) = table::record_nav(ui, t, &view_rows) {
                                     egui::ScrollArea::vertical()
@@ -4165,6 +4207,10 @@ impl DBreakApp {
             let uid = self.consoles[self.active].tabs[active].uid;
             self.open_export_dialog(uid);
         }
+        if o.ask_result {
+            self.ask_about_result(active);
+        }
+        self.chart_export(active);
         if o.add_row {
             let si = self.csrc(self.active);
             let t = &mut self.consoles[self.active].tabs[active];
@@ -4518,6 +4564,8 @@ impl DBreakApp {
                         "editors",
                         "json-tree",
                         "pinned",
+                        "chart",
+                        "ask-result",
                     ]
                     .contains(&m) =>
             {

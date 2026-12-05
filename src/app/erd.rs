@@ -273,6 +273,8 @@ enum ErdAct {
     Connect(usize),
     OpenTable(usize, String, String),
     Select(usize, String, String),
+    /// W4b: `select * … limit 50` in the active console, bottom Results.
+    Sample(usize, String, String),
     Ddl(usize, String, String),
     Focus(usize, String),
     Export(bool),
@@ -618,6 +620,7 @@ impl DBreakApp {
                     self.push_console(name, text.clone(), id);
                     self.run_statements(sql::split(&text));
                 }
+                ErdAct::Sample(si, s, n) => self.erd_open_sample(si, &s, &n),
                 ErdAct::Ddl(si, s, n) => {
                     self.console_for_source(si);
                     self.open_ddl(&s, &n);
@@ -721,10 +724,46 @@ fn home_label(path: &std::path::Path) -> String {
     }
 }
 
+/// Rows "Open with sample" fetches.
+pub(super) const SAMPLE_LIMIT: usize = 50;
+
+impl DBreakApp {
+    /// ERD "Open with sample": `select * from t limit 50` added to the
+    /// active console (of this source) and run there; rows show in Results.
+    pub(super) fn erd_open_sample(&mut self, si: usize, schema: &str, name: &str) {
+        self.console_for_source(si);
+        let d = db::dialect(self.sources[si].ds.kind);
+        let sql = format!(
+            "select * from {}.{} limit {SAMPLE_LIMIT};",
+            d.quote_ident(schema),
+            d.quote_ident(name)
+        );
+        let at = self.ai_insert(&sql, super::assistant::InsertMode::End);
+        let mut statements = sql::split(&sql);
+        for st in &mut statements {
+            st.range = st.range.start + at..st.range.end + at;
+        }
+        self.run_statements(statements);
+        self.focus_tool = Some(Tab::Results);
+        self.tool_collapse = Some(Some(false));
+    }
+}
+
 fn table_menu(ui: &mut egui::Ui, si: usize, schema: &str, name: &str, acts: &mut Vec<ErdAct>) {
     let (s, n) = (schema.to_owned(), name.to_owned());
     if ui.button(format!("{}  Open table", icon::TABLE)).clicked() {
         acts.push(ErdAct::OpenTable(si, s.clone(), n.clone()));
+        ui.close();
+    }
+    if ui
+        .button(format!("{}  Open with sample", icon::ROWS))
+        .on_hover_text(format!(
+            "select * … limit {} in the console; rows in Results",
+            SAMPLE_LIMIT
+        ))
+        .clicked()
+    {
+        acts.push(ErdAct::Sample(si, s.clone(), n.clone()));
         ui.close();
     }
     if ui
@@ -978,6 +1017,15 @@ fn side_pane(ui: &mut egui::Ui, v: &mut ErdView, si: usize, acts: &mut Vec<ErdAc
             ui.horizontal_wrapped(|ui| {
                 if ui.button(format!("{}  Open table", icon::TABLE)).clicked() {
                     acts.push(ErdAct::OpenTable(si, t.schema.clone(), t.name.clone()));
+                }
+                if ui
+                    .button(format!("{}  Open with sample", icon::ROWS))
+                    .on_hover_text(format!(
+                        "select * … limit {SAMPLE_LIMIT} in the console; rows in Results"
+                    ))
+                    .clicked()
+                {
+                    acts.push(ErdAct::Sample(si, t.schema.clone(), t.name.clone()));
                 }
                 if ui
                     .button(format!("{}  New console: select *", icon::FILE_SQL))

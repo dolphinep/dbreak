@@ -7,6 +7,7 @@
 mod ai;
 mod app;
 mod celledit;
+mod chartspec;
 mod complete;
 mod datanav;
 mod ddl;

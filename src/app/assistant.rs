@@ -27,6 +27,10 @@ pub(super) struct Msg {
     pub error: Option<String>,
     pub model: String,
     pub streaming: bool,
+    /// W4b: a chart proposed in a fenced JSON block, once complete.
+    pub chart: Option<crate::chartspec::ChartSpec>,
+    /// W4b: the result tab the question was about ("Ask about this result").
+    pub about: Option<u64>,
 }
 
 impl Msg {
@@ -43,6 +47,8 @@ impl Msg {
             error: None,
             model: String::new(),
             streaming: false,
+            chart: None,
+            about: None,
         }
     }
 }
@@ -211,6 +217,17 @@ impl DBreakApp {
         self.ai_send_as(prompt, None);
     }
 
+    /// Send a question about result `uid` (its reply's chart applies there).
+    pub(super) fn ai_send_about(&mut self, prompt: String, shown: String, uid: u64) {
+        let before = self.assistant.messages.len();
+        self.ai_send_as(prompt, Some(shown));
+        if self.assistant.messages.len() > before
+            && let Some(m) = self.assistant.messages.last_mut()
+        {
+            m.about = Some(uid);
+        }
+    }
+
     /// Send `prompt`, showing `shown` in the chat instead (quick asks).
     fn ai_send_as(&mut self, prompt: String, shown: Option<String>) {
         let prompt = prompt.trim().to_owned();
@@ -246,6 +263,8 @@ impl DBreakApp {
             error: None,
             model: String::new(),
             streaming: true,
+            chart: None,
+            about: None,
         };
         match provider {
             Ok(p) => {
@@ -299,6 +318,7 @@ impl DBreakApp {
         if finished {
             m.streaming = false;
             m.sql = ai::extract_sql(&m.text);
+            m.chart = crate::chartspec::spec_from_reply(&m.text);
             let line = match (&m.error, m.usage, m.ms) {
                 (Some(e), _, _) => format!("assistant: {e}"),
                 (None, Some(u), Some(ms)) => format!(
@@ -379,7 +399,7 @@ impl DBreakApp {
 
     /// Put `sql` into the active console: at the caret, replacing the
     /// selection, or (for Run) appended at the end. Returns its byte offset.
-    fn ai_insert(&mut self, sql: &str, mode: InsertMode) -> usize {
+    pub(super) fn ai_insert(&mut self, sql: &str, mode: InsertMode) -> usize {
         let ci = self.active;
         let c = &mut self.consoles[ci];
         let len = c.editor.len();
@@ -511,6 +531,7 @@ impl DBreakApp {
         let mut send: Option<String> = None;
         let mut insert: Option<(String, InsertMode)> = None;
         let mut run: Option<String> = None;
+        let mut apply: Option<usize> = None;
         let mut clear = false;
         let mut stop = false;
 
@@ -579,6 +600,12 @@ impl DBreakApp {
                                 &mut insert,
                                 &mut run,
                             );
+                            if m.chart.is_some()
+                                && !m.streaming
+                                && chart_button(ui, m.about.is_some())
+                            {
+                                apply = Some(i);
+                            }
                             ui.add_space(S3);
                         }
                     });
@@ -667,6 +694,15 @@ impl DBreakApp {
         }
         if let Some(s) = run {
             self.ai_run(&s);
+        }
+        if let Some(i) = apply
+            && let Some((spec, about)) = self
+                .assistant
+                .messages
+                .get(i)
+                .and_then(|m| m.chart.clone().map(|c| (c, m.about)))
+        {
+            self.apply_chart(&spec, about);
         }
     }
 
@@ -850,6 +886,18 @@ pub(super) enum InsertMode {
     Caret,
     Replace,
     End,
+}
+
+/// "Apply chart" under a reply that proposes one.
+fn chart_button(ui: &mut egui::Ui, about: bool) -> bool {
+    ui.add_space(S1);
+    ui.button(format!("{}  Apply chart", icon::CHART_BAR))
+        .on_hover_text(if about {
+            "open this chart on the result you asked about"
+        } else {
+            "open this chart on the result in front"
+        })
+        .clicked()
 }
 
 /// One chat message, with the actions of a reply that proposes SQL.

@@ -37,13 +37,27 @@ to join. With a few thousand rows that is fine; on a large table filter first an
 create index if not exists orders_menu_id_idx on orders (menu_id);\n\
 ```";
 
+const RESULT_REPLY: &str = "**main** leads with 3 of the 8 specials, and 2 of them are active. \
+**dessert** has a single dish and it is not active (`active` is NULL), so the dessert slot is empty today. \
+Nothing looks broken: the counts add up to 8 and no row has a NULL `kind`.\n\n\
+A grouped bar chart shows listed against active dishes per kind:\n\n\
+```json\n\
+{\"chart\":\"bar\",\"x\":\"kind\",\"y\":[\"dishes\",\"active\"],\"agg\":\"none\"}\n\
+```\n\n\
+To see which dishes are off:\n\n\
+```sql\n\
+select title, kind from cafe.specials where active is not true order by kind;\n\
+```";
+
 fn reply_for(req: &ChatRequest) -> &'static str {
     let last = req
         .turns
         .last()
         .map(|t| t.text.to_ascii_lowercase())
         .unwrap_or_default();
-    if last.contains("error") {
+    if last.contains("analyse this result") {
+        RESULT_REPLY
+    } else if last.contains("error") {
         ERROR_REPLY
     } else if last.contains("plan") {
         PLAN_REPLY
