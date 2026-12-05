@@ -19,7 +19,7 @@ use crate::ui::tokens::{self, ACTIVITY_BAR_W, semibold};
 use crate::workspace::{DataSource, Kind, SslMode};
 
 /// Variables the launched shell must not inherit from the app.
-const SECRET_VARS: [&str; 4] = [
+pub(super) const SECRET_VARS: [&str; 4] = [
     "PGPASSWORD",
     "MYSQL_PWD",
     "DBREAK_MYSQL",
@@ -171,6 +171,12 @@ pub(super) fn windows_script(ds: &DataSource, dir: &Path) -> String {
     s
 }
 
+/// The pre-connect command as typed into an in-app terminal: in the
+/// background, so the prompt comes back for `psql` / `mysql`.
+pub(super) fn pre_connect_line(pre: &str) -> String {
+    format!("( {pre} ) &")
+}
+
 /// `~/…` for paths under the home directory (what the popup shows).
 pub(super) fn tilde(path: &Path) -> String {
     let p = path.to_string_lossy().into_owned();
@@ -266,7 +272,33 @@ impl DBreakApp {
             .unwrap_or_else(|| PathBuf::from("."))
     }
 
+    /// W2a "Open terminal here": an in-app terminal tab with the console's
+    /// data source environment; its pre-connect command is typed in first.
     pub(super) fn open_terminal(&mut self) {
+        let Some(si) = self.csrc(self.active) else {
+            self.notify(ToastKind::Error, "no data source for this console");
+            return;
+        };
+        let ds = self.sources[si].ds.clone();
+        let cwd = self.terminal_dir();
+        let mut type_in = Vec::new();
+        let pre = ds.pre_connect.trim();
+        if !pre.is_empty() {
+            type_in.push(pre_connect_line(pre));
+        }
+        self.spawn_term(termview::TermSpec {
+            label: ds.name.clone(),
+            cwd,
+            env: env_vars(&ds),
+            type_in,
+            shell: None,
+            args: None,
+        });
+        self.terminal_menu = None;
+    }
+
+    /// V6: the OS terminal app with the same environment.
+    pub(super) fn open_external_terminal(&mut self) {
         let Some(si) = self.csrc(self.active) else {
             self.notify(ToastKind::Error, "no data source for this console");
             return;

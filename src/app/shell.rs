@@ -33,7 +33,7 @@ pub(super) enum Tab {
     Table(u64),
     /// W1b tool window: linter findings of the active console.
     Problems,
-    /// W1b tool window: placeholder for the built-in terminal (W2).
+    /// W1b tool window; W2a: the built-in terminal (`termview.rs`).
     Terminal,
     History,
     Output,
@@ -2053,7 +2053,7 @@ impl TabViewer for Viewer<'_> {
             }
             Tab::Results => app.results_panel(ui),
             Tab::Problems => app.problems_view(ui),
-            Tab::Terminal => app.terminal_placeholder(ui),
+            Tab::Terminal => app.terminal_view(ui),
             Tab::History => {
                 egui::Frame::new()
                     .inner_margin(Margin::same(S2 as i8))

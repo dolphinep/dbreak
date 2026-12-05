@@ -1,6 +1,6 @@
 //! W1b tool window (the bottom dock zone): `Results` of the active console
 //! with its own tab strip, `Problems` (linter findings of the active
-//! console) and the `Terminal` placeholder (the built-in terminal is W2).
+//! console). The `Terminal` tab is `termview.rs` (W2a).
 
 use egui::{Margin, RichText, Sense};
 
@@ -252,66 +252,5 @@ impl DBreakApp {
         self.ctx.memory_mut(|m| m.request_focus(editor_id));
         self.active = ci;
         self.focus_console = Some(uid);
-    }
-
-    /// The `Terminal` tab until the built-in terminal lands (W2): the
-    /// existing "Open terminal here" in an external app.
-    pub(super) fn terminal_placeholder(&mut self, ui: &mut egui::Ui) {
-        let p = pal(ui);
-        let mut open = false;
-        let mut copy = false;
-        ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() * 0.5 - 70.0).max(S3));
-            ui.label(RichText::new(icon::TERMINAL).size(34.0).color(p.text_faint));
-            ui.add_space(S2);
-            ui.label(
-                RichText::new("The built-in terminal comes next (W2)")
-                    .size(14.0)
-                    .color(p.text_dim),
-            );
-            ui.label(
-                RichText::new(
-                    "Until then, open your terminal app with this data source's \
-                     environment (no password).",
-                )
-                .size(FS_SMALL)
-                .color(p.text_faint),
-            );
-            ui.add_space(S2);
-            let can = self.csrc(self.active).is_some();
-            ui.horizontal(|ui| {
-                // Centre the two buttons.
-                ui.add_space((ui.available_width() - 330.0).max(0.0) / 2.0);
-                if w::icon_label_button(
-                    ui,
-                    can,
-                    icon::TERMINAL_WINDOW,
-                    "Open terminal here",
-                    "a terminal with this console's data source environment",
-                )
-                .clicked()
-                {
-                    open = true;
-                }
-                if w::icon_label_button(
-                    ui,
-                    can,
-                    icon::COPY,
-                    "Copy connection command",
-                    "psql / mysql / sqlite3 for this data source",
-                )
-                .clicked()
-                {
-                    copy = true;
-                }
-            });
-        });
-        if open {
-            self.open_terminal();
-        }
-        if copy {
-            let ctx = ui.ctx().clone();
-            self.copy_connection_command(&ctx);
-        }
     }
 }

@@ -7,9 +7,6 @@
 //! - [`pty`]: [`pty::Terminal`], the live session (spawn, write, resize,
 //!   snapshot, kill on drop).
 
-// Used by the Terminal tab (next commit).
-#![allow(dead_code, unused_imports)]
-
 pub mod input;
 pub mod pty;
 pub mod state;

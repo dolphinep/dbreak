@@ -33,6 +33,7 @@ mod shell;
 mod sources;
 mod table;
 mod terminal;
+mod termview;
 mod toolwin;
 use assistant::{Ask, Assistant};
 use confirm::{Check, Confirm};
@@ -550,6 +551,15 @@ pub struct DBreakApp {
     /// Preferred terminal app ("" = the platform default).
     terminal_app: String,
 
+    // ---- W2a built-in terminal (tool window `Terminal` tab)
+    terms: Vec<termview::TermTab>,
+    term_active: usize,
+    term_uid: u64,
+    /// Give the active terminal keyboard focus on the next frame.
+    term_focus_req: bool,
+    /// Last grid size (rows, cols), for new terminals.
+    term_last_size: Option<(u16, u16)>,
+
     // ---- V6 assistant
     assistant: Assistant,
     show_assistant: bool,
@@ -843,6 +853,11 @@ impl DBreakApp {
             terminal_menu: None,
             terminal_button_hovered: false,
             terminal_app: settings_terminal,
+            terms: Vec::new(),
+            term_active: 0,
+            term_uid: 0,
+            term_focus_req: false,
+            term_last_size: None,
             assistant: Assistant::default(),
             show_assistant: false,
             focus_assistant: false,
