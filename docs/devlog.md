@@ -1,5 +1,97 @@
 # DBreak devlog (DataFastz until 5 Dec 2026)
 
+## W1b — editor area + tool window, transpose grid, ERD target (Dec 2026)
+
+The rest of v3 / W1: items 10, 6 and 11a of the owner's list, with his answer
+to question 2 (results at the bottom by default, a setting to put them back
+under the editor). Four commits, ~1 h 15 min of agent time including shots.
+
+### What was built
+
+- **Two dock zones** (`shell.rs`, new `toolwin.rs`). Rows still live in
+  `consoles[i].tabs`; what changed is where a tab is drawn.
+  `ResultTab::in_editor_area()` (explorer table = `Source::Table { from_console:
+  false }`, or a DDL tab) → a new `Tab::Table(uid)` placed in the console's leaf.
+  Everything else shows in the single `Tab::Results` of the tool window, which
+  draws a strip of the *active* console's results and the one in front
+  (`Console::results_uid`). `TOOL_TABS` = Results, Output, Problems, Terminal,
+  inserted in that order wherever they are re-added.
+- **Problems** = `lint::check` per statement of the active console (line,
+  message, first line of SQL); click puts the caret there. **Terminal** = the
+  V6 *Open terminal here* / *Copy connection command* buttons until W2.
+- **Collapse** uses egui_dock's own leaf collapse (arrow on every tab bar),
+  plus ⌘J / palette for the tool window. egui_dock's `node_update_collapsed`
+  is `pub(crate)`, so `set_leaf_collapsed` repeats its parent bookkeeping
+  (collapsed leaf counts, fully-collapsed flags) with the public `Node`
+  setters. The split fraction is never touched, so expand restores the height
+  and `layout.json` keeps both.
+- **Placement** `results_placement = bottom | inline` in `settings.json`
+  (Settings → Results, palette, `DBREAK_RESULTS`). Inline draws the same
+  Results panel under the editor inside the console tab and gives the editor
+  area 74 % of the height (bottom: 52 %). The notebook previews (V1) are a
+  separate checkbox and win when both are on.
+- **Layout migration**: `parse_layout` (tested) drops result / table / ERD
+  tabs as before; a tree without Problems and Terminal is pre-W1b → the
+  default layout once and a line in Output. Old `Tab::Result(u64)` stays in
+  the enum only so old files still deserialize.
+- **Transposed grid** (`grid.rs`): a `GridOpts::transposed` branch, not a new
+  widget. It reuses the grid's `Cells` (cell drawing, inline editor, context
+  menu, selection, find) and `header_cell` (sort click, column menu) and only
+  changes geometry: sticky name column, sticky `#n` header, a `ScrollArea::
+  both().show_viewport` with `transposed_window` (tested) so only the cells in
+  view are laid out. Every cell is addressed by the real (row, column), so
+  edits, Set NULL / DEFAULT, "Filter by this value" and copy need no mapping.
+- **Record view** = the old one-row form, its own toggle (`record_view`); it
+  and transpose switch each other off. The Record panel dock tab stays.
+- **ERD** (`erd.rs`): `Scope::tab_title` → `ERD · <source> / <schema>`;
+  `source_badge` paints a pill in the source colour with the group and schema
+  in the canvas corner; source / schema combos at the start of the toolbar
+  push `ErdAct::Source` / `Schema`, handled by `retarget_erd` (same view,
+  positions re-read from `<ws>/erd/<source>.json` for that scope key, the
+  source connects if needed).
+
+### What broke, and the fix
+
+- **Layout round-trip test failed on `null`.** A never-drawn tree has
+  infinite rects, which serde_json writes as `null` and cannot read back; the
+  app never saves before the first frame, so the tests replace the `x` / `y`
+  nulls with 0. (A blanket `null → 0.0` also hit an integer field.)
+- Caught while writing, before the first run: W1a's `activate_table_tab`
+  focused the *console* (tables lived in the bottom area then), which would
+  hide the reused table tab behind it — it now asks the dock for the table tab
+  (`focus_table`); and a first `tool_leaf` split the editor leaf with an
+  empty tab list, which egui_dock may prune — it became `place_tool_tab`,
+  which splits with the tab it is placing.
+- **Transpose demo edit landed on the wrong row**: staging the edit before
+  the reload that applies the server sort + chip moved it to another row
+  (pending edits are by page position). The demo now stages after the reload.
+- Clippy: two collapsible `if let`s and a lazy doc continuation (a line
+  starting with `+`).
+
+### Decisions
+
+- **One Results tab, not one dock tab per result.** "Switching consoles
+  switches the results" is natural with a single tab that follows the active
+  console; per-result dock tabs (V1) cannot hide when their console is in the
+  background. Clicking a table tab makes its console the active one, so the
+  bottom pane follows it too.
+- **New results bring Results to the front and expand it** (only for the
+  active console), like a query run does in DataGrip; Output stays one click
+  away.
+- **Problems and Terminal cannot be closed** (they also mark a W1b layout);
+  Output can, as before.
+- **Transposed columns are a fixed 170 px** and not resizable (the normal
+  grid's per-column widths are about columns, which are rows here). Arrow keys
+  still move in data order (↓ = next row, which is the next *column* on
+  screen) — kept for W4's keymap work.
+- **Demo shots fold the tool window** when it would only show "No results
+  yet" (`transpose`, `record`, `erd`), so the grid / diagram gets the height.
+- The ERD toolbar lost its second "100 %" button (the zoom label already
+  resets); at 1280 px with the side pane open the Export button is still cut
+  off on the right — the toolbar does not wrap yet.
+- The new `layout` demo is a fourth W1b shot (`w1-layout.png`) because the
+  layout is the main change and none of the three asked-for shots shows it.
+
 ## W1a — rename to DBreak, confirmations, export window (Dec 2026)
 
 First phase of the v3 plan (`planning/datafastz-v3.md` in the channel repo):

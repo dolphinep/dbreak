@@ -12,6 +12,43 @@ like one release at a time. Named after the channel, breakfastz.
 
 ![DBreak V1: the new shell, connected, a console with a result and the explorer open](docs/screenshots/v1-shell.png)
 
+## W1b — editor area + tool window, transpose grid, ERD target
+
+The rest of v3 / W1 (`docs/PLAN.md` → v3, items 6, 10 and 11a):
+
+- **Two dock zones.** The *editor area* on top holds consoles, tables and DDL
+  opened from the explorer (each a tab next to the console; double-click still
+  reuses an open tab), ERDs and the Assistant. The *tool window* below holds
+  **Results** — the results of the console in front, with their own strip, so
+  switching consoles switches the results — **Output**, **Problems** (the
+  linter's findings for the active console as you type; click one to jump to
+  its statement) and **Terminal** (for now the *Open terminal here* button; the
+  built-in terminal is W2). Collapse the tool window with its arrow or ⌘J; its
+  height comes back on expand and is saved with the layout.
+- **Results placement** (Settings → Results, or the palette): *Bottom pane*
+  (default) or *Under editor*, the pre-W1b look with the Results panel inside
+  the console tab. `DBREAK_RESULTS=inline|bottom` overrides it for a run. A
+  layout saved before W1b is replaced by the default once (Output says so).
+- **Transpose = the whole page.** Columns become rows (name + type on the
+  left, click to sort, the usual column menu), rows become columns `#1 #2 …`
+  with horizontal scroll; editing, Set NULL, copy, find, filter chips and
+  paging work as before and map back to the real row and column. The old
+  one-row form is now the **Record view** button (and palette command); the
+  Record panel dock tab is still there.
+- **ERD says where it points.** The tab reads `ERD · <source> / <schema>`, a
+  pill in the canvas corner shows the source in its colour with DEV / STAGING
+  / PROD and the schema, and source + schema dropdowns in the toolbar switch
+  the diagram at once (positions stay per source in `<ws>/erd/<source>.json`;
+  a schema never seen gets a fresh auto-layout).
+
+![W1b: three tables from the explorer beside the console, the query's result in the bottom Results pane, Problems (1)](docs/screenshots/w1-layout.png)
+
+![W1b: transpose — columns as rows, rows as columns, sorted by price on the server, a filter chip and a staged edit](docs/screenshots/w1-transpose.png)
+
+![W1b: Record view — the selected row as column | value, one edit staged](docs/screenshots/w1-record.png)
+
+![W1b: the ERD of breakfast-prod / shop with its red PROD badge and the source / schema dropdowns](docs/screenshots/w1-erd.png)
+
 ## W1a — DBreak
 
 The project has a new name: **DBreak** (say "dee-break": DB + breakfast) and a
@@ -503,13 +540,14 @@ Demo and screenshot runs never read or write the saved workspace and never touch
 `DBREAK_KNOWN_HOSTS=file` checks SSH host keys against another known_hosts file.
 V5 adds `sqlite`, `mysql` and `engines`; V6 adds `assistant`, `ai-error`, `settings-ai` and `terminal` (the `v6-*.png` shots; the assistant answers from canned replies, no network, no key).
 W1a adds `highlight`, `confirm` (nothing is run), `about`, and `export` now opens the Export window (the `w1-*.png` shots).
+W1b adds `layout` (three tables beside the console, a result in the bottom pane, a linter finding), `transpose` is the whole-page grid and `record` the Record view, and `erd` draws the prod copy of a dev + prod pair; `DBREAK_RESULTS=inline|bottom` overrides the results placement.
 The pre-rename `DATAFASTZ_*` names are still read when the `DBREAK_*` one is unset (deprecated; a line in Output says so).
 `--workspace <name>` (or `-w`) opens a workspace other than `default`; `--mcp` runs the MCP server on stdio instead of the window.
 
 The SSH tunnel has a live test that is ignored by default:
 `DBREAK_TEST_SSH=user@host:port DBREAK_TEST_SSH_KEY=path PG…=… cargo test ssh_tunnel_live -- --ignored`.
 
-Keys: Cmd+Enter run (in a result: Submit) · Cmd+I assistant: write a query · Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close result · Cmd+Shift+H history · Cmd+Shift+E explain · Cmd+Shift+O output · Ctrl+Space complete.
+Keys: Cmd+Enter run (in a result: Submit) · Cmd+I assistant: write a query · Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close result · Cmd+Shift+H history · Cmd+Shift+E explain · Cmd+Shift+O output · Cmd+J collapse / expand the tool window · Ctrl+Space complete.
 In an ERD: F fit · + / - zoom · Esc clear selection · ctrl+scroll / pinch zoom · shift-click add to selection.
 In a result: Cmd+F find · Cmd+C copy as TSV · Cmd+A select all · Enter cell viewer · Cmd+N new row · Cmd+Delete delete rows · arrows / Shift+arrows move / extend.
 

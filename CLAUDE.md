@@ -52,6 +52,11 @@ Live engine tests are `#[ignore]`: `DBREAK_TEST_MYSQL=mysql://… DBREAK_TEST_PG
 W1a: demos `highlight`, `confirm` (stops at the dialog, runs nothing), `about`, and `export` (now the Export
 window) → the `w1-*.png` shots; `v1-shell.png` = `DBREAK_AUTORUN=1` with no demo. Demo/screenshot runs and tests never touch
 the OS keychain (passwords stay in memory) — keep it that way, a prompt blocks unattended runs.
+W1b: demo `layout` (→ `w1-layout.png`), `transpose` (whole-page transposed grid → `w1-transpose.png`), `record`
+(Record view → `w1-record.png`), `erd` (dev + prod pair, draws prod → `w1-erd.png`); `DBREAK_RESULTS=inline|bottom`
+overrides the `results_placement` setting (settings.json, default `bottom`). Dock = editor area (consoles, `Tab::Table`,
+ERD, Assistant) + tool window (`Results` of the active console, Output, Problems, Terminal placeholder); `layout.json`
+without Problems/Terminal is pre-W1b and is replaced by the default once (note in Output).
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
@@ -66,7 +71,7 @@ eframe needs a GL context; without Xvfb it exits at start.
 `src/main.rs` (window, icon) · `src/ui/` (design system: `tokens.rs` colours/spacing/themes,
 `fonts.rs`, `widgets.rs`, `toast.rs`, `palette.rs` command palette) · `src/app/mod.rs` (app state,
 consoles, result view, explorer, history, demo driver) · `src/app/shell.rs` (top/activity/status
-bars, egui_dock layout + persistence, palette actions) · `src/app/grid.rs` (data grid, plan view,
+bars, egui_dock layout (W1b: editor area + tool window, layout migration) + persistence, palette actions) · `src/app/grid.rs` (data grid incl. the W1b transposed grid, plan view,
 stats) · `src/app/table.rs` (filter bar, find, pager, banner, cell viewer, record form) ·
 `src/app/sources.rs` (data sources: explorer roots, console binding, prod guard, connection
 editor) · `src/app/files.rs` (consoles as .sql files, Queries panel, snippets, workspace switch) ·
@@ -76,7 +81,7 @@ editor) · `src/app/files.rs` (consoles as .sql files, Queries panel, snippets, 
 `src/env.rs` (W1a: `DBREAK_*` / deprecated `DATAFASTZ_*` lookup, config dir move, Output notes) ·
 `src/lint.rs` (W1a dangerous-statement linter, pure) · `src/app/confirm.rs` (W1a confirmation dialog: submit /
 staging / truncate-drop / commit / linter) · `src/app/export_dialog.rs` (W1a Export window + save picker) ·
-`src/app/about.rs` · `src/app/terminal.rs` (V6 open terminal here: env, pre-connect, scripts) · `src/app/assistant.rs` (V6 Assistant dock
+`src/app/about.rs` · `src/app/toolwin.rs` (W1b tool window: Results strip, Problems, Terminal placeholder) · `src/app/terminal.rs` (V6 open terminal here: env, pre-connect, scripts) · `src/app/assistant.rs` (V6 Assistant dock
 tab, quick asks, settings, demos) · `src/app/mcp.rs` (in-app MCP HTTP toggle, Settings → MCP) · `src/ai/` (V6: `mod.rs`
 `AiProvider` trait + job thread, `claude.rs` Messages API SSE, `ollama.rs`, `fake.rs` canned demo replies,
 `context.rs` schema summary under a token budget) · `src/mcp/` (V6: `tools.rs` pure tool layer + read-only check,
