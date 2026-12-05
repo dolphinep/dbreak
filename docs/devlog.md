@@ -1,5 +1,87 @@
 # DBreak devlog (DataFastz until 5 Dec 2026)
 
+## W3b — schema compare + migration script (Dec 2026)
+
+The second half of W3 (plan §2 "schema compare + migration script (dev →
+prod)"). Three commits; release build ~31 s incremental, the `compare` demo
+run ~10 s, `cargo test` 228 passed / 9 ignored, the live PG test ~0.25 s
+(copy 12 tables, compare, alter, compare). Each compare logs its time in
+Output.
+
+### How it works
+
+Compare reuses W3a instead of a second diff engine: both sides become
+`Design`s (`Design::from_schema`, or the ERD design as is), the source side
+moves into the target's schema with its `origin`s cleared (so tables and
+columns match by name), `tracked` = every target table (so tables only on the
+target can be dropped), and `design::diff(target, source)` + `ddl_for` make
+the script. The tree is computed separately (by name, both directions) so it
+can show things the script does not change, and the side-by-side texts.
+
+### Normalisation rules
+
+1. A `nextval(…)` default, an identity, MySQL `auto_increment` or SQLite's
+   rowid key on an integer column = `serial` (`bigserial` for bigint), default
+   dropped. Without it PG `serial` vs MySQL `int auto_increment` vs SQLite
+   `integer primary key` were three different columns.
+2. Different engines: the source is *ported* — engine types parsed into the
+   W3a portable `PType` (MySQL `tinyint(1)` / `bit(1)` = boolean), raw text
+   cleared so the target dialect spells them; defaults lose `::casts` and
+   outer parentheses (case kept, unlike the comparison form), and `now()` /
+   `current_timestamp()` / `localtimestamp` become `CURRENT_TIMESTAMP`.
+3. Columns are compared on a key: within one engine the W3a normalised type;
+   across engines a family (`timestamptz` = `timestamp` = `datetime`, `jsonb`
+   = `json`, with SQLite involved every integer / float type is one family);
+   defaults by `norm_default`, plus `true` = `1`, `false` = `0` across engines.
+4. **Reconcile:** where the keys match, the source column takes the target's
+   type / default text. That is what stops the W3a diff (which compares exact
+   normalised text) from emitting no-op ALTERs.
+
+### Cross-engine limits
+
+- Types outside the portable set (PG `inet`, arrays, enums, MySQL `int
+  unsigned`, `mediumtext`) keep their text and will often not run on the other
+  engine; within one engine they compare exactly.
+- Unconstrained PG `numeric` / `varchar` become `numeric(10,0)` / `varchar(255)`
+  when ported. `timestamptz` → MySQL is `timestamp`, `timestamp` is `datetime`.
+- MySQL text columns with a literal default and SQLite rebuild-only changes
+  come out as the target engine allows (W3a notes for SQLite).
+- Renames are not detected (drop + add); CHECKs, views, sequences, enums,
+  triggers and routines are not compared.
+
+### What broke, and the fix
+
+- **`tinyint(1)` vs `boolean` still differed.** The target keeps its own type
+  text, so its key was `tinyint(1)` while the ported source said `boolean`;
+  the key now reads both sides through the portable parser across engines.
+- **The copy shared PG's sequence.** Copying `shop` into a scratch schema with
+  the script first wrote `default nextval('shop.customers_id_seq')`, tying the
+  copy to `shop`'s sequence; rule 1 (sequence default = serial) fixed it and
+  the copy now creates its own.
+- **"A changed FK" vs "drops off".** Dropping every `DROP` with drops off also
+  removed the drop half of a changed FK, so the `ADD CONSTRAINT` failed on the
+  existing name; a drop now only counts when nothing with the same columns is
+  added back.
+- **Dialog table count** showed the whole source, not the picked schema.
+
+### Demo
+
+`DBREAK_DEMO=compare` needs the demo PostgreSQL: it opens its own session,
+creates `w3_compare` as a copy of `shop` *with the compare script itself*,
+drifts it (drop `customers.created_at`, `orders.status` → `varchar(20)`, drop
+an index, change an FK rule, drop `reviews`, add `legacy_notes`), reloads,
+opens the tab, then drops `w3_compare` again before the screenshot (the
+explorer still lists the schema from the earlier load). `compare-window`
+just opens the window.
+
+### Left out
+
+- Comparing whole databases (several schemas at once) and data compare.
+- A "sync" button that applies straight from the tab: Open in console keeps
+  the one write path (confirmation + linter + prod guard).
+- The window, the tree clicks and Open in console were seen in screenshots
+  only, not driven by hand.
+
 ## W3a — ERD Design mode (Dec 2026)
 
 Item 11 (ข) of the v3 plan, the first half of W3 (schema compare is W3b). The

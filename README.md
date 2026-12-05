@@ -12,6 +12,48 @@ like one release at a time. Named after the channel, breakfastz.
 
 ![DBreak V1: the new shell, connected, a console with a result and the explorer open](docs/screenshots/v1-shell.png)
 
+## W3b — schema compare + migration script
+
+v3 / W3 (`docs/PLAN.md` → v3; plan §2 "schema compare + migration script
+(dev → prod)"). W3 is complete with it.
+
+- **Open it** from the palette (*Compare schemas…*), the explorer's source /
+  schema right-click menu (*Compare with…*) or the ERD Design toolbar
+  (*Compare…*: the design is side A). The window picks A and B — data source
+  + schema each, same or different engines — connecting a source on demand
+  (status with a spinner, then the table count), the direction (`A → B` makes
+  B like A, the script runs on B; `B → A` the other way), *include drops*
+  (off by default) and what to ignore (comments, index names, column order).
+- **The tab** `Compare · A ↔ B` (editor area): on the left the difference
+  tree — ● only in the source (added on the target), ● only in the target
+  (removed), ● changed — tables expand to columns (type, null, default,
+  unique, auto-increment, comment), primary key, indexes and FKs (columns,
+  target, on delete / update); a click shows both definitions side by side.
+  On the right the **migration script** (read-only, highlighted): a header
+  (sides, direction, date, counts, drops left out), then the statements in
+  the target's dialect, ordered by dependency (the W3a diff + DDL generator).
+  **Open in console** opens a new console bound to the target with the script
+  pasted: running it goes through the confirmation dialog, the linter and the
+  prod guard like any other statement. **Copy**, **Save as .sql** and
+  **Re-compare** (reloads both schemas). Direction and the checkboxes in the
+  tab's toolbar recompute at once.
+- **Only real differences.** Both sides are normalised first: `int4` =
+  `integer` = `INT`, `character varying(20)` = `varchar(20)`, a PG `serial`
+  (or identity) = MySQL `int auto_increment` = SQLite `integer primary key`,
+  `'new'::text` = `'new'`. Across engines types compare by family
+  (`timestamptz` = `datetime`, `jsonb` = `json`, `tinyint(1)` = `boolean`,
+  `now()` = `CURRENT_TIMESTAMP`; with SQLite every integer is `integer`), and
+  the script spells the source's types the target's way. Tables and columns
+  match by name (a rename shows as drop + add); indexes and FKs by what they
+  do, so engine-invented names do not churn.
+- **Drops are opt-in.** With *include drops* off the script leaves out
+  `DROP TABLE` / `DROP COLUMN` and lone index / FK / key drops (a changed FK's
+  drop + add stays) and the header says how many were left out.
+  Auto-increment and column-order differences are listed as comments (the
+  script does not change them).
+
+![W3b: shop compared with a drifted copy — 6 differences in 5 tables (a missing column, a changed type, a missing index, a changed FK rule, a table on each side), status selected with both definitions below; the PostgreSQL migration script on the right, 1 drop left out](docs/screenshots/w3-compare.png)
+
 ## W3a — ERD Design mode
 
 v3 / W3 (`docs/PLAN.md` → v3; plan item 11 (ข)). The owner's call: start from

@@ -92,6 +92,13 @@ clickable edges. Demos `design` (blank, 3 tables + 2 FKs → `w3-design.png`) an
 rename + add → `w3-design-alter.png`); both stop before Apply (no DB side effects, nothing saved). Acceptance:
 `sqlite_live_design_apply_and_read_back` (temp file, always runs) and `pg_live_design_apply_and_read_back`
 (`#[ignore]`, creates and drops the scratch schema `w3_live` in the demo DB).
+W3b: schema compare = `src/erd/compare.rs` (pure: normalise serial / identity / auto_increment / rowid = serial,
+port the source to the target engine, reconcile spellings, tree of differences, script = W3a `diff` + `ddl_for` +
+header, drops opt-in) + `src/app/compare.rs` (`CompareDlg` window, `Tab::Compare` with tree / detail / script, Open in
+console = new console bound to the target, never applies by itself). Demos `compare` (**writes**: its own session
+creates the scratch schema `w3_compare` in the demo PG as a drifted copy of `shop`, compares, drops it again before the
+shot → `w3-compare.png`) and `compare-window` (window only, no side effects). Live test
+`pg_live_compare_finds_one_added_column` (`#[ignore]`, creates and drops `w3_cmp_live`; `shop` is only read).
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
@@ -112,9 +119,10 @@ stats) · `src/app/table.rs` (filter bar, find, pager, banner, cell viewer, reco
 editor) · `src/app/files.rs` (consoles as .sql files, Queries panel, snippets, workspace switch) ·
 `src/app/erd.rs` (ERD dock tab: toolbar, side pane, positions in `<ws>/erd/<source>.json`, export, demos) ·
 `src/app/design.rs` (W3a Design mode: editors, Pending DDL, Apply, `.design.json`) ·
+`src/app/compare.rs` (W3b Compare window + tab) ·
 `src/erd/` (V4, pure + tested: `model.rs` schema → tables + relations, `layout.rs` layered auto-layout,
 `geom.rs` cards / edges / crow's feet, `graph.rs` force layout, `svg.rs`, `png.rs` via resvg; `canvas.rs` egui painter;
-W3a `design.rs` document + diff, `ddl_gen.rs` DDL per dialect) ·
+W3a `design.rs` document + diff, `ddl_gen.rs` DDL per dialect; W3b `compare.rs` schema compare + migration script) ·
 `src/env.rs` (W1a: `DBREAK_*` / deprecated `DATAFASTZ_*` lookup, config dir move, Output notes) ·
 `src/import.rs` + `src/app/import_dialog.rs` (W2c Import from CSV) · `src/find.rs` + `src/app/find_panel.rs`
 (W2c Find in files / Go to) · `src/lint.rs` (W1a dangerous-statement linter, pure) · `src/app/confirm.rs` (W1a confirmation dialog: submit /
