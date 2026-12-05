@@ -16,6 +16,7 @@ mod export;
 mod find;
 mod format;
 mod import;
+mod keymap;
 mod lint;
 mod mcp;
 mod plan;

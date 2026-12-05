@@ -83,6 +83,9 @@ pub(super) struct Settings {
     /// W2b: the OS title bar instead of ours (read at start).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_title_bar: bool,
+    /// W4a: keyword case for Format SQL.
+    #[serde(default)]
+    pub keyword_case: crate::format::KeywordCase,
 }
 
 /// Where a console's results show (W1b; DataGrip offers both).
@@ -124,6 +127,7 @@ impl Default for Settings {
             export_dir: String::new(),
             results_placement: ResultsPlacement::Bottom,
             native_title_bar: false,
+            keyword_case: Default::default(),
         }
     }
 }
@@ -334,6 +338,24 @@ fn place_tool_tab(tree: &mut Tree<Tab>, tab: Tab, focus: bool) {
             let editor = editor_leaf(tree);
             tree.split_below(editor, EDITOR_FRACTION, vec![tab]);
         }
+    }
+}
+
+impl DBreakApp {
+    /// W4a demo: put console `uid` in a new pane right of the editor area.
+    /// False until the dock has the tab.
+    pub(super) fn split_console_right(&mut self, uid: u64) -> bool {
+        let Some(dock) = self.dock.as_mut() else {
+            return false;
+        };
+        let tree = dock.main_surface_mut();
+        let Some(at) = tree.find_tab(&Tab::Console(uid)) else {
+            return false;
+        };
+        tree.remove_tab(at);
+        let editor = editor_leaf(tree);
+        tree.split_right(editor, 0.5, vec![Tab::Console(uid)]);
+        true
     }
 }
 
@@ -660,6 +682,7 @@ impl DBreakApp {
             export_dir: self.export_dir.clone(),
             results_placement: self.results_placement,
             native_title_bar: self.native_title_bar,
+            keyword_case: self.keyword_case,
         };
         let ws_changed = self.workspace_file().to_toml() != self.ws_saved;
         if json == self.layout_saved && settings == self.settings_saved && !ws_changed {
@@ -1232,6 +1255,18 @@ impl DBreakApp {
                 });
                 self.results_placement = place;
                 ui.end_row();
+                ui.label(RichText::new("SQL keywords").color(p.text_dim))
+                    .on_hover_text("how Format (⌥⌘L) writes keywords");
+                ui.horizontal(|ui| {
+                    for case in [
+                        crate::format::KeywordCase::Upper,
+                        crate::format::KeywordCase::Lower,
+                        crate::format::KeywordCase::Keep,
+                    ] {
+                        ui.selectable_value(&mut self.keyword_case, case, case.label());
+                    }
+                });
+                ui.end_row();
                 ui.label("");
                 ui.checkbox(
                     &mut self.results_in_editor,
@@ -1422,6 +1457,12 @@ impl DBreakApp {
                 w::vsep(ui);
                 let (line, col) = caret_line_col(c);
                 ui.label(small(format!("Ln {line}, Col {col}"), p.text_dim));
+                if !c.carets.is_empty() {
+                    ui.label(small(
+                        format!("{} carets · Esc: one", c.carets.len() + 1),
+                        p.accent_text,
+                    ));
+                }
                 w::vsep(ui);
                 ui.label(small(c.name.clone(), p.text_faint));
                 if self.ws_name != crate::workspace::DEFAULT_WORKSPACE {
@@ -1447,7 +1488,7 @@ impl DBreakApp {
                     icon,
                     label: label.to_owned(),
                     detail: "command",
-                    keys,
+                    keys: keys.to_owned(),
                 },
                 a,
             )
@@ -1684,7 +1725,7 @@ impl DBreakApp {
                     icon: sources::engine_icon(st.ds.kind),
                     label: format!("Use data source {}", st.ds.name),
                     detail: "source",
-                    keys: "",
+                    keys: String::new(),
                 },
                 Action::UseSource(st.ds.id.clone()),
             ));
@@ -1708,7 +1749,7 @@ impl DBreakApp {
                         icon: icon::FOLDER_SIMPLE,
                         label: format!("workspace: {name}"),
                         detail: "workspace",
-                        keys: "",
+                        keys: String::new(),
                     },
                     Action::Workspace(name),
                 ));
@@ -1739,7 +1780,7 @@ impl DBreakApp {
                     icon: icon::GRAPH,
                     label: format!("Show ERD of schema {s}"),
                     detail: "erd",
-                    keys: "",
+                    keys: String::new(),
                 },
                 Action::ShowErdSchema(s.to_owned()),
             ));
@@ -1756,7 +1797,7 @@ impl DBreakApp {
                         format!("Go to table {name}")
                     },
                     detail: if view { "view" } else { "table" },
-                    keys: "",
+                    keys: String::new(),
                 },
                 if view {
                     // W2c: a view opens its DDL.
@@ -1770,7 +1811,7 @@ impl DBreakApp {
                     icon: icon::CODE,
                     label: format!("Show DDL {name}"),
                     detail: "ddl",
-                    keys: "",
+                    keys: String::new(),
                 },
                 Action::ShowDdl(t.schema.clone(), t.name.clone()),
             ));
@@ -1789,7 +1830,7 @@ impl DBreakApp {
                         icon: if c.is_pk { icon::KEY } else { icon::COLUMNS },
                         label: format!("{prefix}.{}", c.name),
                         detail: "column",
-                        keys: "",
+                        keys: String::new(),
                     },
                     Action::GotoColumn(t.schema.clone(), t.name.clone(), c.name.clone()),
                 ));
@@ -1803,7 +1844,7 @@ impl DBreakApp {
                         icon: icon::FUNCTION,
                         label: format!("{}.{}({})", r.schema, r.name, r.args),
                         detail: if proc { "procedure" } else { "function" },
-                        keys: "",
+                        keys: String::new(),
                     },
                     Action::OpenRoutine(r.schema.clone(), r.name.clone()),
                 ));
@@ -1815,7 +1856,7 @@ impl DBreakApp {
                     icon: icon::FILE_SQL,
                     label: f.clone(),
                     detail: "query file",
-                    keys: "",
+                    keys: String::new(),
                 },
                 Action::OpenQuery(f.clone()),
             ));
@@ -1826,6 +1867,19 @@ impl DBreakApp {
             "⌘⇧F",
             Action::FindInFiles,
         ));
+        // W4a editor commands (keys from the keymap registry).
+        for c in editor::EDITOR_KEYS {
+            let d = crate::keymap::def(*c);
+            v.push((
+                PaletteItem {
+                    icon: icon::PENCIL_SIMPLE_LINE,
+                    label: format!("Edit: {}", d.label),
+                    detail: "editor",
+                    keys: crate::keymap::label(*c),
+                },
+                Action::Editor(*c),
+            ));
+        }
         v
     }
 
@@ -1976,6 +2030,7 @@ impl DBreakApp {
             Action::OpenQuery(f) => self.open_query(&f),
             Action::FindInFiles => self.open_find(None, None),
             Action::CompareSchemas => self.open_compare(None),
+            Action::Editor(cmd) => self.editor_command(ctx, cmd),
             Action::ImportCsv => {
                 if let Some(si) = self.csrc(self.active) {
                     let schema = self.default_schema(si);
@@ -2004,6 +2059,8 @@ pub(super) enum Action {
     Run,
     /// W3b: the Compare schemas window.
     CompareSchemas,
+    /// W4a: an editor command on the active console.
+    Editor(crate::keymap::Cmd),
     /// W2c: the Import from CSV window (new table in the default schema).
     ImportCsv,
     /// W2c Go to anything: schema, table, column.
@@ -2176,7 +2233,13 @@ impl TabViewer for Viewer<'_> {
                 Some(ci) => {
                     let c = &app.consoles[ci];
                     let tx = if c.in_tx { "  ●" } else { "" };
-                    let text = format!("{}  {}{tx}", icon::FILE_SQL, c.name);
+                    // W4a: a lock on consoles of a guarded source.
+                    let glyph = if app.readonly_tint(ci).is_some() {
+                        icon::LOCK_SIMPLE
+                    } else {
+                        icon::FILE_SQL
+                    };
+                    let text = format!("{glyph}  {}{tx}", c.name);
                     // With several data sources, a dot in the source colour.
                     if app.sources.len() > 1
                         && let Some(si) = app.csrc(ci)

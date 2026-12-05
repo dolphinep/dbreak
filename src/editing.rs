@@ -4,7 +4,6 @@
 //! selection is `anchor..head` (head = where the caret blinks); an empty one
 //! is a plain caret. Every command returns the new text and selection(s);
 //! the console applies them to its `TextEdit`.
-#![allow(dead_code)] // wired into the console in the next W4a commit
 
 use std::ops::Range;
 

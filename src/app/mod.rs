@@ -26,6 +26,7 @@ mod assistant;
 mod compare;
 mod confirm;
 mod design;
+mod editor;
 mod erd;
 mod export_dialog;
 mod files;
@@ -385,6 +386,14 @@ struct Console {
     tx_writes: Vec<String>,
     /// W2c: select this byte range and scroll it into view (Find in files).
     goto: Option<Range<usize>>,
+    /// W4a: extra carets (the widget's own caret is the primary one).
+    carets: Vec<crate::editing::Sel>,
+    /// W4a: selections before each ⌥↑, for ⌥↓.
+    expand_stack: Vec<crate::editing::Sel>,
+    /// W4a: the editor's rect last frame (⌘-click adds a caret there).
+    editor_rect: Option<egui::Rect>,
+    /// W4a: where the caret was last drawn (popups anchor there).
+    caret_rect: Option<egui::Rect>,
     in_tx: bool,
     tabs: Vec<ResultTab>,
     active_tab: usize,
@@ -424,6 +433,10 @@ impl Console {
             run_hint: RunHint::default(),
             tx_writes: Vec::new(),
             goto: None,
+            carets: Vec::new(),
+            expand_stack: Vec::new(),
+            editor_rect: None,
+            caret_rect: None,
             in_tx: false,
             tabs: Vec::new(),
             active_tab: 0,
@@ -471,6 +484,10 @@ pub struct DBreakApp {
     history: Vec<HistoryEntry>,
     show_history: bool,
     history_filter: String,
+    /// W4a: keyword case used by Format (settings.json).
+    keyword_case: crate::format::KeywordCase,
+    /// W4a: ⇧F6 rename popup.
+    rename: Option<editor::RenameState>,
     /// Statements waiting for `:name` values, and the remembered values.
     param_prompt: Option<Vec<sql::Statement>>,
     param_values: std::collections::BTreeMap<String, String>,
@@ -830,6 +847,8 @@ impl DBreakApp {
             history: if persist { load_history() } else { Vec::new() },
             show_history: false,
             history_filter: String::new(),
+            keyword_case: settings.keyword_case,
+            rename: None,
             param_prompt: None,
             param_values: std::collections::BTreeMap::new(),
             results_in_editor: false,
@@ -1025,6 +1044,10 @@ impl DBreakApp {
                 }
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
+            return;
+        }
+        if mode == "format" || mode == "multicursor" {
+            self.editor_demo(ctx, &mode);
             return;
         }
         if mode == "design" || mode == "design-alter" {
@@ -2699,6 +2722,15 @@ impl DBreakApp {
     fn console_view(&mut self, ui: &mut egui::Ui) -> bool {
         let p = pal(ui);
         let uid = self.consoles[self.active].uid;
+        // W4a: a console on a guarded source is tinted (and gets a border).
+        let tint = self.readonly_tint(self.active);
+        if let Some(t) = tint {
+            ui.painter().rect_filled(
+                ui.max_rect(),
+                0.0,
+                t.gamma_multiply(if ui.visuals().dark_mode { 0.07 } else { 0.06 }),
+            );
+        }
         let mut add = false;
         let mut switch_to: Option<String> = None;
         egui::Frame::new()
@@ -2722,6 +2754,7 @@ impl DBreakApp {
                         icon::NOTEBOOK,
                         "Results in editor: each statement's result under the text, 8 rows each",
                     );
+                    self.edit_menu(ui);
                     w::vsep(ui);
                     let current = self.consoles[self.active].source.clone();
                     if let Some(id) = self.source_combo(ui, ("console_src", uid), &current) {
@@ -2794,7 +2827,7 @@ impl DBreakApp {
         if let Some(id) = switch_to {
             self.bind_console(self.active, &id);
         }
-        let editor_id = egui::Id::unique(("console_editor", uid));
+        let editor_id = editor::editor_id(uid);
         // Snippets win over the completion popup when the word is an abbreviation.
         if ui.memory(|m| m.has_focus(editor_id)) && self.try_expand_snippet(ui.ctx(), editor_id) {
             ui.ctx().request_repaint();
@@ -2858,6 +2891,30 @@ impl DBreakApp {
             && let Some(item) = c.items.get(sel)
         {
             self.accept_completion(ui.ctx(), editor_id, c.word_start, &item.label.clone());
+        }
+        // W4a: editor commands and extra carets take their keys before the
+        // TextEdit sees them; ⌘-click adds a caret, a plain click drops them.
+        if focused_now {
+            let ctx = ui.ctx().clone();
+            self.editor_keys(&ctx);
+            self.multi_caret_input(&ctx);
+        }
+        let (cmd_click, plain_click) = {
+            let rect = self.consoles[self.active].editor_rect;
+            ui.input(|i| {
+                let inside = rect
+                    .zip(i.pointer.interact_pos())
+                    .is_some_and(|(r, at)| r.contains(at));
+                let pressed = i.pointer.primary_pressed() && inside;
+                (
+                    pressed && i.modifiers.command,
+                    pressed && !i.modifiers.command,
+                )
+            })
+        };
+        let click_old = cmd_click.then(|| self.editor_sel(ui.ctx(), self.active));
+        if plain_click {
+            self.consoles[self.active].carets.clear();
         }
 
         // Editor height: all of the tab, minus the chain prompt; a third of it
@@ -3001,6 +3058,23 @@ impl DBreakApp {
                         line += 1;
                     }
                 }
+                // W4a: extra carets and the rename marks.
+                let c = &self.consoles[self.active];
+                let marks: Vec<Range<usize>> = self
+                    .rename
+                    .as_ref()
+                    .filter(|r| r.uid == c.uid)
+                    .map(|r| r.ranges.clone())
+                    .unwrap_or_default();
+                // With extra carets the primary one is painted too (the
+                // widget's own blinks and hides while a popup has focus).
+                let mut carets = c.carets.clone();
+                if !carets.is_empty()
+                    && let Some(r) = &c.cursor
+                {
+                    carets.push(crate::editing::Sel::caret(r.end));
+                }
+                editor::paint_extras(ui, &out, &c.editor, &carets, &marks, p);
                 out
             })
             .inner;
@@ -3014,6 +3088,19 @@ impl DBreakApp {
                 .galley
                 .pos_from_cursor(egui::text::CCursor::new(chars.end.0));
             caret_rect = Some(r.translate(output.galley_pos.to_vec2()));
+        }
+        self.consoles[self.active].editor_rect = Some(output.response.rect);
+        if caret_rect.is_some() {
+            self.consoles[self.active].caret_rect = caret_rect;
+        }
+        if let Some(old) = click_old {
+            let new = self.editor_sel(ui.ctx(), self.active);
+            if new != old {
+                let c = &mut self.consoles[self.active];
+                c.carets.push(old);
+                crate::editing::normalize(&mut c.carets);
+                c.carets.retain(|s| *s != new);
+            }
         }
         let has_focus = output.response.has_focus();
         let wants_run = has_focus
@@ -3049,7 +3136,10 @@ impl DBreakApp {
         let now = (self.consoles[self.active].editor.len(), caret);
         let typed = output.response.changed();
         // A focus request lands next frame; the demo's forced popup counts as focused.
-        if (has_focus || demo_forced) && (typed || forced) {
+        if (has_focus || demo_forced)
+            && (typed || forced)
+            && self.consoles[self.active].carets.is_empty()
+        {
             let bytes = self.consoles[self.active].editor.as_bytes();
             let in_word = caret > 0
                 && (bytes[caret - 1].is_ascii_alphanumeric()
@@ -3145,6 +3235,18 @@ impl DBreakApp {
                 self.accept_completion(ui.ctx(), editor_id, c.word_start, &item.label.clone());
                 ui.ctx().memory_mut(|m| m.request_focus(editor_id));
             }
+        }
+        if let Some(at) = self.consoles[self.active].caret_rect {
+            let ctx = ui.ctx().clone();
+            self.rename_popup(&ctx, at);
+        }
+        if let Some(t) = tint {
+            let r = ui.max_rect();
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(r.left_top(), egui::pos2(r.left() + 3.0, r.bottom())),
+                0.0,
+                t,
+            );
         }
         has_focus
     }
@@ -4355,6 +4457,8 @@ impl DBreakApp {
                         "design-alter",
                         "compare",
                         "compare-window",
+                        "format",
+                        "multicursor",
                     ]
                     .contains(&m) =>
             {

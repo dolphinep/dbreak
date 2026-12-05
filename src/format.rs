@@ -23,7 +23,6 @@
 //!
 //! Every decision is made from the tokens (never from the input's spacing),
 //! so formatting twice gives the same text (tested over the fixtures).
-#![allow(dead_code)] // wired into the console in the next W4a commit
 
 use std::ops::Range;
 

@@ -1,0 +1,951 @@
+//! W4a: one registry for every keyboard shortcut.
+//!
+//! Each command has an id (used in `keymap.toml`), a label, an area (how the
+//! Keymap page groups it) and default chords. Handlers ask
+//! `keymap::consume(input, Cmd::…)`; menus, tooltips and the palette ask
+//! `keymap::label(Cmd::…)`, so the table and the handlers share the data.
+//! Rows marked `fixed` are documented here but handled by the widget itself
+//! (arrows in the grid, keys typed into the terminal) and cannot be rebound.
+//!
+//! User changes live in `~/.config/dbreak/keymap.toml` (only the commands
+//! that differ from the defaults):
+//!
+//! ```toml
+//! [bindings]
+//! "console.format" = ["cmd+alt+L"]
+//! "console.duplicate" = []          # unbound
+//! ```
+//!
+//! Matching is exact on modifiers (⌘⇧K never triggers ⌘K), unlike egui's
+//! `consume_key`, which ignores extra Shift / Alt.
+#![allow(dead_code)] // the Keymap page and keymap.toml come in the next W4a commit
+
+use std::collections::BTreeMap;
+use std::sync::{LazyLock, RwLock};
+
+use egui::{Event, Key, Modifiers};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Area {
+    Console,
+    Grid,
+    Erd,
+    Terminal,
+    Navigation,
+    Window,
+}
+
+impl Area {
+    pub const ALL: [Area; 6] = [
+        Area::Console,
+        Area::Grid,
+        Area::Erd,
+        Area::Terminal,
+        Area::Navigation,
+        Area::Window,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Area::Console => "Console",
+            Area::Grid => "Grid",
+            Area::Erd => "ERD",
+            Area::Terminal => "Terminal",
+            Area::Navigation => "Navigation",
+            Area::Window => "Window",
+        }
+    }
+
+    /// Global areas are live everywhere, so they clash with every area.
+    fn global(self) -> bool {
+        matches!(self, Area::Navigation | Area::Window)
+    }
+}
+
+/// Every command with a shortcut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Cmd {
+    // Console
+    Run,
+    Complete,
+    Explain,
+    FormatStatement,
+    FormatFile,
+    LineComment,
+    BlockComment,
+    Duplicate,
+    MoveLineUp,
+    MoveLineDown,
+    DeleteLine,
+    JoinLines,
+    ExpandSelection,
+    ShrinkSelection,
+    Rename,
+    AddCaretBelow,
+    AddCaretAbove,
+    NextOccurrence,
+    SingleCaret,
+    RecentStatements,
+    // Grid
+    FindInResult,
+    ReloadPage,
+    NewRow,
+    DeleteRows,
+    SubmitGrid,
+    GridSelectAll,
+    GridMove,
+    GridOpenCell,
+    // ERD
+    ErdFit,
+    ErdZoomIn,
+    ErdZoomOut,
+    ErdUndo,
+    ErdRedo,
+    ErdDelete,
+    // Terminal
+    FocusTerminal,
+    TermCopy,
+    TermPaste,
+    TermKeys,
+    // Navigation
+    Palette,
+    FindInFiles,
+    // Window
+    ToggleSide,
+    NewConsole,
+    CloseResult,
+    ToggleHistory,
+    ToggleOutput,
+    ToggleToolWindow,
+    Assistant,
+    Keymap,
+}
+
+pub struct Def {
+    pub cmd: Cmd,
+    /// Stable id in `keymap.toml`.
+    pub id: &'static str,
+    pub label: &'static str,
+    pub area: Area,
+    /// Default chords, `cmd+shift+K` style (see `Chord::parse`).
+    pub keys: &'static [&'static str],
+    /// Handled by its widget; shown, not rebindable.
+    pub fixed: bool,
+}
+
+const fn d(
+    cmd: Cmd,
+    id: &'static str,
+    label: &'static str,
+    area: Area,
+    keys: &'static [&'static str],
+) -> Def {
+    Def {
+        cmd,
+        id,
+        label,
+        area,
+        keys,
+        fixed: false,
+    }
+}
+
+const fn fixed(
+    cmd: Cmd,
+    id: &'static str,
+    label: &'static str,
+    area: Area,
+    keys: &'static [&'static str],
+) -> Def {
+    Def {
+        cmd,
+        id,
+        label,
+        area,
+        keys,
+        fixed: true,
+    }
+}
+
+use Area as A;
+
+pub static DEFS: &[Def] = &[
+    d(
+        Cmd::Run,
+        "console.run",
+        "Run statement at caret",
+        A::Console,
+        &["cmd+Enter", "ctrl+Enter"],
+    ),
+    d(
+        Cmd::Complete,
+        "console.complete",
+        "Complete",
+        A::Console,
+        &["ctrl+Space"],
+    ),
+    d(
+        Cmd::Explain,
+        "console.explain",
+        "Explain plan",
+        A::Console,
+        &["cmd+shift+E"],
+    ),
+    d(
+        Cmd::FormatStatement,
+        "console.format",
+        "Format statement / selection",
+        A::Console,
+        &["cmd+alt+L"],
+    ),
+    d(
+        Cmd::FormatFile,
+        "console.format_file",
+        "Format whole console",
+        A::Console,
+        &["cmd+alt+shift+L"],
+    ),
+    d(
+        Cmd::LineComment,
+        "console.line_comment",
+        "Comment with line comment",
+        A::Console,
+        &["cmd+Slash"],
+    ),
+    d(
+        Cmd::BlockComment,
+        "console.block_comment",
+        "Comment with block comment",
+        A::Console,
+        &["cmd+alt+Slash"],
+    ),
+    d(
+        Cmd::Duplicate,
+        "console.duplicate",
+        "Duplicate line or selection",
+        A::Console,
+        &["cmd+D"],
+    ),
+    d(
+        Cmd::MoveLineUp,
+        "console.move_up",
+        "Move line up",
+        A::Console,
+        &["alt+shift+ArrowUp"],
+    ),
+    d(
+        Cmd::MoveLineDown,
+        "console.move_down",
+        "Move line down",
+        A::Console,
+        &["alt+shift+ArrowDown"],
+    ),
+    d(
+        Cmd::DeleteLine,
+        "console.delete_line",
+        "Delete line",
+        A::Console,
+        &["cmd+shift+K"],
+    ),
+    d(
+        Cmd::JoinLines,
+        "console.join_lines",
+        "Join lines",
+        A::Console,
+        &["ctrl+shift+J"],
+    ),
+    d(
+        Cmd::ExpandSelection,
+        "console.expand_selection",
+        "Extend selection (word → statement → all)",
+        A::Console,
+        &["alt+ArrowUp"],
+    ),
+    d(
+        Cmd::ShrinkSelection,
+        "console.shrink_selection",
+        "Shrink selection",
+        A::Console,
+        &["alt+ArrowDown"],
+    ),
+    d(
+        Cmd::Rename,
+        "console.rename",
+        "Rename alias / identifier in statement",
+        A::Console,
+        &["shift+F6"],
+    ),
+    d(
+        Cmd::AddCaretBelow,
+        "console.caret_below",
+        "Add caret below",
+        A::Console,
+        &["cmd+alt+ArrowDown"],
+    ),
+    d(
+        Cmd::AddCaretAbove,
+        "console.caret_above",
+        "Add caret above",
+        A::Console,
+        &["cmd+alt+ArrowUp"],
+    ),
+    d(
+        Cmd::NextOccurrence,
+        "console.next_occurrence",
+        "Add selection for next occurrence",
+        A::Console,
+        &["cmd+G"],
+    ),
+    fixed(
+        Cmd::SingleCaret,
+        "console.single_caret",
+        "Back to one caret (also a plain click)",
+        A::Console,
+        &["Escape"],
+    ),
+    d(
+        Cmd::RecentStatements,
+        "console.recent",
+        "Recent statements of this console",
+        A::Console,
+        &["cmd+E"],
+    ),
+    d(
+        Cmd::FindInResult,
+        "grid.find",
+        "Find in result page",
+        A::Grid,
+        &["cmd+F"],
+    ),
+    d(
+        Cmd::ReloadPage,
+        "grid.reload",
+        "Reload page",
+        A::Grid,
+        &["F5"],
+    ),
+    d(Cmd::NewRow, "grid.new_row", "Add row", A::Grid, &["cmd+N"]),
+    d(
+        Cmd::DeleteRows,
+        "grid.delete_rows",
+        "Delete selected rows",
+        A::Grid,
+        &["cmd+Backspace", "cmd+Delete"],
+    ),
+    d(
+        Cmd::SubmitGrid,
+        "grid.submit",
+        "Submit pending changes (grid focused)",
+        A::Grid,
+        &["cmd+Enter", "ctrl+Enter"],
+    ),
+    d(
+        Cmd::GridSelectAll,
+        "grid.select_all",
+        "Select all cells",
+        A::Grid,
+        &["cmd+A"],
+    ),
+    fixed(
+        Cmd::GridMove,
+        "grid.move",
+        "Move / extend the cell selection",
+        A::Grid,
+        &["ArrowUp", "shift+ArrowDown"],
+    ),
+    fixed(
+        Cmd::GridOpenCell,
+        "grid.open_cell",
+        "Open the cell viewer / close the selection",
+        A::Grid,
+        &["Enter", "Escape"],
+    ),
+    d(Cmd::ErdFit, "erd.fit", "Fit diagram", A::Erd, &["F"]),
+    d(
+        Cmd::ErdZoomIn,
+        "erd.zoom_in",
+        "Zoom in",
+        A::Erd,
+        &["Plus", "Equals"],
+    ),
+    d(
+        Cmd::ErdZoomOut,
+        "erd.zoom_out",
+        "Zoom out",
+        A::Erd,
+        &["Minus"],
+    ),
+    d(
+        Cmd::ErdUndo,
+        "erd.undo",
+        "Undo (Design mode)",
+        A::Erd,
+        &["cmd+Z"],
+    ),
+    d(
+        Cmd::ErdRedo,
+        "erd.redo",
+        "Redo (Design mode)",
+        A::Erd,
+        &["cmd+shift+Z"],
+    ),
+    d(
+        Cmd::ErdDelete,
+        "erd.delete",
+        "Delete selected table / column (Design mode)",
+        A::Erd,
+        &["Delete", "Backspace"],
+    ),
+    d(
+        Cmd::FocusTerminal,
+        "terminal.focus",
+        "Show terminal",
+        A::Terminal,
+        &["alt+F12"],
+    ),
+    fixed(
+        Cmd::TermCopy,
+        "terminal.copy",
+        "Copy selection",
+        A::Terminal,
+        &["cmd+C"],
+    ),
+    fixed(
+        Cmd::TermPaste,
+        "terminal.paste",
+        "Paste",
+        A::Terminal,
+        &["cmd+V"],
+    ),
+    fixed(
+        Cmd::TermKeys,
+        "terminal.keys",
+        "Every other key goes to the shell (⌃C, ⌃D, arrows…)",
+        A::Terminal,
+        &[],
+    ),
+    d(
+        Cmd::Palette,
+        "nav.palette",
+        "Command palette / go to anything",
+        A::Navigation,
+        &["cmd+K", "cmd+shift+P"],
+    ),
+    d(
+        Cmd::FindInFiles,
+        "nav.find_in_files",
+        "Find in files",
+        A::Navigation,
+        &["cmd+shift+F"],
+    ),
+    d(
+        Cmd::ToggleSide,
+        "window.side",
+        "Toggle side panel",
+        A::Window,
+        &["cmd+B"],
+    ),
+    d(
+        Cmd::NewConsole,
+        "window.new_console",
+        "New console",
+        A::Window,
+        &["cmd+T"],
+    ),
+    d(
+        Cmd::CloseResult,
+        "window.close_result",
+        "Close result tab",
+        A::Window,
+        &["cmd+W"],
+    ),
+    d(
+        Cmd::ToggleHistory,
+        "window.history",
+        "Toggle query history",
+        A::Window,
+        &["cmd+shift+H"],
+    ),
+    d(
+        Cmd::ToggleOutput,
+        "window.output",
+        "Toggle output",
+        A::Window,
+        &["cmd+shift+O"],
+    ),
+    d(
+        Cmd::ToggleToolWindow,
+        "window.tool_window",
+        "Collapse / expand the tool window",
+        A::Window,
+        &["cmd+J"],
+    ),
+    d(
+        Cmd::Assistant,
+        "window.assistant",
+        "Write query… (assistant)",
+        A::Window,
+        &["cmd+I"],
+    ),
+    d(Cmd::Keymap, "window.keymap", "Keymap", A::Window, &[]),
+];
+
+pub fn def(cmd: Cmd) -> &'static Def {
+    DEFS.iter()
+        .find(|d| d.cmd == cmd)
+        .expect("every Cmd has a Def")
+}
+
+/// A key with modifiers. `cmd` = ⌘ on macOS, Ctrl elsewhere; `ctrl` = the
+/// macOS Control key (same as `cmd` elsewhere).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Chord {
+    pub cmd: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub key: Key,
+}
+
+impl Chord {
+    /// `cmd+shift+K`, `alt+ArrowUp`, `F5` (key names as egui spells them).
+    pub fn parse(s: &str) -> Option<Chord> {
+        let mut c = Chord {
+            cmd: false,
+            ctrl: false,
+            alt: false,
+            shift: false,
+            key: Key::A,
+        };
+        let mut key = None;
+        for part in s.split('+').map(str::trim) {
+            match part.to_ascii_lowercase().as_str() {
+                "cmd" | "command" => c.cmd = true,
+                "ctrl" | "control" => c.ctrl = true,
+                "alt" | "option" | "opt" => c.alt = true,
+                "shift" => c.shift = true,
+                "" => key = Some(Key::Plus),
+                _ => key = Some(Key::from_name(part)?),
+            }
+        }
+        c.key = key?;
+        Some(c)
+    }
+
+    /// Inverse of `parse`.
+    pub fn to_config(self) -> String {
+        let mut s = String::new();
+        for (on, name) in [
+            (self.cmd, "cmd+"),
+            (self.ctrl, "ctrl+"),
+            (self.alt, "alt+"),
+            (self.shift, "shift+"),
+        ] {
+            if on {
+                s.push_str(name);
+            }
+        }
+        s.push_str(self.key.name());
+        s
+    }
+
+    /// From a key event's modifiers.
+    pub fn from_event(key: Key, m: Modifiers) -> Chord {
+        let mac = cfg!(target_os = "macos");
+        Chord {
+            cmd: if mac {
+                m.mac_cmd || (m.command && !m.ctrl)
+            } else {
+                m.ctrl || m.command
+            },
+            ctrl: mac && m.ctrl,
+            alt: m.alt,
+            shift: m.shift,
+            key,
+        }
+    }
+
+    pub fn matches(self, key: Key, m: Modifiers) -> bool {
+        if key != self.key {
+            return false;
+        }
+        let mut got = Chord::from_event(key, m);
+        // Keys typed with Shift on most layouts (+ ? : …) match without it.
+        if !self.shift
+            && matches!(
+                key,
+                Key::Plus | Key::Questionmark | Key::Colon | Key::Exclamationmark | Key::Pipe
+            )
+        {
+            got.shift = false;
+        }
+        got == self.normalized()
+    }
+
+    /// Off macOS, ctrl and cmd are the same key.
+    fn normalized(self) -> Chord {
+        if cfg!(target_os = "macos") {
+            self
+        } else {
+            Chord {
+                cmd: self.cmd || self.ctrl,
+                ctrl: false,
+                ..self
+            }
+        }
+    }
+
+    /// `⌥⌘L` on macOS, `Ctrl+Alt+L` elsewhere.
+    pub fn label(self) -> String {
+        let k = key_symbol(self.key);
+        if cfg!(target_os = "macos") {
+            let mut s = String::new();
+            if self.ctrl {
+                s.push('⌃');
+            }
+            if self.alt {
+                s.push('⌥');
+            }
+            if self.shift {
+                s.push('⇧');
+            }
+            if self.cmd {
+                s.push('⌘');
+            }
+            s + k
+        } else {
+            let n = self.normalized();
+            let mut parts = Vec::new();
+            if n.cmd {
+                parts.push("Ctrl");
+            }
+            if n.alt {
+                parts.push("Alt");
+            }
+            if n.shift {
+                parts.push("Shift");
+            }
+            parts.push(k);
+            parts.join("+")
+        }
+    }
+
+    /// Bare keys (no ⌘ / ⌃ / ⌥) — fine in grids and canvases, not while
+    /// typing.
+    pub fn is_bare(self) -> bool {
+        !self.cmd && !self.ctrl && !self.alt
+    }
+}
+
+fn key_symbol(k: Key) -> &'static str {
+    match k {
+        Key::ArrowUp => "↑",
+        Key::ArrowDown => "↓",
+        Key::ArrowLeft => "←",
+        Key::ArrowRight => "→",
+        Key::Enter => "↵",
+        Key::Backspace => "⌫",
+        Key::Delete => "⌦",
+        Key::Escape => "Esc",
+        Key::Tab => "⇥",
+        Key::Space => "Space",
+        Key::Plus => "+",
+        Key::Equals => "=",
+        Key::Minus => "-",
+        _ => k.symbol_or_name(),
+    }
+}
+
+/// Defaults plus the user's overrides.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Keymap {
+    overrides: BTreeMap<Cmd, Vec<Chord>>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct File {
+    #[serde(default)]
+    bindings: BTreeMap<String, Vec<String>>,
+}
+
+impl Keymap {
+    pub fn chords(&self, cmd: Cmd) -> Vec<Chord> {
+        match self.overrides.get(&cmd) {
+            Some(v) => v.clone(),
+            None => default_chords(cmd),
+        }
+    }
+
+    pub fn is_default(&self, cmd: Cmd) -> bool {
+        !self.overrides.contains_key(&cmd)
+    }
+
+    /// Replace the chords of `cmd` (back to default when equal to it).
+    pub fn set(&mut self, cmd: Cmd, chords: Vec<Chord>) {
+        if def(cmd).fixed {
+            return;
+        }
+        if chords == default_chords(cmd) {
+            self.overrides.remove(&cmd);
+        } else {
+            self.overrides.insert(cmd, chords);
+        }
+    }
+
+    pub fn reset(&mut self, cmd: Cmd) {
+        self.overrides.remove(&cmd);
+    }
+
+    pub fn reset_all(&mut self) {
+        self.overrides.clear();
+    }
+
+    /// Commands sharing a chord where both can fire: same area, or one of
+    /// them global (Navigation / Window). Console vs Grid share ⌘↵ on
+    /// purpose (focus decides), so different non-global areas never clash.
+    pub fn conflicts(&self) -> Vec<(Cmd, Cmd, Chord)> {
+        let mut out = Vec::new();
+        for (i, a) in DEFS.iter().enumerate() {
+            for b in &DEFS[i + 1..] {
+                if a.area != b.area && !a.area.global() && !b.area.global() {
+                    continue;
+                }
+                for ca in self.chords(a.cmd) {
+                    if self
+                        .chords(b.cmd)
+                        .iter()
+                        .any(|cb| cb.normalized() == ca.normalized())
+                    {
+                        out.push((a.cmd, b.cmd, ca));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Other commands `chord` would clash with if given to `cmd`.
+    pub fn clashes(&self, cmd: Cmd, chord: Chord) -> Vec<Cmd> {
+        let area = def(cmd).area;
+        DEFS.iter()
+            .filter(|d| d.cmd != cmd)
+            .filter(|d| d.area == area || d.area.global() || area.global())
+            .filter(|d| {
+                self.chords(d.cmd)
+                    .iter()
+                    .any(|c| c.normalized() == chord.normalized())
+            })
+            .map(|d| d.cmd)
+            .collect()
+    }
+
+    pub fn from_toml(text: &str) -> Result<Keymap, String> {
+        let f: File = toml::from_str(text).map_err(|e| e.to_string())?;
+        let mut k = Keymap::default();
+        for (id, keys) in f.bindings {
+            let Some(d) = DEFS.iter().find(|d| d.id == id) else {
+                continue;
+            };
+            let chords: Vec<Chord> = keys.iter().filter_map(|s| Chord::parse(s)).collect();
+            k.set(d.cmd, chords);
+        }
+        Ok(k)
+    }
+
+    pub fn to_toml(&self) -> String {
+        let f = File {
+            bindings: self
+                .overrides
+                .iter()
+                .map(|(cmd, v)| {
+                    (
+                        def(*cmd).id.to_owned(),
+                        v.iter().map(|c| c.to_config()).collect(),
+                    )
+                })
+                .collect(),
+        };
+        toml::to_string(&f).unwrap_or_default()
+    }
+}
+
+fn default_chords(cmd: Cmd) -> Vec<Chord> {
+    def(cmd)
+        .keys
+        .iter()
+        .filter_map(|s| Chord::parse(s))
+        .collect()
+}
+
+static CURRENT: LazyLock<RwLock<Keymap>> = LazyLock::new(|| RwLock::new(Keymap::default()));
+
+/// The keymap in use (a copy).
+pub fn current() -> Keymap {
+    CURRENT.read().map(|k| k.clone()).unwrap_or_default()
+}
+
+pub fn install(k: Keymap) {
+    if let Ok(mut g) = CURRENT.write() {
+        *g = k;
+    }
+}
+
+/// First chord of `cmd` for menus / tooltips ("" when unbound).
+pub fn label(cmd: Cmd) -> String {
+    current()
+        .chords(cmd)
+        .first()
+        .map(|c| c.label())
+        .unwrap_or_default()
+}
+
+/// "Label (⌘K)" for tooltips.
+pub fn hint(text: &str, cmd: Cmd) -> String {
+    match label(cmd) {
+        k if k.is_empty() => text.to_owned(),
+        k => format!("{text} ({k})"),
+    }
+}
+
+/// Consume a key press bound to `cmd` (exact modifiers). True if found.
+pub fn consume(i: &mut egui::InputState, cmd: Cmd) -> bool {
+    let chords = CURRENT.read().map(|k| k.chords(cmd)).unwrap_or_default();
+    if chords.is_empty() {
+        return false;
+    }
+    let mut hit = false;
+    i.events.retain(|e| {
+        if let Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } = e
+            && chords.iter().any(|c| c.matches(*key, *modifiers))
+        {
+            hit = true;
+            return false;
+        }
+        true
+    });
+    hit
+}
+
+/// Like `consume` but leaves the event for others.
+pub fn pressed(i: &egui::InputState, cmd: Cmd) -> bool {
+    let chords = CURRENT.read().map(|k| k.chords(cmd)).unwrap_or_default();
+    i.events.iter().any(|e| {
+        matches!(e, Event::Key { key, pressed: true, modifiers, .. }
+            if chords.iter().any(|c| c.matches(*key, *modifiers)))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_has_one_definition_and_parsable_defaults() {
+        let mut ids = std::collections::HashSet::new();
+        for d in DEFS {
+            assert!(ids.insert(d.id), "duplicate id {}", d.id);
+            for k in d.keys {
+                assert!(Chord::parse(k).is_some(), "bad default {k} for {}", d.id);
+            }
+        }
+        // Every Cmd variant is in the table (def() would panic otherwise).
+        for d in DEFS {
+            assert_eq!(def(d.cmd).id, d.id);
+        }
+    }
+
+    #[test]
+    fn defaults_have_no_conflicts() {
+        assert_eq!(Keymap::default().conflicts(), vec![]);
+    }
+
+    #[test]
+    fn chord_round_trips_through_config_text() {
+        for s in [
+            "cmd+alt+shift+L",
+            "ctrl+Space",
+            "alt+ArrowUp",
+            "F5",
+            "cmd+Slash",
+        ] {
+            let c = Chord::parse(s).unwrap();
+            assert_eq!(Chord::parse(&c.to_config()), Some(c));
+        }
+        assert!(Chord::parse("cmd+NoSuchKey").is_none());
+    }
+
+    #[test]
+    fn matching_is_exact_on_modifiers() {
+        let k = Chord::parse("cmd+K").unwrap();
+        let cmd = if cfg!(target_os = "macos") {
+            Modifiers::MAC_CMD | Modifiers::COMMAND
+        } else {
+            Modifiers::CTRL | Modifiers::COMMAND
+        };
+        assert!(k.matches(Key::K, cmd));
+        assert!(!k.matches(Key::K, cmd | Modifiers::SHIFT));
+        assert!(!k.matches(Key::J, cmd));
+        let up = Chord::parse("alt+ArrowUp").unwrap();
+        assert!(up.matches(Key::ArrowUp, Modifiers::ALT));
+        assert!(!up.matches(Key::ArrowUp, Modifiers::ALT | Modifiers::SHIFT));
+    }
+
+    #[test]
+    fn overrides_save_only_what_differs_and_load_back() {
+        let mut k = Keymap::default();
+        k.set(
+            Cmd::FormatStatement,
+            vec![Chord::parse("cmd+shift+L").unwrap()],
+        );
+        k.set(Cmd::Duplicate, vec![]);
+        k.set(Cmd::Run, default_chords(Cmd::Run));
+        let text = k.to_toml();
+        assert!(
+            text.contains("\"console.format\" = [\"cmd+shift+L\"]"),
+            "{text}"
+        );
+        assert!(text.contains("\"console.duplicate\" = []"), "{text}");
+        assert!(!text.contains("console.run"));
+        let back = Keymap::from_toml(&text).unwrap();
+        assert_eq!(back, k);
+        assert!(back.chords(Cmd::Duplicate).is_empty());
+        // Unknown ids and fixed rows are ignored.
+        let k2 = Keymap::from_toml("[bindings]\n\"nope\" = [\"F1\"]\n\"grid.move\" = [\"F2\"]\n")
+            .unwrap();
+        assert_eq!(k2, Keymap::default());
+    }
+
+    #[test]
+    fn conflicts_and_clashes_are_reported() {
+        let mut k = Keymap::default();
+        let cmd_k = Chord::parse("cmd+K").unwrap();
+        // Console chord taken by a global one.
+        k.set(Cmd::Duplicate, vec![cmd_k]);
+        let c = k.conflicts();
+        assert_eq!(c.len(), 1);
+        assert!(k.clashes(Cmd::Duplicate, cmd_k).contains(&Cmd::Palette));
+        // Grid and ERD may share a chord (never live together).
+        let f9 = Chord::parse("F9").unwrap();
+        k.set(Cmd::ReloadPage, vec![f9]);
+        k.set(Cmd::ErdFit, vec![f9]);
+        assert_eq!(k.conflicts().len(), 1);
+        k.reset_all();
+        assert_eq!(k, Keymap::default());
+    }
+
+    #[test]
+    fn labels_use_mac_glyph_order() {
+        let c = Chord::parse("cmd+alt+shift+L").unwrap();
+        if cfg!(target_os = "macos") {
+            assert_eq!(c.label(), "⌥⇧⌘L");
+            assert_eq!(Chord::parse("ctrl+Space").unwrap().label(), "⌃Space");
+        } else {
+            assert_eq!(c.label(), "Ctrl+Alt+Shift+L");
+        }
+    }
+}

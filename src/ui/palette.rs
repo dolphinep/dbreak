@@ -12,7 +12,7 @@ pub struct PaletteItem {
     pub label: String,
     /// Group shown on the right ("command", "table", …).
     pub detail: &'static str,
-    pub keys: &'static str,
+    pub keys: String,
 }
 
 #[derive(Default)]
@@ -152,7 +152,7 @@ impl CommandPalette {
                                                 );
                                             });
                                         if !it.keys.is_empty() {
-                                            key_hint(ui, it.keys);
+                                            key_hint(ui, &it.keys);
                                         }
                                     },
                                 );
