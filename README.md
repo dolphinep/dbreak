@@ -12,6 +12,38 @@ like one release at a time. Named after the channel, breakfastz.
 
 ![DBreak V1: the new shell, connected, a console with a result and the explorer open](docs/screenshots/v1-shell.png)
 
+## W2a — built-in terminal
+
+The first half of v3 / W2 (`docs/PLAN.md` → v3, item 2 (a)):
+
+- **Terminal tab in the tool window.** Your shell (`$SHELL` as a login shell,
+  else `/bin/zsh`, else `/bin/sh`) in a PTY, drawn by DBreak itself in IBM
+  Plex Mono: 16 ANSI colours tuned per theme, 256 colours, truecolor, bold /
+  dim / italic / underline / inverse, wide characters and Thai. A strip of
+  terminal tabs (`+` new, `×` close, middle-click closes) with `shell · folder
+  cols×rows` on the right; closing the last one brings back the *Open
+  terminal* buttons.
+- **Keys.** Click the grid to type (a thin mint frame shows focus); Esc Esc
+  or a click elsewhere gives the keys back to the app, so ⌘K, ⌘J and the other
+  shortcuts work as before. While focused: text, Enter, Backspace, Tab,
+  arrows, Home / End, PgUp / PgDn, F-keys, Ctrl+letter (Ctrl+C = interrupt),
+  ⌘C copies the selection, ⌘V pastes, ⌘K clears screen and history.
+- **Mouse.** Drag selects by cell (copy with ⌘C); the wheel scrolls the
+  history (5 000 lines), or sends arrow keys in full-screen programs. The PTY
+  follows the pane size.
+- **Open terminal here** (activity bar popup, the data source's right-click
+  menu, the terminal icon in the status bar, the palette) now opens a tab
+  with the source's environment (`PGHOST` … / `MYSQL_*`, never a password) and
+  types its pre-connect command first, in the background. *Open in external
+  terminal* keeps the V6 behaviour; *Copy connection command* is unchanged.
+- **Limits:** no ligatures, no image protocols (sixel / kitty), full-screen
+  programs (vim, htop, less) are best-effort; mouse reporting and resize
+  polish are W2b.
+
+![W2a: Open terminal here on breakfast-prod — psql connects from the environment alone and lists the tables](docs/screenshots/w2-terminal.png)
+
+![W2a: the colour test — 16 ANSI colours and their bold forms, attributes, Thai, the 256-colour cube and a truecolor gradient](docs/screenshots/w2-terminal-colors.png)
+
 ## W1b — editor area + tool window, transpose grid, ERD target
 
 The rest of v3 / W1 (`docs/PLAN.md` → v3, items 6, 10 and 11a):
@@ -541,6 +573,7 @@ Demo and screenshot runs never read or write the saved workspace and never touch
 V5 adds `sqlite`, `mysql` and `engines`; V6 adds `assistant`, `ai-error`, `settings-ai` and `terminal` (the `v6-*.png` shots; the assistant answers from canned replies, no network, no key).
 W1a adds `highlight`, `confirm` (nothing is run), `about`, and `export` now opens the Export window (the `w1-*.png` shots).
 W1b adds `layout` (three tables beside the console, a result in the bottom pane, a linter finding), `transpose` is the whole-page grid and `record` the Record view, and `erd` draws the prod copy of a dev + prod pair; `DBREAK_RESULTS=inline|bottom` overrides the results placement.
+W2a adds `terminal` (an in-app tab for a prod copy of the env source: `psql` connects from the environment, then `\dt`; it needs `psql` on PATH or Homebrew's `libpq`) and `terminal-colors` (the colour test) — the `w2-*.png` shots; both run `/bin/sh` with a plain prompt in a folder under the temp dir, never your shell's rc files. The V6 popup shot `v6-terminal.png` is kept as it was.
 The pre-rename `DATAFASTZ_*` names are still read when the `DBREAK_*` one is unset (deprecated; a line in Output says so).
 `--workspace <name>` (or `-w`) opens a workspace other than `default`; `--mcp` runs the MCP server on stdio instead of the window.
 

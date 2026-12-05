@@ -55,8 +55,14 @@ the OS keychain (passwords stay in memory) — keep it that way, a prompt blocks
 W1b: demo `layout` (→ `w1-layout.png`), `transpose` (whole-page transposed grid → `w1-transpose.png`), `record`
 (Record view → `w1-record.png`), `erd` (dev + prod pair, draws prod → `w1-erd.png`); `DBREAK_RESULTS=inline|bottom`
 overrides the `results_placement` setting (settings.json, default `bottom`). Dock = editor area (consoles, `Tab::Table`,
-ERD, Assistant) + tool window (`Results` of the active console, Output, Problems, Terminal placeholder); `layout.json`
+ERD, Assistant) + tool window (`Results` of the active console, Output, Problems, Terminal); `layout.json`
 without Problems/Terminal is pre-W1b and is replaced by the default once (note in Output).
+W2a: demos `terminal` (in-app tab, `psql` via env + `\dt` → `w2-terminal.png`; the V6 popup shot `v6-terminal.png`
+is kept, the popup no longer opens by itself) and `terminal-colors` (→ `w2-terminal-colors.png`). Demo terminals run
+`/bin/sh` with `PS1="dbreak $ "`, a throwaway `HOME` + `.pgpass` under `$TMPDIR/dbreak-demo-term/` (demo creds only) and
+Homebrew `libpq` on PATH — never the owner's shell rc, prompt or home path. Crates: `portable-pty` (PTY, MIT) +
+`vt100` 0.18 (parser, MIT); not `egui_term` (stuck on egui 0.31). Limits: no ligatures, no image protocols, full-screen
+TUIs best-effort (W2b: resize edge cases, scroll regions, mouse reporting). Live PTY tests are `#[ignore]` (`cargo test live_ -- --ignored`).
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
@@ -81,7 +87,10 @@ editor) · `src/app/files.rs` (consoles as .sql files, Queries panel, snippets, 
 `src/env.rs` (W1a: `DBREAK_*` / deprecated `DATAFASTZ_*` lookup, config dir move, Output notes) ·
 `src/lint.rs` (W1a dangerous-statement linter, pure) · `src/app/confirm.rs` (W1a confirmation dialog: submit /
 staging / truncate-drop / commit / linter) · `src/app/export_dialog.rs` (W1a Export window + save picker) ·
-`src/app/about.rs` · `src/app/toolwin.rs` (W1b tool window: Results strip, Problems, Terminal placeholder) · `src/app/terminal.rs` (V6 open terminal here: env, pre-connect, scripts) · `src/app/assistant.rs` (V6 Assistant dock
+`src/app/about.rs` · `src/app/toolwin.rs` (W1b tool window: Results strip, Problems) · `src/app/terminal.rs` (V6 env, pre-connect, external terminal scripts + popup) ·
+`src/app/termview.rs` (W2a Terminal tab: terminal strip, cell grid painter, keys / selection / wheel, ANSI palette, demos) ·
+`src/term/` (W2a engine, UI-free: `state.rs` vt100 hooks + `TermState` snapshot + selection text (pure, tested), `input.rs` key → bytes
+(pure, tested), `pty.rs` `Terminal` = portable-pty shell + reader thread, write / resize / snapshot, kill on drop) · `src/app/assistant.rs` (V6 Assistant dock
 tab, quick asks, settings, demos) · `src/app/mcp.rs` (in-app MCP HTTP toggle, Settings → MCP) · `src/ai/` (V6: `mod.rs`
 `AiProvider` trait + job thread, `claude.rs` Messages API SSE, `ollama.rs`, `fake.rs` canned demo replies,
 `context.rs` schema summary under a token budget) · `src/mcp/` (V6: `tools.rs` pure tool layer + read-only check,

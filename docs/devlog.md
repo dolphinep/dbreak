@@ -1,5 +1,78 @@
 # DBreak devlog (DataFastz until 5 Dec 2026)
 
+## W2a — built-in terminal (Dec 2026)
+
+Item 2 (a) of the owner's v3 list: a terminal inside the tool window, the
+biggest single item of the plan. The owner accepted that full-screen TUIs will
+be "good enough", not iTerm-perfect. Four commits, ~1 h of agent time
+including shots.
+
+### Crates and why
+
+- **`portable-pty` 0.9 (MIT)** — the PTY + child process on macOS / Linux /
+  Windows (ConPTY), the one wezterm uses. Compiled with the existing set first
+  try.
+- **`vt100` 0.18 (MIT)** — a VT state machine only (no renderer, no event
+  loop), with a screen we can read cell by cell, scrollback, alt screen,
+  input modes and a `Callbacks` trait. `alacritty_terminal` was the fallback;
+  not needed. `egui_term` is stuck on egui 0.31, so drawing is ours.
+
+### What was built
+
+- `src/term/state.rs` (pure): `Hooks` answer what the parser leaves to the
+  host — window title, the bell, and **replies to queries** (DSR 6 cursor
+  position, DSR 5, DA1 / DA2; some prompts and TUIs hang without them). The
+  reader thread writes the replies back to the PTY. `snapshot(offset)` copies
+  the visible cells (scrolled `offset` lines into the history) into a
+  `TermState` and puts the parser back at the live view; `text_range` reads a
+  selection across history (absolute line numbers, wrapped lines joined).
+- `src/term/input.rs` (pure): xterm key encoding (normal / application cursor
+  mode, `CSI 1;m x` with modifiers, tilde keys, F-keys), Ctrl bytes, paste
+  with CR newlines and bracketed-paste markers (cheap, so it is in W2a).
+- `src/term/pty.rs`: `Terminal::spawn` → login shell (`-l` for zsh / bash /
+  fish), `TERM=xterm-256color`, `COLORTERM=truecolor`, the secret variables
+  removed; a generation counter so the UI re-snapshots only after output.
+- `src/app/termview.rs`: the grid is one `allocate_exact_size`; the cell is
+  `glyph_width('M') × row_height` of Plex Mono at `FS_MONO`. Backgrounds are
+  merged into runs; text is laid out in runs of ASCII cells of one style (one
+  galley each) and every other glyph (Thai, CJK, box drawing) cell by cell so
+  a proportional fallback font cannot push the grid out of line. Bold = drawn
+  twice 0.5 px apart (only Plex Mono Regular is bundled); italic / underline
+  come from `TextFormat`.
+- **Keys and focus.** While the grid has focus the view takes the events it
+  uses out of `input.events` (so a ⌃W reaches the shell, not the app), and
+  sets egui's focus-lock filter so Tab / arrows / Esc do not move focus. On
+  macOS only ⌘K is taken (clear); every other ⌘ shortcut stays global — the
+  keymap runs after the dock, so it still sees them. egui-winit turns ⌘C / ⌘V
+  into `Event::Copy` / `Paste` (on Linux Ctrl+C is `Copy` too: with no
+  selection it is sent as ^C).
+- **Resize** is debounced 80 ms; the demo waits for the PTY to match the
+  pane before typing, or the shot shows a half-width `\dt`.
+
+### Bugs on the way
+
+- The `terminal` demo never fired its screenshot: it waited for psql's `=>`
+  prompt, but the demo user is a superuser and gets `=#`.
+- `alternate_screen_round_trip` failed on its own fixture: "full screen" is
+  11 characters on a 10-column test screen.
+- The first demo shot was taken at the 100×24 spawn size; demo typing now
+  waits for the resize.
+
+### Full-screen programs (how good is "good enough")
+
+`vim -u NONE` works through the engine (ignored live test
+`live_vim_uses_the_alternate_screen`: alt screen, `~` lines, insert mode, `:q!`
+back to the shell). htop is not installed on the build machine and the agent
+cannot type into the window, so htop / vim were not tried by hand in the GUI —
+the owner should (see the W2a report). Known gaps for W2b: vt100 truncates rows
+on width change instead of re-flowing, no mouse reporting (the wheel sends
+arrows on the alt screen instead), no cursor blink, no OSC 52 clipboard.
+
+### Timings
+
+`cargo build --release` after adding the two crates ~31 s incremental;
+`cargo test` 154 passed, 6 ignored (0.4 s); each demo shot ~6–10 s.
+
 ## W1b — editor area + tool window, transpose grid, ERD target (Dec 2026)
 
 The rest of v3 / W1: items 10, 6 and 11a of the owner's list, with his answer
