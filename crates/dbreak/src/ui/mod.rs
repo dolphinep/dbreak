@@ -1,6 +1,7 @@
 //! DBreak design system: tokens (colour / spacing / type), fonts, icons
 //! and the small widgets every screen is built from.
 
+pub mod canvas;
 pub mod dialog;
 pub mod fonts;
 pub mod palette;

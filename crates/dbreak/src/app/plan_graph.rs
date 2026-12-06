@@ -7,9 +7,9 @@
 use egui::{Align2, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 
 use super::*;
-use crate::erd::canvas::Canvas;
 use crate::plan::{Plan, PlanNode};
 use crate::plangraph::{self, DiffRow, Status};
+use crate::ui::canvas::Canvas;
 use crate::ui::tokens::{FS_BODY, semibold};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

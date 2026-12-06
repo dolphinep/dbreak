@@ -2112,13 +2112,13 @@ impl DBreakApp {
             Action::OpenTable(s, n) => self.open_table(s, n),
             Action::ShowDdl(s, n) => self.open_ddl(&s, &n),
             Action::ShowErd => {
-                self.open_erd_here(erd::Scope::Default, crate::erd::canvas::Mode::Diagram)
+                self.open_erd_here(erd::Scope::Default, crate::ui::canvas::Mode::Diagram)
             }
             Action::ShowGraph => {
-                self.open_erd_here(erd::Scope::Default, crate::erd::canvas::Mode::Graph)
+                self.open_erd_here(erd::Scope::Default, crate::ui::canvas::Mode::Graph)
             }
             Action::ShowErdSchema(s) => {
-                self.open_erd_here(erd::Scope::Schema(s), crate::erd::canvas::Mode::Diagram)
+                self.open_erd_here(erd::Scope::Schema(s), crate::ui::canvas::Mode::Diagram)
             }
             Action::Transpose => {
                 if let Some(t) = self.focused_result_mut() {

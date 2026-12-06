@@ -11,12 +11,12 @@
 use egui::{CornerRadius, Frame, Key, Margin, Pos2, Rect, RichText, Sense, TextStyle, vec2};
 
 use super::*;
-use crate::erd::canvas::{Canvas, Drag, Mode};
 use crate::erd::ddl_gen::{self, Statement};
 use crate::erd::design::{Change, DTable, Design, End, FkAction, PType, diff, singular};
 use crate::erd::geom::{self as eg, Shown};
 use crate::erd::model::Cardinality;
 use crate::logging::LogErr;
+use crate::ui::canvas::{Canvas, Drag, Mode};
 use crate::ui::tokens::semibold;
 
 /// Undo steps kept per design.

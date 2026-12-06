@@ -1780,7 +1780,7 @@ impl DBreakApp {
                 ExplorerAct::Terminal(si) => self.open_terminal_for(si),
                 ExplorerAct::Erd(si, scope, select) => {
                     let id = self.sources[si].ds.id.clone();
-                    self.open_erd(&id, scope, crate::erd::canvas::Mode::Diagram, select);
+                    self.open_erd(&id, scope, crate::ui::canvas::Mode::Diagram, select);
                 }
                 ExplorerAct::Toggle(id) => {
                     let mut st = egui::collapsing_header::CollapsingState::load_with_default_open(

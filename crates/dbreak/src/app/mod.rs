@@ -1992,7 +1992,7 @@ impl DBreakApp {
                 self.open_erd(
                     &id,
                     erd::Scope::Schema("main".into()),
-                    crate::erd::canvas::Mode::Diagram,
+                    crate::ui::canvas::Mode::Diagram,
                     Some("main.orders".into()),
                 );
                 self.demo_state = 1;

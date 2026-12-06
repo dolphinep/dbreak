@@ -13,12 +13,12 @@ use egui::{Frame, Margin, Rect, RichText, Sense, vec2};
 use super::design::DesignState;
 use super::*;
 use crate::driver::Engine;
-use crate::erd::canvas::{Mark, Marks};
 use crate::erd::design::Design;
 use crate::erd::sqlimport::export::{self, NewMigration};
 use crate::erd::sqlimport::layouts::{self, Migration, SourceFile, Tool};
 use crate::erd::sqlimport::timeline::{self, Status, Timeline};
 use crate::erd::sqlimport::{self as sqlimport, Severity};
+use crate::ui::canvas::{Mark, Marks};
 
 /// Seconds per step while the timeline plays.
 const PLAY_STEP: f64 = 0.8;

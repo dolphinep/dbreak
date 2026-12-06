@@ -9,12 +9,12 @@ use std::sync::mpsc::{Receiver, channel};
 use egui::{Color32, Frame, Margin, Modifiers, Pos2, Rect, RichText, Sense, vec2};
 
 use super::*;
-use crate::erd::canvas::{Canvas, Mode};
 use crate::erd::geom::{self as eg, Shown};
 use crate::erd::graph::Sim;
 use crate::erd::layout::{LayoutOpts, layout};
 use crate::erd::model::Model;
 use crate::logging::LogErr;
+use crate::ui::canvas::{Canvas, Mode};
 use crate::ui::tokens::semibold;
 
 /// What a diagram shows.

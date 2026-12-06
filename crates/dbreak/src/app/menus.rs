@@ -391,7 +391,7 @@ impl DBreakApp {
         self.open_erd(
             &id,
             erd::Scope::Schema(schema.to_owned()),
-            crate::erd::canvas::Mode::Diagram,
+            crate::ui::canvas::Mode::Diagram,
             Some(format!("{schema}.{name}")),
         );
     }
