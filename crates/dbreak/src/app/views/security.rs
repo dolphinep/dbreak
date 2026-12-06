@@ -36,7 +36,7 @@ fn home() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
-/// `/Users/x/…` → `~/…` for display.
+/// `$HOME/…` → `~/…` for display.
 fn tilde(p: &std::path::Path) -> String {
     let s = p.display().to_string();
     match home().map(|h| h.display().to_string()) {

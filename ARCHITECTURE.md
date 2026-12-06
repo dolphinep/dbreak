@@ -62,8 +62,10 @@ prints the graph with line counts and fails if a rule below is broken.
   filter chips → WHERE), `lint`, `format`, `editing`, `find`, `datanav`,
   `celledit`, `chartspec`, `parsecheck`, `logging`.
 * `crates/dbreak-config` — the files and secrets: `env` (`DBREAK_*`
-  switches, config dir, export dir), `secrets` (OS keychain, password
-  commands), `workspace` (`workspace.toml`, data sources), `snippets`,
+  switches, config dir, export dir), `secrets` (backend choice: OS
+  keychain / master-password file `secrets/file.rs` / memory; password
+  commands `secrets/command.rs`), `connimport` (pure DataGrip / DBeaver /
+  TablePlus parsers, never passwords), `workspace` (`workspace.toml`, data sources), `snippets`,
   `history` (`history.jsonl`, append-only).
 * `crates/dbreak-driver` — sessions: the `Driver` trait, the request /
   response protocol and the worker (`DbHandle`), one file per engine behind
@@ -145,5 +147,15 @@ the demo databases from `demo/up.sh` (PostgreSQL), `demo/mysql.sh` and
   a confirmation dialog.
 * **Shortcuts only through `dbreak_ui::keymap`**: never a literal chord for
   a command, and never a global keymap (it lives in the egui context).
+* **Secrets (X8).** No password, key or master password is ever written
+  to a file in plain text or with a key stored beside it: the keychain, the
+  Argon2id + XChaCha20-Poly1305 file `secrets.enc` (versioned header as
+  AAD) or memory only. No store is read at start, only when a source in
+  Save mode connects. Password command output is never stored or logged,
+  the child gets a minimal environment and placeholders travel as env
+  vars. Importers never open another app's credential files or keychain
+  items; imported sources get `password_mode = ask`. Tests grep written
+  files for every test password.
 * Saved file formats (`settings.json`, `layout.json`, `history.jsonl`,
-  `.design.json`, `keymap.toml`) change only with a migration.
+  `.design.json`, `keymap.toml`, `security.toml`, `secrets.enc` v1) change
+  only with a migration.

@@ -38,6 +38,42 @@ PGHOST=127.0.0.1 PGPORT=55439 PGUSER=breakfast PGPASSWORD=breakfast PGDATABASE=b
 The `breakfast` / `breakfast` credentials are for the local containers only.
 Live tests: `DBREAK_TEST_PG=postgres://… DBREAK_TEST_MYSQL=mysql://… cargo test live -- --ignored`.
 
+## Developer switches
+
+Environment switches: `DBREAK_AUTORUN=1` runs the console once after connecting,
+`DBREAK_EDITOR="select …"` presets the console text,
+`DBREAK_SCREENSHOT=path.png` saves a frame once results arrive and quits,
+`DBREAK_THEME=<id>` (any preset or user theme id; `light` / `dark` still work) overrides the saved theme,
+`DBREAK_DEMO=stage|submit|table:<name>|ddl:<name>|complete|history|plan|chain|palette` scripts grid
+edits / an explorer-opened table / a DDL tab / the completion popup / a second console with the history panel and a parameter prompt / an explain-analyze plan / a failing chain with results in editor / the command palette (used for the screenshots in `docs/` and smoke tests).
+V2 adds `sort|newrow|transpose|record|viewer|viewer-image|filter|export|fk` (the `v2-*.png` shots; `fk` tries a delete that a foreign key refuses, and is rolled back),
+and `DBREAK_EXPORT_DIR=dir` changes the Downloads folder of the Export window's one-click button.
+V3 adds `sources` (a dev and a prod copy of the env source), `readonly` (an UPDATE refused on prod), `readonly-allow` (the same, then writes allowed and the statement rerun) and `editor` (the connection editor after Test connection) — the `v3-*.png` shots.
+V4 adds `erd` (the `shop` schema with `shop.orders` selected), `erd-light`, `erd-focus` (orders + 1 hop), `graph` and `erd-export` (writes `$DBREAK_ERD_OUT`, default `docs/screenshots/v4-erd.svg`, plus a PNG when `DBREAK_ERD_PNG=path` is set, then quits) — the `v4-*` shots; they need `demo/seed-erd.sql`, which `demo/up.sh` loads.
+X6b adds `source-new` (the New data source window with the password choice) and `password-prompt` (the prompt over the env source); nothing is saved. `DBREAK_UI_FONT=inter|plex-sans|source-sans` overrides the UI font and `DBREAK_WINDOW=1180x820` the first window size for one run; `DBREAK_NO_KEYCHAIN=1` keeps passwords in memory in the app as well as in `--mcp`.
+Demo and screenshot runs never read or write the saved workspace and never touch the keychain (passwords stay in memory);
+`DBREAK_KEEP_STATE=1` makes them persist anyway (use it with a throwaway `HOME`).
+`DBREAK_KNOWN_HOSTS=file` checks SSH host keys against another known_hosts file.
+V5 adds `sqlite`, `mysql` and `engines`; V6 adds `assistant`, `ai-error`, `settings-ai` and `terminal` (the `v6-*.png` shots; the assistant answers from canned replies, no network, no key).
+W1a adds `highlight`, `confirm` (nothing is run), `about`, and `export` now opens the Export window (the `w1-*.png` shots).
+W1b adds `layout` (three tables beside the console, a result in the bottom pane, a linter finding), `transpose` is the whole-page grid and `record` the Record view, and `erd` draws the prod copy of a dev + prod pair; `DBREAK_RESULTS=inline|bottom` overrides the results placement.
+W2a adds `terminal` (an in-app tab for a prod copy of the env source: `psql` connects from the environment, then `\dt`; it needs `psql` on PATH or Homebrew's `libpq`) and `terminal-colors` (the colour test) — the `w2-*.png` shots; both run `/bin/sh` with a plain prompt in a folder under the temp dir, never your shell's rc files. The V6 popup shot `v6-terminal.png` is kept as it was.
+W2b adds `menus` (a table's right-click menu held open → `w2-menu-table.png`), `menus:source` (→ `w2-menu-source.png`), `menus:schema`, `menus:column` and `menus:rename` (Rename public.menu → menus stops at the confirmation dialog; nothing runs); `DBREAK_TITLEBAR=native|custom` picks the title bar for one run (`w2-titlebar.png` = `DBREAK_AUTORUN=1`, no demo).
+W2c adds `import` (the Import window on `demo/import-sample.csv`, new table `public.import_sample`; nothing is imported → `w2-import.png`), `find` (usages of `menu.price` in the Find tab → `w2-find.png`), `goto` (palette with `price` → `w2-goto.png`) and `goto-col` (`shop.reviews.body` opened from Go to → `w2-goto-col.png`); `find` / `goto` want `demo/seed-w2c.sql` (loaded by `demo/up.sh`).
+X2 adds `settings`, `theme-editor` (nothing saved), `welcome` (ignores `PG*`: a first run with no source) and `cheat-sheet`; `DBREAK_THEME=<id>` picks any theme id for one run (`v1-shell-light`, `x2-catppuccin`, `x2-dracula` are `DBREAK_AUTORUN=1` with `dbreak-light`, `catppuccin-mocha`, `dracula`).
+X1 adds `suggest-join`, `suggest-where`, `filter-row`, `filter-values`, `aggregate` and `paste-rows` (the `x1-*.png` shots; `paste-rows` only stages rows, nothing is submitted).
+The pre-rename `DATAFASTZ_*` names are still read when the `DBREAK_*` one is unset (deprecated; a line in Output says so).
+
+The SSH tunnel has a live test that is ignored by default:
+`DBREAK_TEST_SSH=user@host:port DBREAK_TEST_SSH_KEY=path PG…=… cargo test ssh_tunnel_live -- --ignored`.
+X8 adds `source-command` (the connection editor with a password command, the RDS IAM example → `x8-source-command.png`), `import-preview` (Import from… on the DBeaver test fixture, never your own files → `x8-import-preview.png`) and `settings-security` (Settings → Security on a forced master-password file under `target/`, with the create-master-password dialog; nothing is written → `x8-settings-security.png`); `x8-limit-label.png` is the `fetch-more` demo (an explorer table, so the "LIMIT n added by DBreak" label shows).
+
+Bench switches (`BENCHMARKS.md`; they print `dbreak bench: …` on stderr and never write files):
+`DBREAK_EXIT_AFTER_FIRST_FRAME=1` quits after the first frame (launch time),
+`DBREAK_BENCH_TABLE=schema.table` opens a table once the schema is loaded, `DBREAK_BENCH_PAGE=n` sets the page size,
+`DBREAK_BENCH_FETCH=n` presses Fetch more until `n` rows are loaded and then idles (read the RSS, kill the PID),
+`DBREAK_BENCH_FRAMES=n` reports the CPU time of `n` frames with the AccessKit tree off and then on, and quits.
+
 ## Adding a demo or screenshot
 
 1. Add a mode to `DBreakApp::run_demo` (`crates/dbreak/src/app/mod.rs` or

@@ -880,7 +880,7 @@ impl DBreakApp {
 }
 
 impl eframe::App for DBreakApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         for line in crate::env::take_notes() {
             self.log(line, false);
         }
@@ -934,7 +934,7 @@ impl eframe::App for DBreakApp {
         focus_ring(&ctx);
         #[cfg(feature = "demo")]
         self.maybe_screenshot(&ctx);
-        self.bench_tick(&ctx);
+        self.bench_tick(&ctx, frame.info().cpu_usage);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

@@ -10,6 +10,12 @@
 //!   rows are loaded (or there are no more), then stay open idle so the
 //!   caller can read the process RSS and kill it.
 //!
+//! - `DBREAK_BENCH_FRAMES=n`: once the first result is shown (or after 30
+//!   frames when no table is asked for), repaint continuously and report the
+//!   CPU time of `n` frames with the AccessKit tree off, then `n` more with it
+//!   on (`Context::enable_accesskit`, what a connected screen reader turns
+//!   on), then quit.
+//!
 //! The first result (console or table) is always reported when any of the
 //! switches is set.
 
@@ -35,6 +41,9 @@ pub(super) struct Bench {
     exit_after_first_frame: bool,
     table: Option<(String, String)>,
     fetch: Option<usize>,
+    frame_target: Option<usize>,
+    samples: Vec<f32>,
+    tree_off: Option<Vec<f32>>,
     frames: u32,
     opened: bool,
     first_result: bool,
@@ -50,11 +59,16 @@ impl Bench {
             None => ("public".to_owned(), t),
         });
         let fetch = crate::env::var("BENCH_FETCH").and_then(|n| n.parse().ok());
+        let frame_target = crate::env::var("BENCH_FRAMES").and_then(|n| n.parse().ok());
         Self {
-            on: exit_after_first_frame || table.is_some() || fetch.is_some(),
+            on: exit_after_first_frame
+                || table.is_some()
+                || fetch.is_some()
+                || frame_target.is_some(),
             exit_after_first_frame,
             table,
             fetch,
+            frame_target,
             next_report: 100_000,
             ..Default::default()
         }
@@ -66,12 +80,18 @@ impl Bench {
 }
 
 impl DBreakApp {
-    pub(super) fn bench_tick(&mut self, ctx: &egui::Context) {
+    pub(super) fn bench_tick(&mut self, ctx: &egui::Context, cpu: Option<f32>) {
         if !self.bench.on || self.bench.done {
             return;
         }
         self.bench.frames += 1;
         ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        if let Some(n) = self.bench.frame_target
+            && (self.bench.first_result || (self.bench.table.is_none() && self.bench.frames > 30))
+        {
+            self.frame_sample(ctx, n, cpu);
+            return;
+        }
         // Frame 1 is drawn and presented before the second `ui` call.
         if self.bench.exit_after_first_frame && self.bench.frames == 2 {
             eprintln!(
@@ -134,4 +154,48 @@ impl DBreakApp {
         self.consoles[ci].tabs[i].append_next = true;
         self.reload_page(i, loaded);
     }
+
+    /// One `DBREAK_BENCH_FRAMES` sample (the previous frame's CPU time).
+    fn frame_sample(&mut self, ctx: &egui::Context, n: usize, cpu: Option<f32>) {
+        ctx.request_repaint();
+        if let Some(c) = cpu {
+            self.bench.samples.push(c * 1000.0);
+        }
+        if self.bench.samples.len() < n {
+            return;
+        }
+        let samples = std::mem::take(&mut self.bench.samples);
+        match self.bench.tree_off.take() {
+            None => {
+                self.bench.tree_off = Some(samples);
+                ctx.enable_accesskit();
+            }
+            Some(off) => {
+                eprintln!(
+                    "dbreak bench: frame CPU ms, AccessKit tree off: {}",
+                    stats(off)
+                );
+                eprintln!(
+                    "dbreak bench: frame CPU ms, AccessKit tree on:  {}",
+                    stats(samples)
+                );
+                self.bench.done = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+}
+
+/// `mean … p50 … p95 … max …` of frame times in ms.
+fn stats(mut v: Vec<f32>) -> String {
+    v.sort_by(f32::total_cmp);
+    let at = |q: f32| v[((v.len() - 1) as f32 * q).round() as usize];
+    let mean = v.iter().sum::<f32>() / v.len() as f32;
+    format!(
+        "mean {mean:.2}, p50 {:.2}, p95 {:.2}, max {:.2} ({} frames)",
+        at(0.5),
+        at(0.95),
+        at(1.0),
+        v.len()
+    )
 }

@@ -3,6 +3,9 @@
 //! - `check`: the quality gate, one command after the other (never in
 //!   parallel): `cargo fmt --all --check`, `cargo clippy --workspace
 //!   --all-targets -- -D warnings`, `cargo test --workspace`.
+//! - `dist [--bin <path>]`: stripped release binary; on macOS also
+//!   `DBreak.app`, `.zip` and `.dmg` for the Homebrew cask template in
+//!   `packaging/homebrew/` (nothing is signed or published).
 //! - `shots`: prints the demo-mode table (mode → screenshot, extra env,
 //!   what it needs). `shots --run <mode>…` builds the release binary once
 //!   and shoots the given modes one at a time; `shots --run --all` shoots
@@ -265,11 +268,11 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("check") => check(),
         Some("shots") => shots(&args[1..]),
-        Some("dist") => dist(),
+        Some("dist") => dist(&args[1..]),
         Some("crate-graph") => crate_graph(),
         _ => {
             println!(
-                "usage: cargo xtask check\n       cargo xtask shots [--run (<mode>… | --all)] [--out <dir>] [--debug | --bin <path>] [--timeout <secs>]\n       cargo xtask dist\n       cargo xtask crate-graph"
+                "usage: cargo xtask check\n       cargo xtask shots [--run (<mode>… | --all)] [--out <dir>] [--debug | --bin <path>] [--timeout <secs>]\n       cargo xtask dist [--bin <path>]\n       cargo xtask crate-graph"
             );
             Err("unknown task".into())
         }
@@ -347,30 +350,178 @@ fn check() -> Result<(), String> {
 }
 
 /// The release binary with the `dist` profile (fat LTO, one codegen unit,
-/// stripped), copied to `target/dist/` with its size.
-fn dist() -> Result<(), String> {
-    let mut build = cargo();
-    build.args(["build", "--profile", "dist", "-p", "dbreak"]);
-    run(build, "cargo build --profile dist -p dbreak")?;
+/// stripped), copied to `target/dist/` with its size. X8: on macOS also the
+/// layout `packaging/homebrew/dbreak.rb` expects — `DBreak.app`,
+/// `dbreak-<version>-macos-<arch>.zip` (ditto) and `.dmg` (hdiutil, with an
+/// Applications link) — and their SHA-256 for the cask; elsewhere a
+/// `.tar.gz` of the binary. `--bin <path>` packages an existing binary
+/// instead of building (e.g. `target/release/dbreak`). Nothing is signed,
+/// uploaded, tagged or published.
+fn dist(args: &[String]) -> Result<(), String> {
+    let mut bin_arg: Option<PathBuf> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--bin" => bin_arg = Some(PathBuf::from(it.next().ok_or("--bin needs a path")?)),
+            other => return Err(format!("unexpected argument {other:?}")),
+        }
+    }
     let exe = if cfg!(windows) {
         "dbreak.exe"
     } else {
         "dbreak"
     };
-    let from = root().join("target/dist").join(exe);
+    let out = root().join("target/dist");
+    let from = match bin_arg {
+        Some(b) => b,
+        None => {
+            let mut build = cargo();
+            build.args(["build", "--profile", "dist", "-p", "dbreak"]);
+            run(build, "cargo build --profile dist -p dbreak")?;
+            out.join(exe)
+        }
+    };
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let version = env!("CARGO_PKG_VERSION");
-    let name = format!(
-        "dbreak-{version}-{}-{}{}",
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        if cfg!(windows) { ".exe" } else { "" }
-    );
-    let to = root().join("target/dist").join(&name);
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    let stem = format!("dbreak-{version}-{os}-{arch}");
+    let name = format!("{stem}{}", if cfg!(windows) { ".exe" } else { "" });
+    let to = out.join(&name);
     std::fs::copy(&from, &to).map_err(|e| format!("copy {}: {e}", from.display()))?;
     let size = std::fs::metadata(&to).map_err(|e| e.to_string())?.len();
     println!(
         "target/dist/{name}: {:.1} MB ({size} bytes)",
         size as f64 / 1_000_000.0
+    );
+    if cfg!(target_os = "macos") {
+        mac_bundle(&to, &out, &stem, version)?;
+    } else if !cfg!(windows) {
+        let mut tar = Command::new("tar");
+        tar.current_dir(&out)
+            .args(["-czf", &format!("{stem}.tar.gz"), &name]);
+        run(tar, &format!("tar {stem}.tar.gz"))?;
+    }
+    Ok(())
+}
+
+const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key><string>DBreak</string>
+	<key>CFBundleDisplayName</key><string>DBreak</string>
+	<key>CFBundleIdentifier</key><string>dev.breakfastz.dbreak</string>
+	<key>CFBundleExecutable</key><string>dbreak</string>
+	<key>CFBundleIconFile</key><string>dbreak</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>@VERSION@</string>
+	<key>CFBundleVersion</key><string>@VERSION@</string>
+	<key>LSMinimumSystemVersion</key><string>11.0</string>
+	<key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+"#;
+
+/// `DBreak.app` + `.zip` + `.dmg` under `target/dist/` (macOS tools only).
+fn mac_bundle(bin: &Path, out: &Path, stem: &str, version: &str) -> Result<(), String> {
+    let io = |e: std::io::Error| e.to_string();
+    let stage = out.join("stage");
+    if stage.exists() {
+        std::fs::remove_dir_all(&stage).map_err(io)?;
+    }
+    let app = stage.join("DBreak.app/Contents");
+    std::fs::create_dir_all(app.join("MacOS")).map_err(io)?;
+    std::fs::create_dir_all(app.join("Resources")).map_err(io)?;
+    std::fs::copy(bin, app.join("MacOS/dbreak")).map_err(io)?;
+    std::fs::write(
+        app.join("Info.plist"),
+        INFO_PLIST.replace("@VERSION@", version),
+    )
+    .map_err(io)?;
+    // Icon: best effort from docs/logo-mark.png (256 px) with sips + iconutil.
+    let iconset = out.join("dbreak.iconset");
+    std::fs::create_dir_all(&iconset).map_err(io)?;
+    let logo = root().join("docs/logo-mark.png");
+    let mut icon_ok = true;
+    for (px, file) in [
+        (16, "icon_16x16.png"),
+        (32, "icon_16x16@2x.png"),
+        (32, "icon_32x32.png"),
+        (64, "icon_32x32@2x.png"),
+        (128, "icon_128x128.png"),
+        (256, "icon_128x128@2x.png"),
+        (256, "icon_256x256.png"),
+    ] {
+        icon_ok &= Command::new("sips")
+            .args(["-z", &px.to_string(), &px.to_string()])
+            .arg(&logo)
+            .arg("--out")
+            .arg(iconset.join(file))
+            .stdout(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+    }
+    icon_ok = icon_ok
+        && Command::new("iconutil")
+            .args(["-c", "icns"])
+            .arg(&iconset)
+            .arg("-o")
+            .arg(app.join("Resources/dbreak.icns"))
+            .status()
+            .is_ok_and(|s| s.success());
+    std::fs::remove_dir_all(&iconset).map_err(io)?;
+    if !icon_ok {
+        println!("==> no app icon (sips / iconutil failed); the bundle works without one");
+    }
+    let zip = out.join(format!("{stem}.zip"));
+    let dmg = out.join(format!("{stem}.dmg"));
+    for f in [&zip, &dmg] {
+        if f.exists() {
+            std::fs::remove_file(f).map_err(io)?;
+        }
+    }
+    let mut ditto = Command::new("ditto");
+    ditto
+        .args(["-c", "-k", "--norsrc", "--keepParent"])
+        .arg(stage.join("DBreak.app"))
+        .arg(&zip);
+    run(ditto, &format!("ditto {stem}.zip"))?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/Applications", stage.join("Applications")).map_err(io)?;
+    let mut hdi = Command::new("hdiutil");
+    hdi.args([
+        "create",
+        "-quiet",
+        "-volname",
+        "DBreak",
+        "-fs",
+        "HFS+",
+        "-format",
+        "UDZO",
+        "-srcfolder",
+    ])
+    .arg(&stage)
+    .arg(&dmg);
+    run(hdi, &format!("hdiutil {stem}.dmg"))?;
+    std::fs::remove_dir_all(&stage).map_err(io)?;
+    for f in [&zip, &dmg] {
+        let o = Command::new("shasum")
+            .args(["-a", "256"])
+            .arg(f)
+            .output()
+            .map_err(io)?;
+        let line = String::from_utf8_lossy(&o.stdout);
+        let sum = line.split_whitespace().next().unwrap_or("?");
+        let size = std::fs::metadata(f).map_err(io)?.len();
+        println!(
+            "target/dist/{}: {:.1} MB, sha256 {sum}",
+            f.file_name().and_then(|n| n.to_str()).unwrap_or("?"),
+            size as f64 / 1_000_000.0
+        );
+    }
+    println!(
+        "==> fill the sha256 into packaging/homebrew/dbreak.rb only when a release is published"
     );
     Ok(())
 }

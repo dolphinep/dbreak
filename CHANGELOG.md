@@ -9,6 +9,35 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X8 — secrets, connection import, benchmarks (7 Dec 2026)
+
+Added:
+- Password command: a fourth password mode (`password_mode = { command = { cmd = "…" } }`) that
+  runs `sh -c` (Windows `cmd /C`) on every connect, 30 s limit, first stdout line = password,
+  never stored; `%HOSTNAME%` `%PORT%` `%USERNAME%` `%DATABASE%` passed as env vars (no shell
+  injection), minimal child environment; errors with the stderr tail in Problems; a Test button
+  that only says `ok (n chars)`. RDS IAM example in `docs/SECRETS.md`.
+- Import connections from DataGrip (`dataSources.xml` + local + `sshConfigs.xml`), DBeaver
+  (`data-sources.json` only) and TablePlus (XML plist / JSON): Settings → Data sources → Import
+  from…, preview with checkboxes and "already exists". Never passwords: every imported source
+  is **Ask**; DBeaver's `credentials-config.json` is never opened.
+- Master-password file `~/.config/dbreak/secrets.enc` (Argon2id + XChaCha20-Poly1305, versioned
+  62-byte header as AAD, 0600, atomic rename) when the keychain is unavailable or forced in
+  Settings → Security (`security.toml`); asked once per session, no-recovery note on create,
+  Lock now.
+- Settings pages Data sources and Security.
+- "LIMIT n added by DBreak" label on explorer-table results; click shows the statement sent.
+- AccessKit on (eframe `accesskit` feature); `cargo xtask shots` unchanged.
+- `cargo xtask dist [--bin <path>]` makes `DBreak.app`, `.zip` and `.dmg` on macOS (`.tar.gz`
+  elsewhere) with SHA-256; Homebrew cask template `packaging/homebrew/dbreak.rb` (not published).
+- Bench switches `DBREAK_EXIT_AFTER_FIRST_FRAME`, `DBREAK_BENCH_TABLE|PAGE|FETCH|FRAMES` and
+  `BENCHMARKS.md` (debug + release).
+- `docs/SECRETS.md`; developer switches moved from `README.md` to `CONTRIBUTING.md`.
+
+Changed:
+- `PasswordMode` is no longer `Copy` (the command variant holds a string); saved files are
+  unchanged for the existing three modes.
+
 ### X7 — code structure: workspace crates (7 Dec 2026)
 
 Changed (no behaviour or look changes; all 83 demo shots retaken and compared):

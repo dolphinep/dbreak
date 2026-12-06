@@ -8,10 +8,17 @@ Do not open a public issue. We aim to answer within a week.
 
 ## Threat notes
 
-* **Passwords** are stored in the OS keychain (service `dbreak`), never in
-  `workspace.toml` or any file in the repo. Tests and demo runs never touch
-  the keychain. The assistant never sends host, user or password; sample
-  rows go only when *share sample rows* is on.
+* **Passwords** are stored in the OS keychain (service `dbreak`) or, when
+  the keychain is unavailable or you choose it, in `~/.config/dbreak/secrets.enc`
+  (Argon2id + XChaCha20-Poly1305 under a master password that is never
+  saved); never in `workspace.toml` or any other file. Nothing is read at
+  start. A source can instead ask every time, keep the password for the
+  session, or run a password command (the output is never stored; the
+  command gets a minimal environment and its placeholders cannot inject
+  shell syntax). Connection import never reads other apps' passwords or
+  keychain items. Tests and demo runs never touch the keychain or the
+  file. Details: `docs/SECRETS.md`. The assistant never sends host, user or
+  password; sample rows go only when *share sample rows* is on.
 * **Prod guard.** Sources marked prod or read-only refuse write statements
   until you allow them for the session; explorer writes always ask for
   confirmation. The read / write classifier works on SQL text and is a

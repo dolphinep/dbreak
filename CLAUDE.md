@@ -245,6 +245,18 @@ returns None; the in-app MCP server uses memory only (`mcp.missing_pw` → resta
 keychain at start.** `DBREAK_NO_KEYCHAIN=1` also applies to the app; `DBREAK_WINDOW=WxH` first window size. Demos
 `source-new` (→ `x6b-source-password.png`), `password-prompt` (→ `x6b-password-prompt.png`), `table:menu` with
 `DBREAK_UI_FONT=inter|plex-sans|source-sans` (→ `x6b-font-inter|plex|source.png`); nothing saved.
+**X8 secrets (`docs/SECRETS.md`):** 4th mode `password_mode = { command = { cmd } }` (`PwKind` for the UI;
+`PasswordMode` is Clone, not Copy) → `dbreak_config::secrets::command::run` inside the driver worker's Connect
+(`ConnectionInfo::resolve_password`), placeholders as `DBREAK_*` env vars, minimal env, 30 s. `Secrets` backends
+Memory / Keychain / File (`secrets/file.rs`, `secrets.enc` v1: Argon2id + XChaCha20-Poly1305, header = AAD);
+`choose_backend` + `SecurityPrefs` (`security.toml`); File writes before unlock are `Stored::Pending` → master prompt.
+The MCP server stays keychain/memory only. `connimport/` = pure DataGrip / DBeaver / TablePlus parsers with fixtures in
+`crates/dbreak-config/tests/fixtures/` (decoy `credentials-config.json` must never be opened); imported sources are
+`ask`. **Never write a password or key to a file in plain text; tests grep the written files.** Demos `source-command`,
+`import-preview` (DBeaver fixture only), `settings-security` (file under `target/`, never written) → `x8-*.png`;
+`x8-limit-label` = `fetch-more`. Bench switches `DBREAK_EXIT_AFTER_FIRST_FRAME`, `DBREAK_BENCH_TABLE|PAGE|FETCH|FRAMES`
+(`BENCHMARKS.md`). `cargo xtask dist [--bin path]` → `.app` / `.zip` / `.dmg` + sha256; `packaging/homebrew/dbreak.rb`
+is a template — never publish, tag or push a tap.
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
