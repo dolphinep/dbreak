@@ -302,7 +302,7 @@ pub(super) fn display_rows(t: &ResultTab, client: bool) -> Vec<usize> {
     };
     if client && !t.chips.is_empty() {
         let idx = |name: &str| page.columns.iter().position(|c| c.name == name);
-        base.retain(|&r| view::row_passes(&page.rows[r], &t.chips, idx, &kinds));
+        base.retain(|&r| view::row_passes(page.rows.row(r), &t.chips, idx, &kinds));
     }
     let anchors = &t.pending.inserted_after;
     let shown: HashSet<usize> = base.iter().copied().collect();
@@ -406,7 +406,7 @@ pub(super) fn selection_values(t: &ResultTab, view: &[usize], vis: &[usize]) -> 
                 .map(|&c| {
                     cell_value(t, page, r, c)
                         .filter(|v| *v != DEFAULT_TEXT)
-                        .map(str::to_owned)
+                        .map(std::borrow::Cow::into_owned)
                 })
                 .collect()
         })
@@ -722,12 +722,16 @@ impl Cells<'_> {
             }
             return;
         }
+        // X9 (2): a typed cell (number, timestamp) is formatted here, only
+        // for the visible rows; text cells are borrowed from the page.
+        let stored;
         let value: Option<&str> = if is_inserted {
             self.pending.inserted[r - self.n_db][c].as_deref()
         } else if let Some(v) = self.pending.cells.get(&(r, c)) {
             v.as_deref()
         } else {
-            page.rows[r][c].as_deref()
+            stored = page.rows.text(r, c);
+            stored.as_deref()
         };
         let type_name = page.columns[c].type_name.as_str();
         match value {
@@ -2011,17 +2015,15 @@ pub(super) fn grid(
         if Kind::from(page.columns[c].kind) == Kind::Bool {
             v.extend(["true", "false"].map(|b| (b.to_owned(), String::new())));
         }
-        let mut counts: HashMap<&str, usize> = HashMap::new();
-        for row in &page.rows {
-            if let Some(Some(x)) = row.get(c) {
-                *counts.entry(x.as_str()).or_default() += 1;
-            }
+        let mut counts: HashMap<std::borrow::Cow<'_, str>, usize> = HashMap::new();
+        for x in page.rows.column(c).filter_map(|v| v.text()) {
+            *counts.entry(x).or_default() += 1;
         }
-        let mut top: Vec<(&str, usize)> = counts.into_iter().collect();
-        top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        let mut top: Vec<(std::borrow::Cow<'_, str>, usize)> = counts.into_iter().collect();
+        top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         for (x, n) in top.into_iter().take(12) {
-            if x.chars().count() <= 80 && !v.iter().any(|(y, _)| y == x) {
-                v.push((x.to_owned(), format!("{n} on page")));
+            if x.chars().count() <= 80 && !v.iter().any(|(y, _)| *y == x) {
+                v.push((x.into_owned(), format!("{n} on page")));
             }
         }
         v
@@ -2385,7 +2387,7 @@ fn sel_stats(
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (rows.clone(), cols.clone(), view, vis).hash(&mut h);
         (&t.pending.cells, &t.pending.inserted).hash(&mut h);
-        (page.rows.as_ptr() as usize, page.rows.len()).hash(&mut h);
+        (page.rows.generation(), page.rows.len()).hash(&mut h);
         h.finish()
     };
     if let Some(prev) = t.sel_stats.as_ref().filter(|(k, _)| *k == key) {
@@ -2489,7 +2491,7 @@ pub(super) fn start_edit(t: &mut ResultTab, r: usize, c: usize, labels: Option<&
     let cur = cell_value(t, page, r, c).filter(|v| *v != DEFAULT_TEXT);
     let orig_null = cur.is_none();
     let buf = match (&kind, cur) {
-        (_, Some(v)) => v.to_owned(),
+        (_, Some(v)) => v.into_owned(),
         (EditorKind::Date { .. }, None) => String::new(),
         (_, None) => NULL_TEXT.to_owned(),
     };
@@ -2512,7 +2514,7 @@ pub(super) fn open_viewer(t: &mut ResultTab, r: usize, c: usize) {
     let Some(page) = t.page.as_ref() else {
         return;
     };
-    let value = cell_value(t, page, r, c).map(str::to_owned);
+    let value = cell_value(t, page, r, c).map(std::borrow::Cow::into_owned);
     let column = page.columns[c].clone();
     t.selected = Some((r, c));
     t.viewer = Some(table::CellViewer::new(r, c, value, &column));
@@ -2701,7 +2703,7 @@ mod kittest_tests {
         ResultTab {
             page: Some(Page {
                 columns: vec![col("alpha"), col("beta"), col("gamma")],
-                rows: vec![row("1"), row("2"), row("3")],
+                rows: vec![row("1"), row("2"), row("3")].into(),
                 offset: 0,
                 page_size: 500,
                 total: 3,

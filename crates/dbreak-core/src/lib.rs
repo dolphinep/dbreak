@@ -19,6 +19,7 @@ pub mod model;
 pub mod parsecheck;
 pub mod plan;
 pub mod plangraph;
+pub mod rows;
 pub mod sql;
 pub mod suggest;
 pub mod view;

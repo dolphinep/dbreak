@@ -184,12 +184,14 @@ pub fn parse_table_stats(page: &Page) -> TableStats {
     };
     let num = |i: usize| -> Option<i64> {
         row.get(i)
-            .cloned()
-            .flatten()
             .and_then(|v| v.parse::<f64>().ok())
             .map(|v| v as i64)
     };
-    let text = |i: usize| row.get(i).cloned().flatten().filter(|v| !v.is_empty());
+    let text = |i: usize| {
+        row.get(i)
+            .map(std::borrow::Cow::into_owned)
+            .filter(|v| !v.is_empty())
+    };
     TableStats {
         rows: num(0),
         bytes: num(1),
@@ -353,10 +355,8 @@ impl ColStats {
     }
 }
 
-fn int_at(row: &[Option<String>], i: usize) -> i64 {
+fn int_at(row: crate::model::RowRef<'_>, i: usize) -> i64 {
     row.get(i)
-        .cloned()
-        .flatten()
         .and_then(|v| v.parse::<f64>().ok())
         .map(|v| v as i64)
         .unwrap_or(0)
@@ -368,8 +368,8 @@ pub fn parse_agg(page: &Page, into: &mut ColStats) {
         into.rows = int_at(r, 0);
         into.non_null = int_at(r, 1);
         into.distinct = int_at(r, 2);
-        into.min = r.get(3).cloned().flatten();
-        into.max = r.get(4).cloned().flatten();
+        into.min = r.get(3).map(std::borrow::Cow::into_owned);
+        into.max = r.get(4).map(std::borrow::Cow::into_owned);
     }
 }
 
@@ -378,7 +378,7 @@ pub fn parse_top(page: &Page, into: &mut ColStats) {
     into.top = page
         .rows
         .iter()
-        .map(|r| (r.first().cloned().flatten(), int_at(r, 1)))
+        .map(|r| (r.first().map(std::borrow::Cow::into_owned), int_at(r, 1)))
         .collect();
 }
 
@@ -424,7 +424,8 @@ mod tests {
             rows: rows
                 .iter()
                 .map(|r| r.iter().map(|v| v.map(str::to_owned)).collect())
-                .collect(),
+                .collect::<Vec<Vec<Option<String>>>>()
+                .into(),
             offset: 0,
             page_size: 500,
             total: rows.len(),
@@ -508,7 +509,11 @@ mod tests {
     #[test]
     fn row_values_follow_column_names() {
         let p = page(&["id", "customer_id"], &[&[Some("1"), Some("42")]]);
-        let v = row_values(&p, &p.rows[0], &["customer_id".into(), "nope".into()]);
+        let v = row_values(
+            &p,
+            &p.rows.row_vec(0),
+            &["customer_id".into(), "nope".into()],
+        );
         assert_eq!(v, vec![Some("42".to_owned()), None]);
     }
 

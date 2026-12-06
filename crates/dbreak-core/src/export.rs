@@ -13,7 +13,8 @@ type Row = [Option<String>];
 /// NULL as an empty field (an empty string is quoted `""` to stay distinct).
 #[cfg(test)]
 pub fn csv(page: &Page) -> String {
-    csv_rows(&page.columns, page.rows.iter().map(|r| r.as_slice()))
+    let v = page.rows.to_vecs();
+    csv_rows(&page.columns, v.iter().map(|r| r.as_slice()))
 }
 
 /// CSV of any rows (header included).
@@ -74,7 +75,8 @@ pub fn tsv<'a>(rows: impl Iterator<Item = &'a Row>) -> String {
 /// `null`, everything else as a string (values arrive in text format).
 #[cfg(test)]
 pub fn json(page: &Page) -> String {
-    json_rows(&page.columns, page.rows.iter().map(|r| r.as_slice()))
+    let v = page.rows.to_vecs();
+    json_rows(&page.columns, v.iter().map(|r| r.as_slice()))
 }
 
 pub fn json_rows<'a>(columns: &[Column], rows: impl Iterator<Item = &'a Row>) -> String {
@@ -710,7 +712,8 @@ mod tests {
                     Some("{\"n\":1}".into()),
                 ],
                 vec![Some("2".into()), None, Some("".into())],
-            ],
+            ]
+            .into(),
             offset: 0,
             page_size: 500,
             total: 2,
@@ -732,23 +735,31 @@ mod tests {
         assert!(j.contains("\"n\": 1"));
     }
 
-    fn rows(p: &Page) -> impl Iterator<Item = &[Option<String>]> {
-        p.rows.iter().map(|r| r.as_slice())
+    fn rows(p: &Page) -> Vec<Vec<Option<String>>> {
+        p.rows.to_vecs()
     }
 
     #[test]
     fn x6_in_list_and_where_clause() {
         let p = page();
         let ids = &p.columns[..1];
-        let one: Vec<Vec<Option<String>>> = p.rows.iter().map(|r| vec![r[0].clone()]).collect();
+        let one: Vec<Vec<Option<String>>> = p
+            .rows
+            .iter()
+            .map(|r| vec![r.get(0).map(std::borrow::Cow::into_owned)])
+            .collect();
         assert_eq!(in_list(ids, one.iter().map(Vec::as_slice)), "(1, 2)");
         let names = &p.columns[1..2];
-        let col: Vec<Vec<Option<String>>> = p.rows.iter().map(|r| vec![r[1].clone()]).collect();
+        let col: Vec<Vec<Option<String>>> = p
+            .rows
+            .iter()
+            .map(|r| vec![r.get(1).map(std::borrow::Cow::into_owned)])
+            .collect();
         // NULL is left out of an IN list; text is quoted.
         assert_eq!(in_list(names, col.iter().map(Vec::as_slice)), "('a,b')");
-        let w = where_clause(&p.columns[..2], rows(&p).take(1));
+        let w = where_clause(&p.columns[..2], rows(&p).iter().map(Vec::as_slice).take(1));
         assert_eq!(w, "id = 1 and name = 'a,b'");
-        let w = where_clause(&p.columns[..2], rows(&p));
+        let w = where_clause(&p.columns[..2], rows(&p).iter().map(Vec::as_slice));
         assert_eq!(
             w,
             "(id = 1 and name = 'a,b')\n   or (id = 2 and name is null)"
@@ -758,15 +769,22 @@ mod tests {
     #[test]
     fn tsv_has_no_header_and_quotes_tabs() {
         let mut p = page();
-        p.rows[0][1] = Some("a\tb".into());
-        assert_eq!(tsv(rows(&p)), "1\t\"a\tb\"\t{\"n\":1}\n2\t\t");
+        p.rows.set(0, 1, Some("a\tb".into()));
+        assert_eq!(
+            tsv(rows(&p).iter().map(Vec::as_slice)),
+            "1\t\"a\tb\"\t{\"n\":1}\n2\t\t"
+        );
     }
 
     #[test]
     fn insert_statements_type_their_literals() {
         let p = page();
         assert_eq!(
-            insert_statements("public.menu", &p.columns, rows(&p)),
+            insert_statements(
+                "public.menu",
+                &p.columns,
+                rows(&p).iter().map(Vec::as_slice)
+            ),
             "insert into public.menu (id, name, tags) values (1, 'a,b', '{\"n\":1}');\n\
              insert into public.menu (id, name, tags) values (2, NULL, '');\n"
         );
@@ -779,7 +797,12 @@ mod tests {
     fn update_statements_key_on_the_primary_key() {
         let p = page();
         assert_eq!(
-            update_statements("My Table", &p.columns, &[0], rows(&p).take(1)),
+            update_statements(
+                "My Table",
+                &p.columns,
+                &[0],
+                rows(&p).iter().map(Vec::as_slice).take(1)
+            ),
             "update \"My Table\" set name = 'a,b', tags = '{\"n\":1}' where id = 1;\n"
         );
     }
@@ -787,8 +810,8 @@ mod tests {
     #[test]
     fn markdown_escapes_pipes_and_aligns_numbers() {
         let mut p = page();
-        p.rows[0][1] = Some("x|y\nz".into());
-        let md = markdown(&p.columns, rows(&p));
+        p.rows.set(0, 1, Some("x|y\nz".into()));
+        let md = markdown(&p.columns, rows(&p).iter().map(Vec::as_slice));
         assert_eq!(
             md,
             "| id | name | tags |\n| ---: | --- | --- |\n| 1 | x\\|y<br>z | {\"n\":1} |\n| 2 | NULL |  |\n"
@@ -799,10 +822,16 @@ mod tests {
     fn streamed_json_and_csv_match_the_one_shot_formats() {
         let p = page();
         let (mut w, head) = Writer::start(Format::Csv, p.columns.clone()).unwrap();
-        let body = head + &w.chunk(&p.rows[..1]) + &w.chunk(&p.rows[1..]) + &w.finish();
+        let body = head
+            + &w.chunk(&p.rows.to_vecs()[..1])
+            + &w.chunk(&p.rows.to_vecs()[1..])
+            + &w.finish();
         assert_eq!(body, csv(&p));
         let (mut w, head) = Writer::start(Format::Json, p.columns.clone()).unwrap();
-        let body = head + &w.chunk(&p.rows[..1]) + &w.chunk(&p.rows[1..]) + &w.finish();
+        let body = head
+            + &w.chunk(&p.rows.to_vecs()[..1])
+            + &w.chunk(&p.rows.to_vecs()[1..])
+            + &w.finish();
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         let expected: serde_json::Value = serde_json::from_str(&json(&p)).unwrap();
         assert_eq!(parsed, expected);
@@ -825,7 +854,7 @@ mod tests {
         };
         let (mut w, _) = Writer::start(f, p.columns.clone()).unwrap();
         assert!(
-            w.chunk(&p.rows[1..])
+            w.chunk(&p.rows.to_vecs()[1..])
                 .starts_with("update menu set name = NULL")
         );
     }
@@ -840,7 +869,8 @@ mod tests {
             ..Options::default()
         };
         let out =
-            String::from_utf8(render(&Format::Csv, &o, &p.columns, &p.rows).unwrap()).unwrap();
+            String::from_utf8(render(&Format::Csv, &o, &p.columns, &p.rows.to_vecs()).unwrap())
+                .unwrap();
         assert_eq!(
             out,
             "\"id\";\"name\";\"tags\"\n\"1\";\"a,b\";\"{\"\"n\"\":1}\"\n\"2\";NULL;\"\"\n"
@@ -850,14 +880,21 @@ mod tests {
             ..Options::default()
         };
         let out =
-            String::from_utf8(render(&Format::Tsv, &o, &p.columns, &p.rows).unwrap()).unwrap();
+            String::from_utf8(render(&Format::Tsv, &o, &p.columns, &p.rows.to_vecs()).unwrap())
+                .unwrap();
         assert_eq!(out, "1\ta,b\t\"{\"\"n\"\":1}\"\n2\t\t\"\"\n");
     }
 
     #[test]
     fn default_options_match_the_old_csv() {
         let p = page();
-        let out = render(&Format::Csv, &Options::default(), &p.columns, &p.rows).unwrap();
+        let out = render(
+            &Format::Csv,
+            &Options::default(),
+            &p.columns,
+            &p.rows.to_vecs(),
+        )
+        .unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), csv(&p));
     }
 
@@ -869,12 +906,21 @@ mod tests {
             ..Options::default()
         };
         let out =
-            String::from_utf8(render(&Format::Csv, &o, &p.columns, &p.rows).unwrap()).unwrap();
+            String::from_utf8(render(&Format::Csv, &o, &p.columns, &p.rows.to_vecs()).unwrap())
+                .unwrap();
         assert_eq!(
             out,
             "column,#1,#2\nid,1,2\nname,\"a,b\",\ntags,\"{\"\"n\"\":1}\",\"\"\n"
         );
-        assert!(render(&Format::Insert("t".into()), &o, &p.columns, &p.rows).is_err());
+        assert!(
+            render(
+                &Format::Insert("t".into()),
+                &o,
+                &p.columns,
+                &p.rows.to_vecs()
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -882,14 +928,26 @@ mod tests {
         let p = page();
         let (mut w, head) =
             Writer::start_with(Format::Markdown, Options::default(), p.columns.clone()).unwrap();
-        let body = head + &w.chunk(&p.rows[..1]) + &w.chunk(&p.rows[1..]) + &w.finish();
-        assert_eq!(body, markdown(&p.columns, rows(&p)));
+        let body = head
+            + &w.chunk(&p.rows.to_vecs()[..1])
+            + &w.chunk(&p.rows.to_vecs()[1..])
+            + &w.finish();
+        assert_eq!(
+            body,
+            markdown(&p.columns, rows(&p).iter().map(Vec::as_slice))
+        );
     }
 
     #[test]
     fn xlsx_is_a_zip_workbook() {
         let p = page();
-        let bytes = render(&Format::Xlsx, &Options::default(), &p.columns, &p.rows).unwrap();
+        let bytes = render(
+            &Format::Xlsx,
+            &Options::default(),
+            &p.columns,
+            &p.rows.to_vecs(),
+        )
+        .unwrap();
         assert_eq!(&bytes[..2], b"PK");
         assert!(bytes.len() > 1000);
     }

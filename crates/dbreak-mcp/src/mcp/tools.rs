@@ -218,12 +218,8 @@ fn page_json(p: &Page, limit: usize) -> Value {
         .take(limit)
         .map(|r| {
             Value::Array(
-                r.iter()
-                    .map(|c| {
-                        c.as_deref()
-                            .map(|s| Value::String(clip(s)))
-                            .unwrap_or(Value::Null)
-                    })
+                r.cells()
+                    .map(|c| c.map(|s| Value::String(clip(&s))).unwrap_or(Value::Null))
                     .collect(),
             )
         })
@@ -414,8 +410,8 @@ pub fn call(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<String
                 .rows
                 .iter()
                 .map(|r| {
-                    r.iter()
-                        .map(|c| c.clone().unwrap_or_else(|| "NULL".into()))
+                    r.cells()
+                        .map(|c| c.map_or_else(|| "NULL".into(), std::borrow::Cow::into_owned))
                         .collect::<Vec<_>>()
                         .join(" | ")
                 })
@@ -521,7 +517,7 @@ mod tests {
             Ok(Page {
                 columns: vec![Column::new("id", "int4", d), Column::new("name", "text", d)],
                 total: rows.len(),
-                rows,
+                rows: rows.into(),
                 offset: 0,
                 page_size: limit,
                 precise: true,

@@ -322,9 +322,9 @@ impl DBreakApp {
             prompt.push('\n');
             for r in page.rows.iter().take(ASK_SAMPLE_ROWS) {
                 let line: Vec<String> = r
-                    .iter()
+                    .cells()
                     .map(|v| match v {
-                        Some(s) => crate::celledit::clip_chars(s, 80).replace(['\t', '\n'], " "),
+                        Some(s) => crate::celledit::clip_chars(&s, 80).replace(['\t', '\n'], " "),
                         None => "\\N".to_owned(),
                     })
                     .collect();

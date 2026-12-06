@@ -27,7 +27,7 @@ pub mod sqlite;
 pub use crate::dialect::{Dialect, dialect};
 pub use crate::model::{
     Column, ColumnInfo, ConstraintInfo, DEFAULT_PAGE_SIZE, Dml, Engine, IndexInfo, Page,
-    PageBuilder, RoutineInfo, RunMode, TableInfo, TypeKind, cut_page, fk_action,
+    PageBuilder, RoutineInfo, Rows, RunMode, TableInfo, TypeKind, Value, cut_page, fk_action,
 };
 
 // ------------------------------------------------------------------ dialect

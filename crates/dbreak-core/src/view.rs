@@ -215,17 +215,98 @@ pub fn compare_rows(
     Ordering::Equal
 }
 
-/// Row indices of `rows` in sorted order (stable: equal rows keep their
-/// page order).
-pub fn sorted_indices(
-    rows: &[Vec<Option<String>>],
-    keys: &[SortKey],
-    kinds: &[Kind],
-) -> Vec<usize> {
-    let mut idx: Vec<usize> = (0..rows.len()).collect();
-    if !keys.is_empty() {
-        idx.sort_by(|&x, &y| compare_rows(&rows[x], &rows[y], keys, kinds));
+/// X9 (2): one sort key of one cell, extracted once per sort (typed lanes
+/// give their number without parsing). Orders exactly like
+/// [`compare_values`] / [`compare_rows`].
+enum SortVal<'a> {
+    Null,
+    Num(f64),
+    Raw(std::borrow::Cow<'a, str>),
+}
+
+fn sort_val<'a>(v: crate::rows::Value<'a>, kind: Kind) -> SortVal<'a> {
+    use crate::rows::Value;
+    fn text(v: Value<'_>) -> std::borrow::Cow<'_, str> {
+        v.text().unwrap_or_default()
     }
+    match (v, kind) {
+        (Value::Null, _) => SortVal::Null,
+        (Value::Int(_) | Value::Float(_), Kind::Number) => {
+            SortVal::Num(v.number().unwrap_or_default())
+        }
+        (
+            Value::Time {
+                micros,
+                suffix,
+                date_only,
+            },
+            Kind::Time,
+        ) => {
+            let off = if date_only || suffix.is_empty() {
+                Some(0.0)
+            } else {
+                parse_offset(suffix)
+            };
+            match off {
+                Some(o) => SortVal::Num(micros as f64 / 1e6 - o),
+                None => SortVal::Raw(text(v)),
+            }
+        }
+        (_, Kind::Number) => {
+            let t = text(v);
+            match parse_number(&t) {
+                Some(n) => SortVal::Num(n),
+                None => SortVal::Raw(t),
+            }
+        }
+        (_, Kind::Time) => {
+            let t = text(v);
+            match parse_time(&t) {
+                Some(n) => SortVal::Num(n),
+                None => SortVal::Raw(t),
+            }
+        }
+        (_, Kind::Bool) => SortVal::Num(f64::from(bool_rank(&text(v)))),
+        (_, Kind::Text) => SortVal::Raw(text(v)),
+    }
+}
+
+fn cmp_sort_vals(a: &SortVal<'_>, b: &SortVal<'_>, asc: bool) -> Ordering {
+    let o = match (a, b) {
+        (SortVal::Null, SortVal::Null) => return Ordering::Equal,
+        (SortVal::Null, _) => return Ordering::Greater,
+        (_, SortVal::Null) => return Ordering::Less,
+        (SortVal::Num(x), SortVal::Num(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+        (SortVal::Num(_), SortVal::Raw(_)) => Ordering::Less,
+        (SortVal::Raw(_), SortVal::Num(_)) => Ordering::Greater,
+        (SortVal::Raw(x), SortVal::Raw(y)) => text_cmp(x, y),
+    };
+    if asc { o } else { o.reverse() }
+}
+
+/// Row indices of `rows` in sorted order (stable: equal rows keep their
+/// page order). Keys are extracted once (not parsed per comparison).
+pub fn sorted_indices(rows: &crate::rows::Rows, keys: &[SortKey], kinds: &[Kind]) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..rows.len()).collect();
+    if keys.is_empty() {
+        return idx;
+    }
+    let cols: Vec<Vec<SortVal<'_>>> = keys
+        .iter()
+        .map(|k| {
+            let kind = kinds.get(k.col).copied().unwrap_or(Kind::Text);
+            rows.column(k.col).map(|v| sort_val(v, kind)).collect()
+        })
+        .collect();
+    idx.sort_by(|&x, &y| {
+        for (k, col) in keys.iter().zip(&cols) {
+            let o = cmp_sort_vals(&col[x], &col[y], k.asc);
+            if o != Ordering::Equal {
+                return o;
+            }
+        }
+        Ordering::Equal
+    });
     idx
 }
 
@@ -547,14 +628,14 @@ pub fn where_clause_in(d: &dyn Dialect, free: &str, chips: &[Chip]) -> String {
 
 /// Whether a row passes every chip (client-side filter).
 pub fn row_passes(
-    row: &[Option<String>],
+    row: crate::rows::RowRef<'_>,
     chips: &[Chip],
     col_index: impl Fn(&str) -> Option<usize>,
     kinds: &[Kind],
 ) -> bool {
     chips.iter().all(|chip| match col_index(&chip.col) {
         Some(i) => chip.matches(
-            row.get(i).and_then(|v| v.as_deref()),
+            row.get(i).as_deref(),
             kinds.get(i).copied().unwrap_or(Kind::Text),
         ),
         None => true,
@@ -634,7 +715,7 @@ pub struct SelStats {
 
 impl SelStats {
     /// Stats of `(value, is_number_column)` cells.
-    pub fn of<'a>(cells: impl Iterator<Item = (Option<&'a str>, bool)>) -> Self {
+    pub fn of<S: AsRef<str>>(cells: impl Iterator<Item = (Option<S>, bool)>) -> Self {
         let mut st = SelStats {
             ints: true,
             ..Default::default()
@@ -645,7 +726,7 @@ impl SelStats {
             let Some(v) = v else { continue };
             st.count += 1;
             if number
-                && let Ok(x) = v.trim().parse::<f64>()
+                && let Ok(x) = v.as_ref().trim().parse::<f64>()
                 && x.is_finite()
             {
                 st.ints &= x.fract() == 0.0;
@@ -876,7 +957,8 @@ mod tests {
 
     #[test]
     fn nulls_sort_last_in_both_directions() {
-        let rows = vec![vec![s("2")], vec![None], vec![s("10")], vec![s("1")]];
+        let rows: crate::rows::Rows =
+            vec![vec![s("2")], vec![None], vec![s("10")], vec![s("1")]].into();
         let kinds = [Kind::Number];
         let asc = sorted_indices(&rows, &[SortKey { col: 0, asc: true }], &kinds);
         assert_eq!(asc, vec![3, 0, 2, 1]);
@@ -886,12 +968,13 @@ mod tests {
 
     #[test]
     fn secondary_key_breaks_ties_and_sort_is_stable() {
-        let rows = vec![
+        let rows: crate::rows::Rows = vec![
             vec![s("a"), s("2")],
             vec![s("b"), s("1")],
             vec![s("a"), s("1")],
             vec![s("b"), s("1")],
-        ];
+        ]
+        .into();
         let kinds = [Kind::Text, Kind::Number];
         let keys = [SortKey { col: 0, asc: true }, SortKey { col: 1, asc: true }];
         assert_eq!(sorted_indices(&rows, &keys, &kinds), vec![2, 0, 1, 3]);
@@ -959,12 +1042,12 @@ mod tests {
         assert!(chip("id", Op::In, "3, 10").matches(Some("10"), Kind::Number));
         assert!(chip("p", Op::Eq, "10").matches(Some("10.00"), Kind::Number));
         assert!(!chip("n", Op::Eq, "a").matches(Some("A"), Kind::Text));
-        let rows = [vec![s("1"), None], vec![s("2"), s("x")]];
+        let rows: crate::rows::Rows = vec![vec![s("1"), None], vec![s("2"), s("x")]].into();
         let idx = |c: &str| ["id", "note"].iter().position(|n| *n == c);
         let kinds = [Kind::Number, Kind::Text];
         let chips = [chip("note", Op::NotNull, ""), chip("id", Op::Ge, "2")];
-        assert!(!row_passes(&rows[0], &chips, idx, &kinds));
-        assert!(row_passes(&rows[1], &chips, idx, &kinds));
+        assert!(!row_passes(rows.row(0), &chips, idx, &kinds));
+        assert!(row_passes(rows.row(1), &chips, idx, &kinds));
     }
 
     #[test]

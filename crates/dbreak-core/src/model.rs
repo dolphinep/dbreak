@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::dialect::Dialect;
+pub use crate::rows::{RowRef, Rows, Value};
 
 /// Database engine of a data source (`kind` in workspace.toml).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -94,11 +95,12 @@ pub enum RunMode {
 /// look-ahead found another row (total shown as "N+").
 pub fn cut_page(
     columns: Vec<Column>,
-    rows: Vec<Vec<Option<String>>>,
+    rows: impl Into<Rows>,
     offset: usize,
     page_size: usize,
     more: bool,
 ) -> Page {
+    let rows = rows.into().typed(columns.iter().map(|c| c.kind));
     let end = offset + rows.len();
     Page {
         columns,
@@ -143,8 +145,8 @@ impl Column {
 #[derive(Debug, Clone)]
 pub struct Page {
     pub columns: Vec<Column>,
-    /// Cell text; `None` is SQL NULL.
-    pub rows: Vec<Vec<Option<String>>>,
+    /// X9 (2): the cells, packed (see [`crate::rows`]); NULL = `Value::Null`.
+    pub rows: Rows,
     pub offset: usize,
     pub page_size: usize,
     /// Rows known to exist in total; `precise == false` means "at least".
@@ -254,7 +256,7 @@ pub struct PageBuilder {
     skip: usize,
     want: usize,
     seen: usize,
-    rows: Vec<Vec<Option<String>>>,
+    rows: Rows,
     tail: std::collections::VecDeque<Vec<Option<String>>>,
 }
 
@@ -271,9 +273,28 @@ impl PageBuilder {
             },
             want: page_size.saturating_add(1),
             seen: 0,
-            rows: Vec::new(),
+            rows: Rows::new(),
             tail: std::collections::VecDeque::new(),
         }
+    }
+
+    /// X9 (2): the column kinds, once known (before the first row), so the
+    /// packed store can keep numbers / timestamps typed.
+    pub fn set_kinds(&mut self, kinds: impl IntoIterator<Item = TypeKind>) {
+        self.rows.set_kinds(kinds);
+    }
+
+    /// Push a row of borrowed cells (no allocation per cell when kept).
+    pub fn push_cells<'s>(&mut self, cells: impl ExactSizeIterator<Item = Option<&'s str>>) {
+        if self.mode == RunMode::LastPage {
+            self.push(cells.map(|c| c.map(str::to_owned)).collect());
+            return;
+        }
+        self.seen += 1;
+        if self.seen <= self.skip || self.rows.len() >= self.want {
+            return;
+        }
+        self.rows.push_cells(cells);
     }
 
     pub fn push(&mut self, cells: Vec<Option<String>>) {
@@ -300,10 +321,11 @@ impl PageBuilder {
             offset,
             page_size,
             seen,
-            mut rows,
+            rows,
             tail,
             ..
         } = self;
+        let mut rows = rows.typed(columns.iter().map(|c| c.kind));
         match mode {
             // A Stream page built here was read to the end (a write).
             RunMode::Console | RunMode::Stream => {
@@ -335,7 +357,9 @@ impl PageBuilder {
                 }
             }
             RunMode::LastPage => {
-                let rows: Vec<_> = tail.into_iter().collect();
+                for r in tail {
+                    rows.push(r);
+                }
                 Page {
                     columns,
                     offset: seen - rows.len(),
@@ -381,7 +405,7 @@ mod tests {
     fn console_page_skips_client_side_and_counts_all() {
         let p = collect(1200, 500, 500, RunMode::Console);
         assert_eq!(p.rows.len(), 500);
-        assert_eq!(p.rows[0][0].as_deref(), Some("500"));
+        assert_eq!(p.rows.text(0, 0).as_deref(), Some("500"));
         assert_eq!((p.total, p.precise), (1200, true));
     }
 
@@ -390,6 +414,6 @@ mod tests {
         let p = collect(1201, 0, 500, RunMode::LastPage);
         assert_eq!(p.offset, 701);
         assert_eq!(p.rows.len(), 500);
-        assert_eq!(p.rows[499][0].as_deref(), Some("1200"));
+        assert_eq!(p.rows.text(499, 0).as_deref(), Some("1200"));
     }
 }

@@ -1,6 +1,8 @@
 //! Staged grid edits (set, insert, delete, paste, clone) and the DML that
 //! submits them.
 
+use std::borrow::Cow;
+
 use super::*;
 
 /// Current value of a cell: staged edit first, then the loaded row.
@@ -9,14 +11,20 @@ pub(super) fn cell_value<'a>(
     page: &'a Page,
     row: usize,
     col: usize,
-) -> Option<&'a str> {
+) -> Option<Cow<'a, str>> {
     let n = page.rows.len();
     if row >= n {
-        return t.pending.inserted.get(row - n)?.get(col)?.as_deref();
+        return t
+            .pending
+            .inserted
+            .get(row - n)?
+            .get(col)?
+            .as_deref()
+            .map(Cow::Borrowed);
     }
     match t.pending.cells.get(&(row, col)) {
-        Some(v) => v.as_deref(),
-        None => page.rows[row][col].as_deref(),
+        Some(v) => v.as_deref().map(Cow::Borrowed),
+        None => page.rows.text(row, col),
     }
 }
 
@@ -38,7 +46,7 @@ pub(super) fn set_cell(t: &mut ResultTab, row: usize, col: usize, value: Option<
     }
     // Editing a row marked for deletion cancels the deletion.
     t.pending.deleted.remove(&row);
-    if page.rows[row][col] == value {
+    if page.rows.text(row, col).as_deref() == value.as_deref() {
         t.pending.cells.remove(&(row, col));
     } else {
         t.pending.cells.insert((row, col), value);
@@ -257,7 +265,7 @@ pub(super) fn clone_row(t: &mut ResultTab, row: usize) {
             if Some(c) == hidden || pk.contains(&page.columns[c].name) {
                 Some(DEFAULT_TEXT.to_owned())
             } else {
-                cell_value(t, page, row, c).map(str::to_owned)
+                cell_value(t, page, row, c).map(Cow::into_owned)
             }
         })
         .collect();
@@ -375,7 +383,7 @@ pub(super) fn build_dml_tagged(
             }
             let col = &page.columns[c];
             b.push(&d.quote_ident(&col.name));
-            match page.rows[row][c].as_deref() {
+            match page.rows.text(row, c).as_deref() {
                 None => b.push(" is null"),
                 Some(v) => {
                     b.push(" = ");
@@ -473,9 +481,9 @@ pub(super) fn apply_submitted(t: &mut ResultTab, sent: &BTreeSet<Origin>) {
     for (r, c) in cells {
         if let Some(v) = pending.cells.remove(&(r, c))
             && v.as_deref() != Some(DEFAULT_TEXT)
-            && let Some(cell) = page.rows.get_mut(r).and_then(|row| row.get_mut(c))
+            && r < page.rows.len()
         {
-            *cell = v;
+            page.rows.set(r, c, v);
         }
     }
     // Inserts: appended to the page, removed from the staged list.
@@ -490,7 +498,7 @@ pub(super) fn apply_submitted(t: &mut ResultTab, sent: &BTreeSet<Origin>) {
                 .into_iter()
                 .map(|v| v.filter(|v| v != DEFAULT_TEXT))
                 .collect();
-            page.rows.insert(page.rows.len(), row);
+            page.rows.push(row);
             added += 1;
         }
     }

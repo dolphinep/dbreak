@@ -65,13 +65,7 @@ impl DBreakApp {
                 elapsed_ms,
             } if self.consoles[ci].counts.contains_key(&id) => {
                 let tab = self.consoles[ci].counts.remove(&id).unwrap_or(usize::MAX);
-                let n = page
-                    .rows
-                    .first()
-                    .and_then(|r| r.first())
-                    .cloned()
-                    .flatten()
-                    .and_then(|v| v.parse::<usize>().ok());
+                let n = page.rows.text(0, 0).and_then(|v| v.parse::<usize>().ok());
                 if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
                     t.counting = false;
                     if let (Some(n), Some(pg)) = (n, t.page.as_mut()) {

@@ -2,7 +2,10 @@
 //! aggregation), the series built from result rows, and the spec the
 //! Assistant may propose in a fenced JSON block. Pure, no UI.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+
+use crate::model::{RowRef, Rows};
 
 use serde_json::Value;
 
@@ -134,25 +137,27 @@ pub struct ChartData {
     pub rows: usize,
 }
 
-fn num(v: &Option<String>) -> Option<f64> {
-    v.as_deref()
-        .and_then(|s| s.trim().parse::<f64>().ok())
+fn num(v: Option<Cow<'_, str>>) -> Option<f64> {
+    v.and_then(|s| s.trim().parse::<f64>().ok())
         .filter(|f| f.is_finite())
 }
 
 /// Whether column `c` holds numbers (every non-NULL value parses).
-pub fn is_numeric(rows: &[Vec<Option<String>>], c: usize) -> bool {
+pub fn is_numeric(rows: &Rows, c: usize) -> bool {
+    numeric_in(rows.iter().take(MAX_ROWS), c)
+}
+
+fn numeric_in<'a>(rows: impl Iterator<Item = RowRef<'a>>, c: usize) -> bool {
     let mut any = false;
-    for r in rows.iter().take(MAX_ROWS) {
-        match r.get(c) {
-            Some(Some(_)) => {
-                if num(&r[c]).is_none() {
-                    return false;
-                }
-                any = true;
-            }
-            _ => continue,
+    for r in rows {
+        let v = r.value(c);
+        if v.is_null() {
+            continue;
         }
+        if v.number().is_none() && num(v.text()).is_none() {
+            return false;
+        }
+        any = true;
     }
     any
 }
@@ -160,10 +165,7 @@ pub fn is_numeric(rows: &[Vec<Option<String>>], c: usize) -> bool {
 /// A first guess: X = the first non-numeric column (else the first),
 /// Y = the first numeric column that is not X; bars for categories, a line
 /// for numeric X.
-pub fn default_pick(
-    columns: &[String],
-    rows: &[Vec<Option<String>>],
-) -> (usize, Vec<usize>, ChartKind) {
+pub fn default_pick(columns: &[String], rows: &Rows) -> (usize, Vec<usize>, ChartKind) {
     let numeric: Vec<bool> = (0..columns.len()).map(|c| is_numeric(rows, c)).collect();
     let x = numeric.iter().position(|n| !n).unwrap_or(0);
     let y: Vec<usize> = (0..columns.len())
@@ -191,19 +193,19 @@ pub fn resolve(spec: &ChartSpec, columns: &[String]) -> Option<(usize, Vec<usize
 /// with no Y column counts rows.
 pub fn build(
     columns: &[String],
-    rows: &[Vec<Option<String>>],
+    rows: &Rows,
     x: usize,
     ys: &[usize],
     agg: Agg,
     kind: ChartKind,
 ) -> ChartData {
-    let rows_used = &rows[..rows.len().min(MAX_ROWS)];
+    let rows_used: Vec<RowRef<'_>> = rows.iter().take(MAX_ROWS).collect();
     let mut out = ChartData {
         rows: rows_used.len(),
         skipped: rows.len() - rows_used.len(),
         ..Default::default()
     };
-    let numeric_x = kind != ChartKind::Bar && is_numeric(rows_used, x);
+    let numeric_x = kind != ChartKind::Bar && numeric_in(rows_used.iter().copied(), x);
     let count_rows = ys.is_empty() && agg == Agg::Count;
     let ys: Vec<Option<usize>> = if count_rows {
         vec![None]
@@ -221,25 +223,20 @@ pub fn build(
         }
         None => "count".to_owned(),
     };
-    let x_text = |r: &Vec<Option<String>>| {
-        r.get(x)
-            .cloned()
-            .flatten()
-            .unwrap_or_else(|| "NULL".to_owned())
-    };
+    let x_text = |r: &RowRef<'_>| r.get(x).map_or_else(|| "NULL".to_owned(), Cow::into_owned);
 
     if numeric_x {
         for &y in &ys {
             let mut pts: Vec<[f64; 2]> = Vec::new();
             let mut groups: Vec<(f64, f64, usize)> = Vec::new();
             let mut at: HashMap<u64, usize> = HashMap::new();
-            for r in rows_used {
-                let Some(xv) = r.get(x).and_then(num) else {
+            for r in &rows_used {
+                let Some(xv) = num(r.get(x)) else {
                     out.skipped += 1;
                     continue;
                 };
                 let yv = match y {
-                    Some(y) => r.get(y).and_then(num),
+                    Some(y) => num(r.get(y)),
                     None => Some(1.0),
                 };
                 if agg == Agg::None {
@@ -279,7 +276,7 @@ pub fn build(
         for &y in &ys {
             let mut pts = Vec::new();
             for (i, r) in rows_used.iter().take(labels.len()).enumerate() {
-                match y.and_then(|y| r.get(y).and_then(num)) {
+                match y.and_then(|y| num(r.get(y))) {
                     Some(v) => pts.push([i as f64, v]),
                     None => out.skipped += 1,
                 }
@@ -291,7 +288,7 @@ pub fn build(
         }
     } else {
         let mut at: HashMap<String, usize> = HashMap::new();
-        for r in rows_used {
+        for r in &rows_used {
             let k = x_text(r);
             if !at.contains_key(&k) && labels.len() < MAX_CATEGORIES {
                 at.insert(k.clone(), labels.len());
@@ -301,13 +298,13 @@ pub fn build(
         for &y in &ys {
             let mut groups: Vec<(f64, f64, usize)> =
                 (0..labels.len()).map(|i| (i as f64, 0.0, 0)).collect();
-            for r in rows_used {
+            for r in &rows_used {
                 let Some(&i) = at.get(&x_text(r)) else {
                     out.skipped += 1;
                     continue;
                 };
                 let yv = match y {
-                    Some(y) => r.get(y).and_then(num),
+                    Some(y) => num(r.get(y)),
                     None => Some(1.0),
                 };
                 accumulate(&mut groups[i], yv, agg, &mut out.skipped);
@@ -349,10 +346,11 @@ fn finish(g: &(f64, f64, usize), agg: Agg) -> f64 {
 mod tests {
     use super::*;
 
-    fn rows(r: &[&[Option<&str>]]) -> Vec<Vec<Option<String>>> {
+    fn rows(r: &[&[Option<&str>]]) -> Rows {
         r.iter()
             .map(|r| r.iter().map(|v| v.map(str::to_owned)).collect())
-            .collect()
+            .collect::<Vec<Vec<Option<String>>>>()
+            .into()
     }
 
     fn cols(n: &[&str]) -> Vec<String> {

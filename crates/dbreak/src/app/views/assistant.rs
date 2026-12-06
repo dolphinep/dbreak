@@ -182,7 +182,7 @@ impl DBreakApp {
                 .map(|p| {
                     (
                         p.columns.iter().map(|c| c.name.clone()).collect(),
-                        p.rows.iter().take(5).cloned().collect(),
+                        p.rows.iter().take(5).map(|r| r.to_vec()).collect(),
                     )
                 })
                 .unwrap_or_default()

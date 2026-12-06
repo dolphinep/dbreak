@@ -135,11 +135,11 @@ fn scope_rows(t: &ResultTab, scope: Scope) -> (Vec<db::Column>, Vec<Vec<Option<S
         return (Vec::new(), Vec::new());
     };
     let hidden = t.hidden_col();
-    let keep = |row: &Vec<Option<String>>| -> Vec<Option<String>> {
-        row.iter()
+    let keep = |row: dbreak_core::model::RowRef<'_>| -> Vec<Option<String>> {
+        row.cells()
             .enumerate()
             .filter(|(i, _)| Some(*i) != hidden)
-            .map(|(_, v)| v.clone())
+            .map(|(_, v)| v.map(std::borrow::Cow::into_owned))
             .collect()
     };
     let columns = page
@@ -619,7 +619,7 @@ mod tests {
         let t = ResultTab {
             page: Some(Page {
                 columns: vec![col("a"), col("b")],
-                rows: vec![row("1"), row("2"), row("3"), row("4")],
+                rows: vec![row("1"), row("2"), row("3"), row("4")].into(),
                 offset: 0,
                 page_size: 500,
                 total: 4,

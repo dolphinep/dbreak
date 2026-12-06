@@ -1636,7 +1636,7 @@ pub(super) fn record_form(
         .collect();
     let values: Vec<Option<String>> = cols
         .iter()
-        .map(|&c| cell_value(t, page, row, c).map(str::to_owned))
+        .map(|&c| cell_value(t, page, row, c).map(std::borrow::Cow::into_owned))
         .collect();
     egui::Grid::new(("record", salt, t.uid))
         .num_columns(2)
@@ -1768,7 +1768,7 @@ pub(super) fn record_form(
         let cur = t
             .page
             .as_ref()
-            .and_then(|pg| cell_value(t, pg, row, c).map(str::to_owned));
+            .and_then(|pg| cell_value(t, pg, row, c).map(std::borrow::Cow::into_owned));
         let orig_null = cur.is_none();
         let buf = match cur {
             Some(s)
@@ -1986,7 +1986,9 @@ pub(super) fn page_value_counts(page: &Page, col: &str) -> Vec<(Option<String>, 
     };
     let mut counts: HashMap<Option<String>, i64> = HashMap::new();
     for row in &page.rows {
-        *counts.entry(row.get(c).cloned().flatten()).or_default() += 1;
+        *counts
+            .entry(row.get(c).map(std::borrow::Cow::into_owned))
+            .or_default() += 1;
     }
     let mut v: Vec<(Option<String>, i64)> = counts.into_iter().collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));

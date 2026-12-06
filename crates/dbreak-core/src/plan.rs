@@ -494,11 +494,12 @@ pub fn parse_mysql_tree(text: &str) -> Option<Plan> {
 pub fn from_page(page: &crate::model::Page) -> Option<Plan> {
     let first = page.columns.first()?;
     if page.columns.len() == 1 && first.name == "QUERY PLAN" && page.rows.len() == 1 {
-        let json = page.rows[0].first()?.as_deref()?;
-        return parse(json);
+        let json = page.rows.text(0, 0)?;
+        return parse(&json);
     }
     if page.columns.len() == 1 && first.name == "EXPLAIN" && page.rows.len() == 1 {
-        let cell = page.rows[0].first()?.as_deref()?;
+        let cell = page.rows.text(0, 0)?;
+        let cell = cell.as_ref();
         return if cell.trim_start().starts_with('{') {
             parse_mysql_json(cell)
         } else {
@@ -511,8 +512,8 @@ pub fn from_page(page: &crate::model::Page) -> Option<Plan> {
             .rows
             .iter()
             .filter_map(|r| {
-                let n = |i: usize| r.get(i)?.as_deref()?.parse::<i64>().ok();
-                Some((n(0)?, n(1)?, r.get(3)?.clone().unwrap_or_default()))
+                let n = |i: usize| r.get(i)?.parse::<i64>().ok();
+                Some((n(0)?, n(1)?, r.get(3).unwrap_or_default().into_owned()))
             })
             .collect();
         return parse_sqlite(&rows);

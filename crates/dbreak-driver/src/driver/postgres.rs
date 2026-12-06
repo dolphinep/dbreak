@@ -61,21 +61,26 @@ fn cells(row: &tokio_postgres::SimpleQueryRow) -> Vec<Option<String>> {
         .collect()
 }
 
+/// The cells of one simple-query row, borrowed (X9 (2): packed straight
+/// into [`Rows`], no `String` per cell).
+fn cell_refs(row: &tokio_postgres::SimpleQueryRow) -> impl ExactSizeIterator<Item = Option<&str>> {
+    (0..row.len()).map(|i| row.get(i))
+}
+
 /// X9: read up to `n` rows plus one look-ahead from an open stream.
 /// Returns the rows and the look-ahead (`None` = the stream ended).
 async fn read_rows(
     stream: &mut Pin<Box<tokio_postgres::SimpleQueryStream>>,
-    mut rows: Vec<Vec<Option<String>>>,
+    mut rows: Rows,
     n: usize,
-) -> anyhow::Result<(Vec<Vec<Option<String>>>, Option<Vec<Option<String>>>)> {
+) -> anyhow::Result<(Rows, Option<Vec<Option<String>>>)> {
     use futures_util::StreamExt;
     while let Some(m) = stream.next().await {
         if let SimpleQueryMessage::Row(row) = m? {
-            let c = cells(&row);
             if rows.len() < n {
-                rows.push(c);
+                rows.push_cells(cell_refs(&row));
             } else {
-                return Ok((rows, Some(c)));
+                return Ok((rows, Some(cells(&row))));
             }
         }
     }
@@ -109,7 +114,8 @@ impl Driver for PgDriver {
             let Some(mut c) = self.cursor.take() else {
                 anyhow::bail!("no open result on this session");
             };
-            let first = vec![std::mem::take(&mut c.lookahead)];
+            let mut first = Rows::with_kinds(c.columns.iter().map(|k| k.kind));
+            first.push(std::mem::take(&mut c.lookahead));
             let (rows, next) = read_rows(&mut c.stream, first, page_size.max(1)).await?;
             let more = next.is_some();
             let page = cut_page(c.columns.clone(), rows, offset, page_size, more);
@@ -628,7 +634,7 @@ async fn run(
     let mut stream = Box::pin(client.simple_query_raw(sql).await?);
     let mut columns: Vec<Column> = Vec::new();
     let mut page = PageBuilder::new(offset, page_size, mode);
-    let mut kept: Vec<Vec<Option<String>>> = Vec::new();
+    let mut kept = Rows::new();
     let mut seen = 0usize;
     let mut affected: Option<u64> = None;
     let column =
@@ -643,6 +649,8 @@ async fn run(
                         .enumerate()
                         .map(|(i, c)| column(i, c.name()))
                         .collect();
+                    page.set_kinds(columns.iter().map(|c| c.kind));
+                    kept.set_kinds(columns.iter().map(|c| c.kind));
                 }
             }
             SimpleQueryMessage::Row(row) => {
@@ -653,9 +661,11 @@ async fn run(
                         .enumerate()
                         .map(|(i, c)| column(i, c.name()))
                         .collect();
+                    page.set_kinds(columns.iter().map(|c| c.kind));
+                    kept.set_kinds(columns.iter().map(|c| c.kind));
                 }
                 if !cut {
-                    page.push(cells(&row));
+                    page.push_cells(cell_refs(&row));
                     continue;
                 }
                 seen += 1;
@@ -663,7 +673,7 @@ async fn run(
                     continue;
                 }
                 if kept.len() < page_size.max(1) {
-                    kept.push(cells(&row));
+                    kept.push_cells(cell_refs(&row));
                     continue;
                 }
                 // The look-ahead: more rows exist. Keep the rest open.

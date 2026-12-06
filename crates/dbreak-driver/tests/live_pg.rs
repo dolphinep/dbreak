@@ -117,7 +117,7 @@ fn pg_live_import_uses_copy() {
     });
     match wait(&h) {
         Response::Rows { page, .. } => assert_eq!(
-            page.rows[0],
+            page.rows.row_vec(0),
             vec![
                 Some("12001".into()),
                 Some("6000".into()),

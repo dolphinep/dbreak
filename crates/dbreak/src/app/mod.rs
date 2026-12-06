@@ -1241,7 +1241,7 @@ mod tests {
         ResultTab {
             page: Some(Page {
                 columns: vec![col("a"), col("b"), col("c")],
-                rows: vec![row("1"), row("2"), row("3")],
+                rows: vec![row("1"), row("2"), row("3")].into(),
                 offset: 0,
                 page_size: 500,
                 total: 3,
@@ -1373,7 +1373,7 @@ mod tests {
         let row = |v: &str| cols.iter().map(|c| Some(format!("{v}{c}"))).collect();
         t.page = Some(Page {
             columns: cols.iter().map(|c| col(c)).collect(),
-            rows: vec![row("1"), row("2"), row("3"), row("4")],
+            rows: vec![row("1"), row("2"), row("3"), row("4")].into(),
             offset: 0,
             page_size: 500,
             total: 4,
@@ -1429,7 +1429,11 @@ mod tests {
         apply_submitted(&mut t, &sent);
         let page = t.page.as_ref().unwrap();
         assert_eq!(page.rows.len(), 3, "deleted row left the page");
-        assert_eq!(page.rows[0][1], s("one"), "update written, row shifted up");
+        assert_eq!(
+            page.rows.text(0, 1).map(|c| c.into_owned()),
+            s("one"),
+            "update written, row shifted up"
+        );
         assert_eq!(page.total, 3);
         // The kept update moved from row 3 to row 2; the insert stays.
         assert_eq!(t.pending.cells.len(), 1);

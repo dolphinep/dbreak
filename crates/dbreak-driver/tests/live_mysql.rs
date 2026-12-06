@@ -157,7 +157,7 @@ fn mysql_live_introspection_paging_and_submit() {
         0,
         RunMode::Console,
     ) {
-        Response::Rows { page, .. } => assert_eq!(page.rows[0][0].as_deref(), Some("10")),
+        Response::Rows { page, .. } => assert_eq!(page.rows.text(0, 0).as_deref(), Some("10")),
         other => panic!("{other:?}"),
     }
 
@@ -200,7 +200,7 @@ fn mysql_live_introspection_paging_and_submit() {
         0,
         RunMode::Console,
     ) {
-        Response::Rows { page, .. } => assert_eq!(page.rows[0][0].as_deref(), Some("1")),
+        Response::Rows { page, .. } => assert_eq!(page.rows.text(0, 0).as_deref(), Some("1")),
         other => panic!("{other:?}"),
     }
 

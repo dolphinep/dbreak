@@ -21,11 +21,10 @@ pub(super) const PG_ENUMS_SQL: &str = "select t.typname, n.nspname, e.enumlabel 
 pub(super) fn enum_map(page: &Page) -> HashMap<String, Vec<String>> {
     let mut out: HashMap<String, Vec<String>> = HashMap::new();
     for row in &page.rows {
-        let (Some(Some(ty)), Some(Some(ns)), Some(Some(label))) =
-            (row.first(), row.get(1), row.get(2))
-        else {
+        let (Some(ty), Some(ns), Some(label)) = (row.first(), row.get(1), row.get(2)) else {
             continue;
         };
+        let (ty, label) = (ty.into_owned(), label.into_owned());
         out.entry(ty.clone()).or_default().push(label.clone());
         out.entry(format!("{ns}.{ty}"))
             .or_default()
@@ -510,9 +509,9 @@ impl DBreakApp {
                         .page
                         .as_ref()
                         .and_then(|p| {
-                            p.rows.iter().position(|row| {
-                                row.first().cloned().flatten().as_deref() == Some("1")
-                            })
+                            p.rows
+                                .iter()
+                                .position(|row| row.first().as_deref() == Some("1"))
                         })
                         .unwrap_or(0);
                     t.selected = Some((r, c));

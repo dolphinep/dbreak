@@ -147,7 +147,7 @@ fn sqlite_table_paging_uses_the_501_lookahead() {
     assert_eq!(p.columns[0].kind, TypeKind::Number);
     let p = page(500);
     assert_eq!(p.rows.len(), 500);
-    assert_eq!(p.rows[499][0].as_deref(), Some("1000"));
+    assert_eq!(p.rows.text(499, 0).as_deref(), Some("1000"));
     assert_eq!((p.total, p.precise), (1000, true));
     match run(&h, "select * from t", 0, RunMode::LastPage) {
         Response::Rows { page, .. } => assert_eq!(page.offset, 500),
@@ -165,8 +165,8 @@ fn sqlite_submit_by_rowid_without_a_primary_key() {
         other => panic!("{other:?}"),
     };
     assert_eq!(rows.columns[2].name, "rowid");
-    assert_eq!(rows.rows[1][1].as_deref(), Some("2.0"));
-    let rowid = rows.rows[1][2].clone();
+    assert_eq!(rows.rows.text(1, 1).as_deref(), Some("2.0"));
+    let rowid = rows.rows.text(1, 2).map(std::borrow::Cow::into_owned);
     h.send(Request::Submit {
         id: 2,
         statements: vec![Dml {
@@ -187,7 +187,7 @@ fn sqlite_submit_by_rowid_without_a_primary_key() {
         0,
         RunMode::Console,
     ) {
-        Response::Rows { page, .. } => assert_eq!(page.rows[0][0].as_deref(), Some("changed")),
+        Response::Rows { page, .. } => assert_eq!(page.rows.text(0, 0).as_deref(), Some("changed")),
         other => panic!("{other:?}"),
     }
     // A statement that touches the wrong number of rows rolls back.
@@ -208,7 +208,7 @@ fn sqlite_submit_by_rowid_without_a_primary_key() {
         other => panic!("{other:?}"),
     }
     match run(&h, "select count(*) from log", 0, RunMode::Console) {
-        Response::Rows { page, .. } => assert_eq!(page.rows[0][0].as_deref(), Some("2")),
+        Response::Rows { page, .. } => assert_eq!(page.rows.text(0, 0).as_deref(), Some("2")),
         other => panic!("{other:?}"),
     }
 }
@@ -329,7 +329,7 @@ fn sqlite_import_inserts_in_batches_and_cancel_rolls_back() {
         RunMode::Console,
     ) {
         Response::Rows { page, .. } => assert_eq!(
-            page.rows[0],
+            page.rows.row_vec(0),
             vec![
                 Some("1203".into()),
                 Some("601".into()),
@@ -357,7 +357,7 @@ fn sqlite_import_inserts_in_batches_and_cancel_rolls_back() {
         }
     }
     match run(&h, "select count(*) from menu", 0, RunMode::Console) {
-        Response::Rows { page, .. } => assert_eq!(page.rows[0][0].as_deref(), Some("1203")),
+        Response::Rows { page, .. } => assert_eq!(page.rows.text(0, 0).as_deref(), Some("1203")),
         other => panic!("{other:?}"),
     }
     let _ = std::fs::remove_dir_all(&dir);

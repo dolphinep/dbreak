@@ -108,7 +108,7 @@ impl DBreakApp {
                 .map(|c| {
                     cell_value(t, page, r, c)
                         .filter(|v| *v != DEFAULT_TEXT)
-                        .map(str::to_owned)
+                        .map(std::borrow::Cow::into_owned)
                 })
                 .collect(),
         )
@@ -305,11 +305,10 @@ impl DBreakApp {
                         page.rows
                             .iter()
                             .map(|row| {
-                                let v = row.first().cloned().flatten();
+                                let v = row.first().map(std::borrow::Cow::into_owned);
                                 let n = row
                                     .get(1)
-                                    .cloned()
-                                    .flatten()
+                                    .map(std::borrow::Cow::into_owned)
                                     .and_then(|n| n.parse().ok())
                                     .unwrap_or(0);
                                 (v, n)
@@ -332,7 +331,7 @@ impl DBreakApp {
                 Response::Rows { page, .. } => page
                     .rows
                     .iter()
-                    .filter_map(|row| row.first().cloned().flatten())
+                    .filter_map(|row| row.first().map(std::borrow::Cow::into_owned))
                     .collect(),
                 _ => Vec::new(),
             };
@@ -359,7 +358,7 @@ impl DBreakApp {
                         (Some(pg), _) => Ok(pg
                             .rows
                             .first()
-                            .and_then(|r| r.first().cloned().flatten())
+                            .and_then(|r| r.first().map(std::borrow::Cow::into_owned))
                             .and_then(|v| v.parse::<i64>().ok())
                             .unwrap_or(0)),
                         (_, Some(e)) => Err(e),
@@ -769,14 +768,11 @@ fn page_stats(t: &ResultTab, col: usize) -> Vec<(&'static str, String)> {
     let Some(c) = page.columns.get(col) else {
         return Vec::new();
     };
-    let values: Vec<Option<&str>> = page
-        .rows
-        .iter()
-        .map(|r| r.get(col).and_then(|v| v.as_deref()))
-        .collect();
+    let values: Vec<Option<std::borrow::Cow<'_, str>>> =
+        page.rows.iter().map(|r| r.get(col)).collect();
     let n = values.len();
     let nulls = values.iter().filter(|v| v.is_none()).count();
-    let present: Vec<&str> = values.iter().flatten().copied().collect();
+    let present: Vec<&str> = values.iter().flatten().map(AsRef::as_ref).collect();
     let distinct = present.iter().collect::<BTreeSet<_>>().len();
     let mut out = vec![
         ("rows", n.to_string()),

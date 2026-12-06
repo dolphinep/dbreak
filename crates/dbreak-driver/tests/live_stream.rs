@@ -61,7 +61,7 @@ fn answer(h: &DbHandle, id: u64) -> (Page, Vec<Response>) {
 fn firsts(p: &Page) -> Vec<String> {
     p.rows
         .iter()
-        .map(|r| r[0].clone().unwrap_or_default())
+        .map(|r| r.get(0).unwrap_or_default().into_owned())
         .collect()
 }
 
@@ -97,7 +97,7 @@ fn scalar(h: &DbHandle, id: u64, sql: &str) -> Option<String> {
         mode: RunMode::Console,
     });
     let (p, _) = answer(h, id);
-    p.rows.first().and_then(|r| r[0].clone())
+    p.rows.text(0, 0).map(std::borrow::Cow::into_owned)
 }
 
 #[cfg(feature = "postgres")]
@@ -199,7 +199,7 @@ fn pg_live_stream_cut_drains_inside_a_transaction() {
         "{seen:?}"
     );
     assert_eq!(
-        p.rows[0][1].as_deref(),
+        p.rows.text(0, 1).as_deref(),
         Some("1"),
         "transaction still usable"
     );

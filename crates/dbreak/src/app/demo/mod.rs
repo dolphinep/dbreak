@@ -1440,7 +1440,9 @@ impl DBreakApp {
                     "fk" => {
                         // id = 8 is referenced by orders: the submit fails.
                         if let Some(r) = t.page.as_ref().and_then(|p| {
-                            p.rows.iter().position(|row| row[0].as_deref() == Some("8"))
+                            p.rows
+                                .iter()
+                                .position(|row| row.get(0).as_deref() == Some("8"))
                         }) {
                             delete_row(t, r);
                             t.selected = Some((r, name));
