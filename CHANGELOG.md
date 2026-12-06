@@ -1,0 +1,166 @@
+# Changelog
+
+All notable changes to DBreak. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). DBreak has no
+semver releases yet: entries are grouped by the phases of the build series
+(R = first releases, V = v2 roadmap, W = v3 roadmap, X = v4 roadmap). The
+long write-up of each phase with screenshots is in the git history of
+`README.md` (up to commit `fc01fcf`) and in `docs/devlog.md`.
+
+## [Unreleased]
+
+### X0 — tooling and workspace shell
+- Pinned toolchain (`rust-toolchain.toml`), `rustfmt.toml`, `clippy.toml`,
+  `[workspace.lints]` (no `unsafe`, no `dbg!` / `todo!`, no stray stdout),
+  and `deny.toml` checked by `cargo deny check`.
+- `tracing` logging to stderr (`DBREAK_LOG` / `RUST_LOG`), replacing `log` +
+  `env_logger`; swallowed file / IO / rollback errors now log a warning.
+- Named background threads; `#[expect]` with reasons instead of `#[allow]`.
+- Dual licence MIT OR Apache-2.0; `ARCHITECTURE.md`, `CONTRIBUTING.md`,
+  `SECURITY.md`, this changelog, a short README.
+- CI on macOS / Linux / Windows (fmt, clippy, nextest) and a draft release
+  workflow.
+- Virtual Cargo workspace: the app is `crates/dbreak`, the terminal engine
+  is its own crate `crates/dbreak-term`, and `cargo xtask check|shots`
+  runs the quality gate and the screenshot demos.
+
+## [v3 / W1–W4] - 2026-12-06
+
+### W4b — data: FK navigation, cell editors, charts
+- Go to referenced row from a foreign-key cell (⌘-click / ⌘↓).
+- Related rows popover: every table whose foreign key points at the row.
+- Explorer table tooltip: row estimate, size, last analyze / vacuum.
+- Whole-table column statistics (sampled past a million rows).
+- Editors by column type: calendar, true / false / NULL, enum dropdown.
+- JSON tree view for json / jsonb cells.
+- bytea upload / download and hex preview.
+- Pinned results survive the next run.
+- Charts from a result (`egui_plot`), PNG export.
+- Ask about this result (assistant, sample rows opt-in).
+- ERD → Open with sample.
+- Thai-safe clipping in the grid.
+
+### W4a — editor
+- SQL formatter (per dialect, idempotent; keyword case setting).
+- Editing commands: comment, duplicate, move / delete / join lines,
+  extend selection, rename.
+- Multi-caret editing.
+- Read-only consoles are tinted.
+- History filters, regex, favorites, ⌘E recent popup.
+- Keymap window with one shortcut registry, chord recording, conflicts.
+
+### W3b — schema compare
+- Compare two schemas across engines and get a migration script.
+- Differences tree that ignores spelling-only changes (serial / identity).
+- Drops are opt-in; the script opens in a console, never runs by itself.
+
+### W3a — ERD Design mode
+- Design toggle on the ERD: add / edit tables, columns and foreign keys.
+- Column ports: drag to link, clickable edges.
+- Side pane editors, undo / redo.
+- Pending DDL pane per dialect, applied in one transaction where possible.
+- `.design.json` files with autosave.
+
+### W2c — import, go to, find
+- Import from CSV: sniffing, type guesses, CREATE + COPY / INSERT, cancel
+  rolls back.
+- Go to anything (⌘K) for tables, columns, routines.
+- Find in files (⌘⇧F) across consoles and routine sources.
+
+### W2b — title bar and menus
+- Custom title bar (native traffic lights on macOS), `native_title_bar`
+  setting and `DBREAK_TITLEBAR` override.
+- Explorer right-click menus on four levels (source, schema, table, column).
+- Rename / truncate / drop / delete source go through the prod guard and a
+  confirmation.
+
+### W2a — built-in terminal
+- Terminal tab in the tool window (`portable-pty` + `vt100`), opened with the
+  data source's environment.
+- Keys, selection, wheel and ANSI colours.
+- "Open terminal here" for the in-app terminal.
+
+### W1b — dock zones
+- Editor area + tool window with layout migration.
+- Results placement inline or bottom (`DBREAK_RESULTS`).
+- Transpose shows the whole page.
+- The ERD tab shows which source it points at.
+
+### W1a — DBreak
+- Renamed from DataFastz (binary, switches, config dir, keychain service;
+  old names are a deprecated fallback).
+- No duplicate table tabs.
+- The statement Cmd+Enter will run is highlighted.
+- Confirmation dialog + dangerous-statement linter.
+- Export window (formats, options, save picker).
+
+## [v2 / V1–V6] - 2026-12-05
+
+### V6 — assistant, terminal, MCP
+- Assistant tab: Claude Messages API or local Ollama; insert / replace / run
+  proposed SQL through the prod guard; explain or fix errors and plans.
+- Open the OS terminal with the source's environment and a pre-connect
+  command; copy the connection command.
+- MCP server (stdio `--mcp`, or HTTP on 127.0.0.1), read-only tools.
+
+### V5 — dialects
+- `Driver` / `Dialect` traits; PostgreSQL moved behind them.
+- SQLite (bundled) and MySQL / MariaDB.
+
+### V4 — ERD
+- ER diagram per source with layered auto-layout and crow's feet.
+- Highlight related tables, focus with neighbours, minimap.
+- Relationship graph (force layout).
+- SVG / PNG export.
+
+### V3 — workspace
+- Many data sources, explorer with many roots, consoles bound to a source.
+- Passwords in the OS keychain.
+- Prod guard and read-only sources.
+- Connection editor with TLS and SSH tunnel.
+- Consoles saved as `.sql` files; snippets; several workspaces.
+- Status bar.
+
+### V2 — data table
+- Sort, pagination bar, new rows.
+- Transpose and Record view.
+- Cell viewer (text, JSON, image).
+- Filter chips and find in results.
+- Copy as / streamed export of the whole result.
+- Errors next to the grid; column preferences.
+
+### V1 — new shell
+- Design system (tokens, fonts, widgets) and light theme.
+- Dock layout, command palette, toasts.
+- New grid and result toolbar.
+
+## [R1–R5] - 2026-12-04
+
+### R5 — "as close as we get"
+- Execution plan view.
+- Error prompt in a statement chain.
+- Results in the editor.
+- Column statistics.
+
+### R4 — sessions, history, export
+- Several consoles.
+- Query history.
+- Export.
+- `:name` parameters.
+- Keymap.
+
+### R3 — schema explorer
+- Whole schema introspected from `pg_catalog` at connect time.
+- Show DDL.
+- Completion in the console.
+
+### R2 — data editing
+- Staged cell edits, Submit as DELETE → UPDATE → INSERT in one transaction,
+  Revert, Preview DML.
+- Auto / Manual transaction mode.
+- Paged explorer tables, sort, `where` filter.
+
+### R1 — console
+- PostgreSQL console: run the statement under the caret or the selection.
+- Schema explorer, one result tab per statement, paged grid.
+- Inline errors, output log with timings; the UI never blocks.

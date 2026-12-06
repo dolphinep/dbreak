@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Live database / PTY tests are #[ignore]d and need DBREAK_TEST_* URLs;
+  # CI runs the default (offline) set only.
+
+jobs:
+  check:
+    name: check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    # Windows has never been tested by hand (the terminal assumes /bin/sh);
+    # keep it informative until it is green.
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1" # keep in sync with rust-toolchain.toml
+          components: rustfmt, clippy
+
+      # After the toolchain step: the cache key includes the rustc version.
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Linux packages (eframe / glow / x11 / wayland, openssl, dbus, libpq)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev \
+            libssl-dev libdbus-1-dev libpq-dev
+
+      - name: fmt
+        run: cargo fmt --all --check
+
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: install nextest
+        uses: taiki-e/install-action@nextest
+        continue-on-error: true
+
+      - name: test
+        shell: bash
+        run: |
+          if command -v cargo-nextest >/dev/null 2>&1; then
+            cargo nextest run --workspace --no-fail-fast
+          else
+            echo "nextest not available; falling back to cargo test"
+            cargo test --workspace
+          fi
+
+      - name: doc tests
+        run: cargo test --workspace --doc
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check

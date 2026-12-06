@@ -56,7 +56,7 @@ impl DBreakApp {
                     ui.add_space(S3);
                     ui.label(
                         RichText::new(
-                            "A clean-room study of how database IDEs behave. MIT licence; fonts under the OFL.",
+                            "A clean-room study of how database IDEs behave. MIT or Apache-2.0; fonts under the OFL.",
                         )
                         .size(FS_SMALL)
                         .color(p.text_faint),

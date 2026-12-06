@@ -1,0 +1,55 @@
+# DRAFT — not wired to signing or publishing yet.
+#
+# Builds unsigned bundles with cargo-packager (macOS .app + .dmg, Linux
+# AppImage + .deb, Windows NSIS) and uploads them as workflow artifacts.
+# Before using it for real:
+#   1. add [package.metadata.packager] to crates/dbreak/Cargo.toml
+#      (product name, identifier, icons, formats);
+#   2. macOS: codesign --options runtime --timestamp with a Developer ID,
+#      xcrun notarytool submit --wait, xcrun stapler staple; certificate and
+#      app-specific password in GitHub Secrets;
+#   3. switch the trigger to tags `v*` and attach the files to a GitHub
+#      release.
+# Until then unsigned macOS builds need `xattr -d com.apple.quarantine`.
+name: Release (draft)
+
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  bundle:
+    name: bundle (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev \
+            libssl-dev libdbus-1-dev
+      - name: install cargo-packager
+        run: cargo install cargo-packager --locked
+      - name: build release
+        run: cargo build --release -p dbreak
+      - name: bundle
+        working-directory: crates/dbreak
+        run: cargo packager --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dbreak-${{ matrix.os }}
+          path: target/release/packager/*
+          if-no-files-found: warn
