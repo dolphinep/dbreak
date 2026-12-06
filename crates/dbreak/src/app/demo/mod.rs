@@ -72,6 +72,7 @@ pub(super) const MODES: &[&str] = &[
     "paste-rows",
     "pinned",
     "plan",
+    "proposal-preview",
     "readonly",
     "readonly-allow",
     "record",
@@ -416,7 +417,11 @@ impl DBreakApp {
         // X9 demos (nothing is written; see `x9_demo`).
         if matches!(
             mode.as_str(),
-            "commit-preview" | "access-modes" | "export-ask" | "more-available"
+            "commit-preview"
+                | "access-modes"
+                | "export-ask"
+                | "more-available"
+                | "proposal-preview"
         ) {
             self.x9_demo(&mode);
             ctx.request_repaint();
@@ -1273,6 +1278,8 @@ impl DBreakApp {
     /// `export-ask`: public.orders (200 of many rows loaded), Export → Whole
     /// result → the "export about N rows ≈ size?" question.
     /// `more-available`: a 10,000,000-row generate_series cut at 500 rows.
+    /// `proposal-preview`: an AI proposal (one index, one UPDATE) queued in
+    /// the memory store and opened for review; nothing is applied.
     fn x9_demo(&mut self, mode: &str) {
         let ready = |app: &Self| {
             app.consoles[app.active]
@@ -1299,6 +1306,46 @@ impl DBreakApp {
                 self.demo_state = 1;
             }
             ("more-available", 1) if self.demo_ready_tab().is_some() => self.demo_state = 3,
+            ("proposal-preview", 0) if !self.tables().is_empty() => {
+                let Some(si) = self.csrc(self.active) else {
+                    return;
+                };
+                let src = &self.sources[si];
+                let stmts = vec![
+                    "create index orders_status_placed_idx on shop.orders (status, placed_at)"
+                        .to_owned(),
+                    "update shop.orders set status = 'cancelled' where status = 'new' and placed_at < now() - interval '30 days'"
+                        .to_owned(),
+                ];
+                let r = crate::mcp::proposals::classify(src.ds.access(), &stmts).and_then(|st| {
+                    self.proposals.submit(
+                        &src.ds.name,
+                        st,
+                        "Orders stuck in 'new' for more than 30 days were never paid: cancel them. \
+                         The index makes the status filter on the dashboard cheap.",
+                        "claude-code (MCP)",
+                    )
+                });
+                match r {
+                    Ok(p) => {
+                        self.tool_collapse = Some(Some(true));
+                        self.open_proposals(Some(p.id));
+                        self.demo_state = 1;
+                    }
+                    Err(e) => {
+                        self.log(format!("demo: {e}"), true);
+                        self.demo_state = 3;
+                    }
+                }
+            }
+            ("proposal-preview", 1)
+                if self.proposals_ui.selected.as_ref().is_some_and(|id| {
+                    self.proposals_ui.estimates.contains_key(&(id.clone(), 1))
+                }) =>
+            {
+                self.toasts.clear();
+                self.demo_state = 3;
+            }
             ("commit-preview" | "export-ask", 0) if !self.tables().is_empty() => {
                 self.page_size = 200;
                 let table = if mode == "export-ask" {

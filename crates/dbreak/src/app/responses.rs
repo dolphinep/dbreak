@@ -311,7 +311,10 @@ impl DBreakApp {
                 self.import_response(r);
             }
             r @ Response::DdlApplied { .. } => {
-                if !self.structure_applied(&r) && !self.generator_applied(&r) {
+                if !self.structure_applied(&r)
+                    && !self.generator_applied(&r)
+                    && !self.proposal_applied(&r)
+                {
                     self.design_applied(r);
                 }
             }

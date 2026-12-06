@@ -27,7 +27,9 @@ pub struct Server {
 
 const INSTRUCTIONS: &str = "DBreak database IDE. Read-only access to the user's data sources: \
 call list_sources first, then list_tables / describe_table / get_erd to learn the schema, and \
-run_query or explain with one SELECT-style statement at a time. Writes are refused.";
+run_query or explain with one SELECT-style statement at a time. Writes are refused: to change \
+something, call propose_change; the user reviews and applies it in DBreak, and get_proposal \
+tells you the outcome.";
 
 fn clip(s: &str, n: usize) -> String {
     let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -51,10 +53,13 @@ impl Server {
                     serde_json::Value::Object(m) => m,
                     _ => Default::default(),
                 };
+                // propose_change writes nothing to a database, but it does
+                // change state (the inbox), so it is not marked read-only.
+                let read_only = d.name != "propose_change";
                 Tool::new(d.name, d.description, Arc::new(schema)).with_annotations(
                     ToolAnnotations::from_raw(
                         Some(d.title.into()),
-                        Some(true),
+                        Some(read_only),
                         Some(false),
                         Some(true),
                         Some(false),
@@ -96,7 +101,16 @@ impl ServerHandler for Server {
         let started = Instant::now();
         let shown = {
             let mut parts = Vec::new();
-            for k in ["source", "table", "schema", "sql", "limit"] {
+            for k in [
+                "source",
+                "table",
+                "schema",
+                "sql",
+                "limit",
+                "statements",
+                "reason",
+                "proposal_id",
+            ] {
                 if let Some(v) = args.get(k) {
                     let v = v
                         .as_str()
@@ -290,10 +304,15 @@ mod tests {
     #[test]
     fn every_tool_is_marked_read_only() {
         let tools = Server::tools();
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), 8);
         for t in &tools {
             let a = t.annotations.as_ref().expect("annotations");
-            assert_eq!(a.read_only_hint, Some(true), "{}", t.name);
+            assert_eq!(
+                a.read_only_hint,
+                Some(t.name != "propose_change"),
+                "{}",
+                t.name
+            );
             assert_eq!(a.destructive_hint, Some(false), "{}", t.name);
             assert_eq!(t.input_schema["type"], "object");
         }

@@ -76,6 +76,8 @@ mod navigate;
 mod parse_check;
 #[path = "views/plan_graph.rs"]
 mod plan_graph;
+#[path = "views/proposals.rs"]
+mod proposals;
 #[path = "views/security.rs"]
 mod security;
 #[path = "views/settings_page.rs"]
@@ -348,6 +350,10 @@ pub struct DBreakApp {
     /// Bring the Assistant tab to the front once.
     focus_assistant: bool,
     ai: crate::ai::AiSettings,
+    /// X9 (4): AI proposals (MCP `propose_change`), shared with the MCP
+    /// server; only a click here applies one.
+    proposals: std::sync::Arc<crate::mcp::proposals::ProposalStore>,
+    proposals_ui: proposals::ProposalsUi,
 
     // ---- V6 MCP server
     mcp: mcp::McpState,
@@ -535,6 +541,7 @@ impl DBreakApp {
             .map(|s| s + "\n")
             .unwrap_or_else(|| "select * from menu\n".to_owned());
         let queries = ws_dir.as_ref().map(|d| d.join("queries"));
+        let proposals_store = proposals::store_for(ws_dir.as_deref());
         let mut consoles: Vec<Console> = Vec::new();
         if let Some(q) = &queries {
             for e in &ws_file.consoles {
@@ -731,6 +738,8 @@ impl DBreakApp {
             show_assistant: false,
             focus_assistant: false,
             ai: settings_ai,
+            proposals: proposals_store,
+            proposals_ui: Default::default(),
             mcp: mcp::McpState::new(settings_mcp),
             related: None,
         };
@@ -948,6 +957,7 @@ impl DBreakApp {
         self.ai_poll();
         self.tick_mcp();
         let ctx = ui.ctx().clone();
+        self.tick_proposals(ctx.input(|i| i.time));
         self.tick_sources(&ctx);
         self.tick_erds();
         let now = ctx.input(|i| i.time);
@@ -982,6 +992,7 @@ impl DBreakApp {
         self.export_migration_window(&ctx);
         self.confirm_window(&ctx);
         self.commit_preview_window(&ctx);
+        self.proposals_window(&ctx);
         self.related_window(&ctx);
         self.viewer_io();
         self.cheat_sheet_window(&ctx);

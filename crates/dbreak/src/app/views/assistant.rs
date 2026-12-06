@@ -88,7 +88,7 @@ pub(super) struct Assistant {
     pub models_rx: Option<Receiver<Result<Vec<String>, String>>>,
     pub models_note: Option<String>,
     /// X9 (4): read-only sessions the agent's tools use, for one source id.
-    pub tools_db: Option<(String, Arc<dyn crate::mcp::tools::Db>)>,
+    pub ro_dbs: HashMap<String, Arc<dyn crate::mcp::tools::Db>>,
 }
 
 /// Quick questions from elsewhere in the app.
@@ -248,36 +248,41 @@ impl DBreakApp {
         if s.connected.is_none() {
             return Err(format!("{} is not connected", s.ds.name));
         }
-        let id = s.ds.id.clone();
         let name = s.ds.name.clone();
-        let db = match &self.assistant.tools_db {
-            Some((sid, db)) if *sid == id => db.clone(),
-            _ => {
-                // Memory only: the source is connected, so its password (if
-                // any) is known; the keychain is never read here.
-                let password = match crate::secrets::lookup(
-                    &s.ds.password_mode,
-                    s.ds.kind.networked(),
-                    self.secrets.peek(&id).as_deref(),
-                ) {
-                    crate::secrets::Lookup::Use(p) => p,
-                    crate::secrets::Lookup::Command => String::new(),
-                    crate::secrets::Lookup::Keychain | crate::secrets::Lookup::Prompt => {
-                        self.secrets.peek(&id).unwrap_or_default()
-                    }
-                };
-                let db: Arc<dyn crate::mcp::tools::Db> =
-                    Arc::new(crate::mcp::backend::DbBackend::new(vec![
-                        crate::mcp::backend::Source {
-                            ds: s.ds.clone(),
-                            password,
-                        },
-                    ]));
-                self.assistant.tools_db = Some((id, db.clone()));
-                db
+        let db = self.ro_db(si);
+        Ok(Arc::new(crate::mcp::agent::AgentTools { db, source: name }))
+    }
+
+    /// X9 (4): read-only sessions on source `si` (the MCP backend, with the
+    /// proposal inbox), opened on first use and kept per source id.
+    pub(super) fn ro_db(&mut self, si: usize) -> Arc<dyn crate::mcp::tools::Db> {
+        let s = &self.sources[si];
+        let id = s.ds.id.clone();
+        if let Some(db) = self.assistant.ro_dbs.get(&id) {
+            return db.clone();
+        }
+        // Memory only: the source is connected, so its password (if any) is
+        // known; the keychain is never read here.
+        let password = match crate::secrets::lookup(
+            &s.ds.password_mode,
+            s.ds.kind.networked(),
+            self.secrets.peek(&id).as_deref(),
+        ) {
+            crate::secrets::Lookup::Use(p) => p,
+            crate::secrets::Lookup::Command => String::new(),
+            crate::secrets::Lookup::Keychain | crate::secrets::Lookup::Prompt => {
+                self.secrets.peek(&id).unwrap_or_default()
             }
         };
-        Ok(Arc::new(crate::mcp::agent::AgentTools { db, source: name }))
+        let db: Arc<dyn crate::mcp::tools::Db> = Arc::new(
+            crate::mcp::backend::DbBackend::new(vec![crate::mcp::backend::Source {
+                ds: s.ds.clone(),
+                password,
+            }])
+            .with_proposals(self.proposals.clone()),
+        );
+        self.assistant.ro_dbs.insert(id, db.clone());
+        db
     }
 
     /// Send `prompt` as the next user turn.
@@ -649,6 +654,8 @@ impl DBreakApp {
             ("ai-error", 2) if reply_done(&self.assistant) => self.demo_state = 3,
             ("assistant-tools", 0) => {
                 self.consoles[self.active].editor = "-- orders by status\n".into();
+                // Room for the chat: fold the tool window away.
+                self.tool_collapse = Some(Some(true));
                 self.ai_send(ai::fake::TOOLS_DEMO_PROMPT.into());
                 self.demo_state = 1;
             }
@@ -673,6 +680,7 @@ impl DBreakApp {
         let mut apply: Option<usize> = None;
         let mut apply_gen: Option<usize> = None;
         let mut clear = false;
+        let mut review: Option<String> = None;
         let mut stop = false;
 
         // Header: provider, sample toggle, clear.
@@ -739,6 +747,7 @@ impl DBreakApp {
                                 has_selection,
                                 &mut insert,
                                 &mut run,
+                                &mut review,
                             );
                             if m.chart.is_some()
                                 && !m.streaming
@@ -840,6 +849,9 @@ impl DBreakApp {
         }
         if let Some((s, mode)) = insert {
             self.ai_insert(&s, mode);
+        }
+        if let Some(id) = review {
+            self.open_proposals(Some(id));
         }
         if let Some(s) = run {
             self.ai_run(&s);
@@ -1072,6 +1084,7 @@ fn message(
     has_selection: bool,
     insert: &mut Option<(String, InsertMode)>,
     run: &mut Option<String>,
+    review: &mut Option<String>,
 ) {
     let p = pal(ui);
     match m.role {
@@ -1108,7 +1121,9 @@ fn message(
                     reply_text(ui, &m.text[prev..at]);
                     prev = at;
                 }
-                tool_card(ui, card);
+                if let Some(id) = tool_card(ui, card) {
+                    *review = Some(id);
+                }
             }
             reply_text(ui, m.text.get(prev..).unwrap_or(""));
             if m.streaming {
@@ -1232,9 +1247,17 @@ fn code_block(ui: &mut egui::Ui, body: &str) {
 const CARD_SHOW_ROWS: usize = 8;
 
 /// X9 (4): one tool call: what ran, with which arguments, how long it took
-/// and what came back (rows, or the error). Collapsed by default.
-fn tool_card(ui: &mut egui::Ui, c: &ToolCard) {
+/// and what came back (rows, or the error). Collapsed by default. A queued
+/// `propose_change` gets a Review button: Some(proposal id) when clicked.
+fn tool_card(ui: &mut egui::Ui, c: &ToolCard) -> Option<String> {
     let p = pal(ui);
+    let mut review = None;
+    let proposal = c
+        .out
+        .as_ref()
+        .filter(|o| c.name == "propose_change" && !o.is_error)
+        .and_then(|o| serde_json::from_str::<serde_json::Value>(&o.for_model).ok())
+        .and_then(|v| v["proposal_id"].as_str().map(str::to_owned));
     let (status, col) = match &c.out {
         None => ("running…".to_owned(), p.text_faint),
         Some(o) if o.is_error => (clip(&o.summary, 90), p.danger),
@@ -1333,8 +1356,17 @@ fn tool_card(ui: &mut egui::Ui, c: &ToolCard) {
                         );
                     }
                 });
+            if let Some(id) = &proposal
+                && ui
+                    .button(format!("{}  Review proposed changes…", icon::LIGHTBULB))
+                    .on_hover_text("Nothing has run: review, then apply or discard")
+                    .clicked()
+            {
+                review = Some(id.clone());
+            }
         });
     ui.add_space(S1);
+    review
 }
 
 #[cfg(test)]

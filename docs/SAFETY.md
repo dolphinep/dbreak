@@ -28,6 +28,9 @@ that builds or changes a statement:
 | Export schema (explorer menu) | app | `select * from s.t` per table | logged |
 | MCP `run_query` | AI client | the single checked read-only statement as written; stream cut at `limit` | JSON `applied_limit`, `limit_method` |
 | MCP `explain` | app wraps client | `Dialect::explain(sql, false)` | tool output |
+| MCP `propose_change` (X9 (4)) | AI client | nothing: the statements are classified and queued in `<workspace>/proposals/` | `{proposal_id, status:"pending"}`; DBreak status bar "N proposed changes" |
+| Proposed changes: row estimate (X9 (4)) | app wraps AI client | `Dialect::explain(sql, false)` per proposed DML statement on a read-only session (planned, never executed) | "≈ N rows (EXPLAIN)" next to each statement |
+| Proposed changes: Apply (X9 (4)) | AI client, applied by the user | the checked statements as written, one `ApplyDdl` (one transaction for DML / transactional DDL), after the source's access mode is checked again | review window → confirm dialog → log line |
 | Data generator | app | INSERT script | preview, Open in console / Save .sql, Apply = confirm |
 | Structure tab / ERD Design Apply | app | DDL diff | Pending DDL pane, confirm |
 | DDL viewer | app | catalog queries | read-only tab |

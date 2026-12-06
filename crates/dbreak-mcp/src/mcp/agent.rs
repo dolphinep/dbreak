@@ -11,13 +11,15 @@ use super::tools::{self, Db};
 use crate::ai::ToolSpec;
 use crate::ai::agent::{ToolExec, ToolOutput};
 
-/// The tools the in-app agent may call (all read-only).
+/// The tools the in-app agent may call: read-only, plus `propose_change`,
+/// which only queues a proposal for the user.
 pub const AGENT_TOOLS: &[&str] = &[
     "list_tables",
     "describe_table",
     "run_query",
     "explain",
     "get_erd",
+    "propose_change",
 ];
 
 /// [`tools::tool_defs`] for the agent: only [`AGENT_TOOLS`], without `source`.

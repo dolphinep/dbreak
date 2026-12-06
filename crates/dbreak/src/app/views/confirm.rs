@@ -52,6 +52,10 @@ pub(super) enum ConfirmWhat {
     },
     /// X6: insert the open Generate data window's script.
     ApplyGenerated,
+    /// X9 (4): apply the checked statements of an AI proposal.
+    ApplyProposal {
+        id: String,
+    },
 }
 
 pub(super) struct Confirm {
@@ -394,6 +398,7 @@ impl DBreakApp {
                         "Apply DDL".to_owned()
                     }
                     ConfirmWhat::ApplyGenerated => "Insert rows".to_owned(),
+                    ConfirmWhat::ApplyProposal { .. } => "Apply changes".to_owned(),
                     ConfirmWhat::Run { .. } => "Run".to_owned(),
                 };
                 crate::ui::dialog::footer(ui, |ui| {
@@ -469,6 +474,7 @@ impl DBreakApp {
             }
             ConfirmWhat::ApplyStructure { tab } => self.apply_structure(tab, true),
             ConfirmWhat::ApplyGenerated => self.apply_generated(Vec::new(), true),
+            ConfirmWhat::ApplyProposal { id } => self.apply_proposal(&id, true),
             ConfirmWhat::DeleteSource { id } => {
                 if let Some(si) = self.src_index(&id) {
                     self.delete_source(si);

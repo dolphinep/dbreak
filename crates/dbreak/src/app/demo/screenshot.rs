@@ -53,6 +53,7 @@ impl DBreakApp {
                         "mysql",
                         "engines",
                         "assistant",
+                        "assistant-tools",
                         "ai-error",
                         "settings-ai",
                         "settings",
@@ -107,6 +108,7 @@ impl DBreakApp {
                         "access-modes",
                         "export-ask",
                         "more-available",
+                        "proposal-preview",
                     ]
                     .contains(&m) =>
             {

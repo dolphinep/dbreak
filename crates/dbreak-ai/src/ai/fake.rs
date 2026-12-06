@@ -110,7 +110,7 @@ fn demo_tool_step(n: usize) -> Scripted {
         },
         1 => Scripted {
             blocks: vec![
-                Block::Text("`status` is a text column; counting the values:\n".into()),
+                Block::Text("status is a text column; counting its values:\n".into()),
                 call(
                     "toolu_demo_2",
                     "run_query",
@@ -120,16 +120,14 @@ fn demo_tool_step(n: usize) -> Scripted {
             stop: StopReason::ToolUse,
         },
         _ => Scripted::text(concat!(
-            "The three statuses are almost even: **paid** 134, **shipped** 133 and **new** 133 ",
-            "(the counts in the card above). To see the newest orders that are still `new`, with their customers:\n\n",
+            "Almost even: paid 134, shipped 133, new 133 (the counts above). ",
+            "The newest orders still in new:\n\n",
             "```sql\n",
-            "select o.id, o.placed_at, c.full_name, c.email\n",
-            "from shop.orders o\n",
-            "join shop.customers c on c.id = o.customer_id\n",
-            "where o.status = 'new'\n",
-            "order by o.placed_at desc;\n",
-            "```\n\n",
-            "Read-only: I ran one `describe_table` and one SELECT."
+            "select id, customer_id, placed_at\n",
+            "from shop.orders\n",
+            "where status = 'new'\n",
+            "order by placed_at desc;\n",
+            "```"
         )),
     }
 }

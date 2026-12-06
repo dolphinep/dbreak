@@ -29,6 +29,7 @@ pub struct Source {
 
 pub struct DbBackend {
     sources: Vec<Source>,
+    proposals: Option<std::sync::Arc<super::proposals::ProposalStore>>,
     sessions: Mutex<HashMap<String, Session>>,
     next_id: Mutex<u64>,
 }
@@ -37,9 +38,19 @@ impl DbBackend {
     pub fn new(sources: Vec<Source>) -> Self {
         Self {
             sources,
+            proposals: None,
             sessions: Mutex::new(HashMap::new()),
             next_id: Mutex::new(1),
         }
+    }
+
+    /// X9 (4): where `propose_change` puts its proposals.
+    pub fn with_proposals(
+        mut self,
+        store: std::sync::Arc<super::proposals::ProposalStore>,
+    ) -> Self {
+        self.proposals = Some(store);
+        self
     }
 
     fn source(&self, name: &str) -> Result<&Source, String> {
@@ -101,6 +112,10 @@ impl DbBackend {
 }
 
 impl Db for DbBackend {
+    fn proposals(&self) -> Option<&super::proposals::ProposalStore> {
+        self.proposals.as_deref()
+    }
+
     fn sources(&self) -> Vec<SourceInfo> {
         self.sources
             .iter()
@@ -118,6 +133,7 @@ impl Db for DbBackend {
                 },
                 read_only: s.ds.guarded(),
                 access: s.ds.access().label().to_owned(),
+                mode: s.ds.access(),
             })
             .collect()
     }

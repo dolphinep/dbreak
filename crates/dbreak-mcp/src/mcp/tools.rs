@@ -26,6 +26,7 @@ pub struct SourceInfo {
     pub read_only: bool,
     /// The source's access mode in the app: `read-only`, `read-write`, `full`.
     pub access: String,
+    pub mode: crate::workspace::AccessMode,
 }
 
 /// What the tools need from the databases.
@@ -35,6 +36,10 @@ pub trait Db: Send + Sync {
     fn tables(&self, source: &str) -> Result<Vec<TableInfo>, String>;
     /// Run one statement already checked by [`check_read_only`].
     fn query(&self, source: &str, sql: &str, limit: usize) -> Result<Page, String>;
+    /// X9 (4): the proposal inbox (`propose_change`), when there is one.
+    fn proposals(&self) -> Option<&super::proposals::ProposalStore> {
+        None
+    }
 }
 
 /// Name, description, input schema, read-only hint.
@@ -102,6 +107,32 @@ pub fn tool_defs() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {"source": source, "sql": {"type": "string"}},
                 "required": ["source", "sql"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDef {
+            name: "propose_change",
+            title: "Propose a change",
+            description: "Propose DDL / DML for the user to review in DBreak. Nothing runs: DDL goes to Pending DDL, DML to Proposed changes, and only a click in the app applies them (after a preview with row estimates). Returns a proposal_id; check it later with get_proposal. Refused on read-only sources, and DDL is refused on read-write sources.",
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "source": source,
+                    "statements": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": super::proposals::MAX_STATEMENTS, "description": "One SQL statement per item"},
+                    "reason": {"type": "string", "description": "Why, in one or two sentences; shown to the user"}
+                },
+                "required": ["source", "statements", "reason"],
+                "additionalProperties": false
+            }),
+        },
+        ToolDef {
+            name: "get_proposal",
+            title: "Proposal status",
+            description: "Status of a proposal made with propose_change: pending, applied, partially_applied or discarded, per statement.",
+            schema: json!({
+                "type": "object",
+                "properties": {"proposal_id": {"type": "string"}},
+                "required": ["proposal_id"],
                 "additionalProperties": false
             }),
         },
@@ -516,6 +547,54 @@ pub fn call_full(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<T
             );
             Ok(ToolOut::new(pretty(v), summary))
         }
+        "propose_change" => {
+            let source = arg(args, "source")?;
+            let reason = arg(args, "reason")?;
+            let statements: Vec<String> = args
+                .get("statements")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let info = db
+                .sources()
+                .into_iter()
+                .find(|s| s.name.eq_ignore_ascii_case(source))
+                .ok_or_else(|| format!("no data source `{source}`"))?;
+            let store = db
+                .proposals()
+                .ok_or("this server has no proposal inbox: run DBreak and turn on Settings → MCP → HTTP server")?;
+            let classified = super::proposals::classify(info.mode, &statements)?;
+            let p = store.submit(&info.name, classified, reason, "mcp")?;
+            let (ddl, dml) = (
+                p.count(super::proposals::StmtKind::Ddl),
+                p.count(super::proposals::StmtKind::Dml),
+            );
+            Ok(ToolOut::new(
+                pretty(json!({
+                    "proposal_id": p.id,
+                    "status": "pending",
+                    "open_in_app": true,
+                    "ddl_statements": ddl,
+                    "dml_statements": dml,
+                    "note": "Nothing ran. The user reviews it in DBreak (Proposed changes) and applies or discards it.",
+                })),
+                format!("proposal {}: {ddl} DDL, {dml} DML, pending review", p.id),
+            ))
+        }
+        "get_proposal" => {
+            let id = arg(args, "proposal_id")?;
+            let store = db.proposals().ok_or("this server has no proposal inbox")?;
+            let p = store.get(id).ok_or_else(|| format!("no proposal `{id}`"))?;
+            Ok(ToolOut::new(
+                pretty(p.status_json()),
+                format!("proposal {}: {}", p.id, p.status.label()),
+            ))
+        }
         other => Err(format!("unknown tool `{other}`")),
     }
 }
@@ -529,6 +608,7 @@ mod tests {
     /// A fake database that records what it was asked to run.
     struct Fake {
         ran: Mutex<Vec<String>>,
+        store: crate::mcp::proposals::ProposalStore,
     }
 
     fn menu() -> Vec<TableInfo> {
@@ -572,14 +652,29 @@ mod tests {
 
     impl Db for Fake {
         fn sources(&self) -> Vec<SourceInfo> {
-            vec![SourceInfo {
-                name: "shop".into(),
-                engine: "PostgreSQL",
-                database: "shop".into(),
-                group: "prod".into(),
-                read_only: true,
-                access: "read-only".into(),
-            }]
+            vec![
+                SourceInfo {
+                    name: "shop".into(),
+                    engine: "PostgreSQL",
+                    database: "shop".into(),
+                    group: "prod".into(),
+                    read_only: true,
+                    access: "read-only".into(),
+                    mode: crate::workspace::AccessMode::ReadOnly,
+                },
+                SourceInfo {
+                    name: "dev".into(),
+                    engine: "PostgreSQL",
+                    database: "dev".into(),
+                    group: "dev".into(),
+                    read_only: false,
+                    access: "full".into(),
+                    mode: crate::workspace::AccessMode::Full,
+                },
+            ]
+        }
+        fn proposals(&self) -> Option<&crate::mcp::proposals::ProposalStore> {
+            Some(&self.store)
         }
         fn dialect(&self, source: &str) -> Result<&'static dyn Dialect, String> {
             if source == "shop" {
@@ -616,6 +711,7 @@ mod tests {
     fn fake() -> Fake {
         Fake {
             ran: Mutex::new(Vec::new()),
+            store: crate::mcp::proposals::ProposalStore::memory(),
         }
     }
 
@@ -635,6 +731,8 @@ mod tests {
                 "describe_table",
                 "run_query",
                 "explain",
+                "propose_change",
+                "get_proposal",
                 "get_erd"
             ]
         );
@@ -644,7 +742,7 @@ mod tests {
             for r in d.schema["required"].as_array().into_iter().flatten() {
                 assert!(props.contains_key(r.as_str().unwrap()), "{}: {r}", d.name);
             }
-            if d.name != "list_sources" {
+            if !matches!(d.name, "list_sources" | "get_proposal") {
                 assert!(props.contains_key("source"), "{}", d.name);
             }
         }
@@ -800,6 +898,7 @@ mod tests {
                 "describe_table",
                 "run_query",
                 "explain",
+                "propose_change",
                 "get_erd"
             ]
         );
@@ -828,5 +927,52 @@ mod tests {
         assert!(o.is_error && o.for_model.starts_with("refused"));
         assert!(t.call("list_sources", &json!({})).is_error);
         assert_eq!(db.ran.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn propose_change_queues_and_never_runs() {
+        let db = fake();
+        let e = call(
+            &db,
+            "propose_change",
+            &args(json!({"source": "shop", "statements": ["delete from orders where id = 1"], "reason": "cleanup"})),
+        )
+        .unwrap_err();
+        assert!(e.contains("read-only"), "{e}");
+        let out = call(
+            &db,
+            "propose_change",
+            &args(json!({"source": "dev", "statements": ["create index i on orders (menu_id)", "update menu set name = 'x' where id = 1"], "reason": "speed up the join"})),
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["status"], "pending");
+        assert_eq!(v["open_in_app"], true);
+        assert_eq!(
+            (v["ddl_statements"].as_u64(), v["dml_statements"].as_u64()),
+            (Some(1), Some(1))
+        );
+        assert!(db.ran.lock().unwrap().is_empty(), "nothing ran");
+        let id = v["proposal_id"].as_str().unwrap();
+        let st: Value = serde_json::from_str(
+            &call(&db, "get_proposal", &args(json!({"proposal_id": id}))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(st["status"], "pending");
+        assert_eq!(st["statements"][0]["kind"], "ddl");
+        db.store.discard(id).unwrap();
+        let st: Value = serde_json::from_str(
+            &call(&db, "get_proposal", &args(json!({"proposal_id": id}))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(st["status"], "discarded");
+        assert!(
+            call(
+                &db,
+                "propose_change",
+                &args(json!({"source": "dev", "statements": ["select 1"], "reason": "r"}))
+            )
+            .is_err()
+        );
     }
 }

@@ -95,7 +95,8 @@ impl DBreakApp {
                 password: password.unwrap_or_default(),
             });
         }
-        let db: Arc<dyn mcp::tools::Db> = Arc::new(mcp::backend::DbBackend::new(sources));
+        let db: Arc<dyn mcp::tools::Db> =
+            Arc::new(mcp::backend::DbBackend::new(sources).with_proposals(self.proposals.clone()));
         let tx = self.mcp.log_tx.clone();
         let ctx = self.ctx.clone();
         let log: mcp::server::LogFn = Arc::new(move |l| {

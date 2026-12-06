@@ -1410,6 +1410,7 @@ impl DBreakApp {
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         let p = pal(ui);
         let mut open_term = false;
+        let mut review = false;
         let mut copied: Option<String> = None;
         let small = |t: String, c: Color32| RichText::new(t).size(FS_SMALL + 0.5).color(c);
         ui.horizontal_centered(|ui| {
@@ -1516,6 +1517,30 @@ impl DBreakApp {
                     }
                 }
             }
+            // X9 (4): AI proposals waiting for review.
+            let waiting = self.proposals_ui.pending.len();
+            if waiting > 0 {
+                w::vsep(ui);
+                if ui
+                    .add(
+                        egui::Button::new(small(
+                            format!(
+                                "{}  {waiting} proposed change{}",
+                                icon::LIGHTBULB,
+                                if waiting == 1 { "" } else { "s" }
+                            ),
+                            p.yolk_text,
+                        ))
+                        .frame_when_inactive(false),
+                    )
+                    .on_hover_text(
+                        "AI proposals (MCP propose_change): nothing runs until you apply",
+                    )
+                    .clicked()
+                {
+                    review = true;
+                }
+            }
             if let Some(t) = c.tabs.get(c.active_tab) {
                 w::vsep(ui);
                 let what = if t.running {
@@ -1608,6 +1633,9 @@ impl DBreakApp {
         });
         if open_term {
             self.open_terminal();
+        }
+        if review {
+            self.open_proposals(None);
         }
         if let Some(text) = copied {
             self.notify(ToastKind::Info, text);
@@ -1852,6 +1880,14 @@ impl DBreakApp {
                     Action::AllowWrites,
                 ));
             }
+        }
+        if !self.proposals_ui.pending.is_empty() {
+            v.push(cmd(
+                icon::LIGHTBULB,
+                "Review proposed changes…",
+                "",
+                Action::ReviewProposals,
+            ));
         }
         if !self.sources.is_empty() {
             v.push(cmd(
@@ -2252,6 +2288,7 @@ impl DBreakApp {
             Action::OpenQuery(f) => self.open_query(&f),
             Action::FindInFiles => self.open_find(None, None),
             Action::CompareSchemas => self.open_compare(None),
+            Action::ReviewProposals => self.open_proposals(None),
             Action::Editor(cmd) => self.editor_command(ctx, cmd),
             Action::OpenDataFile => self.pick_data_files(),
             Action::ImportCsv => {
@@ -2292,6 +2329,7 @@ pub(super) enum Action {
     SaveThemeCopy,
     /// W3b: the Compare schemas window.
     CompareSchemas,
+    ReviewProposals,
     /// W4a: an editor command on the active console.
     Editor(crate::keymap::Cmd),
     /// W4a: the Keymap page.

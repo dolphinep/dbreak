@@ -160,7 +160,10 @@ const SHOTS: &[Shot] = &[
     s("assistant", "v6-assistant", PG),
     s("ai-error", "v6-ai-error", PG),
     // X9 (4) AI
-    s("assistant-tools", "x9-assistant-tools", PG),
+    env(
+        s("assistant-tools", "x9-assistant-tools", PG),
+        &[("DBREAK_WINDOW", "1440x960")],
+    ),
     s("settings-ai", "v6-settings", PG),
     // W1
     s("highlight", "w1-highlight", PG),
@@ -247,6 +250,8 @@ const SHOTS: &[Shot] = &[
     s("access-modes", "x9-access-modes", PG),
     s("export-ask", "x9-export-ask", PG),
     s("more-available", "x9-more-available", PG),
+    // X9 (4): an AI proposal under review (memory store; nothing applied)
+    s("proposal-preview", "x9-proposal-preview", PG),
     // X9 (3): SSH client choice in the source editor (nothing connects);
     // CSV + Parquet opened as DuckDB tables (files only read)
     s("source-ssh", "x9-source-ssh", PG),

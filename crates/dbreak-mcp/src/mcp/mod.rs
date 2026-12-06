@@ -10,6 +10,7 @@
 
 pub mod agent;
 pub mod backend;
+pub mod proposals;
 pub mod server;
 pub mod tools;
 
@@ -122,7 +123,14 @@ pub fn run_headless(ws_name: &str) -> Result<(), String> {
         names.len(),
         names.join(", ")
     );
-    let db: Arc<dyn tools::Db> = Arc::new(backend::DbBackend::new(sources));
+    // X9 (4): proposals land in the workspace's inbox, where a running
+    // DBreak picks them up (nothing is applied here).
+    let store = wsp::config_root()
+        .map(|root| wsp::workspace_dir(&root, ws_name).join("proposals"))
+        .map(proposals::ProposalStore::with_dir)
+        .unwrap_or_default();
+    let db: Arc<dyn tools::Db> =
+        Arc::new(backend::DbBackend::new(sources).with_proposals(Arc::new(store)));
     server::run_stdio(db, Arc::new(|l| eprintln!("{l}")))
 }
 
