@@ -411,10 +411,6 @@ pub struct Writer {
 
 impl Writer {
     /// Start an export with default options; returns the file head.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "tests only; the app calls start_with")
-    )]
     pub fn start(format: Format, columns: Vec<Column>) -> Result<(Self, String), String> {
         Self::start_with(format, Options::default(), columns)
     }
