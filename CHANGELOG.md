@@ -17,6 +17,14 @@ long write-up of each phase with screenshots is in the git history of
   Transposed / Chart switch now drop to icons only when the labelled group
   does not fit beside the left group (was: by toolbar width, which pushed
   the More menu out at 1280 px).
+- Pager: a fixed 34 px strip of its own (surface fill, border above and
+  below) that ends 4 px above the editor-area / tool-window split, which is
+  now a visible 5 px handle (was a 1 px line the pager sat on). When space
+  runs short its parts give up room in a fixed order (row estimate, `page n
+  of m`, the count label, chip labels, the `rows per page` / `go to`
+  captions, Fetch more's label) and both sides are clipped to their own
+  rects, so nothing overlaps at 1180 px and above (`table::pager_fit`,
+  tested). `DBREAK_WINDOW=WxH` sets the first window size (layout checks).
 
 ### Fixed
 - Paste from other apps into the console (and anywhere else) now works: eframe was built without its `clipboard` feature, so egui only saw text copied inside DBreak. `links` is enabled too, so links in the UI open in the browser.

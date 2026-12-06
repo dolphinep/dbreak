@@ -38,6 +38,18 @@ mod view;
 mod workspace;
 
 /// The DBreak mark (docs/logo.png), decoded at start for the window icon.
+/// The first window size: 1280×820, or `DBREAK_WINDOW=1180x820` (X6b, for
+/// checking layouts at other widths in screenshot runs).
+fn window_size() -> [f32; 2] {
+    env::var("WINDOW")
+        .and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some([w.trim().parse().ok()?, h.trim().parse().ok()?])
+        })
+        .filter(|[w, h]: &[f32; 2]| *w >= 900.0 && *h >= 600.0)
+        .unwrap_or([1280.0, 820.0])
+}
+
 fn window_icon() -> egui::IconData {
     let bytes = include_bytes!("../../../docs/logo.png");
     match image::load_from_memory(bytes) {
@@ -110,7 +122,7 @@ fn main() -> eframe::Result {
                 } else {
                     format!("DBreak — {ws}")
                 })
-                .with_inner_size([1280.0, 820.0])
+                .with_inner_size(window_size())
                 .with_min_inner_size([900.0, 600.0])
                 .with_icon(window_icon()),
             titlebar,

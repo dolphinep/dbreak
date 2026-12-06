@@ -2312,9 +2312,12 @@ fn dock_style(style: &egui::Style, p: &Palette) -> egui_dock::Style {
     s.tab_bar.hline_color = p.border;
     s.tab_bar.height = 30.0;
     s.tab_bar.corner_radius = CornerRadius::ZERO;
-    s.separator.width = 1.0;
+    // X6b: the split handle between the editor area and the tool window is
+    // a visible 5 px band (was a 1 px line the pager sat on).
+    s.separator.width = 5.0;
+    s.separator.extra_interact_width = 4.0;
     s.separator.extra = 4.0;
-    s.separator.color_idle = p.border;
+    s.separator.color_idle = p.bg;
     s.separator.color_hovered = p.accent_text;
     s.separator.color_dragged = p.accent;
     let tab = |bg: Color32, fg: Color32, outline: Color32| egui_dock::TabInteractionStyle {

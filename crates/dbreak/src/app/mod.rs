@@ -4976,7 +4976,8 @@ impl DBreakApp {
                     left: S2 as i8,
                     right: S2 as i8,
                     top: S2 as i8,
-                    bottom: 0,
+                    // X6b: the pager ends S1 above the split handle.
+                    bottom: S1 as i8,
                 })
                 .show(ui, |ui| body(ui));
         }

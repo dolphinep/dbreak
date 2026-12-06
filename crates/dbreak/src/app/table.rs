@@ -687,8 +687,36 @@ pub(super) struct PagerOut {
 pub const PAGER_H: f32 = 34.0;
 const PAGE_SIZES: [usize; 6] = [50, 100, 200, 500, 1000, 5000];
 
-/// Bottom bar: "1–500 of 2,503", first/prev/next/last, rows per page,
-/// go to row, and `count` when the total is only a lower bound.
+/// X6b: one optional part of the pager: its width drawn in full and drawn
+/// reduced (0 = hidden).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Part {
+    pub full: f32,
+    pub reduced: f32,
+}
+
+/// X6b: which optional parts the pager draws in full. `parts` are listed in
+/// the order they give up space (the row estimate first, then the count
+/// label, …); each is reduced in turn until everything fits `avail` next to
+/// the `fixed` width. Pure, so the order is tested.
+pub(super) fn pager_fit(avail: f32, fixed: f32, parts: &[Part]) -> Vec<bool> {
+    let mut full = vec![true; parts.len()];
+    let mut used = fixed + parts.iter().map(|x| x.full).sum::<f32>();
+    for (i, x) in parts.iter().enumerate() {
+        if used <= avail {
+            break;
+        }
+        full[i] = false;
+        used -= x.full - x.reduced;
+    }
+    full
+}
+
+/// Bottom bar: "1–500 of 2,503", first/prev/next/last, Fetch more, rows per
+/// page, go to row, and `count` when the total is only a lower bound.
+/// X6b: a fixed-height strip with a border above and below; parts give up
+/// space in a fixed order ([`pager_fit`]) and the two sides are clipped to
+/// their own rects, so nothing overlaps at any width.
 pub(super) fn pager(
     ui: &mut egui::Ui,
     t: &mut ResultTab,
@@ -709,161 +737,270 @@ pub(super) fn pager(
     let prev = page.offset.saturating_sub(page.page_size);
     let (offset, precise, total, size_now) =
         (page.offset, page.precise, page.total, page.page_size);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().hline(
-        rect.x_range(),
-        rect.center().y,
-        egui::Stroke::new(1.0, p.border),
+
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), PAGER_H), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, p.surface);
+    let line = egui::Stroke::new(1.0, p.border);
+    painter.hline(rect.x_range(), rect.top() + 0.5, line);
+    painter.hline(rect.x_range(), rect.bottom() - 0.5, line);
+
+    // Texts and their widths.
+    let width = |text: &str, font: egui::FontId| -> f32 {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font, p.text)
+            .size()
+            .x
+    };
+    let small = egui::FontId::proportional(FS_SMALL);
+    let body = TextStyle::Body.resolve(ui.style());
+    let mono = TextStyle::Monospace.resolve(ui.style());
+    let gap = ui.spacing().item_spacing.x.max(S1);
+    let pad = 2.0 * ui.spacing().button_padding.x;
+    let range = if n == 0 {
+        "no rows".to_owned()
+    } else {
+        format!("{}–{}", with_commas(first), with_commas(last))
+    };
+    let of = if precise {
+        format!("of {}", with_commas(total))
+    } else {
+        format!("of {}+", with_commas(last))
+    };
+    let est = estimate
+        .filter(|e| *e > 0 && !precise)
+        .map(|e| format!("≈ {} est.", with_commas(e as usize)));
+    let pages = (size_now > 0 && precise && total > 0).then(|| {
+        let pages = total.div_ceil(size_now.max(1));
+        let cur = offset / size_now.max(1) + 1;
+        format!("page {cur} of {}", with_commas(pages))
+    });
+    let more = format!("Fetch {} more", with_commas(size_now.max(1)));
+    let filtered = shown_rows != n + t.pending.inserted.len();
+    let shown = format!("{} shown on this page", with_commas(shown_rows));
+    let sorted = !t.sort.is_empty() && t.server_order().is_none();
+    let chip_w = |text: &str| width(&format!("{} {text}", icon::FUNNEL), small.clone()) + 18.0;
+    let icon_btn = 26.0 + gap;
+    // The parts that give up space, in that order.
+    let opt = |full: f32, reduced: f32| Part { full, reduced };
+    let parts = [
+        // 0: the catalog estimate.
+        opt(
+            est.as_ref().map_or(0.0, |e| width(e, small.clone()) + gap),
+            0.0,
+        ),
+        // 1: "page 4 of 6".
+        opt(
+            pages
+                .as_ref()
+                .map_or(0.0, |x| width(x, small.clone()) + 2.0 * gap + 9.0),
+            0.0,
+        ),
+        // 2: the count button's label (icon only).
+        opt(
+            if precise || t.counting {
+                0.0
+            } else {
+                width(&format!("{}  count", icon::HASH), small.clone()) + pad + gap
+            },
+            if precise || t.counting { 0.0 } else { icon_btn },
+        ),
+        // 3, 4: the chips' labels (icon only, text in the tooltip).
+        opt(
+            if sorted {
+                chip_w("sorted on this page") + gap
+            } else {
+                0.0
+            },
+            if sorted { 30.0 } else { 0.0 },
+        ),
+        opt(
+            if filtered { chip_w(&shown) + gap } else { 0.0 },
+            if filtered { 30.0 } else { 0.0 },
+        ),
+        // 5, 6: the "rows per page" / "go to" captions.
+        opt(width("rows per page", small.clone()) + gap, 0.0),
+        opt(width("go to", small.clone()) + gap, 0.0),
+        // 7: Fetch more's label (icon only).
+        opt(
+            width(&format!("{}  {more}", icon::ARROW_LINE_DOWN), body) + pad + gap,
+            icon_btn,
+        ),
+    ];
+    let fixed = 4.0 * 28.0 + 8.0 // first / prev / next / last
+        + gap
+        + width(&range, mono.clone())
+        + gap
+        + width(&of, mono)
+        + gap
+        + 9.0 // separator
+        + 88.0 // rows per page combo
+        + 64.0 // go to row
+        + 2.0 * S2; // margins
+    let full = pager_fit(rect.width(), fixed, &parts);
+    let right_w = 88.0
+        + 64.0
+        + 9.0
+        + 3.0 * gap
+        + if full[1] { parts[1].full } else { 0.0 }
+        + if full[5] { parts[5].full } else { 0.0 }
+        + if full[6] { parts[6].full } else { 0.0 };
+    let inner = rect.shrink2(egui::vec2(S2, 1.0));
+    let right_rect = egui::Rect::from_min_max(
+        egui::pos2((inner.right() - right_w).max(inner.left()), inner.top()),
+        inner.max,
     );
-    ui.horizontal_centered(|ui| {
-        ui.set_height(PAGER_H - 2.0);
-        ui.spacing_mut().item_spacing.x = S1;
-        w::toolbar_group(ui, |ui| {
-            if w::icon_button_enabled(ui, !is_first, icon::CARET_DOUBLE_LEFT, "first page")
-                .clicked()
-            {
-                out.nav = Some(Nav::Offset(0));
-            }
-            if w::icon_button_enabled(ui, !is_first, icon::CARET_LEFT, "previous page").clicked() {
-                out.nav = Some(Nav::Offset(prev));
-            }
-            if w::icon_button_enabled(ui, !is_last, icon::CARET_RIGHT, "next page").clicked() {
-                out.nav = Some(Nav::Offset(last));
-            }
-            if w::icon_button_enabled(ui, !is_last, icon::CARET_DOUBLE_RIGHT, "last page").clicked()
-            {
-                out.nav = Some(Nav::Last);
-            }
-        });
-        // X6: append the next page instead of replacing this one (staged
-        // edits must be submitted or reverted first: their rows stay put).
-        let can_more = !is_last && t.pending.is_empty() && !t.running;
-        if w::icon_label_button(
+    let left_rect = egui::Rect::from_min_max(
+        inner.min,
+        egui::pos2(right_rect.left() - S1, inner.bottom()),
+    );
+
+    // Left: navigation, Fetch more, range, estimate, count, chips.
+    let mut left = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(left_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let outer_clip = ui.clip_rect();
+    left.set_clip_rect(left_rect.intersect(outer_clip));
+    let ui = &mut left;
+    ui.spacing_mut().item_spacing.x = gap;
+    w::toolbar_group(ui, |ui| {
+        if w::icon_button_enabled(ui, !is_first, icon::CARET_DOUBLE_LEFT, "first page").clicked() {
+            out.nav = Some(Nav::Offset(0));
+        }
+        if w::icon_button_enabled(ui, !is_first, icon::CARET_LEFT, "previous page").clicked() {
+            out.nav = Some(Nav::Offset(prev));
+        }
+        if w::icon_button_enabled(ui, !is_last, icon::CARET_RIGHT, "next page").clicked() {
+            out.nav = Some(Nav::Offset(last));
+        }
+        if w::icon_button_enabled(ui, !is_last, icon::CARET_DOUBLE_RIGHT, "last page").clicked() {
+            out.nav = Some(Nav::Last);
+        }
+    });
+    // X6: append the next page instead of replacing this one (staged
+    // edits must be submitted or reverted first: their rows stay put).
+    let can_more = !is_last && t.pending.is_empty() && !t.running;
+    let more_tip = if t.pending.is_empty() {
+        "load the next rows below these (the grid keeps what is loaded)"
+    } else {
+        "submit or revert the staged edits first"
+    };
+    let more_r = if full[7] {
+        w::icon_label_button(ui, can_more, icon::ARROW_LINE_DOWN, &more, more_tip)
+    } else {
+        w::icon_button_enabled(
             ui,
             can_more,
             icon::ARROW_LINE_DOWN,
-            &format!("Fetch {} more", with_commas(size_now.max(1))),
-            if t.pending.is_empty() {
-                "load the next rows below these (the grid keeps what is loaded)"
-            } else {
-                "submit or revert the staged edits first"
-            },
+            &format!("{more}: {more_tip}"),
         )
-        .clicked()
-        {
-            out.nav = Some(Nav::More(last));
-        }
-        ui.add_space(S1);
-        let range = if n == 0 {
-            "no rows".to_owned()
-        } else {
-            format!("{}–{}", with_commas(first), with_commas(last))
-        };
-        ui.label(RichText::new(range).monospace().color(p.text));
-        if precise {
-            ui.label(
-                RichText::new(format!("of {}", with_commas(total)))
-                    .monospace()
-                    .color(p.text_dim),
-            );
-        } else {
-            ui.label(
-                RichText::new(format!("of {}+", with_commas(last)))
-                    .monospace()
-                    .color(p.text_dim),
-            )
-            .on_hover_text("more rows exist; the exact total is not counted yet");
-            // X6: the planner's row estimate of the table, until counted.
-            if let Some(e) = estimate.filter(|e| *e > 0) {
-                ui.label(
-                    RichText::new(format!("≈ {} est.", with_commas(e as usize)))
-                        .size(FS_SMALL)
-                        .color(p.text_faint),
-                )
+    };
+    if more_r.clicked() {
+        out.nav = Some(Nav::More(last));
+    }
+    ui.label(RichText::new(range).monospace().color(p.text));
+    let of_r = ui.label(RichText::new(of).monospace().color(p.text_dim));
+    if !precise {
+        of_r.on_hover_text("more rows exist; the exact total is not counted yet");
+        // X6: the planner's row estimate of the table, until counted.
+        if let Some(e) = est.filter(|_| full[0]) {
+            ui.label(RichText::new(e).size(FS_SMALL).color(p.text_faint))
                 .on_hover_text("the catalog's row estimate (statistics), not a count");
-            }
-            if t.counting {
-                ui.spinner();
-            } else if ui
-                .add(egui::Button::new(
-                    RichText::new(format!("{}  count", icon::HASH)).size(FS_SMALL),
-                ))
+        }
+        if t.counting {
+            ui.spinner();
+        } else {
+            let label = if full[2] {
+                format!("{}  count", icon::HASH)
+            } else {
+                icon::HASH.to_owned()
+            };
+            if ui
+                .add(egui::Button::new(RichText::new(label).size(FS_SMALL)))
                 .on_hover_text("run select count(*) once and show the total")
                 .clicked()
             {
                 out.count = true;
             }
         }
-        if shown_rows != n + t.pending.inserted.len() {
-            w::chip(
-                ui,
-                Some(icon::FUNNEL),
-                &format!("{} shown on this page", with_commas(shown_rows)),
-                p.yolk_text,
-                p.cell_modified,
-            );
-        }
-        if !t.sort.is_empty() && t.server_order().is_none() {
-            w::chip(
-                ui,
-                Some(icon::SORT_ASCENDING),
-                "sorted on this page",
-                p.text_dim,
-                p.surface2,
-            )
-            .on_hover_text(
-                "console results sort the loaded page in the app; Shift+click adds a key",
-            );
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = S1;
-            // Go to row.
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut t.goto_row)
-                    .hint_text("row #")
-                    .desired_width(64.0)
-                    .font(TextStyle::Monospace),
-            );
-            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                out.goto = t
-                    .goto_row
-                    .trim()
-                    .replace(',', "")
-                    .parse::<usize>()
-                    .ok()
-                    .filter(|&n| n > 0);
+    }
+    if filtered {
+        w::chip(
+            ui,
+            Some(icon::FUNNEL),
+            if full[4] { &shown } else { "" },
+            p.yolk_text,
+            p.cell_modified,
+        )
+        .on_hover_text(&shown);
+    }
+    if sorted {
+        w::chip(
+            ui,
+            Some(icon::SORT_ASCENDING),
+            if full[3] { "sorted on this page" } else { "" },
+            p.text_dim,
+            p.surface2,
+        )
+        .on_hover_text("console results sort the loaded page in the app; Shift+click adds a key");
+    }
+
+    // Right: page n of m, rows per page, go to row.
+    let mut right = left.new_child(
+        egui::UiBuilder::new()
+            .max_rect(right_rect)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    right.set_clip_rect(right_rect.intersect(outer_clip));
+    let ui = &mut right;
+    ui.spacing_mut().item_spacing.x = gap;
+    let r = ui.add(
+        egui::TextEdit::singleline(&mut t.goto_row)
+            .hint_text("row #")
+            .desired_width(56.0)
+            .font(TextStyle::Monospace),
+    );
+    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        out.goto = t
+            .goto_row
+            .trim()
+            .replace(',', "")
+            .parse::<usize>()
+            .ok()
+            .filter(|&n| n > 0);
+    }
+    if full[6] {
+        ui.label(RichText::new("go to").size(FS_SMALL).color(p.text_faint));
+    }
+    w::vsep(ui);
+    let mut size = page_size;
+    egui::ComboBox::from_id_salt(("page_size", t.uid))
+        .selected_text(RichText::new(size.to_string()).monospace())
+        .width(64.0)
+        .show_ui(ui, |ui| {
+            for s in PAGE_SIZES {
+                ui.selectable_value(&mut size, s, s.to_string());
             }
-            ui.label(RichText::new("go to").size(FS_SMALL).color(p.text_faint));
-            w::vsep(ui);
-            let mut size = page_size;
-            egui::ComboBox::from_id_salt(("page_size", t.uid))
-                .selected_text(RichText::new(size.to_string()).monospace())
-                .width(64.0)
-                .show_ui(ui, |ui| {
-                    for s in PAGE_SIZES {
-                        ui.selectable_value(&mut size, s, s.to_string());
-                    }
-                });
-            if size != page_size {
-                out.page_size = Some(size);
-            }
-            ui.label(
-                RichText::new("rows per page")
-                    .size(FS_SMALL)
-                    .color(p.text_faint),
-            );
-            if size_now > 0 && precise && total > 0 {
-                w::vsep(ui);
-                let pages = total.div_ceil(size_now.max(1));
-                let cur = offset / size_now.max(1) + 1;
-                ui.label(
-                    RichText::new(format!("page {cur} of {}", with_commas(pages)))
-                        .size(FS_SMALL)
-                        .color(p.text_dim),
-                );
-            }
-        });
-    });
+        })
+        .response
+        .on_hover_text("rows per page");
+    if size != page_size {
+        out.page_size = Some(size);
+    }
+    if full[5] {
+        ui.label(
+            RichText::new("rows per page")
+                .size(FS_SMALL)
+                .color(p.text_faint),
+        );
+    }
+    if let Some(x) = pages.filter(|_| full[1]) {
+        w::vsep(ui);
+        ui.label(RichText::new(x).size(FS_SMALL).color(p.text_dim));
+    }
     out
 }
 
@@ -2070,5 +2207,72 @@ mod tests {
         let ctid: Vec<String> = ["ctid", "a"].map(String::from).to_vec();
         assert_eq!(where_placeholder(&ctid, None, Some(0)), "a = …");
         assert_eq!(where_placeholder(&[], None, None), "…");
+    }
+}
+
+#[cfg(test)]
+mod pager_fit_tests {
+    use super::{Part, pager_fit};
+
+    fn parts() -> Vec<Part> {
+        vec![
+            Part {
+                full: 90.0,
+                reduced: 0.0,
+            }, // estimate
+            Part {
+                full: 70.0,
+                reduced: 0.0,
+            }, // page n of m
+            Part {
+                full: 60.0,
+                reduced: 30.0,
+            }, // count label
+            Part {
+                full: 120.0,
+                reduced: 30.0,
+            }, // Fetch more label
+        ]
+    }
+
+    #[test]
+    fn everything_in_full_when_it_fits() {
+        assert_eq!(pager_fit(1000.0, 400.0, &parts()), vec![true; 4]);
+    }
+
+    #[test]
+    fn the_estimate_goes_first_then_the_page_then_the_count_label() {
+        // 400 + 340 = 740 wanted.
+        assert_eq!(
+            pager_fit(700.0, 400.0, &parts()),
+            vec![false, true, true, true]
+        );
+        assert_eq!(
+            pager_fit(600.0, 400.0, &parts()),
+            vec![false, false, true, true]
+        );
+        assert_eq!(
+            pager_fit(560.0, 400.0, &parts()),
+            vec![false, false, false, true]
+        );
+        assert_eq!(
+            pager_fit(500.0, 400.0, &parts()),
+            vec![false, false, false, false]
+        );
+    }
+
+    #[test]
+    fn reduced_widths_never_exceed_the_space_when_it_can_fit() {
+        let ps = parts();
+        for avail in (450..800).step_by(7) {
+            let avail = avail as f32;
+            let full = pager_fit(avail, 400.0, &ps);
+            let used: f32 = 400.0
+                + ps.iter()
+                    .zip(&full)
+                    .map(|(x, f)| if *f { x.full } else { x.reduced })
+                    .sum::<f32>();
+            assert!(used <= avail, "{avail}: {used}");
+        }
     }
 }
