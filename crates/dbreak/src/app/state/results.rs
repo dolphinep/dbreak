@@ -95,6 +95,8 @@ pub(super) struct ResultOut {
     pub(super) ai: Option<Ask>,
     /// W4b: "Ask about this result".
     pub(super) ask_result: bool,
+    /// X9: let go of the result the session holds open.
+    pub(super) close_cursor: bool,
 }
 
 pub(super) struct Editing {
@@ -129,6 +131,12 @@ pub(super) struct ResultTab {
     /// X8: DBreak appended `LIMIT n` (+ OFFSET) to `sql` itself (explorer
     /// tables); the results toolbar says so and shows the statement sent.
     pub(super) limit_added: Option<usize>,
+    /// X9: `sql` is the user's own statement, paged by a stream cut
+    /// (`RunMode::Stream`): sent byte for byte, never with a LIMIT.
+    pub(super) streamed: bool,
+    /// X9: the session holds the rest of this result open; Fetch more /
+    /// Next page continue it instead of running the statement again.
+    pub(super) cursor_open: bool,
     pub(super) page: Option<Page>,
     pub(super) error: Option<String>,
     pub(super) affected: Option<u64>,

@@ -150,6 +150,41 @@ pub struct MysqlDriver {
     _tunnel: Option<Tunnel>,
     /// How to open a second connection (for `KILL QUERY`).
     opts: Opts,
+    /// X9: a stream-cut result left unread on `conn` (mysql_async keeps
+    /// the pending result on the connection; the server waits on the socket).
+    cursor: Option<MyCursor>,
+}
+
+/// X9: what continuing an open result needs.
+struct MyCursor {
+    columns: Vec<Column>,
+    /// Bound parameters went over the binary protocol.
+    binary: bool,
+    lookahead: Vec<Option<String>>,
+}
+
+/// X9: read up to `n` rows plus one look-ahead from the result pending on
+/// `conn` (the one a stream-cut run left there).
+async fn read_pending<P: mysql_async::prelude::Protocol>(
+    conn: &mut Conn,
+    kinds: &[TypeKind],
+    mut rows: Vec<Vec<Option<String>>>,
+    n: usize,
+) -> anyhow::Result<(Vec<Vec<Option<String>>>, Option<Vec<Option<String>>>)> {
+    let mut result = mysql_async::QueryResult::<'_, 'static, P>::new(&mut *conn);
+    while let Some(row) = result.next().await? {
+        let c: Vec<Option<String>> = kinds
+            .iter()
+            .enumerate()
+            .map(|(i, k)| text_of(row.as_ref(i), *k))
+            .collect();
+        if rows.len() < n {
+            rows.push(c);
+        } else {
+            return Ok((rows, Some(c)));
+        }
+    }
+    Ok((rows, None))
 }
 
 /// Connection options; TLS on or off.
@@ -167,9 +202,13 @@ fn options(info: &ConnectionInfo, host: &str, port: u16, tls: Option<SslOpts>) -
         .client_found_rows(true)
         .ssl_opts(tls)
         .connect_attribute("program_name", "dbreak");
+    // X9: a stream-cut result waits on the socket until Fetch more; the
+    // default `net_write_timeout` (60 s) would drop the connection under it.
+    let mut init = vec!["SET SESSION net_write_timeout = 3600"];
     if info.read_only {
-        b = b.init(vec!["SET SESSION TRANSACTION READ ONLY"]);
+        init.push("SET SESSION TRANSACTION READ ONLY");
     }
+    b = b.init(init);
     b.into()
 }
 
@@ -233,8 +272,18 @@ impl MysqlDriver {
             conn,
             _tunnel: tunnel,
             opts,
+            cursor: None,
         })
     }
+}
+
+/// X9: `KILL QUERY <id>` from a second connection, awaited (so it cannot
+/// land on the next statement of the session).
+async fn kill_query_now(opts: Opts, id: u32) -> anyhow::Result<()> {
+    let mut c = Conn::new(opts).await?;
+    c.query_drop(format!("KILL QUERY {id}")).await?;
+    c.disconnect().await?;
+    Ok(())
 }
 
 /// `KILL QUERY <id>` from a second connection (MySQL has no cancel packet).
@@ -259,23 +308,29 @@ async fn run(
     offset: usize,
     page_size: usize,
     mode: RunMode,
-) -> anyhow::Result<RunOutcome> {
+) -> anyhow::Result<(RunOutcome, Option<MyCursor>)> {
+    // X9: a Stream run of a read stops after the look-ahead row.
+    let cut = mode == RunMode::Stream && MYSQL.is_read(sql);
     if params.is_empty() {
         let result = conn.query_iter(sql).await?;
-        collect(result, offset, page_size, mode).await
+        collect(result, offset, page_size, mode, cut, false).await
     } else {
         let result = conn.exec_iter(sql, params_of(params)).await?;
-        collect(result, offset, page_size, mode).await
+        collect(result, offset, page_size, mode, cut, true).await
     }
 }
 
-/// One page out of a result, whichever protocol carried it.
+/// One page out of a result, whichever protocol carried it. With `cut`,
+/// stops after `page_size` rows and one look-ahead and leaves the rest
+/// pending on the connection.
 async fn collect<P: mysql_async::prelude::Protocol>(
     mut result: mysql_async::QueryResult<'_, 'static, P>,
     offset: usize,
     page_size: usize,
     mode: RunMode,
-) -> anyhow::Result<RunOutcome> {
+    cut: bool,
+    binary: bool,
+) -> anyhow::Result<(RunOutcome, Option<MyCursor>)> {
     let columns: Vec<Column> = result
         .columns_ref()
         .iter()
@@ -284,22 +339,52 @@ async fn collect<P: mysql_async::prelude::Protocol>(
     if columns.is_empty() {
         let n = result.affected_rows();
         result.drop_result().await?;
-        return Ok(RunOutcome::Affected(n));
+        return Ok((RunOutcome::Affected(n), None));
     }
     let kinds: Vec<TypeKind> = columns.iter().map(|c| c.kind).collect();
+    let text = |row: &Row| -> Vec<Option<String>> {
+        kinds
+            .iter()
+            .enumerate()
+            .map(|(i, k)| text_of(row.as_ref(i), *k))
+            .collect()
+    };
+    if cut {
+        let mut seen = 0usize;
+        let mut kept: Vec<Vec<Option<String>>> = Vec::new();
+        while let Some(row) = result.next().await? {
+            seen += 1;
+            if seen <= offset {
+                continue;
+            }
+            if kept.len() < page_size.max(1) {
+                kept.push(text(&row));
+                continue;
+            }
+            // More rows exist: leave the rest pending on the connection.
+            let lookahead = text(&row);
+            drop(result);
+            let page = cut_page(columns.clone(), kept, offset, page_size, true);
+            let cursor = MyCursor {
+                columns,
+                binary,
+                lookahead,
+            };
+            return Ok((RunOutcome::Rows(page), Some(cursor)));
+        }
+        result.drop_result().await?;
+        return Ok((
+            RunOutcome::Rows(cut_page(columns, kept, offset, page_size, false)),
+            None,
+        ));
+    }
     let mut page = PageBuilder::new(offset, page_size, mode);
     while let Some(row) = result.next().await? {
-        page.push(
-            kinds
-                .iter()
-                .enumerate()
-                .map(|(i, k)| text_of(row.as_ref(i), *k))
-                .collect(),
-        );
+        page.push(text(&row));
     }
     // A CALL can return several result sets; the first one is shown.
     result.drop_result().await?;
-    Ok(RunOutcome::Rows(page.finish(columns)))
+    Ok((RunOutcome::Rows(page.finish(columns)), None))
 }
 
 /// Referential rule words (`CASCADE`, `SET NULL`) → `pg_constraint` codes.
@@ -763,7 +848,75 @@ impl Driver for MysqlDriver {
         page_size: usize,
         mode: RunMode,
     ) -> DbFuture<'a, RunOutcome> {
-        Box::pin(run(&mut self.conn, sql, params, offset, page_size, mode))
+        Box::pin(async move {
+            self.cursor = None;
+            let (outcome, cursor) =
+                run(&mut self.conn, sql, params, offset, page_size, mode).await?;
+            self.cursor = cursor;
+            Ok(outcome)
+        })
+    }
+    fn fetch_more(&mut self, offset: usize, page_size: usize) -> DbFuture<'_, Page> {
+        Box::pin(async move {
+            let Some(mut c) = self.cursor.take() else {
+                anyhow::bail!("no open result on this session");
+            };
+            let kinds: Vec<TypeKind> = c.columns.iter().map(|x| x.kind).collect();
+            let first = vec![std::mem::take(&mut c.lookahead)];
+            let n = page_size.max(1);
+            let (rows, next) = if c.binary {
+                read_pending::<mysql_async::BinaryProtocol>(&mut self.conn, &kinds, first, n)
+                    .await?
+            } else {
+                read_pending::<mysql_async::TextProtocol>(&mut self.conn, &kinds, first, n).await?
+            };
+            let more = next.is_some();
+            let page = cut_page(c.columns.clone(), rows, offset, page_size, more);
+            if let Some(l) = next {
+                c.lookahead = l;
+                self.cursor = Some(c);
+            }
+            Ok(page)
+        })
+    }
+    /// `KILL QUERY` from a second connection, awaited, then the rows
+    /// already on the wire are read and dropped. Only the statement stops:
+    /// an open transaction stays open (MySQL rolls back the statement only).
+    fn close_cursor(&mut self, _in_tx: bool) -> DbFuture<'_, CursorEnd> {
+        Box::pin(async move {
+            let Some(c) = self.cursor.take() else {
+                return Ok(CursorEnd::None);
+            };
+            let killed = kill_query_now(self.opts.clone(), self.conn.id()).await;
+            if let Err(e) = &killed {
+                tracing::warn!("KILL QUERY failed ({e}); reading the rest instead");
+            }
+            let drained = if c.binary {
+                mysql_async::QueryResult::<'_, 'static, mysql_async::BinaryProtocol>::new(
+                    &mut self.conn,
+                )
+                .drop_result()
+                .await
+            } else {
+                mysql_async::QueryResult::<'_, 'static, mysql_async::TextProtocol>::new(
+                    &mut self.conn,
+                )
+                .drop_result()
+                .await
+            };
+            Ok(match drained {
+                // 1317: "Query execution was interrupted".
+                Err(mysql_async::Error::Server(e)) if e.code == 1317 => CursorEnd::Cancelled,
+                Err(e) => {
+                    tracing::warn!("closing the open result: {e}");
+                    CursorEnd::Cancelled
+                }
+                Ok(()) => CursorEnd::Finished,
+            })
+        })
+    }
+    fn has_cursor(&self) -> bool {
+        self.cursor.is_some()
     }
     fn batch<'a>(&'a mut self, sql: &'a str) -> DbFuture<'a, ()> {
         Box::pin(async move { Ok(self.conn.query_drop(sql).await?) })

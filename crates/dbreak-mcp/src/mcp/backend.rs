@@ -116,7 +116,8 @@ impl Db for DbBackend {
                     Group::None => String::new(),
                     g => g.label().to_owned(),
                 },
-                read_only: s.ds.read_only,
+                read_only: s.ds.guarded(),
+                access: s.ds.access().label().to_owned(),
             })
             .collect()
     }
@@ -154,11 +155,20 @@ impl Db for DbBackend {
                 params: Vec::new(),
                 offset: 0,
                 page_size: limit,
-                mode: RunMode::Console,
+                // Stream: DBreak stops reading after `limit` rows; the SQL is
+                // sent exactly as checked, no LIMIT is added to it.
+                mode: RunMode::Stream,
             });
             loop {
                 match s.db.recv_timeout(QUERY_TIMEOUT) {
-                    Some(Response::Rows { id: i, page, .. }) if i == id => return Ok(page),
+                    Some(Response::Rows { id: i, page, .. }) if i == id => {
+                        if !page.precise {
+                            // More rows exist: cancel / drain the open cursor
+                            // so the session is free for the next call.
+                            s.db.send(Request::CloseCursor);
+                        }
+                        return Ok(page);
+                    }
                     Some(Response::Affected { id: i, .. }) if i == id => {
                         return Err("the statement returned no rows".into());
                     }

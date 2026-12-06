@@ -812,6 +812,14 @@ impl DBreakApp {
 
     /// Close result tab `ti` of console `ci`, fixing the request → tab map.
     pub(super) fn close_result(&mut self, ci: usize, ti: usize) {
+        // X9: closing the tab of an open result frees it on the server.
+        if self.consoles[ci]
+            .tabs
+            .get(ti)
+            .is_some_and(|t| t.cursor_open)
+        {
+            self.close_open_result(ci);
+        }
         let c = &mut self.consoles[ci];
         if ti >= c.tabs.len() {
             return;
@@ -1145,6 +1153,21 @@ impl DBreakApp {
             .clicked()
         {
             self.execute_at_caret();
+        }
+        // X9: stop the running statement, transaction-aware (the tooltip
+        // says what the engine does to an open transaction).
+        let busy = self.console_busy();
+        let in_tx = self.consoles[self.active].in_tx;
+        let note = commands::cancel_note(self.dialect().engine(), in_tx);
+        if w::icon_button_enabled(
+            ui,
+            busy,
+            icon::STOP_CIRCLE,
+            &format!("Cancel the running statement: {note}"),
+        )
+        .clicked()
+        {
+            self.cancel_running();
         }
         w::toolbar_group(ui, |ui| {
             if w::icon_label_button(

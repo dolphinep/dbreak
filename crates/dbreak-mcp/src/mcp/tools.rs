@@ -22,7 +22,10 @@ pub struct SourceInfo {
     pub database: String,
     /// `prod`, `dev`, … or empty.
     pub group: String,
+    /// Read-only in the app (MCP sessions are always read-only).
     pub read_only: bool,
+    /// The source's access mode in the app: `read-only`, `read-write`, `full`.
+    pub access: String,
 }
 
 /// What the tools need from the databases.
@@ -79,7 +82,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
         ToolDef {
             name: "run_query",
             title: "Run a read-only query",
-            description: "Run ONE read-only statement (SELECT / WITH / VALUES / TABLE / SHOW / EXPLAIN without ANALYZE / DESCRIBE) and return up to `limit` rows as JSON. Writes, DDL and multiple statements are refused; the session is read-only as well.",
+            description: "Run ONE read-only statement (SELECT / WITH / VALUES / TABLE / SHOW / EXPLAIN without ANALYZE / DESCRIBE) and return up to `limit` rows as JSON. The SQL is sent as written: DBreak stops reading after `limit` rows (no LIMIT is added; `applied_limit` in the result says so). Writes, DDL and multiple statements are refused; the session is read-only as well.",
             schema: json!({
                 "type": "object",
                 "properties": {
@@ -231,6 +234,10 @@ fn page_json(p: &Page, limit: usize) -> Value {
         "rows": rows,
         "row_count": rows.len(),
         "truncated": truncated,
+        // Visible limit (X9): DBreak stopped reading after this many rows;
+        // the SQL itself ran as written, with no LIMIT added.
+        "applied_limit": limit,
+        "limit_method": "stream cut: DBreak stopped reading after applied_limit rows; the SQL was sent as written",
     })
 }
 
@@ -348,6 +355,7 @@ pub fn call(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<String
                         "database": s.database,
                         "group": s.group,
                         "read_only": s.read_only,
+                        "access": s.access,
                     })
                 })
                 .collect(),
@@ -486,6 +494,7 @@ mod tests {
                 database: "shop".into(),
                 group: "prod".into(),
                 read_only: true,
+                access: "read-only".into(),
             }]
         }
         fn dialect(&self, source: &str) -> Result<&'static dyn Dialect, String> {
@@ -625,6 +634,8 @@ mod tests {
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["row_count"], 3);
         assert_eq!(v["truncated"], true);
+        assert_eq!(v["applied_limit"], 3);
+        assert!(v["limit_method"].as_str().unwrap().contains("as written"));
         assert_eq!(v["rows"][0][1], Value::Null);
         assert_eq!(v["columns"][1]["name"], "name");
         assert_eq!(

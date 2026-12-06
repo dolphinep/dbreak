@@ -523,6 +523,42 @@ impl DBreakApp {
                             ));
                             ui.add_space(S2);
                         }
+                        // X9: a console result cut by DBreak (the SQL went
+                        // out as typed): say so, and whether the rest is
+                        // still open on the session.
+                        if t.streamed
+                            && let Some(pg) = t.page.as_ref().filter(|pg| !pg.precise)
+                        {
+                            let n = with_commas(pg.offset + pg.rows.len());
+                            let (text, tip) = if t.cursor_open {
+                                (
+                                    format!("{} showing first {n} rows · more available", icon::INFO),
+                                    "DBreak stopped reading after these rows; your SQL was sent as written \
+                                     (no LIMIT added). Fetch more continues the same result on the server. \
+                                     Running anything else in this console closes it (see docs/SAFETY.md).",
+                                )
+                            } else {
+                                (
+                                    format!("{} showing first {n} rows · more exist", icon::INFO),
+                                    "DBreak stopped reading after these rows; your SQL was sent as written \
+                                     (no LIMIT added). The open result was closed, so Fetch more runs the \
+                                     statement again and skips the rows already shown.",
+                                )
+                            };
+                            ui.label(RichText::new(text).size(FS_SMALL).color(p.yolk_text))
+                                .on_hover_text(tip);
+                            if t.cursor_open
+                                && w::icon_button(
+                                    ui,
+                                    icon::X,
+                                    "close the open result on the server (frees its snapshot and locks)",
+                                )
+                                .clicked()
+                            {
+                                o.close_cursor = true;
+                            }
+                            ui.add_space(S2);
+                        }
                         ui.label(
                             RichText::new(format!("{} {elapsed} ms", icon::TIMER))
                                 .size(FS_SMALL)

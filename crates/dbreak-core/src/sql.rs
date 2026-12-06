@@ -675,6 +675,26 @@ pub fn class_words(w: &[String]) -> Class {
     }
 }
 
+/// X9: how a statement typed in a console moves the session's transaction:
+/// `Some(true)` opens one (`BEGIN`, `START TRANSACTION`), `Some(false)` ends
+/// it (`COMMIT`, `END`, `ROLLBACK` but not `ROLLBACK TO`, `ABORT`,
+/// `PREPARE TRANSACTION`; with `ddl_commits`, MySQL's implicit commit
+/// before DDL), `None` leaves it as it was.
+pub fn tx_effect(text: &str, ddl_commits: bool) -> Option<bool> {
+    let w = words(text);
+    let first = w.first()?.as_str();
+    let second = w.get(1).map(String::as_str).unwrap_or("");
+    match first {
+        "begin" => Some(true),
+        "start" if second == "transaction" => Some(true),
+        "commit" | "end" | "abort" => Some(false),
+        "rollback" if !w.iter().any(|x| x == "to") => Some(false),
+        "prepare" if second == "transaction" => Some(false),
+        _ if ddl_commits && class_words(&w).effect == Effect::Ddl => Some(false),
+        _ => None,
+    }
+}
+
 /// The DML class of verb `verb`: UPDATE / DELETE without any WHERE touch
 /// every row (destructive).
 fn dml_class(verb: &str, w: &[String]) -> Class {
@@ -819,6 +839,29 @@ mod tests {
         ] {
             assert_eq!(classify(s), Access::Read, "{s}");
         }
+    }
+
+    #[test]
+    fn transaction_effect_of_console_statements() {
+        for (sql, want) in [
+            ("begin", Some(true)),
+            ("BEGIN TRANSACTION ISOLATION LEVEL SERIALIZABLE", Some(true)),
+            ("start transaction read only", Some(true)),
+            ("commit", Some(false)),
+            ("end", Some(false)),
+            ("rollback", Some(false)),
+            ("rollback to savepoint a", None),
+            ("savepoint a", None),
+            ("prepare transaction 'x'", Some(false)),
+            ("select 1", None),
+            ("-- begin\nselect 1", None),
+            ("create table t (a int)", None),
+        ] {
+            assert_eq!(tx_effect(sql, false), want, "{sql}");
+        }
+        // MySQL commits before DDL.
+        assert_eq!(tx_effect("create table t (a int)", true), Some(false));
+        assert_eq!(tx_effect("insert into t values (1)", true), None);
     }
 
     #[test]

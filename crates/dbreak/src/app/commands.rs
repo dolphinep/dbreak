@@ -157,13 +157,16 @@ impl DBreakApp {
         } else {
             (st.text, Vec::new())
         };
+        // X9: the user's statement goes out byte for byte; the row limit
+        // is a stream cut on the session, never a LIMIT added to the text.
+        self.consoles[ci].tabs[tab].streamed = true;
         self.consoles[ci].db.send(Request::Run {
             id,
             sql: text,
             params,
             offset: 0,
             page_size: self.page_size,
-            mode: RunMode::Console,
+            mode: RunMode::Stream,
         });
     }
 
@@ -186,9 +189,25 @@ impl DBreakApp {
     /// (the worker is busy with it, so this goes out of band).
     pub(super) fn cancel_running(&mut self) {
         if self.consoles[self.active].db.cancel() {
-            self.log("cancel requested", false);
+            let note = cancel_note(self.dialect().engine(), self.consoles[self.active].in_tx);
+            self.log(format!("cancel requested: {note}"), false);
         } else {
             self.log("this session cannot cancel a running statement", true);
+        }
+    }
+
+    /// X9: is a statement of the active console on its way (the Cancel
+    /// button is enabled)?
+    pub(super) fn console_busy(&self) -> bool {
+        let c = &self.consoles[self.active];
+        c.chain_id.is_some() || c.tabs.iter().any(|t| t.running)
+    }
+
+    /// X9: let go of the result the active console's session holds open
+    /// (the "more available" chip's close button, or its tab closing).
+    pub(super) fn close_open_result(&mut self, ci: usize) {
+        if self.consoles[ci].tabs.iter().any(|t| t.cursor_open) {
+            self.consoles[ci].db.send(Request::CloseCursor);
         }
     }
 
@@ -331,10 +350,13 @@ impl DBreakApp {
                     None => (s, RunMode::LastPage),
                 }
             }
+            // X9: console statements are paged by a stream cut (the open
+            // result continues at its offset; elsewhere it runs again and
+            // skips rows client-side). Last page reads everything.
             _ => (
                 t.sql.clone(),
                 if offset.is_some() {
-                    RunMode::Console
+                    RunMode::Stream
                 } else {
                     RunMode::LastPage
                 },
@@ -347,6 +369,7 @@ impl DBreakApp {
         t.running = true;
         t.sql = sql_text.clone();
         t.limit_added = limit_added;
+        t.streamed = mode == RunMode::Stream;
         t.editing = None;
         self.consoles[self.active].db.send(Request::Run {
             id,
@@ -595,6 +618,9 @@ impl DBreakApp {
         if o.count {
             self.count_rows(active);
         }
+        if o.close_cursor {
+            self.close_open_result(self.active);
+        }
         if let Some(n) = o.page_size {
             self.page_size = n;
             o.nav = Some(Nav::Offset(0));
@@ -669,6 +695,25 @@ impl DBreakApp {
                 c.ignore_errors = true;
                 self.advance_chain(ci);
             }
+        }
+    }
+}
+
+/// X9: what Cancel does to the session, per engine and transaction state
+/// (the button's tooltip and the Output line).
+pub(super) fn cancel_note(engine: db::Engine, in_tx: bool) -> &'static str {
+    match (engine, in_tx) {
+        (db::Engine::Postgres, false) => "PostgreSQL stops the statement (cancel request)",
+        (db::Engine::Postgres, true) => {
+            "PostgreSQL stops the statement and aborts your open transaction (DBreak rolls it back)"
+        }
+        (db::Engine::Mysql, false) => "MySQL stops the statement (KILL QUERY)",
+        (db::Engine::Mysql, true) => {
+            "MySQL stops the statement (KILL QUERY); your transaction stays open"
+        }
+        (db::Engine::Sqlite, false) => "SQLite interrupts the statement",
+        (db::Engine::Sqlite, true) => {
+            "SQLite interrupts the statement; an interrupted write rolls the transaction back"
         }
     }
 }

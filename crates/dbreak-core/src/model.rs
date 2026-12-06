@@ -81,6 +81,33 @@ pub enum RunMode {
     /// Last page of a console/table statement: stream everything through a
     /// ring buffer of `page_size` rows and keep the tail.
     LastPage,
+    /// X9: console statement, sent exactly as written, with a stream cut:
+    /// `offset` rows are skipped client-side, `page_size` rows are kept and
+    /// one more is read as a look-ahead. When more rows remain, a read keeps
+    /// the rest open on the session (the next `Stream` request at that
+    /// offset continues it) and the page says "N+"; a write is read to the
+    /// end (stopping it would undo it). See `docs/SAFETY.md`.
+    Stream,
+}
+
+/// X9: the page of a stream cut: `rows` from `offset`, `more` = the
+/// look-ahead found another row (total shown as "N+").
+pub fn cut_page(
+    columns: Vec<Column>,
+    rows: Vec<Vec<Option<String>>>,
+    offset: usize,
+    page_size: usize,
+    more: bool,
+) -> Page {
+    let end = offset + rows.len();
+    Page {
+        columns,
+        rows,
+        offset,
+        page_size,
+        total: if more { end + 1 } else { end },
+        precise: !more,
+    }
 }
 
 /// One DML statement of a submit, with text-format bind parameters.
@@ -237,7 +264,11 @@ impl PageBuilder {
             mode,
             offset,
             page_size,
-            skip: if mode == RunMode::Console { offset } else { 0 },
+            skip: if matches!(mode, RunMode::Console | RunMode::Stream) {
+                offset
+            } else {
+                0
+            },
             want: page_size.saturating_add(1),
             seen: 0,
             rows: Vec::new(),
@@ -274,7 +305,8 @@ impl PageBuilder {
             ..
         } = self;
         match mode {
-            RunMode::Console => {
+            // A Stream page built here was read to the end (a write).
+            RunMode::Console | RunMode::Stream => {
                 rows.truncate(page_size);
                 let shown_end = offset + rows.len();
                 Page {

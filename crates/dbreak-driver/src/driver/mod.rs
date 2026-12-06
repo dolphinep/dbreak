@@ -27,7 +27,7 @@ pub mod sqlite;
 pub use crate::dialect::{Dialect, dialect};
 pub use crate::model::{
     Column, ColumnInfo, ConstraintInfo, DEFAULT_PAGE_SIZE, Dml, Engine, IndexInfo, Page,
-    PageBuilder, RoutineInfo, RunMode, TableInfo, TypeKind, fk_action,
+    PageBuilder, RoutineInfo, RunMode, TableInfo, TypeKind, cut_page, fk_action,
 };
 
 // ------------------------------------------------------------------ dialect
@@ -90,6 +90,63 @@ pub trait Driver {
     /// empty where the engine has none.
     fn load_routines(&mut self) -> DbFuture<'_, Vec<RoutineInfo>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+    /// X9: continue the result a [`RunMode::Stream`] run left open:
+    /// `page_size` rows from `offset` (the rows delivered so far), with the
+    /// same look-ahead. Fails when nothing is open.
+    fn fetch_more(&mut self, _offset: usize, _page_size: usize) -> DbFuture<'_, Page> {
+        Box::pin(async { Err(anyhow::anyhow!("no open result on this session")) })
+    }
+    /// X9: let go of the open result, if any, without hurting the user's
+    /// transaction (`in_tx`): see [`CursorEnd`] and `docs/SAFETY.md`.
+    fn close_cursor(&mut self, _in_tx: bool) -> DbFuture<'_, CursorEnd> {
+        Box::pin(async { Ok(CursorEnd::None) })
+    }
+    /// X9: a `Stream` run left rows unread on this session.
+    fn has_cursor(&self) -> bool {
+        false
+    }
+    /// X9: the engine's own answer to "is a transaction open?", where it
+    /// has one (SQLite: not in autocommit); `None` = only the statements
+    /// tell ([`crate::sql::tx_effect`]).
+    fn in_transaction(&mut self) -> DbFuture<'_, Option<bool>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+/// X9: how an open result (a stream cut) was let go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorEnd {
+    /// Nothing was open.
+    None,
+    /// The server stopped the statement: PostgreSQL's cancel request
+    /// (outside a transaction only), MySQL's `KILL QUERY`.
+    Cancelled,
+    /// Inside the user's PostgreSQL transaction, where a cancel would abort
+    /// it: the rest was read and thrown away (this many rows).
+    Drained(u64),
+    /// Let go without more work on the server (SQLite: the statement is
+    /// finalized, nothing more is stepped).
+    Closed,
+    /// The rest of the result had arrived already.
+    Finished,
+}
+
+impl CursorEnd {
+    /// One line for the Output panel.
+    pub fn note(self) -> String {
+        match self {
+            CursorEnd::None => String::new(),
+            CursorEnd::Cancelled => {
+                "open result closed: the query was stopped on the server".into()
+            }
+            CursorEnd::Drained(n) => format!(
+                "open result closed inside your transaction: {n} more rows read and dropped \
+                 (a cancel would have aborted the transaction)"
+            ),
+            CursorEnd::Closed => "open result closed".into(),
+            CursorEnd::Finished => "open result closed (it had ended)".into(),
+        }
     }
 }
 
@@ -309,6 +366,9 @@ pub enum Request {
     },
     /// W2c: functions / procedures of the session's database.
     LoadRoutines,
+    /// X9: let go of the result a `Stream` run left open (also done before
+    /// any other request on the session).
+    CloseCursor,
     /// W2c: Import from CSV — read the file, run the prelude (CREATE /
     /// TRUNCATE) and the rows in one transaction; `cancel` rolls it back.
     Import {
@@ -366,6 +426,9 @@ pub enum Response {
     },
     /// W2c: functions / procedures (answer to `LoadRoutines`).
     Routines(Vec<RoutineInfo>),
+    /// X9: the result a `Stream` run left open is closed now (before the
+    /// next request, or on `CloseCursor`); `Fetch more` re-runs it.
+    CursorClosed(CursorEnd),
     /// W2c: an import wrote this many rows so far (of `total`).
     ImportProgress {
         id: u64,
@@ -460,8 +523,67 @@ impl DbHandle {
 
 struct Session {
     driver: Box<dyn Driver>,
-    /// An explicit transaction is open (manual mode, or a submit in progress).
+    /// An explicit transaction is open (manual mode, a submit in progress,
+    /// or X9: a `BEGIN` typed in the console).
     in_tx: bool,
+    /// X9: the statement whose result the driver holds open (stream cut).
+    cursor: Option<OpenCursor>,
+}
+
+/// X9: what a `Stream` request must match to continue the open result.
+struct OpenCursor {
+    sql: String,
+    params: Vec<Option<String>>,
+    /// Offset of the next row the driver will hand out.
+    pos: usize,
+}
+
+impl Session {
+    /// X9: close the open result (if any) before another request uses the
+    /// connection.
+    fn close_cursor(&mut self, rt: &tokio::runtime::Runtime) -> Option<CursorEnd> {
+        self.cursor.take()?;
+        if !self.driver.has_cursor() {
+            return None;
+        }
+        Some(match rt.block_on(self.driver.close_cursor(self.in_tx)) {
+            Ok(end) => end,
+            Err(e) => {
+                tracing::warn!("closing the open result: {}", describe(&e));
+                CursorEnd::Closed
+            }
+        })
+    }
+
+    /// X9: after a console statement: follow BEGIN / COMMIT typed by the
+    /// user, or ask the engine where it can tell, and report a change.
+    fn sync_tx(
+        &mut self,
+        rt: &tokio::runtime::Runtime,
+        sql: Option<&str>,
+        extra: &mut Vec<Response>,
+    ) {
+        let d = self.driver.dialect();
+        let mut now = sql.and_then(|s| crate::sql::tx_effect(s, !d.transactional_ddl()));
+        if !self.driver.has_cursor()
+            && let Ok(Some(engine)) = rt.block_on(self.driver.in_transaction())
+        {
+            now = Some(engine);
+        }
+        if let Some(v) = now
+            && v != self.in_tx
+        {
+            self.in_tx = v;
+            extra.push(Response::Tx {
+                in_tx: v,
+                note: if v {
+                    "transaction started".into()
+                } else {
+                    "transaction ended".into()
+                },
+            });
+        }
+    }
 }
 
 impl Session {
@@ -495,9 +617,37 @@ fn worker(
     };
 
     while let Ok(req) = rx.recv() {
+        // X9: a request that does not continue the open result closes it
+        // first (transaction-aware, see `Driver::close_cursor`).
+        if let Some(s) = &mut session {
+            let continues = match &req {
+                Request::Run {
+                    mode: RunMode::Stream,
+                    sql,
+                    params,
+                    offset,
+                    ..
+                } => s
+                    .cursor
+                    .as_ref()
+                    .is_some_and(|c| c.sql == *sql && c.params == *params && c.pos == *offset),
+                _ => false,
+            };
+            if !continues
+                && s.cursor.is_some()
+                && let Some(end) = s.close_cursor(rt)
+            {
+                let _ = tx.send(Response::CursorClosed(end));
+            }
+        }
         let started = Instant::now();
         let mut extra: Vec<Response> = Vec::new();
         let response = match req {
+            Request::CloseCursor => {
+                // Closed above, when one was open.
+                repaint();
+                continue;
+            }
             Request::Connect(mut info) => match info
                 .resolve_password()
                 .map_err(anyhow::Error::msg)
@@ -509,6 +659,7 @@ fn worker(
                     session = Some(Session {
                         driver,
                         in_tx: false,
+                        cursor: None,
                     });
                     Response::Connected(info.label())
                 }
@@ -535,20 +686,49 @@ fn worker(
                 mode,
             } => match &mut session {
                 Some(s) => {
-                    let result = rt.block_on(s.driver.run(&sql, &params, offset, page_size, mode));
+                    // X9: the open result of this very statement, at this
+                    // offset: continue it instead of running it again.
+                    let continues = s.cursor.is_some();
+                    let result = if continues {
+                        rt.block_on(s.driver.fetch_more(offset, page_size))
+                            .map(RunOutcome::Rows)
+                    } else {
+                        rt.block_on(s.driver.run(&sql, &params, offset, page_size, mode))
+                    };
+                    if mode == RunMode::Stream
+                        && s.driver.has_cursor()
+                        && let Ok(RunOutcome::Rows(page)) = &result
+                    {
+                        s.cursor = Some(OpenCursor {
+                            sql: sql.clone(),
+                            params: params.clone(),
+                            pos: page.offset + page.rows.len(),
+                        });
+                    } else {
+                        s.cursor = None;
+                    }
                     match result {
-                        Ok(RunOutcome::Rows(page)) => Response::Rows {
-                            id,
-                            page,
-                            elapsed_ms: started.elapsed().as_millis(),
-                        },
-                        Ok(RunOutcome::Affected(count)) => Response::Affected {
-                            id,
-                            count,
-                            elapsed_ms: started.elapsed().as_millis(),
-                        },
+                        Ok(RunOutcome::Rows(page)) => {
+                            if !continues {
+                                s.sync_tx(rt, Some(&sql), &mut extra);
+                            }
+                            Response::Rows {
+                                id,
+                                page,
+                                elapsed_ms: started.elapsed().as_millis(),
+                            }
+                        }
+                        Ok(RunOutcome::Affected(count)) => {
+                            s.sync_tx(rt, Some(&sql), &mut extra);
+                            Response::Affected {
+                                id,
+                                count,
+                                elapsed_ms: started.elapsed().as_millis(),
+                            }
+                        }
                         Err(e) => {
                             s.rollback_after_error(rt, &mut extra);
+                            s.sync_tx(rt, None, &mut extra);
                             Response::Error {
                                 id: Some(id),
                                 message: describe(&e),

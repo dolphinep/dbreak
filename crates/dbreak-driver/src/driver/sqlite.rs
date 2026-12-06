@@ -20,6 +20,144 @@ pub struct SqliteDriver {
     interrupt: Arc<InterruptHandle>,
     /// How to reopen the file (read-only on / off).
     target: Target,
+    /// X9: the rest of a stream-cut result, stepped on demand.
+    cursor: Option<LiteCursor>,
+}
+
+/// X9: rows of one batch and whether more follow.
+type Batch = anyhow::Result<(Vec<Vec<Option<String>>>, bool)>;
+
+/// X9: an open result: a thread holds the connection lock and the stepped
+/// statement, hands out `n` rows per request and finalizes the statement
+/// (stepping no further) when the request channel closes.
+struct LiteCursor {
+    ask: Sender<usize>,
+    rows: Receiver<Batch>,
+    thread: thread::JoinHandle<()>,
+    columns: Vec<Column>,
+}
+
+/// What the cursor thread answers first.
+enum Head {
+    Rows(Vec<Column>, Vec<Vec<Option<String>>>, bool),
+    Affected(u64),
+}
+
+/// X9: run a read on its own thread with a stream cut: skip `offset`
+/// rows, keep `page_size`, look one further; keep stepping only when asked.
+fn open_cursor(
+    conn: Arc<Mutex<Connection>>,
+    sql: String,
+    params: Vec<Option<String>>,
+    offset: usize,
+    page_size: usize,
+) -> anyhow::Result<(RunOutcome, Option<LiteCursor>)> {
+    use std::sync::mpsc;
+    let (ask_tx, ask_rx) = mpsc::channel::<usize>();
+    let (head_tx, head_rx) = mpsc::sync_channel::<anyhow::Result<Head>>(1);
+    let (rows_tx, rows_rx) = mpsc::sync_channel::<Batch>(1);
+    let thread = thread::Builder::new()
+        .name("dbreak-sqlite-cursor".into())
+        .spawn(move || {
+            let run = || -> anyhow::Result<()> {
+                let c = conn
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("connection lock poisoned"))?;
+                let mut stmt = c.prepare(&sql)?;
+                let n = stmt.column_count();
+                let args = params_from_iter(params.iter().map(|p| p.as_deref()));
+                if n == 0 {
+                    let affected = stmt.execute(args)? as u64;
+                    let _ = head_tx.send(Ok(Head::Affected(affected)));
+                    return Ok(());
+                }
+                let names: Vec<String> = stmt.column_names().map(str::to_owned).collect();
+                let mut types: Vec<Option<String>> = stmt
+                    .columns()
+                    .map(|c| c.decl_type().map(|t| t.to_ascii_lowercase()))
+                    .collect();
+                let mut rows = stmt.query(args)?;
+                let mut next_row = |types: &mut Vec<Option<String>>| -> anyhow::Result<Option<Vec<Option<String>>>> {
+                    let Some(row) = rows.next()? else {
+                        return Ok(None);
+                    };
+                    let mut cells = Vec::with_capacity(n);
+                    for (i, ty) in types.iter_mut().enumerate() {
+                        let v = row.get_ref(i)?;
+                        if ty.is_none() {
+                            *ty = class_of(v).map(str::to_owned);
+                        }
+                        cells.push(text_of(v));
+                    }
+                    Ok(Some(cells))
+                };
+                for _ in 0..offset {
+                    if next_row(&mut types)?.is_none() {
+                        break;
+                    }
+                }
+                // Rows plus a look-ahead; `pending` is the look-ahead.
+                let mut pending: Option<Vec<Option<String>>> = None;
+                let mut batch = |want: usize,
+                                 types: &mut Vec<Option<String>>,
+                                 pending: &mut Option<Vec<Option<String>>>|
+                 -> anyhow::Result<(Vec<Vec<Option<String>>>, bool)> {
+                    let mut out: Vec<Vec<Option<String>>> = pending.take().into_iter().collect();
+                    while out.len() < want {
+                        match next_row(types)? {
+                            Some(r) => out.push(r),
+                            None => return Ok((out, false)),
+                        }
+                    }
+                    *pending = next_row(types)?;
+                    Ok((out, pending.is_some()))
+                };
+                let (first, more) = batch(page_size.max(1), &mut types, &mut pending)?;
+                let columns: Vec<Column> = names
+                    .iter()
+                    .zip(&types)
+                    .map(|(name, ty)| Column::new(name, ty.clone().unwrap_or_default(), &SQLITE))
+                    .collect();
+                if head_tx.send(Ok(Head::Rows(columns, first, more))).is_err() || !more {
+                    return Ok(());
+                }
+                // Step on only when asked; a closed channel finalizes.
+                while let Ok(want) = ask_rx.recv() {
+                    let b = batch(want.max(1), &mut types, &mut pending);
+                    let more = b.as_ref().is_ok_and(|(_, m)| *m);
+                    if rows_tx.send(b).is_err() || !more {
+                        break;
+                    }
+                }
+                Ok(())
+            };
+            if let Err(e) = run() {
+                let _ = head_tx.send(Err(e));
+            }
+        })?;
+    let head = head_rx
+        .recv()
+        .map_err(|_| anyhow::anyhow!("the SQLite cursor stopped"))??;
+    match head {
+        Head::Affected(n) => {
+            let _ = thread.join();
+            Ok((RunOutcome::Affected(n), None))
+        }
+        Head::Rows(columns, rows, more) => {
+            let page = cut_page(columns.clone(), rows, offset, page_size, more);
+            if !more {
+                let _ = thread.join();
+                return Ok((RunOutcome::Rows(page), None));
+            }
+            let cursor = LiteCursor {
+                ask: ask_tx,
+                rows: rows_rx,
+                thread,
+                columns,
+            };
+            Ok((RunOutcome::Rows(page), Some(cursor)))
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -117,6 +255,7 @@ impl SqliteDriver {
             interrupt: Arc::new(conn.get_interrupt_handle()),
             conn: Arc::new(Mutex::new(conn)),
             target,
+            cursor: None,
         })
     }
 
@@ -585,7 +724,69 @@ impl Driver for SqliteDriver {
     ) -> DbFuture<'a, RunOutcome> {
         let sql = sql.to_owned();
         let params = params.to_vec();
+        if mode == RunMode::Stream && SQLITE.is_read(&sql) {
+            // X9: a read is stepped only as far as the page needs.
+            let conn = self.conn.clone();
+            return Box::pin(async move {
+                let (outcome, cursor) = tokio::task::spawn_blocking(move || {
+                    open_cursor(conn, sql, params, offset, page_size)
+                })
+                .await??;
+                self.cursor = cursor;
+                Ok(outcome)
+            });
+        }
         self.blocking(move |c| run_blocking(c, &sql, &params, offset, page_size, mode))
+    }
+    fn fetch_more(&mut self, offset: usize, page_size: usize) -> DbFuture<'_, Page> {
+        Box::pin(async move {
+            let Some(c) = self.cursor.take() else {
+                anyhow::bail!("no open result on this session");
+            };
+            let (c, got) = tokio::task::spawn_blocking(move || {
+                let got = c
+                    .ask
+                    .send(page_size)
+                    .map_err(|_| anyhow::anyhow!("the SQLite cursor stopped"))
+                    .and_then(|()| {
+                        c.rows
+                            .recv()
+                            .map_err(|_| anyhow::anyhow!("the SQLite cursor stopped"))
+                    });
+                (c, got)
+            })
+            .await?;
+            let (rows, more) = got??;
+            let page = cut_page(c.columns.clone(), rows, offset, page_size, more);
+            if more {
+                self.cursor = Some(c);
+            } else {
+                let _ = c.thread.join();
+            }
+            Ok(page)
+        })
+    }
+    /// Closing the request channel makes the thread drop the statement
+    /// (finalized, nothing more is stepped) and the connection lock.
+    fn close_cursor(&mut self, _in_tx: bool) -> DbFuture<'_, CursorEnd> {
+        Box::pin(async move {
+            let Some(c) = self.cursor.take() else {
+                return Ok(CursorEnd::None);
+            };
+            drop(c.ask);
+            let thread = c.thread;
+            tokio::task::spawn_blocking(move || thread.join())
+                .await?
+                .ok();
+            Ok(CursorEnd::Closed)
+        })
+    }
+    fn has_cursor(&self) -> bool {
+        self.cursor.is_some()
+    }
+    /// `sqlite3_get_autocommit`: false while a transaction is open.
+    fn in_transaction(&mut self) -> DbFuture<'_, Option<bool>> {
+        self.blocking(|c| Ok(Some(!c.is_autocommit())))
     }
     fn batch<'a>(&'a mut self, sql: &'a str) -> DbFuture<'a, ()> {
         let sql = sql.to_owned();

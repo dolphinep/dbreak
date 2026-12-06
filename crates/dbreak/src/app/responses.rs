@@ -105,6 +105,8 @@ impl DBreakApp {
                             // "explain (…) select …" → "plan: select …"
                             t.title = format!("plan: {}", tab_title(plan::strip_explain(&t.sql)));
                         }
+                        // X9: a cut console result: the session holds the rest.
+                        t.cursor_open = t.streamed && !page.precise;
                         // X6 Fetch more: the next rows go under the loaded ones.
                         let append = std::mem::take(&mut t.append_next);
                         match t.page.as_mut() {
@@ -205,6 +207,17 @@ impl DBreakApp {
                         self.reload_page(tab, offset);
                         self.active = keep;
                     }
+                }
+            }
+            Response::CursorClosed(end) => {
+                // X9: the session let go of the open result; Fetch more on
+                // that tab runs the statement again from now on.
+                for t in &mut self.consoles[ci].tabs {
+                    t.cursor_open = false;
+                }
+                let note = end.note();
+                if !note.is_empty() {
+                    self.log(format!("{name}: {note}"), false);
                 }
             }
             Response::Tx { in_tx, note } => {

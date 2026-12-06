@@ -19,6 +19,16 @@ pub struct PgDriver {
     _tunnel: Option<Tunnel>,
     /// TLS used to reach the server (the cancel request needs the same).
     tls: Option<postgres_native_tls::MakeTlsConnector>,
+    /// X9: the rest of a stream-cut result. The server waits on the socket
+    /// (tokio-postgres reads no further than we ask), so nothing piles up.
+    cursor: Option<PgCursor>,
+}
+
+/// X9: an open simple-query stream and the look-ahead row already read.
+struct PgCursor {
+    stream: Pin<Box<tokio_postgres::SimpleQueryStream>>,
+    columns: Vec<Column>,
+    lookahead: Vec<Option<String>>,
 }
 
 impl PgDriver {
@@ -28,8 +38,48 @@ impl PgDriver {
             client,
             _tunnel: tunnel,
             tls,
+            cursor: None,
         })
     }
+
+    /// Send PostgreSQL's cancel request for this session and wait until the
+    /// server has it.
+    async fn cancel_now(&self) -> anyhow::Result<()> {
+        let token = self.client.cancel_token();
+        match &self.tls {
+            Some(t) => token.cancel_query(t.clone()).await?,
+            None => token.cancel_query(NoTls).await?,
+        }
+        Ok(())
+    }
+}
+
+/// The cells of one simple-query row.
+fn cells(row: &tokio_postgres::SimpleQueryRow) -> Vec<Option<String>> {
+    (0..row.len())
+        .map(|i| row.get(i).map(str::to_owned))
+        .collect()
+}
+
+/// X9: read up to `n` rows plus one look-ahead from an open stream.
+/// Returns the rows and the look-ahead (`None` = the stream ended).
+async fn read_rows(
+    stream: &mut Pin<Box<tokio_postgres::SimpleQueryStream>>,
+    mut rows: Vec<Vec<Option<String>>>,
+    n: usize,
+) -> anyhow::Result<(Vec<Vec<Option<String>>>, Option<Vec<Option<String>>>)> {
+    use futures_util::StreamExt;
+    while let Some(m) = stream.next().await {
+        if let SimpleQueryMessage::Row(row) = m? {
+            let c = cells(&row);
+            if rows.len() < n {
+                rows.push(c);
+            } else {
+                return Ok((rows, Some(c)));
+            }
+        }
+    }
+    Ok((rows, None))
 }
 
 impl Driver for PgDriver {
@@ -47,7 +97,70 @@ impl Driver for PgDriver {
         page_size: usize,
         mode: RunMode,
     ) -> DbFuture<'a, RunOutcome> {
-        Box::pin(run(&self.client, sql, offset, page_size, mode))
+        Box::pin(async move {
+            self.cursor = None;
+            let (outcome, cursor) = run(&self.client, sql, offset, page_size, mode).await?;
+            self.cursor = cursor;
+            Ok(outcome)
+        })
+    }
+    fn fetch_more(&mut self, offset: usize, page_size: usize) -> DbFuture<'_, Page> {
+        Box::pin(async move {
+            let Some(mut c) = self.cursor.take() else {
+                anyhow::bail!("no open result on this session");
+            };
+            let first = vec![std::mem::take(&mut c.lookahead)];
+            let (rows, next) = read_rows(&mut c.stream, first, page_size.max(1)).await?;
+            let more = next.is_some();
+            let page = cut_page(c.columns.clone(), rows, offset, page_size, more);
+            if let Some(l) = next {
+                c.lookahead = l;
+                self.cursor = Some(c);
+            }
+            Ok(page)
+        })
+    }
+    /// Outside a transaction: the cancel request stops the statement (it
+    /// only reads, so nothing is lost), then the stream is read to its end.
+    /// Inside the user's transaction a cancel would abort the transaction,
+    /// so the rest is read and dropped instead.
+    fn close_cursor(&mut self, in_tx: bool) -> DbFuture<'_, CursorEnd> {
+        Box::pin(async move {
+            use futures_util::StreamExt;
+            let Some(mut c) = self.cursor.take() else {
+                return Ok(CursorEnd::None);
+            };
+            if !in_tx {
+                self.cancel_now().await?;
+            }
+            let mut dropped = 0u64;
+            let mut cancelled = false;
+            while let Some(m) = c.stream.next().await {
+                match m {
+                    Ok(SimpleQueryMessage::Row(_)) => dropped += 1,
+                    Ok(_) => {}
+                    Err(e) => {
+                        let code = e.as_db_error().map(|d| d.code().code().to_owned());
+                        if code.as_deref() == Some("57014") {
+                            cancelled = true;
+                        } else {
+                            tracing::warn!("closing the open result: {e}");
+                        }
+                        // An error ends the statement; the stream ends too.
+                    }
+                }
+            }
+            Ok(if cancelled {
+                CursorEnd::Cancelled
+            } else if in_tx {
+                CursorEnd::Drained(dropped)
+            } else {
+                CursorEnd::Finished
+            })
+        })
+    }
+    fn has_cursor(&self) -> bool {
+        self.cursor.is_some()
     }
     fn batch<'a>(&'a mut self, sql: &'a str) -> DbFuture<'a, ()> {
         Box::pin(async move {
@@ -496,7 +609,8 @@ async fn run(
     offset: usize,
     page_size: usize,
     mode: RunMode,
-) -> anyhow::Result<RunOutcome> {
+) -> anyhow::Result<(RunOutcome, Option<PgCursor>)> {
+    use futures_util::StreamExt;
     // Column types come from a prepare (cheap); it fails for non-queries,
     // which is fine — we fall back to names only.
     let types: Vec<String> = match client.prepare(sql).await {
@@ -508,15 +622,20 @@ async fn run(
         Err(_) => Vec::new(),
     };
 
-    let messages = client.simple_query(sql).await?;
+    // X9: rows are read as they arrive (never the whole result in memory);
+    // a Stream run of a read stops after the look-ahead row.
+    let cut = mode == RunMode::Stream && PG.is_read(sql);
+    let mut stream = Box::pin(client.simple_query_raw(sql).await?);
     let mut columns: Vec<Column> = Vec::new();
     let mut page = PageBuilder::new(offset, page_size, mode);
+    let mut kept: Vec<Vec<Option<String>>> = Vec::new();
+    let mut seen = 0usize;
     let mut affected: Option<u64> = None;
     let column =
         |i: usize, name: &str| Column::new(name, types.get(i).cloned().unwrap_or_default(), &PG);
 
-    for m in messages {
-        match m {
+    while let Some(m) = stream.next().await {
+        match m? {
             SimpleQueryMessage::RowDescription(desc) => {
                 if columns.is_empty() {
                     columns = desc
@@ -535,11 +654,27 @@ async fn run(
                         .map(|(i, c)| column(i, c.name()))
                         .collect();
                 }
-                page.push(
-                    (0..row.len())
-                        .map(|i| row.get(i).map(str::to_owned))
-                        .collect(),
-                );
+                if !cut {
+                    page.push(cells(&row));
+                    continue;
+                }
+                seen += 1;
+                if seen <= offset {
+                    continue;
+                }
+                if kept.len() < page_size.max(1) {
+                    kept.push(cells(&row));
+                    continue;
+                }
+                // The look-ahead: more rows exist. Keep the rest open.
+                let lookahead = cells(&row);
+                let page = cut_page(columns.clone(), kept, offset, page_size, true);
+                let cursor = PgCursor {
+                    stream,
+                    columns,
+                    lookahead,
+                };
+                return Ok((RunOutcome::Rows(page), Some(cursor)));
             }
             SimpleQueryMessage::CommandComplete(n) => affected = Some(n),
             _ => {}
@@ -547,9 +682,15 @@ async fn run(
     }
 
     if columns.is_empty() {
-        return Ok(RunOutcome::Affected(affected.unwrap_or(0)));
+        return Ok((RunOutcome::Affected(affected.unwrap_or(0)), None));
     }
-    Ok(RunOutcome::Rows(page.finish(columns)))
+    if cut {
+        return Ok((
+            RunOutcome::Rows(cut_page(columns, kept, offset, page_size, false)),
+            None,
+        ));
+    }
+    Ok((RunOutcome::Rows(page.finish(columns)), None))
 }
 
 /// Stream the whole result of a query into a file through a server-side
