@@ -195,6 +195,9 @@ const SHOTS: &[Shot] = &[
     s("design-nm", "x3-nm", PG),
     s("erd-path", "x3-path", PG),
     s("erd-present", "x3-present", PG),
+    // X2
+    s("settings", "x2-settings", PG),
+    s("theme-editor", "x2-theme-editor", PG),
 ];
 
 /// The demo PostgreSQL from `demo/up.sh` (local Docker only), used when the

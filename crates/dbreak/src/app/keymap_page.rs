@@ -142,17 +142,201 @@ impl DBreakApp {
         }
     }
 
-    pub(super) fn keymap_window(&mut self, ctx: &egui::Context) {
-        if !self.keymap_page.open {
-            return;
-        }
-        let p = crate::ui::tokens::pal_ctx(ctx);
-        let mut open = true;
+    /// The keymap list (search, rows, conflicts, reset) — in the Keymap
+    /// window and on Settings → Keymap (X2).
+    pub(super) fn keymap_body(&mut self, ui: &mut egui::Ui, list_h: f32) {
+        let p = pal(ui);
         let k = km::current();
         let conflicts = k.conflicts();
         let mut new_k: Option<Keymap> = None;
         let capture = self.keymap_page.capture;
         let mut start_capture: Option<(Cmd, Option<usize>)> = None;
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        k != Keymap::default(),
+                        egui::Button::new(format!(
+                            "{}  Reset to defaults",
+                            icon::ARROW_COUNTER_CLOCKWISE
+                        )),
+                    )
+                    .clicked()
+                {
+                    let mut d = k.clone();
+                    d.reset_all();
+                    new_k = Some(d);
+                }
+                if conflicts.is_empty() {
+                    w::badge(ui, "no conflicts", p.success, p.surface2);
+                } else {
+                    w::badge(
+                        ui,
+                        &match conflicts.len() {
+                            1 => "1 conflict".to_owned(),
+                            n => format!("{n} conflicts"),
+                        },
+                        p.danger,
+                        p.danger_bg,
+                    );
+                }
+                search_box(ui, &mut self.keymap_page.search, "Search actions or keys…");
+            });
+        });
+        ui.label(
+            RichText::new(
+                "click a shortcut to change it, press the new keys (Esc cancels) · \
+                 grey rows are handled by their widget",
+            )
+            .size(FS_SMALL)
+            .color(p.text_faint),
+        );
+        ui.add_space(S1);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .max_height(list_h)
+            .show(ui, |ui| {
+                for area in Area::ALL {
+                    let rows: Vec<&km::Def> = DEFS
+                        .iter()
+                        .filter(|d| d.area == area)
+                        .filter(|d| row_matches(d, &k.chords(d.cmd), &self.keymap_page.search))
+                        .collect();
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    ui.add_space(S2);
+                    ui.label(
+                        RichText::new(area.label().to_uppercase())
+                            .size(FS_SMALL)
+                            .color(p.text_dim)
+                            .family(crate::ui::tokens::semibold()),
+                    );
+                    egui::Grid::new(("keymap_area", area.label()))
+                        .num_columns(3)
+                        .striped(true)
+                        .spacing([S3, 4.0])
+                        .min_col_width(60.0)
+                        .show(ui, |ui| {
+                            for d in rows {
+                                let chords = k.chords(d.cmd);
+                                let fg = if d.fixed { p.text_faint } else { p.text };
+                                let clashes: Vec<&(Cmd, Cmd, Chord)> = conflicts
+                                    .iter()
+                                    .filter(|(a, b, _)| *a == d.cmd || *b == d.cmd)
+                                    .collect();
+                                ui.horizontal(|ui| {
+                                    ui.set_min_width(300.0);
+                                    ui.label(RichText::new(d.label).color(fg));
+                                    if !k.is_default(d.cmd) {
+                                        ui.label(
+                                            RichText::new("changed")
+                                                .size(FS_SMALL)
+                                                .color(p.yolk_text),
+                                        );
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    for (n, c) in chords.iter().enumerate() {
+                                        let rec = capture == Some((d.cmd, Some(n)));
+                                        let bad = clashes.iter().any(|(_, _, x)| x == c);
+                                        let r = chord_chip(
+                                            ui,
+                                            p,
+                                            &if rec {
+                                                "press keys…".into()
+                                            } else {
+                                                c.label()
+                                            },
+                                            rec,
+                                            bad,
+                                            d.fixed,
+                                        );
+                                        if !d.fixed && r.clicked() {
+                                            start_capture = Some((d.cmd, Some(n)));
+                                        }
+                                        if !d.fixed && r.secondary_clicked() {
+                                            let mut v = chords.clone();
+                                            v.remove(n);
+                                            let mut nk = k.clone();
+                                            nk.set(d.cmd, v);
+                                            new_k = Some(nk);
+                                        }
+                                        r.on_hover_text(if d.fixed {
+                                            "handled by its widget".to_owned()
+                                        } else {
+                                            format!(
+                                                "{}\nclick: change · right-click: remove",
+                                                c.to_config()
+                                            )
+                                        });
+                                    }
+                                    if !d.fixed {
+                                        let rec = capture == Some((d.cmd, None));
+                                        if rec {
+                                            chord_chip(ui, p, "press keys…", true, false, false);
+                                        } else if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(icon::PLUS).color(p.text_dim),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .on_hover_text("add a shortcut")
+                                            .clicked()
+                                        {
+                                            start_capture = Some((d.cmd, None));
+                                        }
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    if let Some((a, b, c)) = clashes.first() {
+                                        let other = if *a == d.cmd { *b } else { *a };
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} {} also: {}",
+                                                icon::WARNING,
+                                                c.label(),
+                                                km::def(other).label
+                                            ))
+                                            .size(FS_SMALL)
+                                            .color(p.danger),
+                                        );
+                                    }
+                                    if !d.fixed
+                                        && !k.is_default(d.cmd)
+                                        && w::icon_button(
+                                            ui,
+                                            icon::ARROW_COUNTER_CLOCKWISE,
+                                            "back to the default",
+                                        )
+                                        .clicked()
+                                    {
+                                        let mut nk = k.clone();
+                                        nk.reset(d.cmd);
+                                        new_k = Some(nk);
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+                }
+            });
+        if let Some(c) = start_capture {
+            self.keymap_page.capture = Some(c);
+        }
+        if let Some(nk) = new_k {
+            self.save_keymap(nk);
+        }
+    }
+
+    pub(super) fn keymap_window(&mut self, ctx: &egui::Context) {
+        if !self.keymap_page.open {
+            return;
+        }
+        let mut open = true;
+        let capture = self.keymap_page.capture;
         let list_h = (ctx.content_rect().height() - 260.0).clamp(200.0, 520.0);
         let shown = crate::ui::dialog::modal(
             ctx,
@@ -162,188 +346,7 @@ impl DBreakApp {
             crate::ui::dialog::W_L,
             false,
             |ui| {
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled(
-                                k != Keymap::default(),
-                                egui::Button::new(format!(
-                                    "{}  Reset to defaults",
-                                    icon::ARROW_COUNTER_CLOCKWISE
-                                )),
-                            )
-                            .clicked()
-                        {
-                            let mut d = k.clone();
-                            d.reset_all();
-                            new_k = Some(d);
-                        }
-                        if conflicts.is_empty() {
-                            w::badge(ui, "no conflicts", p.success, p.surface2);
-                        } else {
-                            w::badge(
-                                ui,
-                                &match conflicts.len() {
-                                    1 => "1 conflict".to_owned(),
-                                    n => format!("{n} conflicts"),
-                                },
-                                p.danger,
-                                p.danger_bg,
-                            );
-                        }
-                        search_box(ui, &mut self.keymap_page.search, "Search actions or keys…");
-                    });
-                });
-                ui.label(
-                    RichText::new(
-                        "click a shortcut to change it, press the new keys (Esc cancels) · \
-                         grey rows are handled by their widget",
-                    )
-                    .size(FS_SMALL)
-                    .color(p.text_faint),
-                );
-                ui.add_space(S1);
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .max_height(list_h)
-                    .show(ui, |ui| {
-                        for area in Area::ALL {
-                            let rows: Vec<&km::Def> = DEFS
-                                .iter()
-                                .filter(|d| d.area == area)
-                                .filter(|d| {
-                                    row_matches(d, &k.chords(d.cmd), &self.keymap_page.search)
-                                })
-                                .collect();
-                            if rows.is_empty() {
-                                continue;
-                            }
-                            ui.add_space(S2);
-                            ui.label(
-                                RichText::new(area.label().to_uppercase())
-                                    .size(FS_SMALL)
-                                    .color(p.text_dim)
-                                    .family(crate::ui::tokens::semibold()),
-                            );
-                            egui::Grid::new(("keymap_area", area.label()))
-                                .num_columns(3)
-                                .striped(true)
-                                .spacing([S3, 4.0])
-                                .min_col_width(60.0)
-                                .show(ui, |ui| {
-                                    for d in rows {
-                                        let chords = k.chords(d.cmd);
-                                        let fg = if d.fixed { p.text_faint } else { p.text };
-                                        let clashes: Vec<&(Cmd, Cmd, Chord)> = conflicts
-                                            .iter()
-                                            .filter(|(a, b, _)| *a == d.cmd || *b == d.cmd)
-                                            .collect();
-                                        ui.horizontal(|ui| {
-                                            ui.set_min_width(300.0);
-                                            ui.label(RichText::new(d.label).color(fg));
-                                            if !k.is_default(d.cmd) {
-                                                ui.label(
-                                                    RichText::new("changed")
-                                                        .size(FS_SMALL)
-                                                        .color(p.yolk_text),
-                                                );
-                                            }
-                                        });
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 4.0;
-                                            for (n, c) in chords.iter().enumerate() {
-                                                let rec = capture == Some((d.cmd, Some(n)));
-                                                let bad = clashes.iter().any(|(_, _, x)| x == c);
-                                                let r = chord_chip(
-                                                    ui,
-                                                    p,
-                                                    &if rec {
-                                                        "press keys…".into()
-                                                    } else {
-                                                        c.label()
-                                                    },
-                                                    rec,
-                                                    bad,
-                                                    d.fixed,
-                                                );
-                                                if !d.fixed && r.clicked() {
-                                                    start_capture = Some((d.cmd, Some(n)));
-                                                }
-                                                if !d.fixed && r.secondary_clicked() {
-                                                    let mut v = chords.clone();
-                                                    v.remove(n);
-                                                    let mut nk = k.clone();
-                                                    nk.set(d.cmd, v);
-                                                    new_k = Some(nk);
-                                                }
-                                                r.on_hover_text(if d.fixed {
-                                                    "handled by its widget".to_owned()
-                                                } else {
-                                                    format!(
-                                                        "{}\nclick: change · right-click: remove",
-                                                        c.to_config()
-                                                    )
-                                                });
-                                            }
-                                            if !d.fixed {
-                                                let rec = capture == Some((d.cmd, None));
-                                                if rec {
-                                                    chord_chip(
-                                                        ui,
-                                                        p,
-                                                        "press keys…",
-                                                        true,
-                                                        false,
-                                                        false,
-                                                    );
-                                                } else if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            RichText::new(icon::PLUS)
-                                                                .color(p.text_dim),
-                                                        )
-                                                        .frame(false),
-                                                    )
-                                                    .on_hover_text("add a shortcut")
-                                                    .clicked()
-                                                {
-                                                    start_capture = Some((d.cmd, None));
-                                                }
-                                            }
-                                        });
-                                        ui.horizontal(|ui| {
-                                            if let Some((a, b, c)) = clashes.first() {
-                                                let other = if *a == d.cmd { *b } else { *a };
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "{} {} also: {}",
-                                                        icon::WARNING,
-                                                        c.label(),
-                                                        km::def(other).label
-                                                    ))
-                                                    .size(FS_SMALL)
-                                                    .color(p.danger),
-                                                );
-                                            }
-                                            if !d.fixed
-                                                && !k.is_default(d.cmd)
-                                                && w::icon_button(
-                                                    ui,
-                                                    icon::ARROW_COUNTER_CLOCKWISE,
-                                                    "back to the default",
-                                                )
-                                                .clicked()
-                                            {
-                                                let mut nk = k.clone();
-                                                nk.reset(d.cmd);
-                                                new_k = Some(nk);
-                                            }
-                                        });
-                                        ui.end_row();
-                                    }
-                                });
-                        }
-                    });
+                self.keymap_body(ui, list_h);
                 crate::ui::dialog::footer(ui, |ui| {
                     if crate::ui::dialog::primary(ui, "Done", true, false).clicked() {
                         open = false;
@@ -353,12 +356,6 @@ impl DBreakApp {
         );
         if shown.cancel && capture.is_none() {
             open = false;
-        }
-        if let Some(c) = start_capture {
-            self.keymap_page.capture = Some(c);
-        }
-        if let Some(nk) = new_k {
-            self.save_keymap(nk);
         }
         if !open {
             self.keymap_page.open = false;

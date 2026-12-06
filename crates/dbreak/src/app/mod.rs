@@ -42,6 +42,7 @@ mod keymap_page;
 mod mcp;
 mod menus;
 mod navigate;
+mod settings_page;
 mod shell;
 mod sources;
 mod table;
@@ -717,6 +718,9 @@ pub struct DBreakApp {
     show_find: bool,
     /// X2: the Settings tab in the editor area.
     show_settings: bool,
+    settings_page: settings_page::SettingsPage,
+    /// X2: a dock tab to bring to the front on the next `sync_dock`.
+    focus_tab: Option<Tab>,
     /// X2: slim (run controls in the console toolbar) or classic top bar.
     top_bar: appearance::TopBar,
     /// W2b: the Properties window (data source id).
@@ -1033,7 +1037,14 @@ impl DBreakApp {
             value_gen_seen: 0,
             themes,
             dock: Some(dock),
-            side: settings.side,
+            // X2: Settings left the side panel for a tab.
+            side: settings.side.map(|v| {
+                if v == SideView::Settings {
+                    SideView::Explorer
+                } else {
+                    v
+                }
+            }),
             toasts: Toasts::default(),
             palette: CommandPalette::default(),
             logo: load_logo(&cc.egui_ctx),
@@ -1063,6 +1074,8 @@ impl DBreakApp {
             find: Default::default(),
             show_find: false,
             show_settings: false,
+            settings_page: Default::default(),
+            focus_tab: None,
             top_bar: settings_top_bar,
             props_source: None,
             reload_after: None,
@@ -1399,6 +1412,30 @@ impl DBreakApp {
                 if mode == "find" {
                     self.find.sel = 1;
                 }
+                self.demo_state = 3;
+            }
+            ctx.request_repaint();
+            return;
+        }
+        // X2 "settings": the Settings tab at Appearance (theme gallery).
+        // "theme-editor": the editor on a copy of DBreak Dark with two
+        // edits (one that fails contrast) previewing live. Nothing is saved.
+        if mode == "settings" || mode == "theme-editor" {
+            if self.demo_state == 0 && !self.tables().is_empty() {
+                self.open_settings(Some(settings_page::Page::Appearance));
+                if mode == "theme-editor" {
+                    self.start_theme_editor();
+                    if let Some(ed) = self.settings_page.editor.as_mut() {
+                        ed.name = "Night Toast".into();
+                        ed.work.ui.accent = Color32::from_rgb(0xF5, 0xB9, 0x7A);
+                        ed.work.ui.text_faint = Color32::from_rgb(0x4A, 0x50, 0x60);
+                        self.themes.current = ed.work.clone();
+                        self.themes.dirty = true;
+                    }
+                }
+                self.show_log = false;
+                // The page gets the height; the empty tool window folds.
+                self.tool_collapse = Some(Some(true));
                 self.demo_state = 3;
             }
             ctx.request_repaint();
@@ -4990,6 +5027,9 @@ impl DBreakApp {
         if hit(Cmd::Keymap) {
             self.keymap_page.open = !self.keymap_page.open;
         }
+        if hit(Cmd::Settings) {
+            self.open_settings(None);
+        }
         if hit(Cmd::ReloadPage) {
             let c = &self.consoles[self.active];
             if let Some(t) = c.tabs.get(c.active_tab)
@@ -5043,6 +5083,8 @@ impl DBreakApp {
                         "assistant",
                         "ai-error",
                         "settings-ai",
+                        "settings",
+                        "theme-editor",
                         "about",
                         "confirm",
                         "layout",

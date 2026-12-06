@@ -9,6 +9,24 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X2 — Settings tab + theme editor
+- Settings is an editor-area tab (⌘, = `Cmd::Settings`, gear in the
+  activity bar, palette `Settings`) with sections Appearance / Editor /
+  Keymap / AI / MCP; the old Settings side panel is gone and the Keymap
+  window body now lives in the Keymap section too.
+- Appearance: gallery of every preset + user theme painted live from the
+  theme's own colours, an `Import VS Code theme` card, Follow the OS (dark
+  / light pair), contrast verdict, errors from user theme files, density
+  (Compact / Normal / Comfortable), UI 12/13/14, editor and terminal font
+  sizes, focus ring on/off, top bar Slim / Classic, title bar.
+- Theme editor (`Edit a copy…`, palette `Theme editor…`): edits a copy of
+  the current theme per section (UI / Syntax / Grid / Terminal) with a
+  colour picker + hex field per key, a WCAG badge for each key's worst
+  pair, a preview of SQL / grid / terminal / tags, and the whole app
+  previewing live; Save as user theme, Reset, Close (restores the theme).
+- Demos `settings` → `x2-settings.png`, `theme-editor` →
+  `x2-theme-editor.png` (both in memory only).
+
 ### X2 — VS Code theme import
 - `Import theme…` (palette, Settings) reads a VS Code colour theme `.json`
   (comments and trailing commas allowed, `include` ignored) or a TextMate

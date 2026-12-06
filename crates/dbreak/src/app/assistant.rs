@@ -515,7 +515,7 @@ impl DBreakApp {
             }
             ("ai-error", 2) if reply_done(&self.assistant) => self.demo_state = 3,
             ("settings-ai", 0) => {
-                self.side = Some(SideView::Settings);
+                self.open_settings(Some(settings_page::Page::Ai));
                 self.show_assistant = true;
                 self.assistant.key_note = Some("demo run: nothing is stored, no network".into());
                 self.demo_state = 3;

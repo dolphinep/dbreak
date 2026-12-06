@@ -339,7 +339,7 @@ impl DBreakApp {
     /// True while the theme editor previews a working copy (hot reload
     /// must not replace it).
     pub(super) fn theme_editor_open(&self) -> bool {
-        false
+        self.settings_page.editor.is_some()
     }
 }
 

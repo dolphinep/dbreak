@@ -49,6 +49,8 @@ pub(super) enum Tab {
     Find,
     /// W3b: a schema comparison (`compares`).
     Compare(u64),
+    /// X2: Settings (⌘,), in the editor area.
+    Settings,
 }
 
 /// Left side panel views (activity bar).
@@ -255,7 +257,7 @@ pub(super) fn parse_layout(text: &str, uids: &[u64]) -> Option<(DockState<Tab>, 
         // neither are results or tables (they re-run).
         if matches!(
             t,
-            Tab::Erd(_) | Tab::Result(_) | Tab::Table(_) | Tab::Compare(_)
+            Tab::Erd(_) | Tab::Result(_) | Tab::Table(_) | Tab::Compare(_) | Tab::Settings
         ) {
             return false;
         }
@@ -276,7 +278,9 @@ pub(super) fn parse_layout(text: &str, uids: &[u64]) -> Option<(DockState<Tab>, 
             Tab::Output => &mut output,
             Tab::Record => &mut record,
             Tab::Assistant => &mut assistant,
-            Tab::Erd(_) | Tab::Result(_) | Tab::Table(_) | Tab::Compare(_) => unreachable!(),
+            Tab::Erd(_) | Tab::Result(_) | Tab::Table(_) | Tab::Compare(_) | Tab::Settings => {
+                unreachable!()
+            }
         };
         !std::mem::replace(seen, true)
     });
@@ -492,6 +496,22 @@ impl DBreakApp {
             (true, false) => place_tool_tab(tree, Tab::Output, true),
             (false, true) => remove(tree, Tab::Output),
             _ => {}
+        }
+        match (self.show_settings, tree.find_tab(&Tab::Settings).is_some()) {
+            (true, false) => {
+                let n = editor_leaf(tree);
+                insert_into(tree, n, Tab::Settings, true);
+            }
+            (false, true) => remove(tree, Tab::Settings),
+            _ => {}
+        }
+        if let Some(t) = self.focus_tab.take()
+            && let Some((n, ti)) = tree.find_tab(&t)
+        {
+            if let Some(leaf) = tree[n].get_leaf_mut() {
+                let _ = leaf.set_active_tab(ti);
+            }
+            tree.set_focused_node(n);
         }
         match (self.show_find, tree.find_tab(&Tab::Find).is_some()) {
             (true, false) => place_tool_tab(tree, Tab::Find, true),
@@ -826,11 +846,8 @@ impl DBreakApp {
                 .show(ui, |ui| match view {
                     SideView::Explorer => self.schema_tree(ui),
                     SideView::Queries => self.queries_panel(ui),
-                    SideView::Settings => {
-                        egui::ScrollArea::vertical()
-                            .id_salt("settings_scroll")
-                            .show(ui, |ui| self.settings_view(ui));
-                    }
+                    // X2: a tab now; old layouts are mapped to Explorer at start.
+                    SideView::Settings => self.schema_tree(ui),
                 });
         }
 
@@ -856,6 +873,7 @@ impl DBreakApp {
         self.show_history = tree.find_tab(&Tab::History).is_some();
         self.show_log = tree.find_tab(&Tab::Output).is_some();
         self.show_find = tree.find_tab(&Tab::Find).is_some();
+        self.show_settings = tree.find_tab(&Tab::Settings).is_some();
         self.show_record = tree.find_tab(&Tab::Record).is_some();
         self.show_assistant = tree.find_tab(&Tab::Assistant).is_some();
         self.dock = Some(dock);
@@ -1259,205 +1277,35 @@ impl DBreakApp {
             self.focus_assistant = self.show_assistant;
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-            item(
-                ui,
-                &mut self.side,
-                SideView::Settings,
+            let (rect, r) = ui.allocate_exact_size(vec2(ACTIVITY_BAR_W, 40.0), Sense::click());
+            let r = r.on_hover_text(km::hint("Settings", km::Cmd::Settings));
+            if r.hovered() {
+                ui.painter()
+                    .rect_filled(rect.shrink2(vec2(6.0, 2.0)), 6.0, p.surface2);
+            }
+            let on = self.show_settings;
+            if on {
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(rect.left_top() + vec2(0.0, 8.0), vec2(2.0, 24.0)),
+                    1.0,
+                    p.accent,
+                );
+            }
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
                 icon::GEAR,
-                "Settings",
+                egui::FontId::proportional(20.0),
+                if on || r.hovered() {
+                    p.text
+                } else {
+                    p.text_faint
+                },
             );
+            if r.clicked() {
+                self.open_settings(None);
+            }
         });
-    }
-
-    fn settings_view(&mut self, ui: &mut egui::Ui) {
-        let p = pal(ui);
-        w::panel_header(ui, "Settings", |_| {});
-        ui.add_space(S2);
-        egui::Grid::new("settings")
-            .num_columns(2)
-            .spacing([S3, S2])
-            .show(ui, |ui| {
-                ui.label(RichText::new("Theme").color(p.text_dim));
-                let mut pick: Option<String> = None;
-                egui::ComboBox::from_id_salt("theme_pick")
-                    .selected_text(self.themes.current.meta.name.clone())
-                    .show_ui(ui, |ui| {
-                        for t in self.themes.all() {
-                            if ui
-                                .selectable_label(t.meta.id == self.themes.selected, &t.meta.name)
-                                .clicked()
-                            {
-                                pick = Some(t.meta.id.clone());
-                            }
-                        }
-                    });
-                if let Some(id) = pick {
-                    self.select_theme(ui.ctx(), &id);
-                }
-                ui.end_row();
-                ui.label("");
-                ui.checkbox(&mut self.themes.follow_os, "follow the OS (dark ↔ light)");
-                ui.end_row();
-                ui.label("");
-                if ui
-                    .button(format!("{}  Import VS Code theme…", icon::DOWNLOAD_SIMPLE))
-                    .on_hover_text("a VS Code colour theme .json or a TextMate .tmTheme; saved as a user theme")
-                    .clicked()
-                {
-                    let ctx = ui.ctx().clone();
-                    self.import_theme_dialog(&ctx);
-                }
-                ui.end_row();
-                for chk in crate::theme::contrast_warnings(&self.themes.current) {
-                    ui.label("");
-                    ui.label(
-                        RichText::new(format!(
-                            "{}  {} {:.1}:1 (AA wants {})",
-                            icon::WARNING,
-                            chk.label(),
-                            chk.ratio,
-                            chk.min
-                        ))
-                        .size(FS_SMALL)
-                        .color(p.yolk_text),
-                    );
-                    ui.end_row();
-                }
-                let mut a = self.themes.appearance;
-                ui.label(RichText::new("Density").color(p.text_dim));
-                ui.horizontal(|ui| {
-                    for d in tokens::Density::ALL {
-                        ui.selectable_value(&mut a.density, d, d.label());
-                    }
-                });
-                ui.end_row();
-                ui.label(RichText::new("Font sizes").color(p.text_dim));
-                ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut a.ui_font).range(11.0..=16.0).prefix("UI "));
-                    ui.add(egui::DragValue::new(&mut a.editor_font).range(10.0..=22.0).prefix("editor "));
-                    ui.add(egui::DragValue::new(&mut a.term_font).range(10.0..=22.0).prefix("terminal "));
-                });
-                ui.end_row();
-                self.set_appearance(ui.ctx(), a);
-                ui.label(RichText::new("Page size").color(p.text_dim));
-                egui::ComboBox::from_id_salt("page_size")
-                    .selected_text(self.page_size.to_string())
-                    .show_ui(ui, |ui| {
-                        for n in [10usize, 100, 500, 1000] {
-                            ui.selectable_value(&mut self.page_size, n, n.to_string());
-                        }
-                    });
-                ui.end_row();
-                ui.label(RichText::new("Results").color(p.text_dim));
-                let mut place = self.results_placement;
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut place, ResultsPlacement::Bottom, "Bottom pane")
-                        .on_hover_text("console results in the Results tab of the tool window");
-                    ui.selectable_value(&mut place, ResultsPlacement::Inline, "Under editor")
-                        .on_hover_text("console results inside the console tab, under the text");
-                });
-                self.results_placement = place;
-                ui.end_row();
-                ui.label(RichText::new("SQL keywords").color(p.text_dim))
-                    .on_hover_text(km::hint("how Format writes keywords", km::Cmd::FormatStatement));
-                ui.horizontal(|ui| {
-                    for case in [
-                        crate::format::KeywordCase::Upper,
-                        crate::format::KeywordCase::Lower,
-                        crate::format::KeywordCase::Keep,
-                    ] {
-                        ui.selectable_value(&mut self.keyword_case, case, case.label());
-                    }
-                });
-                ui.end_row();
-                ui.label(RichText::new("Keymap").color(p.text_dim));
-                if ui
-                    .button(format!("{}  Keyboard shortcuts…", icon::KEYBOARD))
-                    .on_hover_text("every shortcut, searchable and rebindable (keymap.toml)")
-                    .clicked()
-                {
-                    self.keymap_page.open = true;
-                }
-                ui.end_row();
-                ui.label("");
-                ui.checkbox(
-                    &mut self.results_in_editor,
-                    "also a preview per statement (notebook)",
-                );
-                ui.end_row();
-                ui.label(RichText::new("Title bar").color(p.text_dim));
-                ui.vertical(|ui| {
-                    ui.checkbox(&mut self.native_title_bar, "use the system title bar")
-                        .on_hover_text(
-                            "fallback if the built-in title bar misbehaves; applies on the next start",
-                        );
-                    if self.native_title_bar != (self.titlebar == TitleBar::Native) {
-                        ui.label(
-                            RichText::new("restart DBreak to apply")
-                                .size(FS_SMALL)
-                                .color(p.yolk_text),
-                        );
-                    }
-                });
-                ui.end_row();
-                ui.label(RichText::new("Terminal").color(p.text_dim));
-                let choices = terminal::terminal_choices();
-                let shown = choices
-                    .iter()
-                    .find(|(k, _)| *k == self.terminal_app)
-                    .map(|(_, l)| (*l).to_owned())
-                    .unwrap_or_else(|| self.terminal_app.clone());
-                egui::ComboBox::from_id_salt("terminal_app")
-                    .selected_text(shown)
-                    .show_ui(ui, |ui| {
-                        for (k, l) in choices {
-                            ui.selectable_value(&mut self.terminal_app, (*k).to_owned(), *l);
-                        }
-                    });
-                ui.end_row();
-                ui.label("");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.terminal_app)
-                        .hint_text(if cfg!(target_os = "macos") {
-                            "or another app name (Warp, Ghostty…)"
-                        } else {
-                            "or a terminal command"
-                        })
-                        .desired_width(180.0),
-                );
-                ui.end_row();
-            });
-        ui.add_space(S3);
-        ui.separator();
-        ui.label(
-            RichText::new(format!("{}  Assistant", icon::SPARKLE))
-                .family(semibold())
-                .color(p.text),
-        );
-        ui.add_space(S1);
-        self.assistant_settings(ui);
-        ui.add_space(S3);
-        ui.separator();
-        ui.label(
-            RichText::new(format!("{}  MCP server", icon::PLUGS))
-                .family(semibold())
-                .color(p.text),
-        );
-        ui.add_space(S1);
-        self.mcp_settings(ui);
-        ui.add_space(S3);
-        ui.label(
-            RichText::new(match &self.ws_dir {
-                Some(d) => format!(
-                    "workspace {} · {}",
-                    self.ws_name,
-                    d.file_name().and_then(|n| n.to_str()).unwrap_or("")
-                ),
-                None => "demo run: nothing is saved".to_owned(),
-            })
-            .size(FS_SMALL)
-            .color(p.text_faint),
-        );
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -2041,6 +1889,18 @@ impl DBreakApp {
             ));
         }
         v.push(cmd(
+            icon::GEAR,
+            "Settings",
+            &km::label(km::Cmd::Settings),
+            Action::OpenSettings,
+        ));
+        v.push(cmd(
+            icon::PALETTE,
+            "Theme editor: edit a copy of the current theme",
+            "",
+            Action::EditTheme,
+        ));
+        v.push(cmd(
             icon::DOWNLOAD_SIMPLE,
             "Import theme… (VS Code .json / .tmTheme)",
             "",
@@ -2106,6 +1966,11 @@ impl DBreakApp {
             Action::ToggleTheme => self.toggle_theme(ctx),
             Action::SelectTheme(id) => self.select_theme(ctx, &id),
             Action::ImportTheme => self.import_theme_dialog(ctx),
+            Action::OpenSettings => self.open_settings(None),
+            Action::EditTheme => {
+                self.open_settings(Some(settings_page::Page::Appearance));
+                self.start_theme_editor();
+            }
             Action::SaveThemeCopy => {
                 let mut t = self.themes.current.clone();
                 t.meta.name = format!("{} (copy)", t.meta.name);
@@ -2262,6 +2127,10 @@ pub(super) enum Action {
     SelectTheme(String),
     /// X2: import a VS Code / TextMate theme file.
     ImportTheme,
+    /// X2: the Settings tab.
+    OpenSettings,
+    /// X2: the theme editor on a copy of the current theme.
+    EditTheme,
     /// X2: write the current theme to the user theme folder and select it.
     SaveThemeCopy,
     /// W3b: the Compare schemas window.
@@ -2535,6 +2404,7 @@ impl TabViewer for Viewer<'_> {
                 Some(k) => app.compares[k].title(app),
                 None => "Compare".to_owned(),
             },
+            Tab::Settings => format!("{}  Settings", icon::GEAR),
         };
         text.into()
     }
@@ -2583,6 +2453,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Assistant => app.assistant_tab(ui),
             Tab::Erd(uid) => app.erd_tab(ui, uid),
             Tab::Compare(uid) => app.compare_tab(ui, uid),
+            Tab::Settings => app.settings_tab(ui),
         }
     }
 
@@ -2655,6 +2526,15 @@ impl TabViewer for Viewer<'_> {
             }
             Tab::Compare(uid) => {
                 app.compares.retain(|v| v.uid != uid);
+                OnCloseResponse::Close
+            }
+            Tab::Settings => {
+                // Closing the tab drops an unsaved theme edit.
+                if let Some(e) = app.settings_page.editor.take() {
+                    app.themes.selected = e.original_id;
+                    app.themes.current = e.original;
+                    app.themes.dirty = true;
+                }
                 OnCloseResponse::Close
             }
         }

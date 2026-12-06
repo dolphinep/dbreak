@@ -135,6 +135,10 @@ pub enum Cmd {
     ToggleToolWindow,
     Assistant,
     Keymap,
+    /// X2: the Settings tab.
+    Settings,
+    /// X2: the keyboard cheat sheet.
+    CheatSheet,
 }
 
 pub struct Def {
@@ -629,6 +633,20 @@ pub static DEFS: &[Def] = &[
         &["cmd+I"],
     ),
     d(Cmd::Keymap, "window.keymap", "Keymap", A::Window, &[]),
+    d(
+        Cmd::Settings,
+        "window.settings",
+        "Settings",
+        A::Window,
+        &["cmd+Comma"],
+    ),
+    d(
+        Cmd::CheatSheet,
+        "window.cheat_sheet",
+        "Keyboard cheat sheet",
+        A::Window,
+        &["cmd+shift+Slash"],
+    ),
 ];
 
 pub fn def(cmd: Cmd) -> &'static Def {
