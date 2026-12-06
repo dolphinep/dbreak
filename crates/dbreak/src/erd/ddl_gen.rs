@@ -1097,6 +1097,38 @@ mod tests {
 
     /// X4 acceptance: the demo `shop` schema (SQLite seed, 12 tables) →
     /// DBML → design → diff against the live schema is empty.
+    /// X7: moved from the SQLite driver tests (the driver no longer sees
+    /// the ERD): the ERD model builds from SQLite's introspection like from
+    /// PostgreSQL's.
+    #[test]
+    fn sqlite_introspection_builds_the_erd_model() {
+        let h = DbHandle::spawn(|| {});
+        h.send(Request::Connect(ConnectionInfo {
+            engine: Engine::Sqlite,
+            path: ":memory:".into(),
+            key: "erd-introspect".into(),
+            ..Default::default()
+        }));
+        assert!(matches!(wait(&h), Response::Connected(_)));
+        for sql in [
+            "create table parent (id integer primary key, code text not null unique)",
+            "create table child (a integer, b integer, parent_id integer references parent \
+             on delete cascade, note text default 'x', primary key (a, b))",
+        ] {
+            h.send(Request::Run {
+                id: 1,
+                sql: sql.into(),
+                params: Vec::new(),
+                offset: 0,
+                page_size: 500,
+                mode: crate::model::RunMode::Console,
+            });
+            assert!(matches!(wait(&h), Response::Affected { .. }));
+        }
+        let m = crate::erd::model::Model::build(&load_all(&h), Some("main"));
+        assert_eq!(m.relations.len(), 1);
+    }
+
     #[test]
     fn sqlite_live_dbml_round_trip_of_shop() {
         let dir = std::env::temp_dir().join(format!("dbreak-x4-{}", std::process::id()));

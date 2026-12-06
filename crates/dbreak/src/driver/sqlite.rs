@@ -806,9 +806,8 @@ mod tests {
         assert!(parent.columns[0].is_pk && parent.columns[0].has_default);
         assert!(parent.constraints.iter().any(|k| k.kind == "u"));
         assert_eq!(tables[2].kind, "VIEW");
-        // The ERD model builds from it like from PostgreSQL's.
-        let m = crate::erd::model::Model::build(&tables, Some("main"));
-        assert_eq!(m.relations.len(), 1);
+        // The ERD side of this check lives with the ERD acceptance tests
+        // (`sqlite_introspection_builds_the_erd_model`).
     }
 
     #[test]
