@@ -173,6 +173,11 @@ impl StreamAcc {
             }
             for tc in d["tool_calls"].as_array().into_iter().flatten() {
                 let i = tc["index"].as_u64().unwrap_or(self.calls.len() as u64) as usize;
+                // Review #8: the index comes from the server; a huge one
+                // would allocate that many slots.
+                if i >= super::MAX_STREAM_INDEX {
+                    continue;
+                }
                 if self.calls.len() <= i {
                     self.calls.resize_with(i + 1, Call::default);
                 }
@@ -391,6 +396,17 @@ mod tests {
             }
         }
         (acc, shown)
+    }
+
+    #[test]
+    fn a_huge_tool_call_index_is_ignored() {
+        let mut acc = StreamAcc::default();
+        acc.push(&SseEvent {
+            event: String::new(),
+            data: r#"{"choices":[{"delta":{"tool_calls":[{"index":1000000000000000,"id":"x","function":{"name":"run_query","arguments":"{}"}}]}}]}"#.into(),
+        })
+        .unwrap();
+        assert!(acc.finish().blocks.is_empty());
     }
 
     #[test]

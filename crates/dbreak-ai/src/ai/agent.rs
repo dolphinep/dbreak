@@ -24,6 +24,21 @@ use super::{
 pub const MAX_ROUNDS: usize = 8;
 /// Default token budget per question (input + output, all rounds).
 pub const TOKEN_BUDGET: u64 = 80_000;
+/// Review #8: the most characters of one tool result sent to the model
+/// (~8k tokens); the rest is cut with a note, the tool card keeps it all.
+pub const TOOL_RESULT_CHARS: usize = 32_000;
+
+/// `text` cut to [`TOOL_RESULT_CHARS`] characters, saying so.
+pub fn clip_for_model(text: &str) -> String {
+    match text.char_indices().nth(TOOL_RESULT_CHARS) {
+        None => text.to_owned(),
+        Some((at, _)) => format!(
+            "{}\n… [cut by DBreak: {} more characters; ask for fewer rows or columns]",
+            &text[..at],
+            text[at..].chars().count()
+        ),
+    }
+}
 
 /// Rows shown to the user in a tool card.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -235,7 +250,7 @@ pub async fn run(
             out.tool_calls += 1;
             results.push(Block::ToolResult {
                 id: id.clone(),
-                content: res.for_model.clone(),
+                content: clip_for_model(&res.for_model),
                 is_error: res.is_error,
             });
             on(AiEvent::ToolEnd {
@@ -560,5 +575,18 @@ mod tests {
                 .any(|e| matches!(e, AiEvent::Note(n) if n.starts_with("tools off")))
         );
         assert!(ev.iter().any(|e| matches!(e, AiEvent::Delta(_))));
+    }
+
+    #[test]
+    fn long_tool_results_are_cut_for_the_model() {
+        let short = "abc";
+        assert_eq!(clip_for_model(short), short);
+        let long = "é".repeat(TOOL_RESULT_CHARS + 10);
+        let cut = clip_for_model(&long);
+        assert!(cut.starts_with(&"é".repeat(TOOL_RESULT_CHARS)));
+        assert!(
+            cut.ends_with("10 more characters; ask for fewer rows or columns]"),
+            "{cut}"
+        );
     }
 }

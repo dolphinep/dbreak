@@ -168,6 +168,11 @@ impl StepAcc {
         };
         let kind = v["type"].as_str().unwrap_or(ev.event.as_str());
         let idx = v["index"].as_u64().unwrap_or(0) as usize;
+        // Review #8: the index comes from the server; a huge one would
+        // allocate (or loop) up to it.
+        if idx >= super::MAX_STREAM_INDEX {
+            return Err(format!("content block index {idx} out of range"));
+        }
         match kind {
             "message_start" => {
                 let mut u = Usage::default();
@@ -647,6 +652,16 @@ data: {\"type\":\"message_stop\"}\n\
             acc.finish().blocks[0],
             Block::ToolUse { invalid: true, .. }
         ));
+    }
+
+    #[test]
+    fn a_huge_block_index_is_an_error() {
+        let mut acc = StepAcc::default();
+        let r = acc.push(&SseEvent {
+            event: "content_block_start".into(),
+            data: r#"{"type":"content_block_start","index":1000000000000,"content_block":{"type":"text","text":""}}"#.into(),
+        });
+        assert!(r.is_err());
     }
 
     #[test]

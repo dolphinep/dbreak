@@ -32,6 +32,9 @@ pub const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 /// X9 (4): keychain account of the OpenAI-compatible server's key (same
 /// rules as the Anthropic key: never in settings.json).
 pub const OPENAI_KEY_ID: &str = "ai-openai-compatible-api-key";
+/// Review #8: the highest content-block / tool-call index a streamed reply
+/// may use; a larger one from a broken or hostile server is ignored.
+pub const MAX_STREAM_INDEX: usize = 256;
 
 /// Which backend answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
