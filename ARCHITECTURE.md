@@ -81,10 +81,14 @@ prints the graph with line counts and fails if a rule below is broken.
 * `crates/dbreak-erd` — ER diagrams without a UI: model, layout, geometry,
   graph, SVG / PNG export (colours passed in), Design documents and DDL
   diff, schema compare, DBML, SQL / migration import, and `datagen`.
-* `crates/dbreak-ai` — `AiProvider` (Claude Messages API, Ollama, a fake for
-  demos) and the schema summary sent as context.
+* `crates/dbreak-ai` — `AiProvider` (Claude Messages API, Ollama,
+  OpenAI-compatible, a fake for tests and demos), the agent loop behind
+  `ToolExec`, inline edit, index advice, and the context builder (schema,
+  samples, descriptions).
 * `crates/dbreak-mcp` — the MCP server: the pure tool layer with the
-  read-only check, read-only sessions, stdio and loopback HTTP.
+  read-only check, read-only sessions, stdio and loopback HTTP; AI privacy
+  at the tool boundary, the proposal inbox, and `AgentTools` (the same tools
+  for the in-app agent).
 * `crates/dbreak-term` — the terminal engine: PTY, `vt100` state, key →
   bytes.
 * `crates/dbreak-ui` — the design system on egui: tokens and themes
@@ -165,6 +169,33 @@ support". Engines are never separate crates (the workspace stays ≤ 10 crates).
   password command → tunnel → TCP probe → the engine's `test_connection` →
   a read-only session through `connect`.
 
+## AI
+
+`docs/ASSISTANT.md` and `docs/MCP.md` have the details. The shape:
+
+```
+ chat / ⌘I / Suggest indexes            MCP client (stdio / HTTP)
+            │                                     │
+   dbreak-ai: provider + agent::run ──ToolExec──► dbreak-mcp: tools::call_full
+                                                   ├ privacy_gate / privacy_filter
+                                                   ├ read-only check + read-only session
+                                                   └ propose_change ─► ProposalStore
+                                                                     (<ws>/proposals/*.json)
+                                                                           │
+                         Proposed changes window ◄─────────────────────────┘
+                         Apply = access mode + prod guard + confirm → ApplyDdl
+```
+
+* One tool implementation: the in-app agent (`mcp::agent::AgentTools`) and
+  both MCP transports call `tools::call_full`, so read-only checks and AI
+  privacy cannot differ between them.
+* `dbreak-ai` depends on core only; it knows tools as `ToolSpec` + a
+  `ToolExec` trait and never sees a database.
+* Pure parts are tested without a provider: `inline::line_diff` / `apply`,
+  `index_advice::parse` / `precheck`, `context::merge` / `build`,
+  `proposals::classify`, the OpenAI SSE accumulator. The loop is tested
+  with the Fake provider's scripted tool calls.
+
 ## Invariants
 
 * **Clean-room.** DBreak studies how DataGrip behaves. No decompiled or
@@ -180,6 +211,11 @@ support". Engines are never separate crates (the workspace stays ≤ 10 crates).
 * **One session = one connection**, requests answered in order.
 * **Every write goes through the prod guard** and, for explorer actions,
   a confirmation dialog.
+* **AI never executes writes; only a click in the app applies (X9).** The
+  agent and MCP clients have read-only tools on read-only sessions; a
+  change is only ever *proposed* (`propose_change`, Suggest indexes) and
+  waits in Proposed changes until the user clicks Apply. ⌘I edits text
+  and runs nothing. AI privacy is enforced at the tool boundary.
 * **DBreak never rewrites the user's SQL silently (X9).** A statement typed
   in a console is sent byte for byte: the row limit is a *stream cut* on
   the session (DBreak stops reading after N rows and keeps the cursor open

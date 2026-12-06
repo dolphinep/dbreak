@@ -78,8 +78,17 @@ at a time.
 - **Shell:** Settings as a tab (⌘,), a slim top bar (Run / Explain in the
   console toolbar; `classic` keeps the old layout), keyboard focus rings, a
   Welcome tab on first run and a ⌘? shortcut cheat sheet.
-- **Around it:** a built-in terminal, an assistant (Claude API or local
-  Ollama) that never runs anything by itself, and a read-only MCP server.
+- **Assistant (`docs/ASSISTANT.md`):** Claude, local Ollama or any
+  OpenAI-compatible server. It reads the database through read-only tools
+  (tool cards, round and token limits, Stop) and never writes: changes it
+  proposes wait in **Proposed changes** for your click. AI privacy per
+  source (schema + samples / schema only / nothing), ⌘I inline edit with a
+  diff, Suggest indexes from a plan (pre-checked against the schema), and
+  table / column descriptions from DB comments or `semantics.toml`.
+- **MCP server (`docs/MCP.md`):** stdio (`dbreak --mcp`) or loopback HTTP,
+  read-only tools plus `propose_change` / `get_proposal` into the same
+  review window.
+- **Around it:** a built-in terminal.
 
 ![DBreak Light](docs/screenshots/v1-shell-light.png)
 

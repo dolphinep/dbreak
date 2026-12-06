@@ -9,6 +9,40 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X9 (4): AI (7 Dec 2026)
+
+Invariant: AI never executes writes; only a click in the app applies. `docs/ASSISTANT.md`,
+`docs/MCP.md`.
+
+Added:
+- **Agent loop** in the Assistant: the model reads through the MCP tools (`list_tables`,
+  `describe_table`, `run_query`, `explain`, `get_erd`, `propose_change`) bound to the console's
+  source, on a separate read-only session. Max rounds (8) and a token budget (80,000) per
+  question, a Stop button, and a tool card in the chat for every call. Providers without tool
+  calling answer as a plain chat.
+- **MCP `propose_change` / `get_proposal`**: DDL / DML are queued, never run. The
+  **Proposed changes** window (toast, status-bar badge, palette, tool-card button) shows Pending
+  DDL and DML with "≈ N rows (EXPLAIN)", and Apply goes through the access mode, the prod guard
+  and the confirmation. Proposals are JSON files in `<workspace>/proposals/`, shared by
+  `dbreak --mcp` and the app.
+- **AI privacy per data source** (`[source.ai] privacy`): `schema_and_samples`, `schema_only`
+  (default for prod: `run_query` results reach the model without rows) or `nothing` (every tool
+  refused, no schema in context). Enforced at the tool boundary for the agent and both MCP
+  transports. Source editor and Settings → AI.
+- **Inline edit (⌘I)** in the console: a prompt above the caret for the selection or the
+  current statement, a line diff, Accept / Reject / Edit. Nothing runs. The chat moved to ⌘⇧I.
+- **Suggest indexes** in the explain plan view: strict JSON suggestions, pre-checked against the
+  schema (single `CREATE INDEX`, table and columns exist, not covered by an existing index or
+  key, no duplicates); kept ones go to Pending DDL as a proposal.
+- **Semantic layer**: database comments plus `semantics.toml` (table / column descriptions and a
+  glossary, the file wins) sent after the schema within the context budget. Explorer → Describe
+  for AI….
+- **OpenAI-compatible provider**: any `/v1/chat/completions` server (streaming, usage, tool
+  calls by index, `tool_call_id` results); tools switch off by themselves on a 400 about tools.
+  Key in the secret store as `ai-openai-compatible-api-key`.
+- Demo modes `assistant-tools`, `proposal-preview`, `assistant-inline`, `index-advice`,
+  `settings-privacy` and their screenshots.
+
 ### X9 (3): engines and connections (7 Dec 2026)
 
 Added:
