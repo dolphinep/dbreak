@@ -159,6 +159,8 @@ const SHOTS: &[Shot] = &[
     // V6 (assistant answers from FakeProvider, no network)
     s("assistant", "v6-assistant", PG),
     s("ai-error", "v6-ai-error", PG),
+    // X9 (4) AI
+    s("assistant-tools", "x9-assistant-tools", PG),
     s("settings-ai", "v6-settings", PG),
     // W1
     s("highlight", "w1-highlight", PG),

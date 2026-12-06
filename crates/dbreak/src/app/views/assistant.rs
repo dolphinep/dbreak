@@ -3,6 +3,7 @@
 //! or runs with a click. It never runs anything on its own; Run goes through
 //! the normal console path, so the prod guard still applies.
 
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use egui::{Frame, Margin, RichText, Stroke};
@@ -33,6 +34,22 @@ pub(super) struct Msg {
     pub generators: Option<BTreeMap<String, String>>,
     /// W4b: the result tab the question was about ("Ask about this result").
     pub about: Option<u64>,
+    /// X9 (4): the tool calls of this reply, in order.
+    pub tools: Vec<ToolCard>,
+}
+
+/// X9 (4): one tool call the agent made, shown as a collapsible card.
+#[derive(Clone, Debug)]
+pub(super) struct ToolCard {
+    pub id: String,
+    pub name: String,
+    pub input: serde_json::Value,
+    /// Byte offset in the reply text where the card sits.
+    pub at: usize,
+    pub ms: Option<u128>,
+    pub out: Option<ai::agent::ToolOutput>,
+    /// Start expanded (demo shots).
+    pub open: bool,
 }
 
 impl Msg {
@@ -52,6 +69,7 @@ impl Msg {
             chart: None,
             generators: None,
             about: None,
+            tools: Vec::new(),
         }
     }
 }
@@ -69,6 +87,8 @@ pub(super) struct Assistant {
     pub models: Vec<String>,
     pub models_rx: Option<Receiver<Result<Vec<String>, String>>>,
     pub models_note: Option<String>,
+    /// X9 (4): read-only sessions the agent's tools use, for one source id.
+    pub tools_db: Option<(String, Arc<dyn crate::mcp::tools::Db>)>,
 }
 
 /// Quick questions from elsewhere in the app.
@@ -98,7 +118,7 @@ impl DBreakApp {
 
     fn ai_provider(&mut self) -> Result<Box<dyn AiProvider>, String> {
         if self.ai_offline_demo() {
-            return Ok(Box::new(ai::fake::FakeProvider));
+            return Ok(Box::new(ai::fake::FakeProvider::default()));
         }
         match self.ai.provider {
             ProviderKind::Claude => {
@@ -215,6 +235,51 @@ impl DBreakApp {
         (system, built)
     }
 
+    /// X9 (4): the agent's tools on the active console's source, or why
+    /// they are off.
+    fn ai_tools(&mut self) -> Result<Arc<dyn ai::agent::ToolExec>, String> {
+        if !self.ai.agent_tools {
+            return Err("tools off in Settings → Assistant".into());
+        }
+        let si = self
+            .csrc(self.active)
+            .ok_or("no data source for this console")?;
+        let s = &self.sources[si];
+        if s.connected.is_none() {
+            return Err(format!("{} is not connected", s.ds.name));
+        }
+        let id = s.ds.id.clone();
+        let name = s.ds.name.clone();
+        let db = match &self.assistant.tools_db {
+            Some((sid, db)) if *sid == id => db.clone(),
+            _ => {
+                // Memory only: the source is connected, so its password (if
+                // any) is known; the keychain is never read here.
+                let password = match crate::secrets::lookup(
+                    &s.ds.password_mode,
+                    s.ds.kind.networked(),
+                    self.secrets.peek(&id).as_deref(),
+                ) {
+                    crate::secrets::Lookup::Use(p) => p,
+                    crate::secrets::Lookup::Command => String::new(),
+                    crate::secrets::Lookup::Keychain | crate::secrets::Lookup::Prompt => {
+                        self.secrets.peek(&id).unwrap_or_default()
+                    }
+                };
+                let db: Arc<dyn crate::mcp::tools::Db> =
+                    Arc::new(crate::mcp::backend::DbBackend::new(vec![
+                        crate::mcp::backend::Source {
+                            ds: s.ds.clone(),
+                            password,
+                        },
+                    ]));
+                self.assistant.tools_db = Some((id, db.clone()));
+                db
+            }
+        };
+        Ok(Arc::new(crate::mcp::agent::AgentTools { db, source: name }))
+    }
+
     /// Send `prompt` as the next user turn.
     pub(super) fn ai_send(&mut self, prompt: String) {
         self.ai_send_as(prompt, None);
@@ -254,6 +319,18 @@ impl DBreakApp {
             })
             .collect();
         let provider = self.ai_provider();
+        let tools = match &provider {
+            Ok(p) if p.tools() == Some(false) => Err(format!("{} has no tool calling", p.label())),
+            Ok(_) => self.ai_tools(),
+            Err(_) => Err(String::new()),
+        };
+        let chip = match &tools {
+            Ok(_) => format!("{} · tools", built.chip()),
+            Err(why) if !why.is_empty() && self.ai.agent_tools => {
+                format!("{} · tools off: {why}", built.chip())
+            }
+            Err(_) => built.chip(),
+        };
         let mut reply = Msg {
             role: Role::Assistant,
             text: String::new(),
@@ -261,7 +338,7 @@ impl DBreakApp {
             sql: None,
             usage: None,
             ms: None,
-            chip: Some(built.chip()),
+            chip: Some(chip.clone()),
             notes: Vec::new(),
             error: None,
             model: String::new(),
@@ -269,19 +346,32 @@ impl DBreakApp {
             chart: None,
             generators: None,
             about: None,
+            tools: Vec::new(),
         };
         match provider {
             Ok(p) => {
                 reply.model = p.label();
                 let ctx = self.ctx.clone();
-                self.assistant.job =
-                    Some(ai::spawn(p, ai::ChatRequest { system, turns }, move || {
-                        ctx.request_repaint()
-                    }));
-                self.log(
-                    format!("assistant: asked {} ({})", reply.model, built.chip()),
-                    false,
-                );
+                let repaint = move || ctx.request_repaint();
+                self.assistant.job = Some(match tools {
+                    Ok(exec) => {
+                        let req = ai::StepRequest {
+                            system: format!("{system}\n\n{}", ai::AGENT_SYSTEM),
+                            messages: turns
+                                .into_iter()
+                                .map(|t| ai::Message::text(t.role, t.text))
+                                .collect(),
+                            tools: exec.specs(),
+                        };
+                        let limits = ai::agent::Limits {
+                            max_rounds: self.ai.max_rounds.clamp(1, 20),
+                            token_budget: self.ai.token_budget.max(1000),
+                        };
+                        ai::agent::spawn(p, req, exec, limits, repaint)
+                    }
+                    Err(_) => ai::spawn(p, ai::ChatRequest { system, turns }, repaint),
+                });
+                self.log(format!("assistant: asked {} ({chip})", reply.model), false);
             }
             Err(e) => {
                 reply.streaming = false;
@@ -297,6 +387,8 @@ impl DBreakApp {
             return;
         };
         let mut finished = false;
+        let mut tool_log: Vec<String> = Vec::new();
+        let demo_open = self.demo.as_deref() == Some("assistant-tools");
         let mut events = Vec::new();
         while let Ok(e) = job.rx.try_recv() {
             events.push(e);
@@ -307,6 +399,33 @@ impl DBreakApp {
         for e in events {
             match e {
                 AiEvent::Delta(t) => m.text.push_str(&t),
+                AiEvent::ToolStart { id, name, input } => {
+                    // Cards sit after the text so far, on its own line.
+                    if !m.text.is_empty() && !m.text.ends_with('\n') {
+                        m.text.push('\n');
+                    }
+                    m.tools.push(ToolCard {
+                        open: demo_open && name == "run_query",
+                        id,
+                        name,
+                        input,
+                        at: m.text.len(),
+                        ms: None,
+                        out: None,
+                    });
+                }
+                AiEvent::ToolEnd { id, ms, out } => {
+                    if let Some(c) = m.tools.iter_mut().find(|c| c.id == id) {
+                        tool_log.push(format!(
+                            "assistant tool: {}({}) · {} · {ms} ms",
+                            c.name,
+                            clip(&c.input.to_string(), 120),
+                            out.summary
+                        ));
+                        c.ms = Some(ms);
+                        c.out = Some(out);
+                    }
+                }
                 AiEvent::Note(n) => m.notes.push(n),
                 AiEvent::Done { usage, ms } => {
                     m.usage = Some(usage);
@@ -319,6 +438,7 @@ impl DBreakApp {
                 }
             }
         }
+        let mut last = None;
         if finished {
             m.streaming = false;
             m.sql = ai::extract_sql(&m.text);
@@ -334,6 +454,13 @@ impl DBreakApp {
             };
             let is_err = m.error.is_some();
             self.assistant.job = None;
+            last = Some((line, is_err));
+        }
+        // Every tool call shows in Output too.
+        for l in tool_log {
+            self.log(l, false);
+        }
+        if let Some((line, is_err)) = last {
             self.log(line, is_err);
         }
     }
@@ -520,6 +647,12 @@ impl DBreakApp {
                 }
             }
             ("ai-error", 2) if reply_done(&self.assistant) => self.demo_state = 3,
+            ("assistant-tools", 0) => {
+                self.consoles[self.active].editor = "-- orders by status\n".into();
+                self.ai_send(ai::fake::TOOLS_DEMO_PROMPT.into());
+                self.demo_state = 1;
+            }
+            ("assistant-tools", 1) if reply_done(&self.assistant) => self.demo_state = 3,
             ("settings-ai", 0) => {
                 self.open_settings(Some(settings_page::Page::Ai));
                 self.show_assistant = true;
@@ -968,29 +1101,16 @@ fn message(
                     .on_hover_text("what was sent with this question");
                 });
             }
-            for seg in ai::segments(&m.text) {
-                match seg {
-                    ai::Segment::Text(t) => {
-                        ui.label(RichText::new(t).color(p.text));
-                    }
-                    ai::Segment::Code { body, .. } => {
-                        Frame::new()
-                            .fill(p.bg)
-                            .stroke(Stroke::new(1.0, p.border))
-                            .corner_radius(CornerRadius::same(tokens::RADIUS))
-                            .inner_margin(Margin::symmetric(S3 as i8, S2 as i8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                let font = TextStyle::Monospace.resolve(ui.style());
-                                let mut job = highlight(&body, font, p);
-                                // Wrap long lines instead of widening the chat.
-                                job.wrap.max_width = ui.available_width();
-                                job.wrap.break_anywhere = true;
-                                ui.add(egui::Label::new(job).selectable(true).wrap());
-                            });
-                    }
+            let mut prev = 0;
+            for card in &m.tools {
+                let at = card.at.min(m.text.len());
+                if at >= prev && m.text.is_char_boundary(at) {
+                    reply_text(ui, &m.text[prev..at]);
+                    prev = at;
                 }
+                tool_card(ui, card);
             }
+            reply_text(ui, m.text.get(prev..).unwrap_or(""));
             if m.streaming {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -1075,6 +1195,146 @@ fn message(
             }
         }
     }
+}
+
+/// Prose and code blocks of (part of) a reply.
+fn reply_text(ui: &mut egui::Ui, text: &str) {
+    let p = pal(ui);
+    for seg in ai::segments(text) {
+        match seg {
+            ai::Segment::Text(t) => {
+                ui.label(RichText::new(t).color(p.text));
+            }
+            ai::Segment::Code { body, .. } => code_block(ui, &body),
+        }
+    }
+}
+
+fn code_block(ui: &mut egui::Ui, body: &str) {
+    let p = pal(ui);
+    Frame::new()
+        .fill(p.bg)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(tokens::RADIUS))
+        .inner_margin(Margin::symmetric(S3 as i8, S2 as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let font = TextStyle::Monospace.resolve(ui.style());
+            let mut job = highlight(body, font, p);
+            // Wrap long lines instead of widening the chat.
+            job.wrap.max_width = ui.available_width();
+            job.wrap.break_anywhere = true;
+            ui.add(egui::Label::new(job).selectable(true).wrap());
+        });
+}
+
+/// Cells of a tool card's row preview.
+const CARD_SHOW_ROWS: usize = 8;
+
+/// X9 (4): one tool call: what ran, with which arguments, how long it took
+/// and what came back (rows, or the error). Collapsed by default.
+fn tool_card(ui: &mut egui::Ui, c: &ToolCard) {
+    let p = pal(ui);
+    let (status, col) = match &c.out {
+        None => ("running…".to_owned(), p.text_faint),
+        Some(o) if o.is_error => (clip(&o.summary, 90), p.danger),
+        Some(o) => (o.summary.clone(), p.text_dim),
+    };
+    let ms = c.ms.map(|ms| format!(" · {ms} ms")).unwrap_or_default();
+    let title = RichText::new(format!("{}  {} · {status}{ms}", icon::WRENCH, c.name))
+        .size(FS_SMALL)
+        .color(col);
+    Frame::new()
+        .fill(p.surface2)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(tokens::RADIUS))
+        .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::CollapsingHeader::new(title)
+                .id_salt(("tool_card", &c.id))
+                .default_open(c.open)
+                .show(ui, |ui| {
+                    let args = c.input.as_object();
+                    if let Some(sql) = args.and_then(|a| a.get("sql")).and_then(|v| v.as_str()) {
+                        code_block(ui, sql);
+                    }
+                    let rest: Vec<String> = args
+                        .map(|a| {
+                            a.iter()
+                                .filter(|(k, _)| k.as_str() != "sql")
+                                .map(|(k, v)| {
+                                    format!("{k} = {}", v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if !rest.is_empty() {
+                        ui.label(
+                            RichText::new(rest.join(" · "))
+                                .monospace()
+                                .size(FS_SMALL)
+                                .color(p.text_dim),
+                        );
+                    }
+                    let Some(o) = &c.out else { return };
+                    if o.is_error {
+                        ui.label(RichText::new(&o.for_model).size(FS_SMALL).color(p.danger));
+                    }
+                    if let Some(rows) = &o.shown
+                        && !rows.columns.is_empty()
+                    {
+                        egui::ScrollArea::horizontal()
+                            .id_salt(("tool_rows", &c.id))
+                            .show(ui, |ui| {
+                                egui::Grid::new(("tool_grid", &c.id))
+                                    .striped(true)
+                                    .spacing([S3, 2.0])
+                                    .show(ui, |ui| {
+                                        for h in &rows.columns {
+                                            ui.label(
+                                                RichText::new(h)
+                                                    .monospace()
+                                                    .size(FS_SMALL)
+                                                    .family(semibold()),
+                                            );
+                                        }
+                                        ui.end_row();
+                                        for r in rows.rows.iter().take(CARD_SHOW_ROWS) {
+                                            for v in r {
+                                                let (t, c) = match v {
+                                                    Some(v) => (clip(v, 40), p.text),
+                                                    None => ("NULL".into(), p.text_faint),
+                                                };
+                                                ui.label(
+                                                    RichText::new(t).monospace().size(FS_SMALL).color(c),
+                                                );
+                                            }
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                        if rows.rows.len() > CARD_SHOW_ROWS {
+                            ui.label(
+                                RichText::new(format!("+{} more rows", rows.rows.len() - CARD_SHOW_ROWS))
+                                    .size(FS_SMALL)
+                                    .color(p.text_faint),
+                            );
+                        }
+                    }
+                    if o.withheld {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}  rows shown here only: not sent to the model (privacy: schema only)",
+                                icon::LOCK_SIMPLE
+                            ))
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
+                        );
+                    }
+                });
+        });
+    ui.add_space(S1);
 }
 
 #[cfg(test)]

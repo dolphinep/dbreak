@@ -1,10 +1,138 @@
 //! Canned replies for demo and screenshot runs: no network, no key.
+//! X9 (4): also scripted tool calls, for the `assistant-tools` demo and the
+//! agent-loop tests.
 
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
-use super::{AiEvent, AiProvider, ChatFuture, ChatRequest, Usage};
+use serde_json::json;
 
-pub struct FakeProvider;
+use super::{
+    AiEvent, AiProvider, Block, ChatFuture, ChatRequest, Role, StepError, StepFuture, StepOut,
+    StepRequest, StopReason, Usage,
+};
+
+/// One scripted model reply.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scripted {
+    pub blocks: Vec<Block>,
+    pub stop: StopReason,
+}
+
+impl Scripted {
+    pub fn text(t: &str) -> Self {
+        Self {
+            blocks: vec![Block::Text(t.into())],
+            stop: StopReason::EndTurn,
+        }
+    }
+
+    /// Calls to `names`, each with an empty input.
+    pub fn tools(names: &[&str]) -> Self {
+        Self {
+            blocks: names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| Block::ToolUse {
+                    id: format!("toolu_{i}_{n}"),
+                    name: (*n).into(),
+                    input: json!({}),
+                    invalid: false,
+                })
+                .collect(),
+            stop: StopReason::ToolUse,
+        }
+    }
+}
+
+/// The offline provider. `FakeProvider::default()` = the demo replies.
+#[derive(Default)]
+pub struct FakeProvider {
+    script: Option<Mutex<std::collections::VecDeque<Scripted>>>,
+    seen: Mutex<Vec<StepRequest>>,
+    no_tools: bool,
+    usage: Option<Usage>,
+}
+
+impl FakeProvider {
+    /// Replies from `script`, one per model call (tests).
+    pub fn scripted(script: Vec<Scripted>) -> Self {
+        Self {
+            script: Some(Mutex::new(script.into())),
+            ..Default::default()
+        }
+    }
+
+    /// Behaves like a backend without tool calling.
+    pub fn without_tools(mut self) -> Self {
+        self.no_tools = true;
+        self
+    }
+
+    /// Usage reported by every step.
+    pub fn with_usage(mut self, input: u64, output: u64) -> Self {
+        self.usage = Some(Usage {
+            input_tokens: input,
+            output_tokens: output,
+        });
+        self
+    }
+
+    /// The step requests received so far.
+    pub fn seen(&self) -> Vec<StepRequest> {
+        self.seen.lock().map(|v| v.clone()).unwrap_or_default()
+    }
+}
+
+/// The `assistant-tools` demo asks this (it starts the scripted tool calls).
+pub const TOOLS_DEMO_PROMPT: &str =
+    "Which order statuses are most common in shop.orders? Check the data before you answer.";
+
+/// The scripted demo run: step `n` (0-based) after the question.
+fn demo_tool_step(n: usize) -> Scripted {
+    let call = |id: &str, name: &str, input: serde_json::Value| Block::ToolUse {
+        id: id.into(),
+        name: name.into(),
+        input,
+        invalid: false,
+    };
+    match n {
+        0 => Scripted {
+            blocks: vec![
+                Block::Text("Let me look at the table first.\n".into()),
+                call(
+                    "toolu_demo_1",
+                    "describe_table",
+                    json!({"table": "shop.orders"}),
+                ),
+            ],
+            stop: StopReason::ToolUse,
+        },
+        1 => Scripted {
+            blocks: vec![
+                Block::Text("`status` is a text column; counting the values:\n".into()),
+                call(
+                    "toolu_demo_2",
+                    "run_query",
+                    json!({"sql": "select status, count(*) as orders from shop.orders group by status order by orders desc", "limit": 20}),
+                ),
+            ],
+            stop: StopReason::ToolUse,
+        },
+        _ => Scripted::text(concat!(
+            "The three statuses are almost even: **paid** 134, **shipped** 133 and **new** 133 ",
+            "(the counts in the card above). To see the newest orders that are still `new`, with their customers:\n\n",
+            "```sql\n",
+            "select o.id, o.placed_at, c.full_name, c.email\n",
+            "from shop.orders o\n",
+            "join shop.customers c on c.id = o.customer_id\n",
+            "where o.status = 'new'\n",
+            "order by o.placed_at desc;\n",
+            "```\n\n",
+            "Read-only: I ran one `describe_table` and one SELECT."
+        )),
+    }
+}
 
 const QUERY_REPLY: &str = concat!(
     "Join `orders` to `menu` on `menu_id`, keep the last 7 days and rank by quantity:\n\n",
@@ -75,9 +203,90 @@ fn reply_for(req: &ChatRequest) -> &'static str {
     }
 }
 
+/// Stream `text` word by word.
+fn pace(text: &str, on: &(dyn Fn(AiEvent) + Send + Sync)) {
+    for piece in text.split_inclusive(' ') {
+        on(AiEvent::Delta(piece.to_owned()));
+        // A little pacing so the stream is visible (own thread).
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+}
+
 impl AiProvider for FakeProvider {
     fn label(&self) -> String {
         "demo".into()
+    }
+
+    fn tools(&self) -> Option<bool> {
+        Some(!self.no_tools)
+    }
+
+    fn step<'a>(
+        &'a self,
+        req: &'a StepRequest,
+        on: &'a (dyn Fn(AiEvent) + Send + Sync),
+        _cancel: &'a AtomicBool,
+    ) -> StepFuture<'a> {
+        Box::pin(async move {
+            if self.no_tools {
+                return Err(StepError::NoTools("demo model has no tool calling".into()));
+            }
+            if let Ok(mut v) = self.seen.lock() {
+                v.push(req.clone());
+            }
+            let next = match &self.script {
+                Some(q) => q
+                    .lock()
+                    .ok()
+                    .and_then(|mut q| q.pop_front())
+                    .unwrap_or_else(|| Scripted::text("(script ended)")),
+                None => {
+                    // Demo: the tools script for its prompt, else the canned
+                    // text replies of `stream`.
+                    let asked = req
+                        .messages
+                        .iter()
+                        .rposition(|m| {
+                            m.role == Role::User
+                                && m.blocks.iter().any(|b| matches!(b, Block::Text(_)))
+                        })
+                        .unwrap_or(0);
+                    let question = req.messages.get(asked).and_then(|m| {
+                        m.blocks.iter().find_map(|b| match b {
+                            Block::Text(t) => Some(t.as_str()),
+                            _ => None,
+                        })
+                    });
+                    if question == Some(TOOLS_DEMO_PROMPT) {
+                        let rounds = req.messages[asked..]
+                            .iter()
+                            .filter(|m| m.role == Role::Assistant)
+                            .count();
+                        demo_tool_step(rounds)
+                    } else {
+                        Scripted::text(reply_for(&req.as_chat()))
+                    }
+                }
+            };
+            for b in &next.blocks {
+                if let Block::Text(t) = b {
+                    if self.script.is_some() {
+                        on(AiEvent::Delta(t.clone()));
+                    } else {
+                        pace(t, on);
+                    }
+                }
+            }
+            let usage = self.usage.unwrap_or(Usage {
+                input_tokens: (req.system.len() as u64).div_ceil(4),
+                output_tokens: 40,
+            });
+            Ok(StepOut {
+                blocks: next.blocks,
+                stop: next.stop,
+                usage,
+            })
+        })
     }
 
     fn stream<'a>(
@@ -87,12 +296,11 @@ impl AiProvider for FakeProvider {
         _cancel: &'a AtomicBool,
     ) -> ChatFuture<'a> {
         Box::pin(async move {
-            let text = reply_for(req);
-            for piece in text.split_inclusive(' ') {
-                on(AiEvent::Delta(piece.to_owned()));
-                // A little pacing so the stream is visible (own thread).
-                std::thread::sleep(std::time::Duration::from_millis(3));
-            }
+            let text = match &self.script {
+                Some(_) => "plain chat reply",
+                None => reply_for(req),
+            };
+            pace(text, on);
             Ok(Usage {
                 input_tokens: (req.system.len() as u64).div_ceil(4),
                 output_tokens: (text.len() as u64).div_ceil(4),

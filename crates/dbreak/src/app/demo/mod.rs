@@ -12,6 +12,7 @@ pub(super) const MODES: &[&str] = &[
     "ai-error",
     "ask-result",
     "assistant",
+    "assistant-tools",
     "chain",
     "chart",
     "cheat-sheet",
@@ -405,7 +406,10 @@ impl DBreakApp {
         }
         // V6 "assistant" / "ai-error" / "settings-ai": the chat with canned
         // replies (FakeProvider: no network, no key).
-        if matches!(mode.as_str(), "assistant" | "ai-error" | "settings-ai") {
+        if matches!(
+            mode.as_str(),
+            "assistant" | "assistant-tools" | "ai-error" | "settings-ai"
+        ) {
             self.assistant_demo(&mode);
             return;
         }

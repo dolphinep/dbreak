@@ -8,6 +8,7 @@
 //! Every call is logged (Output panel in the app, stderr headless).
 //! Passwords come from the keychain like in the app and never leave it.
 
+pub mod agent;
 pub mod backend;
 pub mod server;
 pub mod tools;

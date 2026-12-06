@@ -337,44 +337,98 @@ pub fn schema_text(source: &str, tables: &[TableInfo]) -> String {
     out
 }
 
+/// Rows a tool card shows the user (in-app agent).
+pub const CARD_ROWS: usize = 50;
+
+/// A tool result: the text the caller gets, a one-line summary, and the
+/// rows (for the in-app tool card).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ToolOut {
+    pub text: String,
+    pub summary: String,
+    pub rows: Option<crate::ai::agent::ShownRows>,
+    /// Rows were kept from the caller by the source's privacy setting.
+    pub withheld: bool,
+}
+
+impl ToolOut {
+    fn new(text: String, summary: String) -> Self {
+        Self {
+            text,
+            summary,
+            ..Default::default()
+        }
+    }
+}
+
+fn shown_rows(p: &Page) -> crate::ai::agent::ShownRows {
+    crate::ai::agent::ShownRows {
+        columns: p.columns.iter().map(|c| c.name.clone()).collect(),
+        rows: p.rows.iter().take(CARD_ROWS).map(|r| r.to_vec()).collect(),
+    }
+}
+
+fn plural(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
 /// Run tool `name`. `Ok` is the text result, `Err` a tool error the client sees.
 pub fn call(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<String, String> {
+    call_full(db, name, args).map(|o| o.text)
+}
+
+/// [`call`] with the summary and rows for a tool card.
+pub fn call_full(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<ToolOut, String> {
     let pretty = |v: Value| serde_json::to_string_pretty(&v).unwrap_or_default();
     match name {
-        "list_sources" => Ok(pretty(Value::Array(
-            db.sources()
-                .into_iter()
-                .map(|s| {
-                    json!({
-                        "name": s.name,
-                        "engine": s.engine,
-                        "database": s.database,
-                        "group": s.group,
-                        "read_only": s.read_only,
-                        "access": s.access,
-                    })
-                })
-                .collect(),
-        ))),
+        "list_sources" => {
+            let list = db.sources();
+            let n = list.len();
+            Ok(ToolOut::new(
+                pretty(Value::Array(
+                    db.sources()
+                        .into_iter()
+                        .map(|s| {
+                            json!({
+                                "name": s.name,
+                                "engine": s.engine,
+                                "database": s.database,
+                                "group": s.group,
+                                "read_only": s.read_only,
+                                "access": s.access,
+                            })
+                        })
+                        .collect(),
+                )),
+                plural(n, "source"),
+            ))
+        }
         "list_tables" => {
             let source = arg(args, "source")?;
             let schema = args.get("schema").and_then(Value::as_str);
             let tables = db.tables(source)?;
-            Ok(pretty(Value::Array(
-                tables
-                    .iter()
-                    .filter(|t| schema.is_none_or(|s| t.schema.eq_ignore_ascii_case(s)))
-                    .map(|t| {
-                        json!({
-                            "schema": t.schema,
-                            "name": t.name,
-                            "kind": t.kind,
-                            "row_estimate": t.row_estimate,
-                            "columns": t.columns.len(),
+            let picked: Vec<&TableInfo> = tables
+                .iter()
+                .filter(|t| schema.is_none_or(|s| t.schema.eq_ignore_ascii_case(s)))
+                .collect();
+            let n = picked.len();
+            Ok(ToolOut::new(
+                pretty(Value::Array(
+                    picked
+                        .into_iter()
+                        .map(|t| {
+                            json!({
+                                "schema": t.schema,
+                                "name": t.name,
+                                "kind": t.kind,
+                                "row_estimate": t.row_estimate,
+                                "columns": t.columns.len(),
+                            })
                         })
-                    })
-                    .collect(),
-            )))
+                        .collect(),
+                )),
+                plural(n, "table"),
+            ))
         }
         "describe_table" => {
             let source = arg(args, "source")?;
@@ -382,7 +436,15 @@ pub fn call(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<String
             let tables = db.tables(source)?;
             let t = find_table(&tables, table)
                 .ok_or_else(|| format!("no table `{table}` in {source}"))?;
-            Ok(pretty(describe(t)))
+            Ok(ToolOut::new(
+                pretty(describe(t)),
+                format!(
+                    "{}.{}: {}",
+                    t.schema,
+                    t.name,
+                    plural(t.columns.len(), "column")
+                ),
+            ))
         }
         "run_query" => {
             let source = arg(args, "source")?;
@@ -394,8 +456,24 @@ pub fn call(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<String
                 .unwrap_or(DEFAULT_LIMIT);
             let st = check_read_only(db.dialect(source)?, sql)?;
             let page = db.query(source, &st, limit)?;
+            let v = page_json(&page, limit);
+            let n = v["row_count"].as_u64().unwrap_or(0) as usize;
+            let more = v["truncated"].as_bool().unwrap_or(false);
             // Compact: rows can be many.
-            Ok(page_json(&page, limit).to_string())
+            Ok(ToolOut {
+                text: v.to_string(),
+                summary: format!(
+                    "{}{}",
+                    plural(n, "row"),
+                    if more {
+                        " (stopped reading at the limit)"
+                    } else {
+                        ""
+                    }
+                ),
+                rows: Some(shown_rows(&page)),
+                withheld: false,
+            })
         }
         "explain" => {
             let source = arg(args, "source")?;
@@ -416,7 +494,11 @@ pub fn call(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<String
                         .join(" | ")
                 })
                 .collect();
-            Ok(text.join("\n"))
+            let n = text.len();
+            Ok(ToolOut::new(
+                text.join("\n"),
+                format!("plan, {}", plural(n, "line")),
+            ))
         }
         "get_erd" => {
             let source = arg(args, "source")?;
@@ -426,7 +508,13 @@ pub fn call(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<String
                 .and_then(Value::as_str)
                 .map(str::to_owned)
                 .or_else(|| main_schema(&tables));
-            Ok(pretty(erd_json(&tables, schema.as_deref())))
+            let v = erd_json(&tables, schema.as_deref());
+            let summary = format!(
+                "{}, {}",
+                plural(v["tables"].as_array().map_or(0, Vec::len), "table"),
+                plural(v["relations"].as_array().map_or(0, Vec::len), "relation")
+            );
+            Ok(ToolOut::new(pretty(v), summary))
         }
         other => Err(format!("unknown tool `{other}`")),
     }
@@ -697,5 +785,48 @@ mod tests {
                 .to_ascii_lowercase()
                 .starts_with("explain")
         );
+    }
+
+    #[test]
+    fn agent_tools_are_the_mcp_tools_bound_to_one_source() {
+        use crate::ai::agent::ToolExec;
+        use crate::mcp::agent::{AgentTools, agent_specs};
+        let specs = agent_specs();
+        let names: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "list_tables",
+                "describe_table",
+                "run_query",
+                "explain",
+                "get_erd"
+            ]
+        );
+        for s in &specs {
+            assert!(s.schema["properties"].get("source").is_none(), "{}", s.name);
+            assert!(
+                !s.schema["required"]
+                    .as_array()
+                    .is_some_and(|r| r.iter().any(|v| v == "source"))
+            );
+        }
+        let db = std::sync::Arc::new(fake());
+        let t = AgentTools {
+            db: db.clone(),
+            source: "shop".into(),
+        };
+        // The model cannot pick another source: `source` is overwritten.
+        let o = t.call(
+            "run_query",
+            &json!({"sql": "select id, name from menu", "limit": 2, "source": "other"}),
+        );
+        assert!(!o.is_error, "{}", o.for_model);
+        assert_eq!(o.summary, "2 rows (stopped reading at the limit)");
+        assert_eq!(o.shown.as_ref().unwrap().columns, ["id", "name"]);
+        let o = t.call("run_query", &json!({"sql": "delete from orders"}));
+        assert!(o.is_error && o.for_model.starts_with("refused"));
+        assert!(t.call("list_sources", &json!({})).is_error);
+        assert_eq!(db.ran.lock().unwrap().len(), 1);
     }
 }

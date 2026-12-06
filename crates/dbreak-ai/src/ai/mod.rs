@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+pub mod agent;
 pub mod claude;
 pub mod context;
 pub mod fake;
@@ -47,6 +48,12 @@ pub struct AiSettings {
     pub system_prompt: String,
     /// Send the current result's column names + first 5 rows.
     pub share_sample_rows: bool,
+    /// X9 (4): let the model call read-only tools on the console's source.
+    pub agent_tools: bool,
+    /// X9 (4): model calls per question.
+    pub max_rounds: usize,
+    /// X9 (4): tokens (input + output, all rounds) per question.
+    pub token_budget: u64,
 }
 
 impl Default for AiSettings {
@@ -58,6 +65,9 @@ impl Default for AiSettings {
             ollama_model: String::new(),
             system_prompt: String::new(),
             share_sample_rows: false,
+            agent_tools: true,
+            max_rounds: agent::MAX_ROUNDS,
+            token_budget: agent::TOKEN_BUDGET,
         }
     }
 }
@@ -69,6 +79,13 @@ When you propose SQL, write it for the {dialect} dialect, put each statement in 
 ```sql block, and prefer read-only queries with a LIMIT. You cannot run anything: the user \
 reviews each statement and runs it with a click. Use only tables and columns from the schema \
 below; if something is missing, say so instead of guessing.";
+
+/// X9 (4): added to the system prompt when tools are on.
+pub const AGENT_SYSTEM: &str = "You can call read-only tools on the user's current data source \
+(list_tables, describe_table, run_query, explain, get_erd) to check facts before you answer. \
+Use as few calls as you need; run_query returns at most `limit` rows and only SELECT-style \
+statements are allowed. Every call is shown to the user. You still never change anything: \
+SQL meant for the user goes in ```sql blocks, and the user decides whether to run it.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -108,6 +125,18 @@ pub struct Usage {
 pub enum AiEvent {
     /// More reply text.
     Delta(String),
+    /// X9 (4): the agent loop is about to run tool `name` (`id` from the model).
+    ToolStart {
+        id: String,
+        name: String,
+        input: serde_json::Value,
+    },
+    /// X9 (4): tool `id` finished.
+    ToolEnd {
+        id: String,
+        ms: u128,
+        out: agent::ToolOutput,
+    },
     /// Something worth showing under the reply (stop reason, fallback).
     Note(String),
     Done {
@@ -118,6 +147,138 @@ pub enum AiEvent {
 }
 
 pub type ChatFuture<'a> = Pin<Box<dyn Future<Output = Result<Usage, String>> + Send + 'a>>;
+
+/// X9 (4): one content block of a tool-using conversation. Thinking blocks
+/// are kept only to be sent back unchanged (the API wants them before the
+/// tool results that follow them); they are never shown.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Block {
+    Text(String),
+    Thinking {
+        thinking: String,
+        signature: String,
+    },
+    RedactedThinking(String),
+    ToolUse {
+        id: String,
+        name: String,
+        input: serde_json::Value,
+        /// The streamed input did not parse as a JSON object.
+        invalid: bool,
+    },
+    ToolResult {
+        id: String,
+        content: String,
+        is_error: bool,
+    },
+}
+
+/// One message of a tool-using conversation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    pub role: Role,
+    pub blocks: Vec<Block>,
+}
+
+impl Message {
+    pub fn text(role: Role, text: impl Into<String>) -> Self {
+        Self {
+            role,
+            blocks: vec![Block::Text(text.into())],
+        }
+    }
+}
+
+/// A tool the model may call: name, description, JSON schema of its input.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub schema: serde_json::Value,
+}
+
+/// One model call of the agent loop.
+#[derive(Debug, Clone)]
+pub struct StepRequest {
+    pub system: String,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolSpec>,
+}
+
+impl StepRequest {
+    /// The same conversation as plain text turns (tool blocks dropped), for
+    /// a provider without tool calling.
+    pub fn as_chat(&self) -> ChatRequest {
+        let turns = self
+            .messages
+            .iter()
+            .filter_map(|m| {
+                let text: Vec<&str> = m
+                    .blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        Block::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                (!text.is_empty()).then(|| Turn {
+                    role: m.role,
+                    text: text.join("\n\n"),
+                })
+            })
+            .collect();
+        ChatRequest {
+            system: self.system.clone(),
+            turns,
+        }
+    }
+}
+
+/// Why a model call ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopReason {
+    EndTurn,
+    ToolUse,
+    MaxTokens,
+    Refusal,
+    Other(String),
+}
+
+impl StopReason {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "end_turn" | "stop" | "stop_sequence" => StopReason::EndTurn,
+            "tool_use" | "tool_calls" => StopReason::ToolUse,
+            "max_tokens" | "length" => StopReason::MaxTokens,
+            "refusal" | "content_filter" => StopReason::Refusal,
+            o => StopReason::Other(o.to_owned()),
+        }
+    }
+}
+
+/// What one model call produced.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepOut {
+    pub blocks: Vec<Block>,
+    pub stop: StopReason,
+    pub usage: Usage,
+}
+
+/// A failed model call. `NoTools`: the backend or model has no tool
+/// calling (the loop falls back to a plain chat and says so).
+#[derive(Debug, Clone, PartialEq)]
+pub enum StepError {
+    NoTools(String),
+    Failed(String),
+}
+
+impl From<String> for StepError {
+    fn from(s: String) -> Self {
+        StepError::Failed(s)
+    }
+}
+
+pub type StepFuture<'a> = Pin<Box<dyn Future<Output = Result<StepOut, StepError>> + Send + 'a>>;
 
 /// A chat backend. `stream` reports text through `on` as it arrives and
 /// returns the token usage; it stops early when `cancel` is set.
@@ -130,6 +291,24 @@ pub trait AiProvider: Send + Sync {
         on: &'a (dyn Fn(AiEvent) + Send + Sync),
         cancel: &'a AtomicBool,
     ) -> ChatFuture<'a>;
+
+    /// X9 (4): whether [`AiProvider::step`] can call tools. `None` = not
+    /// known until tried (Ollama, OpenAI-compatible: depends on the model).
+    fn tools(&self) -> Option<bool> {
+        Some(false)
+    }
+
+    /// X9 (4): one model call with tools; text streams through `on`, the
+    /// whole reply (tool calls included) comes back as blocks.
+    fn step<'a>(
+        &'a self,
+        _req: &'a StepRequest,
+        _on: &'a (dyn Fn(AiEvent) + Send + Sync),
+        _cancel: &'a AtomicBool,
+    ) -> StepFuture<'a> {
+        let why = format!("{} has no tool calling", self.label());
+        Box::pin(async move { Err(StepError::NoTools(why)) })
+    }
 }
 
 /// A running request.
