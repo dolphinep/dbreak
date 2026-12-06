@@ -504,11 +504,10 @@ impl DBreakApp {
             ui.painter()
                 .rect_filled(rect.shrink2(vec2(6.0, 2.0)), 6.0, p.surface2);
         }
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
+        w::activity_icon(
+            ui,
+            rect,
             icon::TERMINAL,
-            egui::FontId::proportional(20.0),
             if r.hovered() || on {
                 p.text
             } else {

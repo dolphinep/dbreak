@@ -157,7 +157,15 @@ pub fn install(ctx: &egui::Context, face: UiFace) {
             keys.insert(1, "phosphor".to_owned());
         }
     }
+    // X6b: Phosphor alone, for icons drawn on their own (the activity bar):
+    // its own line box, so every glyph centres the same way.
+    fonts.families.insert(icons(), vec!["phosphor".to_owned()]);
     ctx.set_fonts(fonts);
+}
+
+/// The Phosphor-only family (icons painted on their own).
+pub fn icons() -> FontFamily {
+    FontFamily::Name("icons".into())
 }
 
 #[cfg(test)]

@@ -36,6 +36,12 @@ long write-up of each phase with screenshots is in the git history of
   History / source status dots use `CIRCLE_DASHED` (Plex Sans maps the
   codepoint of `DOT_OUTLINE`; a test scans the sources for such icons).
   Shots `x6b-font-inter.png`, `x6b-font-plex.png`, `x6b-font-source.png`.
+- Activity bar: Queries uses Phosphor `FILE_CODE` (the `FILE_SQL` glyph
+  draws its letters small and read shorter than the rest). Every activity
+  bar icon (Explorer, Queries, ERD, Terminal, Assistant, Settings) is drawn
+  by one helper (`w::activity_icon`): 20 px from a Phosphor-only family,
+  centred by its ink, so all sit at one optical size and centre in both
+  themes. Tooltips unchanged.
 
 ### Fixed
 - Paste from other apps into the console (and anywhere else) now works: eframe was built without its `clipboard` feature, so egui only saw text copied inside DBreak. `links` is enabled too, so links in the UI open in the browser.

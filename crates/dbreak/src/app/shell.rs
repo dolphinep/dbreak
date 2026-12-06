@@ -1260,11 +1260,10 @@ impl DBreakApp {
                     p.accent,
                 );
             }
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
+            w::activity_icon(
+                ui,
+                rect,
                 glyph,
-                egui::FontId::proportional(20.0),
                 if on || r.hovered() {
                     p.text
                 } else {
@@ -1287,7 +1286,7 @@ impl DBreakApp {
             ui,
             &mut self.side,
             SideView::Queries,
-            icon::FILE_SQL,
+            icon::FILE_CODE,
             "Queries: saved consoles and snippets",
         );
         // Not a side view: opens the diagram of the current data source.
@@ -1297,11 +1296,10 @@ impl DBreakApp {
             ui.painter()
                 .rect_filled(rect.shrink2(vec2(6.0, 2.0)), 6.0, p.surface2);
         }
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
+        w::activity_icon(
+            ui,
+            rect,
             icon::GRAPH,
-            egui::FontId::proportional(20.0),
             if r.hovered() { p.text } else { p.text_faint },
         );
         if r.clicked() {
@@ -1322,11 +1320,10 @@ impl DBreakApp {
                 p.accent,
             );
         }
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
+        w::activity_icon(
+            ui,
+            rect,
             icon::SPARKLE,
-            egui::FontId::proportional(20.0),
             if r.hovered() || self.show_assistant {
                 p.text
             } else {
@@ -1352,11 +1349,10 @@ impl DBreakApp {
                     p.accent,
                 );
             }
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
+            w::activity_icon(
+                ui,
+                rect,
                 icon::GEAR,
-                egui::FontId::proportional(20.0),
                 if on || r.hovered() {
                     p.text
                 } else {

@@ -141,6 +141,26 @@ pub fn vsep(ui: &mut Ui) {
 }
 
 /// Pill with an optional icon: connection state, tx mode, filters, badges.
+/// X6b: size of the activity bar icons (one optical size for all of them).
+pub const ACTIVITY_ICON: f32 = 20.0;
+
+/// X6b: an activity bar icon, centred in `rect` by its ink (not its line
+/// box), so glyphs of different heights sit on one visual centre.
+pub fn activity_icon(ui: &Ui, rect: egui::Rect, glyph: &str, color: Color32) {
+    let g = ui.painter().layout_no_wrap(
+        glyph.to_owned(),
+        egui::FontId::new(ACTIVITY_ICON, crate::ui::fonts::icons()),
+        color,
+    );
+    let ink = if g.mesh_bounds.is_positive() {
+        g.mesh_bounds
+    } else {
+        egui::Rect::from_min_size(egui::Pos2::ZERO, g.size())
+    };
+    let pos = rect.center() - ink.center().to_vec2();
+    ui.painter().galley(pos, g, color);
+}
+
 pub fn chip(ui: &mut Ui, icon: Option<&str>, text: &str, fg: Color32, bg: Color32) -> Response {
     let label = match icon {
         Some(i) => format!("{i} {text}"),
