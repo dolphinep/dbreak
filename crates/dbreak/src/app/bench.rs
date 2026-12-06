@@ -12,6 +12,8 @@
 //!   rows are loaded (or there are no more), then stay open idle so the
 //!   caller can read the process RSS and kill it.
 //!
+//! - `DBREAK_BENCH_FIND=text`: with `BENCH_FRAMES`, open Find in the result
+//!   with this text before sampling (the find highlight runs every frame).
 //! - `DBREAK_BENCH_FRAMES=n`: once the first result is shown (or after 30
 //!   frames when no table is asked for), repaint continuously and report the
 //!   CPU time of `n` frames with the AccessKit tree off, then `n` more with it
@@ -184,6 +186,19 @@ impl DBreakApp {
     /// One `DBREAK_BENCH_FRAMES` sample (the previous frame's CPU time).
     fn frame_sample(&mut self, ctx: &egui::Context, n: usize, cpu: Option<f32>) {
         ctx.request_repaint();
+        if self.bench.samples.is_empty()
+            && self.bench.tree_off.is_none()
+            && let Some(text) = crate::env::var("BENCH_FIND")
+            && let Some(t) = self.consoles[self.active].tabs.last_mut()
+            && t.find.is_none()
+        {
+            t.find = Some(table::Find {
+                text,
+                current: 0,
+                focus: false,
+                jump: false,
+            });
+        }
         if let Some(c) = cpu {
             self.bench.samples.push(c * 1000.0);
         }

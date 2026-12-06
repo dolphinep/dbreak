@@ -305,14 +305,30 @@ pub(super) fn display_rows(t: &ResultTab, client: bool) -> std::rc::Rc<Vec<usize
         inserted_after: t.pending.inserted_after.clone(),
         inserted: t.pending.inserted.len(),
     };
-    if let Some((k, v)) = t.view_cache.borrow().as_ref()
+    if let Some((k, _, v)) = t.view_cache.borrow().as_ref()
         && *k == key
     {
         return v.clone();
     }
+    static BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let v = std::rc::Rc::new(build_display_rows(t, page, client));
-    *t.view_cache.borrow_mut() = Some((key, v.clone()));
+    *t.view_cache.borrow_mut() = Some((key, n, v.clone()));
     v
+}
+
+/// X9 (2): a cheap name for a display order in cache keys: the build number
+/// when `view` is the cached order (O(1)), else a hash of its contents.
+fn view_identity(t: &ResultTab, view: &[usize]) -> u64 {
+    if let Some((_, n, v)) = t.view_cache.borrow().as_ref()
+        && std::ptr::eq(v.as_slice(), view)
+    {
+        return *n;
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    view.hash(&mut h);
+    h.finish() | (1 << 63)
 }
 
 fn build_display_rows(t: &ResultTab, page: &Page, client: bool) -> Vec<usize> {
@@ -546,6 +562,37 @@ pub(super) fn find_matches(
     out
 }
 
+/// X9 (2): [`find_matches`], cached on the tab until the needle, the display
+/// order, the visible columns, the rows or the staged edits change.
+pub(super) fn find_hits(
+    t: &ResultTab,
+    page: &Page,
+    view: &[usize],
+    vis: &[usize],
+    needle: &str,
+) -> std::rc::Rc<FindHits> {
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (needle, view_identity(t, view), vis).hash(&mut h);
+        (&t.pending.cells, &t.pending.inserted).hash(&mut h);
+        (page.rows.generation(), page.rows.len()).hash(&mut h);
+        h.finish()
+    };
+    if let Some((k, hits)) = t.find_cache.borrow().as_ref()
+        && *k == key
+    {
+        return hits.clone();
+    }
+    let order = find_matches(t, view, vis, needle);
+    let hits = std::rc::Rc::new(FindHits {
+        set: order.iter().copied().collect(),
+        order,
+    });
+    *t.find_cache.borrow_mut() = Some((key, hits.clone()));
+    hits
+}
+
 enum CellAction {
     Press(usize, usize, bool),
     DragOver(usize, usize),
@@ -603,7 +650,7 @@ struct Cells<'a> {
         std::ops::RangeInclusive<usize>,
     )>,
     vis_pos: Vec<usize>,
-    find: HashSet<(usize, usize)>,
+    find: std::rc::Rc<FindHits>,
     find_cur: Option<(usize, usize)>,
     numeric: Vec<bool>,
     editable: bool,
@@ -683,7 +730,7 @@ impl Cells<'_> {
             ui.painter()
                 .rect_filled(rect, 0.0, p.accent.gamma_multiply(0.22));
         }
-        if self.find.contains(&(r, c)) {
+        if self.find.set.contains(&(r, c)) {
             ui.painter()
                 .rect_filled(rect, 0.0, p.yolk.gamma_multiply(0.30));
         }
@@ -1943,11 +1990,12 @@ pub(super) fn grid(
     t.sel_stats = stats;
     let (find, find_cur) = match &t.find {
         Some(f) => {
-            let m = find_matches(t, view, &vis, &f.text);
+            let hits = find_hits(t, page, view, &vis, &f.text);
+            let m = &hits.order;
             let cur = m.get(f.current.min(m.len().saturating_sub(1))).copied();
-            (m.into_iter().collect(), cur)
+            (hits, cur)
         }
-        None => (HashSet::new(), None),
+        None => (Default::default(), None),
     };
     let scroll_to = t
         .scroll_to
@@ -2411,16 +2459,9 @@ fn sel_stats(
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        // X9 (2): the display order is cached (same allocation while it is
-        // unchanged), so its address stands for it; hashing it was O(rows).
-        (
-            rows.clone(),
-            cols.clone(),
-            view.as_ptr() as usize,
-            view.len(),
-            vis,
-        )
-            .hash(&mut h);
+        // X9 (2): the display order is cached; its build number stands for
+        // it (hashing it was O(rows) per frame).
+        (rows.clone(), cols.clone(), view_identity(t, view), vis).hash(&mut h);
         (&t.pending.cells, &t.pending.inserted).hash(&mut h);
         (page.rows.generation(), page.rows.len()).hash(&mut h);
         h.finish()

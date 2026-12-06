@@ -818,7 +818,8 @@ impl DBreakApp {
                     let page = t.page.as_ref().expect("checked");
                     let vis = grid::visible_cols(page, t.hidden_col(), &prefs);
                     let needle = t.find.as_ref().map(|f| f.text.clone()).unwrap_or_default();
-                    let matches = grid::find_matches(t, &view_rows, &vis, &needle);
+                    let hits = grid::find_hits(t, page, &view_rows, &vis, &needle);
+                    let matches = &hits.order;
                     if table::find_bar(ui, t, matches.len())
                         && let Some(f) = &t.find
                         && let Some(&(r, c)) =

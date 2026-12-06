@@ -219,7 +219,13 @@ pub(super) struct ResultTab {
     /// X9 (2): display order of the rows (client sort / filter / staged
     /// inserts), rebuilt only when one of its inputs changes; see
     /// `grid::display_rows`.
-    pub(super) view_cache: std::cell::RefCell<Option<(ViewKey, std::rc::Rc<Vec<usize>>)>>,
+    /// (key, build number, display order); the build number names this
+    /// order in other caches' keys (sel stats, find).
+    pub(super) view_cache: std::cell::RefCell<Option<CachedView>>,
+    /// X9 (2): Find-in-result matches of the last frame, keyed by a hash of
+    /// the needle, display order, visible columns and the rows; scanning
+    /// every cell each frame was O(rows × columns).
+    pub(super) find_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<FindHits>)>>,
     /// X1: the next clipboard paste becomes new rows (⌘⇧V asked for it).
     pub(super) paste_new_rows: bool,
     /// X1: the suggestion popup of the WHERE input, and the value-cache
@@ -439,6 +445,16 @@ impl ResultTab {
 }
 
 /// ` order by a asc, b desc` (empty without keys).
+/// X9 (2): a cached display order: its key, build number and the rows.
+pub(super) type CachedView = (ViewKey, u64, std::rc::Rc<Vec<usize>>);
+
+/// X9 (2): Find-in-result matches in display order, and as a set for painting.
+#[derive(Default)]
+pub(super) struct FindHits {
+    pub(super) order: Vec<(usize, usize)>,
+    pub(super) set: HashSet<(usize, usize)>,
+}
+
 /// X9 (2): how an explorer-table page was asked for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Paging {
