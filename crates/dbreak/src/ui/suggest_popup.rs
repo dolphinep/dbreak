@@ -88,11 +88,11 @@ fn glyph(kind: Kind, p: &Palette) -> (&'static str, Color32) {
         Kind::Column => (icon::COLUMNS, p.accent_text),
         Kind::Table => (icon::TABLE, p.yolk_text),
         Kind::Schema => (icon::FOLDER_SIMPLE, p.text_dim),
-        Kind::Keyword => (icon::TEXT_AA, p.syn_keyword),
-        Kind::Function => (icon::FUNCTION, p.syn_keyword),
+        Kind::Keyword => (icon::TEXT_AA, p.syntax.keyword),
+        Kind::Function => (icon::FUNCTION, p.syntax.keyword),
         Kind::Join | Kind::JoinCond => (icon::LINK, p.accent_text),
         Kind::Operator => (icon::EQUALS, p.text_dim),
-        Kind::Value => (icon::QUOTES, p.syn_string),
+        Kind::Value => (icon::QUOTES, p.syntax.string),
         Kind::Postfix => (icon::LIGHTNING, p.yolk_text),
     }
 }

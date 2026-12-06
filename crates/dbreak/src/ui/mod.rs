@@ -11,5 +11,5 @@ pub mod widgets;
 
 pub use palette::{CommandPalette, PaletteItem};
 pub use toast::{ToastKind, Toasts};
-pub use tokens::{Palette, Theme, pal};
+pub use tokens::{Palette, pal};
 pub use widgets::icon;

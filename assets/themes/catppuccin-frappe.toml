@@ -1,0 +1,77 @@
+# DBreak theme: Catppuccin Frappé
+# Colours from Catppuccin (https://github.com/catppuccin/catppuccin), MIT licence,
+# copyright (c) 2021 Catppuccin. Copied as data and mapped onto DBreak roles.
+# Adjusted from the original palette to pass WCAG AA in DBreak:
+#   border_strong #737994 -> #797E98 (AA)
+name = "Catppuccin Frappé"
+kind = "dark"
+author = "Catppuccin (palette), DBreak (mapping)"
+license = "MIT"
+
+[ui]
+bg = "#303446"
+surface = "#292C3C"
+surface2 = "#414559"
+surface3 = "#51576D"
+border = "#414559"
+border_strong = "#797E98"
+text = "#C6D0F5"
+text_dim = "#B5BFE2"
+text_faint = "#A5ADCE"
+accent = "#81C8BE"
+on_accent = "#303446"
+accent_text = "#81C8BE"
+focus_ring = "#81C8BE"
+yolk = "#E5C890"
+yolk_text = "#E5C890"
+danger = "#E78284"
+success = "#A6D189"
+info = "#8CAAEE"
+stripe = "#C6D0F506"
+row_selected = "#81C8BE28"
+selection_inactive = "#949CBB1E"
+text_selection = "#949CBB46"
+cell_modified = "#E5C89028"
+row_inserted = "#A6D18928"
+row_deleted = "#E782842E"
+danger_bg = "#E7828422"
+info_bg = "#8CAAEE22"
+warning_bg = "#E5C89028"
+prod_tint = "#E7828412"
+overlay = "#2326348C"
+chart_1 = "#81C8BE"
+chart_2 = "#E5C890"
+chart_3 = "#CA9EE6"
+chart_4 = "#A6D189"
+chart_5 = "#EF9F76"
+chart_6 = "#8CAAEE"
+
+[syntax]
+keyword = "#CA9EE6"
+string = "#A6D189"
+number = "#EF9F76"
+comment = "#949CBB"
+operator = "#99D1DB"
+identifier = "#C6D0F5"
+function = "#8CAAEE"
+type = "#E5C890"
+parameter = "#EA999C"
+error = "#E78284"
+
+[grid]
+null = "#949CBB"
+number = "#C6D0F5"
+bool_true = "#81C8BE"
+bool_false = "#A5ADCE"
+fk = "#81C8BE"
+default = "#81C8BE"
+
+[terminal]
+ansi = [
+    "#51576D", "#E78284", "#A6D189", "#E5C890", "#8CAAEE", "#F4B8E4", "#81C8BE", "#B5BFE2",
+    "#626880", "#E78284", "#A6D189", "#E5C890", "#8CAAEE", "#F4B8E4", "#81C8BE", "#A5ADCE",
+]
+fg = "#C6D0F5"
+bg = "#303446"
+cursor = "#F2D5CF"
+selection = "#949CBB46"

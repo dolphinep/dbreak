@@ -1,0 +1,95 @@
+# DBreak theme: Catppuccin Latte
+# Colours from Catppuccin (https://github.com/catppuccin/catppuccin), MIT licence,
+# copyright (c) 2021 Catppuccin. Copied as data and mapped onto DBreak roles.
+# Adjusted from the original palette to pass WCAG AA in DBreak:
+#   text_faint #6c6f85 -> #63667A (AA)
+#   accent_text #179299 -> #13787D (AA)
+#   yolk_text #df8e1d -> #986114 (AA)
+#   success #40a02b -> #327D22 (AA)
+#   info #1e66f5 -> #1D62EB (AA)
+#   on_accent #FFFFFF -> #191919 (AA)
+#   string #40a02b -> #327D22 (AA)
+#   number #fe640b -> #B74808 (AA)
+#   comment #7c7f93 -> #686B7B (AA)
+#   operator #04a5e5 -> #0374A0 (AA)
+#   function #1e66f5 -> #1D62EB (AA)
+#   type #df8e1d -> #986114 (AA)
+#   parameter #e64553 -> #C13A46 (AA)
+#   null #7c7f93 -> #686B7B (AA)
+#   bool_true #179299 -> #13787D (AA)
+#   bool_false #6c6f85 -> #686B80 (AA)
+#   fk #179299 -> #13787D (AA)
+#   default #179299 -> #13787D (AA)
+#   border_strong #9ca0b0 -> #868A97 (AA)
+name = "Catppuccin Latte"
+kind = "light"
+author = "Catppuccin (palette), DBreak (mapping)"
+license = "MIT"
+
+[ui]
+bg = "#EFF1F5"
+surface = "#E6E9EF"
+surface2 = "#CCD0DA"
+surface3 = "#BCC0CC"
+border = "#BCC0CC"
+border_strong = "#868A97"
+text = "#4C4F69"
+text_dim = "#5C5F77"
+text_faint = "#63667A"
+accent = "#179299"
+on_accent = "#191919"
+accent_text = "#13787D"
+focus_ring = "#179299"
+yolk = "#DF8E1D"
+yolk_text = "#986114"
+danger = "#D20F39"
+success = "#327D22"
+info = "#1D62EB"
+stripe = "#4C4F6908"
+row_selected = "#17929928"
+selection_inactive = "#7C7F931E"
+text_selection = "#7C7F9346"
+cell_modified = "#DF8E1D46"
+row_inserted = "#40A02B28"
+row_deleted = "#D20F392E"
+danger_bg = "#D20F3922"
+info_bg = "#1E66F522"
+warning_bg = "#DF8E1D28"
+prod_tint = "#D20F3912"
+overlay = "#DCE0E85A"
+chart_1 = "#179299"
+chart_2 = "#DF8E1D"
+chart_3 = "#8839EF"
+chart_4 = "#40A02B"
+chart_5 = "#FE640B"
+chart_6 = "#1E66F5"
+
+[syntax]
+keyword = "#8839EF"
+string = "#327D22"
+number = "#B74808"
+comment = "#686B7B"
+operator = "#0374A0"
+identifier = "#4C4F69"
+function = "#1D62EB"
+type = "#986114"
+parameter = "#C13A46"
+error = "#D20F39"
+
+[grid]
+null = "#686B7B"
+number = "#4C4F69"
+bool_true = "#13787D"
+bool_false = "#686B80"
+fk = "#13787D"
+default = "#13787D"
+
+[terminal]
+ansi = [
+    "#5C5F77", "#D20F39", "#40A02B", "#DF8E1D", "#1E66F5", "#EA76CB", "#179299", "#ACB0BE",
+    "#6C6F85", "#D20F39", "#40A02B", "#DF8E1D", "#1E66F5", "#EA76CB", "#179299", "#BCC0CC",
+]
+fg = "#4C4F69"
+bg = "#EFF1F5"
+cursor = "#DC8A78"
+selection = "#7C7F9346"

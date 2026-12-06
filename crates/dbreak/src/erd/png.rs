@@ -51,7 +51,7 @@ mod tests {
         let m = Model::build(&breakfast(), Some("public"));
         let r = layout(&m, &LayoutOpts::default());
         let rects: Vec<egui::Rect> = m.tables.iter().map(|t| r[&t.qualified()]).collect();
-        let svg = super::super::svg::diagram(&m, &rects, Shown::All, &crate::ui::tokens::DARK);
+        let svg = super::super::svg::diagram(&m, &rects, Shown::All, crate::ui::tokens::dark());
         let png = from_svg(&svg, 2.0).expect("png");
         let img = image::load_from_memory(&png).expect("decodes");
         let view = super::super::geom::bounds(rects.iter().copied(), 48.0);

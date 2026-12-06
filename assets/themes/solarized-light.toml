@@ -1,0 +1,104 @@
+# DBreak theme: Solarized Light
+# Colours from Solarized by Ethan Schoonover (https://ethanschoonover.com/solarized),
+# MIT licence, copyright (c) 2011 Ethan Schoonover. Copied as data and mapped onto DBreak roles.
+# Adjusted from the original palette to pass WCAG AA in DBreak:
+#   text #657b83 -> #516269 (AA)
+#   text_dim #586e75 -> #566C73 (AA)
+#   text_faint #93a1a1 -> #616A6A (AA)
+#   accent_text #2aa198 -> #207A74 (AA)
+#   yolk_text #b58900 -> #8D6B00 (AA)
+#   danger #dc322f -> #D3302D (AA)
+#   success #859900 -> #687700 (AA)
+#   info #268bd2 -> #2075B0 (AA)
+#   on_accent #fdf6e3 -> #282724 (AA)
+#   keyword #859900 -> #687700 (AA)
+#   string #2aa198 -> #207A74 (AA)
+#   number #d33682 -> #C6337A (AA)
+#   comment #93a1a1 -> #677171 (AA)
+#   operator #657b83 -> #5F747B (AA)
+#   identifier #657b83 -> #5F747B (AA)
+#   function #268bd2 -> #2075B0 (AA)
+#   type #b58900 -> #8D6B00 (AA)
+#   parameter #cb4b16 -> #C34815 (AA)
+#   error #dc322f -> #D3302D (AA)
+#   null #93a1a1 -> #677171 (AA)
+#   number #657b83 -> #5F747B (AA)
+#   bool_true #2aa198 -> #207A74 (AA)
+#   bool_false #93a1a1 -> #677171 (AA)
+#   fk #2aa198 -> #207A74 (AA)
+#   default #2aa198 -> #207A74 (AA)
+#   border_strong #93a1a1 -> #849191 (AA)
+#   focus_ring #2aa198 -> #269189 (AA)
+#   fg #657b83 -> #5F747B (AA)
+name = "Solarized Light"
+kind = "light"
+author = "Ethan Schoonover (palette), DBreak (mapping)"
+license = "MIT"
+
+[ui]
+bg = "#FDF6E3"
+surface = "#EEE8D5"
+surface2 = "#E4DDC8"
+surface3 = "#D9D2BC"
+border = "#D9D2BC"
+border_strong = "#849191"
+text = "#516269"
+text_dim = "#566C73"
+text_faint = "#616A6A"
+accent = "#2AA198"
+on_accent = "#282724"
+accent_text = "#207A74"
+focus_ring = "#269189"
+yolk = "#B58900"
+yolk_text = "#8D6B00"
+danger = "#D3302D"
+success = "#687700"
+info = "#2075B0"
+stripe = "#657B8308"
+row_selected = "#2AA19828"
+selection_inactive = "#93A1A11E"
+text_selection = "#93A1A146"
+cell_modified = "#B5890046"
+row_inserted = "#85990028"
+row_deleted = "#DC322F2E"
+danger_bg = "#DC322F22"
+info_bg = "#268BD222"
+warning_bg = "#B5890028"
+prod_tint = "#DC322F12"
+overlay = "#E0D9C35A"
+chart_1 = "#2AA198"
+chart_2 = "#B58900"
+chart_3 = "#D33682"
+chart_4 = "#859900"
+chart_5 = "#CB4B16"
+chart_6 = "#268BD2"
+
+[syntax]
+keyword = "#687700"
+string = "#207A74"
+number = "#C6337A"
+comment = "#677171"
+operator = "#5F747B"
+identifier = "#5F747B"
+function = "#2075B0"
+type = "#8D6B00"
+parameter = "#C34815"
+error = "#D3302D"
+
+[grid]
+null = "#677171"
+number = "#5F747B"
+bool_true = "#207A74"
+bool_false = "#677171"
+fk = "#207A74"
+default = "#207A74"
+
+[terminal]
+ansi = [
+    "#073642", "#DC322F", "#859900", "#B58900", "#268BD2", "#D33682", "#2AA198", "#EEE8D5",
+    "#002B36", "#CB4B16", "#586E75", "#657B83", "#839496", "#6C71C4", "#93A1A1", "#FDF6E3",
+]
+fg = "#5F747B"
+bg = "#FDF6E3"
+cursor = "#657B83"
+selection = "#93A1A146"

@@ -1392,9 +1392,9 @@ fn json_highlight(text: &str, font: egui::FontId, p: &Palette) -> egui::text::La
                 // A key is a string followed by ':'.
                 let rest = text[i..].trim_start();
                 if rest.starts_with(':') {
-                    p.syn_keyword
+                    p.syntax.keyword
                 } else {
-                    p.syn_string
+                    p.syntax.string
                 }
             }
             b'-' | b'0'..=b'9' => {
@@ -1403,7 +1403,7 @@ fn json_highlight(text: &str, font: egui::FontId, p: &Palette) -> egui::text::La
                 {
                     i += 1;
                 }
-                p.syn_number
+                p.syntax.number
             }
             b't' | b'f' | b'n'
                 if text[i..].starts_with("true")
@@ -1413,7 +1413,7 @@ fn json_highlight(text: &str, font: egui::FontId, p: &Palette) -> egui::text::La
                 while i < b.len() && b[i].is_ascii_alphabetic() {
                     i += 1;
                 }
-                p.syn_number
+                p.syntax.number
             }
             _ => {
                 // Advance one whole char.

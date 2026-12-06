@@ -315,7 +315,7 @@ fn tree_node(
                     edit_box(ui, e, 120.0, acts);
                 } else {
                     let r = ui.add(
-                        egui::Label::new(RichText::new(name).monospace().color(p.syn_keyword))
+                        egui::Label::new(RichText::new(name).monospace().color(p.syntax.keyword))
                             .sense(Sense::click()),
                     );
                     if editable && r.clicked() {
@@ -406,9 +406,9 @@ fn tree_node(
                     edit_box(ui, e, 220.0, acts);
                 } else {
                     let (text, color) = match leaf {
-                        Value::String(s) => (format!("\"{s}\""), p.syn_string),
-                        Value::Number(n) => (n.to_string(), p.syn_number),
-                        Value::Bool(b) => (b.to_string(), p.syn_keyword),
+                        Value::String(s) => (format!("\"{s}\""), p.syntax.string),
+                        Value::Number(n) => (n.to_string(), p.syntax.number),
+                        Value::Bool(b) => (b.to_string(), p.syntax.keyword),
                         _ => ("null".to_owned(), p.text_faint),
                     };
                     let r = ui.add(

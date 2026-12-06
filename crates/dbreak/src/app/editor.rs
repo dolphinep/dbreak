@@ -434,9 +434,9 @@ impl DBreakApp {
             return None;
         }
         Some(if s.writes_open() {
-            Palette::of(self.theme).yolk
+            crate::ui::tokens::active().yolk
         } else {
-            Palette::of(self.theme).danger
+            crate::ui::tokens::active().danger
         })
     }
 

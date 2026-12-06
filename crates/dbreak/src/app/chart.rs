@@ -57,15 +57,9 @@ impl ChartView {
 }
 
 fn palette_color(p: &Palette, i: usize) -> Color32 {
-    // Series colours from the design tokens, then fixed extras.
+    // Series colours from the theme (X2: chart_1..6).
     let base = [
-        p.accent,
-        p.yolk,
-        p.syn_keyword,
-        p.syn_string,
-        p.syn_number,
-        p.success,
-        p.danger,
+        p.chart_1, p.chart_2, p.chart_3, p.chart_4, p.chart_5, p.chart_6,
     ];
     base[i % base.len()]
 }

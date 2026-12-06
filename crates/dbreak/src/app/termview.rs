@@ -13,7 +13,6 @@ use egui::{Color32, FontId, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2, p
 
 use super::*;
 use crate::logging::LogErr;
-use crate::ui::tokens::FS_MONO;
 use dbreak_term::input::{self as tin, Key as TKey, Mods};
 use dbreak_term::{Color as TColor, SpawnOptions, TermState, Terminal};
 
@@ -105,24 +104,11 @@ pub(super) fn base_name(p: &Path) -> String {
 
 // ------------------------------------------------------------ colours
 
-/// The 16 ANSI colours, tuned to the app's dark and light palettes.
-const ANSI_DARK: [u32; 16] = [
-    0x2A2F3E, 0xF26D6D, 0x5FD49A, 0xFFC800, 0x6FA8FF, 0xD69BFF, 0x7FD6C8, 0xC9CDD8, //
-    0x626A7D, 0xFF8F8F, 0x8BE8B8, 0xFFD54A, 0x9CC3FF, 0xE6BCFF, 0xA6E6D9, 0xFFFFFF,
-];
-const ANSI_LIGHT: [u32; 16] = [
-    0x1F2330, 0xC62F2F, 0x1E8A4C, 0x946800, 0x1F5FBF, 0x8E3BB5, 0x12807A, 0x7C8293, //
-    0x5A6070, 0xE04848, 0x2AA162, 0xB58400, 0x3A7BE0, 0xA855D0, 0x1A9E95, 0xA7ACB8,
-];
-
-fn rgb(v: u32) -> Color32 {
-    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
-}
-
 /// xterm's 256-colour table (16–231 cube, 232–255 greys).
-pub(super) fn indexed(i: u8, dark: bool) -> Color32 {
+/// The first 16 come from the theme (X2).
+pub(super) fn indexed(i: u8, ansi: &[Color32; 16]) -> Color32 {
     match i {
-        0..=15 => rgb(if dark { ANSI_DARK } else { ANSI_LIGHT }[usize::from(i)]),
+        0..=15 => ansi[usize::from(i)],
         16..=231 => {
             let i = i - 16;
             let level = |v: u8| if v == 0 { 0 } else { 55 + v * 40 };
@@ -136,10 +122,10 @@ pub(super) fn indexed(i: u8, dark: bool) -> Color32 {
 }
 
 /// A cell colour; `None` = the default (the caller's fg / bg).
-fn resolve(c: TColor, dark: bool) -> Option<Color32> {
+fn resolve(c: TColor, ansi: &[Color32; 16]) -> Option<Color32> {
     match c {
         TColor::Default => None,
-        TColor::Idx(i) => Some(indexed(i, dark)),
+        TColor::Idx(i) => Some(indexed(i, ansi)),
         TColor::Rgb(r, g, b) => Some(Color32::from_rgb(r, g, b)),
     }
 }
@@ -148,7 +134,7 @@ fn resolve(c: TColor, dark: bool) -> Option<Color32> {
 /// swaps, dim fades the text. `bg` is `None` when it is the pane's.
 fn cell_colors(
     cell: &dbreak_term::TermCell,
-    dark: bool,
+    ansi: &[Color32; 16],
     fg0: Color32,
     bg0: Color32,
 ) -> (Color32, Option<Color32>) {
@@ -156,8 +142,8 @@ fn cell_colors(
         TColor::Idx(i) if cell.bold && i < 8 => TColor::Idx(i + 8),
         c => c,
     };
-    let mut fg = resolve(fg_c, dark).unwrap_or(fg0);
-    let mut bg = resolve(cell.bg, dark);
+    let mut fg = resolve(fg_c, ansi).unwrap_or(fg0);
+    let mut bg = resolve(cell.bg, ansi);
     if cell.inverse {
         let b = bg.unwrap_or(bg0);
         bg = Some(fg);
@@ -659,13 +645,12 @@ fn cell_at(pos: Pos2, origin: Pos2, cell: Vec2, st: &TermState) -> (u16, u16) {
 /// grid size (rows, cols) and whether the selection was copied.
 fn term_grid(ui: &mut egui::Ui, t: &mut TermTab, focus_req: bool) -> (Option<(u16, u16)>, bool) {
     let p = pal(ui);
-    let dark = ui.visuals().dark_mode;
-    let font = FontId::monospace(FS_MONO);
+    let font = FontId::monospace(crate::ui::tokens::term_font_size());
     let (cw, ch) = ui.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
     let cell = vec2(cw.max(1.0), ch.max(1.0));
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, p.bg);
+    painter.rect_filled(rect, 0.0, p.term.bg);
     let inner = rect.shrink2(vec2(6.0, 4.0));
     let origin = inner.min;
     let now = ui.input(|i| i.time);
@@ -883,9 +868,7 @@ fn term_grid(ui: &mut egui::Ui, t: &mut TermTab, focus_req: bool) -> (Option<(u1
         refresh(t);
     }
 
-    paint_grid(
-        &painter, &t.state, t.sel, origin, cell, &font, dark, focused, p,
-    );
+    paint_grid(&painter, &t.state, t.sel, origin, cell, &font, focused, p);
     if t.term.exited() {
         painter.text(
             pos2(inner.right(), inner.bottom()),
@@ -930,12 +913,12 @@ fn paint_grid(
     origin: Pos2,
     cell: Vec2,
     font: &FontId,
-    dark: bool,
     focused: bool,
     p: &Palette,
 ) {
-    let fg0 = p.text;
-    let bg0 = p.bg;
+    let fg0 = p.term.fg;
+    let bg0 = p.term.bg;
+    let ansi = &p.term.ansi;
     let sel = sel
         .filter(|(a, b)| a != b)
         .map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
@@ -947,13 +930,13 @@ fn paint_grid(
         let mut c = 0;
         while c < st.cols {
             let Some(cl) = st.cell(r, c) else { break };
-            let (_, bg) = cell_colors(cl, dark, fg0, bg0);
+            let (_, bg) = cell_colors(cl, ansi, fg0, bg0);
             let start = c;
             c += 1;
             while c < st.cols
                 && st
                     .cell(r, c)
-                    .is_some_and(|n| cell_colors(n, dark, fg0, bg0).1 == bg)
+                    .is_some_and(|n| cell_colors(n, ansi, fg0, bg0).1 == bg)
             {
                 c += 1;
             }
@@ -975,7 +958,7 @@ fn paint_grid(
             painter.rect_filled(
                 Rect::from_min_max(pos2(x_of(a), y), pos2(x_of(b.min(st.cols)), y + cell.y)),
                 0.0,
-                p.row_selected,
+                p.term.selection,
             );
         }
         // Text: runs of plain ASCII in one style as one galley; anything
@@ -987,7 +970,7 @@ fn paint_grid(
                 c += 1;
                 continue;
             }
-            let (fg, _) = cell_colors(cl, dark, fg0, bg0);
+            let (fg, _) = cell_colors(cl, ansi, fg0, bg0);
             let key = (fg, cl.bold, cl.italic, cl.underline);
             let ascii = |s: &str| s.len() == 1 && s.is_ascii();
             let start = c;
@@ -999,7 +982,7 @@ fn paint_grid(
                     if !(ascii(&n.text) || blank)
                         || n.wide_cont
                         || (
-                            cell_colors(n, dark, fg0, bg0).0,
+                            cell_colors(n, ansi, fg0, bg0).0,
                             n.bold,
                             n.italic,
                             n.underline,
@@ -1027,7 +1010,7 @@ fn paint_grid(
                 vec2(cell.x * if wide { 2.0 } else { 1.0 }, cell.y),
             );
             if focused {
-                painter.rect_filled(rect, 1.0, p.accent);
+                painter.rect_filled(rect, 1.0, p.term.cursor);
                 if let Some(cl) = st.cell(r, c)
                     && !cl.text.is_empty()
                 {
@@ -1036,7 +1019,7 @@ fn paint_grid(
                         &cl.text,
                         rect.min,
                         font,
-                        (p.on_accent, cl.bold, cl.italic, cl.underline),
+                        (p.term.bg, cl.bold, cl.italic, cl.underline),
                     );
                 }
             } else {
@@ -1089,30 +1072,34 @@ mod tests {
 
     #[test]
     fn color_table() {
-        assert_eq!(indexed(1, true), rgb(ANSI_DARK[1]));
-        assert_eq!(indexed(9, false), rgb(ANSI_LIGHT[9]));
-        assert_eq!(indexed(16, true), Color32::from_rgb(0, 0, 0));
-        assert_eq!(indexed(231, true), Color32::from_rgb(255, 255, 255));
-        assert_eq!(indexed(196, true), Color32::from_rgb(255, 0, 0));
-        assert_eq!(indexed(232, true), Color32::from_rgb(8, 8, 8));
-        assert_eq!(indexed(255, true), Color32::from_rgb(238, 238, 238));
+        let dark = &crate::ui::tokens::dark().term.ansi;
+        let light = &crate::ui::tokens::light().term.ansi;
+        assert_eq!(indexed(1, dark), dark[1]);
+        assert_eq!(indexed(9, light), light[9]);
+        assert_ne!(dark[1], light[1]);
+        assert_eq!(indexed(16, dark), Color32::from_rgb(0, 0, 0));
+        assert_eq!(indexed(231, dark), Color32::from_rgb(255, 255, 255));
+        assert_eq!(indexed(196, dark), Color32::from_rgb(255, 0, 0));
+        assert_eq!(indexed(232, dark), Color32::from_rgb(8, 8, 8));
+        assert_eq!(indexed(255, dark), Color32::from_rgb(238, 238, 238));
     }
 
     #[test]
     fn bold_brightens_and_inverse_swaps() {
         let fg0 = Color32::WHITE;
         let bg0 = Color32::BLACK;
+        let dark = &crate::ui::tokens::dark().term.ansi;
         let c = dbreak_term::TermCell {
             fg: TColor::Idx(1),
             bold: true,
             ..Default::default()
         };
-        assert_eq!(cell_colors(&c, true, fg0, bg0), (indexed(9, true), None));
+        assert_eq!(cell_colors(&c, dark, fg0, bg0), (indexed(9, dark), None));
         let inv = dbreak_term::TermCell {
             inverse: true,
             ..Default::default()
         };
-        assert_eq!(cell_colors(&inv, true, fg0, bg0), (bg0, Some(fg0)));
+        assert_eq!(cell_colors(&inv, dark, fg0, bg0), (bg0, Some(fg0)));
     }
 
     #[test]

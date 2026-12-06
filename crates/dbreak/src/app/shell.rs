@@ -62,7 +62,22 @@ pub(super) enum SideView {
 /// Saved between runs in `~/.config/dbreak/settings.json`.
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Clone)]
 pub(super) struct Settings {
-    pub theme: Theme,
+    /// X2: theme id (`dbreak-dark`, a user theme's file stem); pre-X2
+    /// files say `dark` / `light`.
+    pub theme: String,
+    /// X2: follow the OS between `theme_dark` and `theme_light`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow_os: bool,
+    #[serde(default = "appearance::default_dark")]
+    pub theme_dark: String,
+    #[serde(default = "appearance::default_light")]
+    pub theme_light: String,
+    /// X2: density, font sizes, focus ring.
+    #[serde(default)]
+    pub appearance: tokens::Appearance,
+    /// X2: where Run / Explain / Auto-Manual sit.
+    #[serde(default)]
+    pub top_bar: appearance::TopBar,
     pub side: Option<SideView>,
     /// Data table preferences (V2); absent in older files.
     #[serde(default)]
@@ -120,7 +135,12 @@ impl ResultsPlacement {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: Theme::Dark,
+            theme: appearance::default_dark(),
+            follow_os: false,
+            theme_dark: appearance::default_dark(),
+            theme_light: appearance::default_light(),
+            appearance: Default::default(),
+            top_bar: Default::default(),
             side: Some(SideView::Explorer),
             grid: GridPrefs::default(),
             terminal: String::new(),
@@ -696,7 +716,12 @@ impl DBreakApp {
             return;
         };
         let settings = Settings {
-            theme: self.theme,
+            theme: self.themes.selected.clone(),
+            follow_os: self.themes.follow_os,
+            theme_dark: self.themes.dark_id.clone(),
+            theme_light: self.themes.light_id.clone(),
+            appearance: self.themes.appearance,
+            top_bar: self.top_bar,
             side: self.side,
             grid: self.grid_prefs.persistent(),
             terminal: self.terminal_app.clone(),
@@ -733,11 +758,6 @@ impl DBreakApp {
         if ws_changed {
             self.save_workspace_if_changed();
         }
-    }
-
-    pub(super) fn set_theme(&mut self, ctx: &egui::Context, theme: Theme) {
-        self.theme = theme;
-        tokens::apply(ctx, theme);
     }
 
     /// Close result tab `ti` of console `ci`, fixing the request → tab map.
@@ -1095,13 +1115,13 @@ impl DBreakApp {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.window_buttons(ui);
-                let (glyph, tip) = match self.theme {
-                    Theme::Dark => (icon::SUN, "switch to the light theme"),
-                    Theme::Light => (icon::MOON, "switch to the dark theme"),
+                let (glyph, tip) = if self.themes.is_dark() {
+                    (icon::SUN, "switch to the light theme")
+                } else {
+                    (icon::MOON, "switch to the dark theme")
                 };
                 if w::icon_button(ui, glyph, tip).clicked() {
-                    let t = self.theme.toggled();
-                    self.set_theme(ui.ctx(), t);
+                    self.toggle_theme(ui.ctx());
                 }
                 w::icon_toggle(
                     ui,
@@ -1258,15 +1278,57 @@ impl DBreakApp {
             .spacing([S3, S2])
             .show(ui, |ui| {
                 ui.label(RichText::new("Theme").color(p.text_dim));
-                let mut theme = self.theme;
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut theme, Theme::Dark, format!("{} Dark", icon::MOON));
-                    ui.selectable_value(&mut theme, Theme::Light, format!("{} Light", icon::SUN));
-                });
-                if theme != self.theme {
-                    self.set_theme(ui.ctx(), theme);
+                let mut pick: Option<String> = None;
+                egui::ComboBox::from_id_salt("theme_pick")
+                    .selected_text(self.themes.current.meta.name.clone())
+                    .show_ui(ui, |ui| {
+                        for t in self.themes.all() {
+                            if ui
+                                .selectable_label(t.meta.id == self.themes.selected, &t.meta.name)
+                                .clicked()
+                            {
+                                pick = Some(t.meta.id.clone());
+                            }
+                        }
+                    });
+                if let Some(id) = pick {
+                    self.select_theme(ui.ctx(), &id);
                 }
                 ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut self.themes.follow_os, "follow the OS (dark ↔ light)");
+                ui.end_row();
+                for chk in crate::theme::contrast_warnings(&self.themes.current) {
+                    ui.label("");
+                    ui.label(
+                        RichText::new(format!(
+                            "{}  {} {:.1}:1 (AA wants {})",
+                            icon::WARNING,
+                            chk.label(),
+                            chk.ratio,
+                            chk.min
+                        ))
+                        .size(FS_SMALL)
+                        .color(p.yolk_text),
+                    );
+                    ui.end_row();
+                }
+                let mut a = self.themes.appearance;
+                ui.label(RichText::new("Density").color(p.text_dim));
+                ui.horizontal(|ui| {
+                    for d in tokens::Density::ALL {
+                        ui.selectable_value(&mut a.density, d, d.label());
+                    }
+                });
+                ui.end_row();
+                ui.label(RichText::new("Font sizes").color(p.text_dim));
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut a.ui_font).range(11.0..=16.0).prefix("UI "));
+                    ui.add(egui::DragValue::new(&mut a.editor_font).range(10.0..=22.0).prefix("editor "));
+                    ui.add(egui::DragValue::new(&mut a.term_font).range(10.0..=22.0).prefix("terminal "));
+                });
+                ui.end_row();
+                self.set_appearance(ui.ctx(), a);
                 ui.label(RichText::new("Page size").color(p.text_dim));
                 egui::ComboBox::from_id_salt("page_size")
                     .selected_text(self.page_size.to_string())
@@ -1504,12 +1566,13 @@ impl DBreakApp {
                     ));
                 }
                 w::vsep(ui);
-                let glyph = match self.theme {
-                    Theme::Dark => icon::MOON,
-                    Theme::Light => icon::SUN,
+                let glyph = if self.themes.is_dark() {
+                    icon::MOON
+                } else {
+                    icon::SUN
                 };
                 ui.label(small(
-                    format!("{glyph}  {}", self.theme.label()),
+                    format!("{glyph}  {}", self.themes.current.meta.name),
                     p.text_faint,
                 ));
                 // The editor's caret and name make room for selection aggregates.
@@ -1955,6 +2018,24 @@ impl DBreakApp {
             &km::label(km::Cmd::Keymap),
             Action::Keymap,
         ));
+        // X2: every theme, plus a copy of the current one to edit by hand.
+        for t in self.themes.all() {
+            v.push((
+                PaletteItem {
+                    icon: if t.is_dark() { icon::MOON } else { icon::SUN },
+                    label: format!("Theme: {}", t.meta.name),
+                    detail: "theme",
+                    keys: String::new(),
+                },
+                Action::SelectTheme(t.meta.id.clone()),
+            ));
+        }
+        v.push(cmd(
+            icon::PALETTE,
+            "Theme: save a copy as a user theme (edit the TOML, it reloads live)",
+            "",
+            Action::SaveThemeCopy,
+        ));
         v.push(cmd(
             icon::TERMINAL,
             "Show terminal",
@@ -2006,9 +2087,13 @@ impl DBreakApp {
                     None => Some(SideView::Explorer),
                 }
             }
-            Action::ToggleTheme => {
-                let t = self.theme.toggled();
-                self.set_theme(ctx, t);
+            Action::ToggleTheme => self.toggle_theme(ctx),
+            Action::SelectTheme(id) => self.select_theme(ctx, &id),
+            Action::SaveThemeCopy => {
+                let mut t = self.themes.current.clone();
+                t.meta.name = format!("{} (copy)", t.meta.name);
+                t.meta.id = crate::theme::slug(&t.meta.name);
+                self.save_user_theme(ctx, t);
             }
             Action::ToggleNotebook => self.results_in_editor = !self.results_in_editor,
             Action::TogglePlacement => {
@@ -2156,6 +2241,10 @@ impl DBreakApp {
 #[derive(Clone)]
 pub(super) enum Action {
     Run,
+    /// X2: switch to a theme by id.
+    SelectTheme(String),
+    /// X2: write the current theme to the user theme folder and select it.
+    SaveThemeCopy,
     /// W3b: the Compare schemas window.
     CompareSchemas,
     /// W4a: an editor command on the active console.

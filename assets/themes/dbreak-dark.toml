@@ -1,0 +1,73 @@
+# DBreak theme: DBreak Dark
+name = "DBreak Dark"
+kind = "dark"
+author = "DBreak"
+license = "MIT OR Apache-2.0"
+
+[ui]
+bg = "#0F1117"
+surface = "#161922"
+surface2 = "#1E2230"
+surface3 = "#2A2F3E"
+border = "#2A2F3E"
+border_strong = "#5C6478"
+text = "#E6E8EF"
+text_dim = "#9AA1B2"
+text_faint = "#7A8296"
+accent = "#A6E6D9"
+on_accent = "#0F1117"
+accent_text = "#A6E6D9"
+focus_ring = "#A6E6D9"
+yolk = "#FFC800"
+yolk_text = "#FFD54A"
+danger = "#F26D6D"
+success = "#5FD49A"
+info = "#6DA8F2"
+stripe = "#FFFFFF06"
+row_selected = "#A6E6D916"
+selection_inactive = "#9AA1B214"
+text_selection = "#A6E6D93C"
+cell_modified = "#FFC8001E"
+row_inserted = "#5FD49A22"
+row_deleted = "#F26D6D26"
+danger_bg = "#F26D6D1E"
+info_bg = "#6DA8F21E"
+warning_bg = "#FFC8001E"
+prod_tint = "#F26D6D12"
+overlay = "#0000006E"
+chart_1 = "#A6E6D9"
+chart_2 = "#FFC800"
+chart_3 = "#C792EA"
+chart_4 = "#A6E6A0"
+chart_5 = "#F5B97A"
+chart_6 = "#6DA8F2"
+
+[syntax]
+keyword = "#C792EA"
+string = "#A6E6A0"
+number = "#F5B97A"
+comment = "#7A8296"
+operator = "#9AA1B2"
+identifier = "#E6E8EF"
+function = "#82AAFF"
+type = "#7FD6C8"
+parameter = "#FFD54A"
+error = "#F26D6D"
+
+[grid]
+null = "#7A8296"
+number = "#E6E8EF"
+bool_true = "#A6E6D9"
+bool_false = "#7A8296"
+fk = "#A6E6D9"
+default = "#A6E6D9"
+
+[terminal]
+ansi = [
+    "#2A2F3E", "#F26D6D", "#5FD49A", "#FFC800", "#6FA8FF", "#D69BFF", "#7FD6C8", "#C9CDD8",
+    "#626A7D", "#FF8F8F", "#8BE8B8", "#FFD54A", "#9CC3FF", "#E6BCFF", "#A6E6D9", "#FFFFFF",
+]
+fg = "#E6E8EF"
+bg = "#0F1117"
+cursor = "#A6E6D9"
+selection = "#A6E6D93C"

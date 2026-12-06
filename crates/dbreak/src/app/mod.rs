@@ -20,9 +20,10 @@ use crate::{complete, ddl, export, plan, view};
 use crate::logging::LogErr;
 use crate::ui::tokens::{FS_SMALL, S1, S2, S3};
 use crate::ui::widgets as w;
-use crate::ui::{CommandPalette, Palette, PaletteItem, Theme, ToastKind, Toasts, icon, pal};
+use crate::ui::{CommandPalette, Palette, PaletteItem, ToastKind, Toasts, icon, pal};
 
 mod about;
+mod appearance;
 mod assistant;
 mod chart;
 mod compare;
@@ -662,7 +663,8 @@ pub struct DBreakApp {
     demo_t0: f64,
 
     // ---- V1 shell
-    theme: Theme,
+    /// X2: active theme, user themes, appearance, theme editor.
+    themes: appearance::Themes,
     /// Taken out while the dock is drawn (the tab viewer borrows the app).
     dock: Option<DockState<Tab>>,
     side: Option<SideView>,
@@ -713,6 +715,10 @@ pub struct DBreakApp {
     /// W2c: Find in files (the tool window's `Find` tab).
     find: find_panel::FindPanel,
     show_find: bool,
+    /// X2: the Settings tab in the editor area.
+    show_settings: bool,
+    /// X2: slim (run controls in the console toolbar) or classic top bar.
+    top_bar: appearance::TopBar,
     /// W2b: the Properties window (data source id).
     props_source: Option<String>,
     /// W2b: refresh this source's explorer once that console is idle.
@@ -801,15 +807,12 @@ impl DBreakApp {
             Some(d) => shell::load_settings(d),
             None => Settings::default(),
         };
-        let theme = match crate::env::var("THEME").as_deref() {
-            Some("light") => Theme::Light,
-            Some("dark") => Theme::Dark,
-            _ => settings.theme,
-        };
-        crate::ui::tokens::apply(&cc.egui_ctx, theme);
+        let themes = appearance::Themes::from_settings(&settings, ws_dir.is_some());
+        themes.apply(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
         let demo = crate::env::var("DEMO");
         let settings_terminal = settings.terminal.clone();
+        let settings_top_bar = settings.top_bar;
         let settings_export_dir = settings.export_dir.clone();
         let settings_ai = settings.ai.clone();
         let settings_mcp = settings.mcp.clone();
@@ -1028,7 +1031,7 @@ impl DBreakApp {
             value_pending: HashSet::new(),
             value_gen: 0,
             value_gen_seen: 0,
-            theme,
+            themes,
             dock: Some(dock),
             side: settings.side,
             toasts: Toasts::default(),
@@ -1059,6 +1062,8 @@ impl DBreakApp {
             import_dlg: None,
             find: Default::default(),
             show_find: false,
+            show_settings: false,
+            top_bar: settings_top_bar,
             props_source: None,
             reload_after: None,
             snippets,
@@ -3315,7 +3320,7 @@ impl DBreakApp {
         } else if self.results_in_editor {
             // Fit the text (plus a spare line), at most a third of the pane.
             let lines = self.consoles[self.active].editor.lines().count().max(1) + 1;
-            let line_h = ui.text_style_height(&TextStyle::Monospace) + 1.0;
+            let line_h = ui.fonts_mut(|f| f.row_height(&crate::ui::tokens::editor_font())) + 1.0;
             (lines as f32 * line_h + 2.0 * S2).clamp(70.0, (avail * 0.34).max(70.0))
         } else {
             (avail - reserve).max(80.0)
@@ -3338,7 +3343,7 @@ impl DBreakApp {
             state.store(&ctx, editor_id);
             ctx.memory_mut(|m| m.request_focus(editor_id));
         }
-        let font = TextStyle::Monospace.resolve(ui.style());
+        let font = crate::ui::tokens::editor_font();
         let gutter = 44.0;
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
             let mut job = highlight(text.as_str(), font.clone(), pal(ui));
@@ -4926,6 +4931,7 @@ impl eframe::App for DBreakApp {
         self.properties_window(&ctx);
         self.new_workspace_window(&ctx);
         self.param_window(&ctx);
+        self.themes_tick(&ctx);
         self.keymap(&ctx);
         self.about_window(&ctx);
         self.keymap_window(&ctx);
@@ -5748,20 +5754,50 @@ const KEYWORDS: &[&str] = &[
     "view",
 ];
 
-/// Minimal SQL highlighting: keywords, strings, numbers, comments.
+/// SQL type names highlighted as `syntax.type` (X2).
+const TYPE_WORDS: &[&str] = &[
+    "int",
+    "integer",
+    "bigint",
+    "smallint",
+    "serial",
+    "bigserial",
+    "text",
+    "varchar",
+    "char",
+    "boolean",
+    "bool",
+    "numeric",
+    "decimal",
+    "real",
+    "double",
+    "float",
+    "date",
+    "time",
+    "timestamp",
+    "timestamptz",
+    "interval",
+    "json",
+    "jsonb",
+    "uuid",
+    "bytea",
+    "blob",
+];
+
+/// SQL highlighting (X2: every role of the theme's syntax table): keywords,
+/// types, functions (a word before `(`), `:name` parameters, strings,
+/// numbers, comments, operators.
 fn highlight(text: &str, font: egui::FontId, p: &Palette) -> egui::text::LayoutJob {
     use egui::text::{LayoutJob, TextFormat};
-    let (kw, string, num, comment, plain) = (
-        p.syn_keyword,
-        p.syn_string,
-        p.syn_number,
-        p.syn_comment,
-        p.text,
-    );
+    let syn = &p.syntax;
     let fmt = |c: Color32| TextFormat {
         font_id: font.clone(),
         color: c,
         ..Default::default()
+    };
+    let comment_fmt = TextFormat {
+        italics: true,
+        ..fmt(syn.comment)
     };
     let mut job = LayoutJob::default();
     let bytes = text.as_bytes();
@@ -5773,35 +5809,54 @@ fn highlight(text: &str, font: egui::FontId, p: &Palette) -> egui::text::LayoutJ
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
-            job.append(&text[start..i], 0.0, fmt(comment));
+            job.append(&text[start..i], 0.0, comment_fmt.clone());
         } else if b == b'\'' {
             i += 1;
             while i < bytes.len() && bytes[i] != b'\'' {
                 i += 1;
             }
             i = (i + 1).min(bytes.len());
-            job.append(&text[start..i], 0.0, fmt(string));
+            job.append(&text[start..i], 0.0, fmt(syn.string));
+        } else if b == b':'
+            && bytes
+                .get(i + 1)
+                .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+            && (i == 0 || bytes[i - 1] != b':')
+        {
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            job.append(&text[start..i], 0.0, fmt(syn.parameter));
         } else if b.is_ascii_alphabetic() || b == b'_' {
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
             let word = &text[start..i];
-            let color = if KEYWORDS.contains(&word.to_ascii_lowercase().as_str()) {
-                kw
+            let lower = word.to_ascii_lowercase();
+            let color = if KEYWORDS.contains(&lower.as_str()) {
+                syn.keyword
+            } else if TYPE_WORDS.contains(&lower.as_str()) {
+                syn.ty
+            } else if bytes.get(i) == Some(&b'(') {
+                syn.function
             } else {
-                plain
+                syn.identifier
             };
             job.append(word, 0.0, fmt(color));
         } else if b.is_ascii_digit() {
             while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
                 i += 1;
             }
-            job.append(&text[start..i], 0.0, fmt(num));
+            job.append(&text[start..i], 0.0, fmt(syn.number));
+        } else if b"=<>!+-*/%|".contains(&b) {
+            i += 1;
+            job.append(&text[start..i], 0.0, fmt(syn.operator));
         } else {
             // Advance one UTF-8 char.
             let ch_len = text[i..].chars().next().map(char::len_utf8).unwrap_or(1);
             i += ch_len;
-            job.append(&text[start..i], 0.0, fmt(plain));
+            job.append(&text[start..i], 0.0, fmt(p.text));
         }
     }
     job

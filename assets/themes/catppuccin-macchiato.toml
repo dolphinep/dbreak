@@ -1,0 +1,75 @@
+# DBreak theme: Catppuccin Macchiato
+# Colours from Catppuccin (https://github.com/catppuccin/catppuccin), MIT licence,
+# copyright (c) 2021 Catppuccin. Copied as data and mapped onto DBreak roles.
+name = "Catppuccin Macchiato"
+kind = "dark"
+author = "Catppuccin (palette), DBreak (mapping)"
+license = "MIT"
+
+[ui]
+bg = "#24273A"
+surface = "#1E2030"
+surface2 = "#363A4F"
+surface3 = "#494D64"
+border = "#363A4F"
+border_strong = "#6E738D"
+text = "#CAD3F5"
+text_dim = "#B8C0E0"
+text_faint = "#A5ADCB"
+accent = "#8BD5CA"
+on_accent = "#24273A"
+accent_text = "#8BD5CA"
+focus_ring = "#8BD5CA"
+yolk = "#EED49F"
+yolk_text = "#EED49F"
+danger = "#ED8796"
+success = "#A6DA95"
+info = "#8AADF4"
+stripe = "#CAD3F506"
+row_selected = "#8BD5CA28"
+selection_inactive = "#939AB71E"
+text_selection = "#939AB746"
+cell_modified = "#EED49F28"
+row_inserted = "#A6DA9528"
+row_deleted = "#ED87962E"
+danger_bg = "#ED879622"
+info_bg = "#8AADF422"
+warning_bg = "#EED49F28"
+prod_tint = "#ED879612"
+overlay = "#1819268C"
+chart_1 = "#8BD5CA"
+chart_2 = "#EED49F"
+chart_3 = "#C6A0F6"
+chart_4 = "#A6DA95"
+chart_5 = "#F5A97F"
+chart_6 = "#8AADF4"
+
+[syntax]
+keyword = "#C6A0F6"
+string = "#A6DA95"
+number = "#F5A97F"
+comment = "#939AB7"
+operator = "#91D7E3"
+identifier = "#CAD3F5"
+function = "#8AADF4"
+type = "#EED49F"
+parameter = "#EE99A0"
+error = "#ED8796"
+
+[grid]
+null = "#939AB7"
+number = "#CAD3F5"
+bool_true = "#8BD5CA"
+bool_false = "#A5ADCB"
+fk = "#8BD5CA"
+default = "#8BD5CA"
+
+[terminal]
+ansi = [
+    "#494D64", "#ED8796", "#A6DA95", "#EED49F", "#8AADF4", "#F5BDE6", "#8BD5CA", "#B8C0E0",
+    "#5B6078", "#ED8796", "#A6DA95", "#EED49F", "#8AADF4", "#F5BDE6", "#8BD5CA", "#A5ADCB",
+]
+fg = "#CAD3F5"
+bg = "#24273A"
+cursor = "#F4DBD6"
+selection = "#939AB746"

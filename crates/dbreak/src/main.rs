@@ -27,6 +27,7 @@ mod plan;
 mod secrets;
 mod sql;
 mod suggest;
+mod theme;
 mod tunnel;
 mod ui;
 mod view;

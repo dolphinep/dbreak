@@ -1,0 +1,75 @@
+# DBreak theme: Catppuccin Mocha
+# Colours from Catppuccin (https://github.com/catppuccin/catppuccin), MIT licence,
+# copyright (c) 2021 Catppuccin. Copied as data and mapped onto DBreak roles.
+name = "Catppuccin Mocha"
+kind = "dark"
+author = "Catppuccin (palette), DBreak (mapping)"
+license = "MIT"
+
+[ui]
+bg = "#1E1E2E"
+surface = "#181825"
+surface2 = "#313244"
+surface3 = "#45475A"
+border = "#313244"
+border_strong = "#6C7086"
+text = "#CDD6F4"
+text_dim = "#BAC2DE"
+text_faint = "#A6ADC8"
+accent = "#94E2D5"
+on_accent = "#1E1E2E"
+accent_text = "#94E2D5"
+focus_ring = "#94E2D5"
+yolk = "#F9E2AF"
+yolk_text = "#F9E2AF"
+danger = "#F38BA8"
+success = "#A6E3A1"
+info = "#89B4FA"
+stripe = "#CDD6F406"
+row_selected = "#94E2D528"
+selection_inactive = "#9399B21E"
+text_selection = "#9399B246"
+cell_modified = "#F9E2AF28"
+row_inserted = "#A6E3A128"
+row_deleted = "#F38BA82E"
+danger_bg = "#F38BA822"
+info_bg = "#89B4FA22"
+warning_bg = "#F9E2AF28"
+prod_tint = "#F38BA812"
+overlay = "#11111B8C"
+chart_1 = "#94E2D5"
+chart_2 = "#F9E2AF"
+chart_3 = "#CBA6F7"
+chart_4 = "#A6E3A1"
+chart_5 = "#FAB387"
+chart_6 = "#89B4FA"
+
+[syntax]
+keyword = "#CBA6F7"
+string = "#A6E3A1"
+number = "#FAB387"
+comment = "#9399B2"
+operator = "#89DCEB"
+identifier = "#CDD6F4"
+function = "#89B4FA"
+type = "#F9E2AF"
+parameter = "#EBA0AC"
+error = "#F38BA8"
+
+[grid]
+null = "#9399B2"
+number = "#CDD6F4"
+bool_true = "#94E2D5"
+bool_false = "#A6ADC8"
+fk = "#94E2D5"
+default = "#94E2D5"
+
+[terminal]
+ansi = [
+    "#45475A", "#F38BA8", "#A6E3A1", "#F9E2AF", "#89B4FA", "#F5C2E7", "#94E2D5", "#BAC2DE",
+    "#585B70", "#F38BA8", "#A6E3A1", "#F9E2AF", "#89B4FA", "#F5C2E7", "#94E2D5", "#A6ADC8",
+]
+fg = "#CDD6F4"
+bg = "#1E1E2E"
+cursor = "#F5E0DC"
+selection = "#9399B246"

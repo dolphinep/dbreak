@@ -720,7 +720,7 @@ impl Cells<'_> {
         let type_name = page.columns[c].type_name.as_str();
         match value {
             Some(v) if v == DEFAULT_TEXT => {
-                ui.label(RichText::new("default").italics().color(p.accent_text))
+                ui.label(RichText::new("default").italics().color(p.grid.default))
                     .on_hover_text("the column default is used on insert");
             }
             Some(v) if page.columns[c].kind == TypeKind::Bool => {
@@ -732,12 +732,13 @@ impl Cells<'_> {
                     None => (icon::QUESTION, v),
                 };
                 let col = if is_deleted { p.text_dim } else { p.text };
-                ui.label(RichText::new(glyph).color(if on == Some(true) {
-                    p.accent_text
+                let tone = if on == Some(true) {
+                    p.grid.bool_true
                 } else {
-                    p.text_faint
-                }));
-                ui.label(RichText::new(word).color(col));
+                    p.grid.bool_false
+                };
+                ui.label(RichText::new(glyph).color(tone));
+                ui.label(RichText::new(word).color(if is_deleted { col } else { tone }));
             }
             Some(v) => {
                 let one_line = v.lines().next().unwrap_or("");
@@ -748,7 +749,9 @@ impl Cells<'_> {
                 let mut text = RichText::new(short).color(if is_deleted {
                     p.text_dim
                 } else if is_fk {
-                    p.accent_text
+                    p.grid.fk
+                } else if right {
+                    p.grid.number
                 } else {
                     p.text
                 });
@@ -775,7 +778,7 @@ impl Cells<'_> {
                 }
             }
             None => {
-                ui.label(RichText::new("NULL").italics().color(p.text_faint));
+                ui.label(RichText::new("NULL").italics().color(p.grid.null));
             }
         }
         // W4b: enum cells of an editable result show their dropdown caret.
@@ -1865,7 +1868,14 @@ pub(super) fn grid(
     let mono = ui.text_style_height(&TextStyle::Monospace);
     // W4b: compact keeps 2.5 px above / below the line box so stacked Thai
     // marks (ปั้น) and below vowels (ปู่) are not clipped by the cell.
-    let row_h = if opts.compact { mono + 5.0 } else { mono + 9.0 };
+    // X2: the app-wide density; the grid's own compact toggle wins.
+    let density = crate::ui::tokens::appearance().density;
+    let row_h = mono
+        + if opts.compact {
+            crate::ui::tokens::Density::Compact.row_pad()
+        } else {
+            density.row_pad()
+        };
     let vis = visible_cols(page, opts.hidden, opts.prefs);
     let mut vis_pos = vec![usize::MAX; page.columns.len()];
     for (i, &c) in vis.iter().enumerate() {

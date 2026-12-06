@@ -1,0 +1,88 @@
+# DBreak theme: Solarized Dark
+# Colours from Solarized by Ethan Schoonover (https://ethanschoonover.com/solarized),
+# MIT licence, copyright (c) 2011 Ethan Schoonover. Copied as data and mapped onto DBreak roles.
+# Adjusted from the original palette to pass WCAG AA in DBreak:
+#   text #839496 -> #8D9D9E (AA)
+#   text_faint #586e75 -> #809196 (AA)
+#   danger #dc322f -> #E56765 (AA)
+#   info #268bd2 -> #3794D6 (AA)
+#   number #d33682 -> #DE66A0 (AA)
+#   comment #586e75 -> #809196 (AA)
+#   function #268bd2 -> #3794D6 (AA)
+#   parameter #cb4b16 -> #D67349 (AA)
+#   error #dc322f -> #E56765 (AA)
+#   null #586e75 -> #809196 (AA)
+#   bool_false #586e75 -> #809196 (AA)
+#   border_strong #586e75 -> #5F747B (AA)
+name = "Solarized Dark"
+kind = "dark"
+author = "Ethan Schoonover (palette), DBreak (mapping)"
+license = "MIT"
+
+[ui]
+bg = "#002B36"
+surface = "#00252F"
+surface2 = "#073642"
+surface3 = "#0D4250"
+border = "#073642"
+border_strong = "#5F747B"
+text = "#8D9D9E"
+text_dim = "#93A1A1"
+text_faint = "#809196"
+accent = "#2AA198"
+on_accent = "#002B36"
+accent_text = "#2AA198"
+focus_ring = "#2AA198"
+yolk = "#B58900"
+yolk_text = "#B58900"
+danger = "#E56765"
+success = "#859900"
+info = "#3794D6"
+stripe = "#83949606"
+row_selected = "#2AA19828"
+selection_inactive = "#586E751E"
+text_selection = "#586E7546"
+cell_modified = "#B5890028"
+row_inserted = "#85990028"
+row_deleted = "#DC322F2E"
+danger_bg = "#DC322F22"
+info_bg = "#268BD222"
+warning_bg = "#B5890028"
+prod_tint = "#DC322F12"
+overlay = "#001E268C"
+chart_1 = "#2AA198"
+chart_2 = "#B58900"
+chart_3 = "#D33682"
+chart_4 = "#859900"
+chart_5 = "#CB4B16"
+chart_6 = "#268BD2"
+
+[syntax]
+keyword = "#859900"
+string = "#2AA198"
+number = "#DE66A0"
+comment = "#809196"
+operator = "#839496"
+identifier = "#839496"
+function = "#3794D6"
+type = "#B58900"
+parameter = "#D67349"
+error = "#E56765"
+
+[grid]
+null = "#809196"
+number = "#839496"
+bool_true = "#2AA198"
+bool_false = "#809196"
+fk = "#2AA198"
+default = "#2AA198"
+
+[terminal]
+ansi = [
+    "#073642", "#DC322F", "#859900", "#B58900", "#268BD2", "#D33682", "#2AA198", "#EEE8D5",
+    "#002B36", "#CB4B16", "#586E75", "#657B83", "#839496", "#6C71C4", "#93A1A1", "#FDF6E3",
+]
+fg = "#839496"
+bg = "#002B36"
+cursor = "#839496"
+selection = "#586E7546"

@@ -1,0 +1,78 @@
+# DBreak theme: Dracula
+# Colours from Dracula (https://draculatheme.com, https://github.com/dracula/dracula-theme),
+# MIT licence, copyright (c) 2016 Dracula Theme. Copied as data and mapped onto DBreak roles.
+# Adjusted from the original palette to pass WCAG AA in DBreak:
+#   comment #6272a4 -> #8591B8 (AA)
+#   null #6272a4 -> #8591B8 (AA)
+name = "Dracula"
+kind = "dark"
+author = "Dracula Theme (palette), DBreak (mapping)"
+license = "MIT"
+
+[ui]
+bg = "#282A36"
+surface = "#21222C"
+surface2 = "#343746"
+surface3 = "#44475A"
+border = "#44475A"
+border_strong = "#6272A4"
+text = "#F8F8F2"
+text_dim = "#E2E2DC"
+text_faint = "#BFBFB8"
+accent = "#BD93F9"
+on_accent = "#282A36"
+accent_text = "#BD93F9"
+focus_ring = "#BD93F9"
+yolk = "#F1FA8C"
+yolk_text = "#F1FA8C"
+danger = "#FF5555"
+success = "#50FA7B"
+info = "#8BE9FD"
+stripe = "#F8F8F206"
+row_selected = "#BD93F928"
+selection_inactive = "#6272A41E"
+text_selection = "#6272A446"
+cell_modified = "#F1FA8C28"
+row_inserted = "#50FA7B28"
+row_deleted = "#FF55552E"
+danger_bg = "#FF555522"
+info_bg = "#8BE9FD22"
+warning_bg = "#F1FA8C28"
+prod_tint = "#FF555512"
+overlay = "#191A218C"
+chart_1 = "#BD93F9"
+chart_2 = "#F1FA8C"
+chart_3 = "#FF79C6"
+chart_4 = "#50FA7B"
+chart_5 = "#FFB86C"
+chart_6 = "#8BE9FD"
+
+[syntax]
+keyword = "#FF79C6"
+string = "#F1FA8C"
+number = "#BD93F9"
+comment = "#8591B8"
+operator = "#FF79C6"
+identifier = "#F8F8F2"
+function = "#50FA7B"
+type = "#8BE9FD"
+parameter = "#FFB86C"
+error = "#FF5555"
+
+[grid]
+null = "#8591B8"
+number = "#F8F8F2"
+bool_true = "#BD93F9"
+bool_false = "#BFBFB8"
+fk = "#BD93F9"
+default = "#BD93F9"
+
+[terminal]
+ansi = [
+    "#21222C", "#FF5555", "#50FA7B", "#F1FA8C", "#BD93F9", "#FF79C6", "#8BE9FD", "#F8F8F2",
+    "#6272A4", "#FF6E6E", "#69FF94", "#FFFFA5", "#D6ACFF", "#FF92DF", "#A4FFFF", "#FFFFFF",
+]
+fg = "#F8F8F2"
+bg = "#282A36"
+cursor = "#F8F8F2"
+selection = "#6272A446"

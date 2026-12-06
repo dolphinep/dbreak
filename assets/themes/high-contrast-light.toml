@@ -1,0 +1,74 @@
+# DBreak theme: High Contrast Light
+name = "High Contrast Light"
+kind = "light"
+high_contrast = true
+author = "DBreak"
+license = "MIT OR Apache-2.0"
+
+[ui]
+bg = "#FFFFFF"
+surface = "#F7F7F7"
+surface2 = "#EDEDED"
+surface3 = "#DADADA"
+border = "#5A5F6B"
+border_strong = "#2E323B"
+text = "#000000"
+text_dim = "#1F1F1F"
+text_faint = "#3A3A3A"
+accent = "#0047B3"
+on_accent = "#FFFFFF"
+accent_text = "#0047B3"
+focus_ring = "#B35C00"
+yolk = "#8A5A00"
+yolk_text = "#6E4700"
+danger = "#A80000"
+success = "#005C2E"
+info = "#0047B3"
+stripe = "#00000000"
+row_selected = "#0047B332"
+selection_inactive = "#0000001E"
+text_selection = "#0047B346"
+cell_modified = "#FFC8006E"
+row_inserted = "#00A0503C"
+row_deleted = "#D000003C"
+danger_bg = "#D0000028"
+info_bg = "#0047B324"
+warning_bg = "#FFC8005A"
+prod_tint = "#D0000014"
+overlay = "#0000006E"
+chart_1 = "#0047B3"
+chart_2 = "#B35C00"
+chart_3 = "#7A1FA2"
+chart_4 = "#005C2E"
+chart_5 = "#A80000"
+chart_6 = "#000000"
+
+[syntax]
+keyword = "#7A1FA2"
+string = "#005C2E"
+number = "#8A3B00"
+comment = "#3A3A3A"
+operator = "#000000"
+identifier = "#000000"
+function = "#0047B3"
+type = "#005A66"
+parameter = "#6E4700"
+error = "#A80000"
+
+[grid]
+null = "#3A3A3A"
+number = "#000000"
+bool_true = "#0047B3"
+bool_false = "#3A3A3A"
+fk = "#0047B3"
+default = "#0047B3"
+
+[terminal]
+ansi = [
+    "#000000", "#A80000", "#005C2E", "#6E4700", "#0047B3", "#7A1FA2", "#005A66", "#3A3A3A",
+    "#1F1F1F", "#C00000", "#007A3D", "#8A5A00", "#0058DB", "#9A2BC8", "#007A88", "#5A5A5A",
+]
+fg = "#000000"
+bg = "#FFFFFF"
+cursor = "#0047B3"
+selection = "#0047B346"

@@ -9,6 +9,39 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X2 — theme engine
+- Themes are data: `Theme { meta, ui, syntax, grid, terminal }` read from
+  TOML (`crate::theme`, pure + tested). 11 built-in presets embedded from
+  `assets/themes/*.toml`: DBreak Dark / Light, High Contrast Dark / Light,
+  Catppuccin Latte / Frappé / Macchiato / Mocha, Dracula, Solarized Dark /
+  Light (third-party palettes are MIT, copied as data; colours that missed
+  WCAG AA are nudged and listed in each file's header).
+- User themes in `~/.config/dbreak/themes/*.toml` (only the keys you
+  change; `base = "…"` or the DBreak theme of the same `kind` supplies the
+  rest), hot-reloaded within a second of saving — no restart. Bad files
+  are reported in Output; the active theme falls back if its file goes.
+- New roles: `surface3` (hover), `focus_ring`, `info`, `text_selection`,
+  `selection_inactive`, `info_bg`, `warning_bg`, `prod_tint`, `overlay`
+  (dialog scrim), `chart_1..6`; syntax gains operator / identifier /
+  function / type / parameter / error; grid null / number / bool / fk /
+  default; terminal 16 ANSI + fg / bg / cursor / selection.
+- `ui::tokens` is a thin view: `pal()` returns the active palette (still
+  `&'static`; each distinct palette is kept once), `p.bg` etc. unchanged,
+  `p.syntax.*`, `p.grid.*`, `p.term.*` for the other tables.
+- The SQL highlighter colours types, functions, `:name` parameters and
+  operators; the grid's NULL / booleans / numbers / FK values and the
+  built-in terminal's palette all follow the theme.
+- Follow OS (dark ↔ light pair), density (compact / normal / comfortable)
+  and UI / editor / terminal font sizes in Settings; the top-bar toggle
+  switches within the pair. Palette: `Theme: <name>` for every theme and
+  `Theme: save a copy as a user theme`.
+- `DBREAK_THEME=<id>` picks any theme for one run (`light` / `dark` still
+  work). `settings.json` keeps `theme` as an id (`"dark"` / `"light"` from
+  older files are read as DBreak Dark / Light) plus `follow_os`,
+  `theme_dark`, `theme_light`, `appearance`, `top_bar`.
+- Tests: every preset parses, passes contrast (text ≥ 4.5:1 on its
+  surfaces, borders / focus ring ≥ 3:1) and round-trips through TOML.
+
 ### X3 — live acceptance
 - `sqlite_live_design_apply_and_read_back` (always) and
   `pg_live_design_apply_and_read_back` (`#[ignore]`, scratch schema

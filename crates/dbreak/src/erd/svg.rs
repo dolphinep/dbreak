@@ -298,7 +298,7 @@ mod tests {
     use super::super::layout::{LayoutOpts, layout};
     use super::super::model::fixture::breakfast;
     use super::*;
-    use crate::ui::tokens::{DARK, LIGHT};
+    use crate::ui::tokens::{dark, light};
 
     fn rects(m: &Model) -> Vec<Rect> {
         let r = layout(m, &LayoutOpts::default());
@@ -310,7 +310,7 @@ mod tests {
         let mut tables = breakfast();
         tables[3].name = "notes & <stuff>".into();
         let m = Model::build(&tables, None);
-        let svg = diagram(&m, &rects(&m), Shown::All, &DARK);
+        let svg = diagram(&m, &rects(&m), Shown::All, dark());
         assert!(svg.starts_with("<svg "));
         assert!(svg.trim_end().ends_with("</svg>"));
         for t in &m.tables {
@@ -326,8 +326,8 @@ mod tests {
         assert!(svg.contains("orders.menu_id → menu.id (on delete cascade)"));
         // Parses as XML.
         assert!(resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).is_ok());
-        let light = diagram(&m, &rects(&m), Shown::Keys, &LIGHT);
-        assert!(light.contains(&hex(LIGHT.bg)));
+        let light_svg = diagram(&m, &rects(&m), Shown::Keys, light());
+        assert!(light_svg.contains(&hex(light().bg)));
     }
 
     #[test]
@@ -335,7 +335,7 @@ mod tests {
         let m = Model::build(&breakfast(), None);
         let mut sim = graph::Sim::new(&m);
         sim.run_to_end();
-        let svg = graph(&m, &sim.pos, &DARK);
+        let svg = graph(&m, &sim.pos, dark());
         assert_eq!(svg.matches("<circle").count(), m.tables.len());
         assert_eq!(svg.matches("class=\"rel\"").count(), m.relations.len());
     }

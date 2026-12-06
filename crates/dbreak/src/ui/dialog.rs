@@ -13,9 +13,6 @@ pub const W_S: f32 = 420.0;
 pub const W_M: f32 = 560.0;
 pub const W_L: f32 = 760.0;
 
-/// Scrim behind every dialog (both themes).
-pub const SCRIM: Color32 = Color32::from_black_alpha(110);
-
 /// What one frame of a dialog came to.
 pub struct Shown {
     /// Esc, the × or (when allowed) a click on the scrim: cancel.
@@ -49,7 +46,7 @@ pub fn modal(
     // No fade-in: dialogs appear at full opacity on the first frame.
     let r = egui::Modal::new(modal_id)
         .area(egui::Modal::default_area(modal_id).fade_in(false))
-        .backdrop_color(SCRIM)
+        .backdrop_color(crate::ui::tokens::active().overlay)
         .frame(frame)
         .show(ctx, |ui| {
             ui.set_width(width);

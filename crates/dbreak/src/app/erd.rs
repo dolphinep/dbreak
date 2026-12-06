@@ -440,7 +440,7 @@ impl DBreakApp {
     /// Write the diagram as SVG (now) or PNG (2×, on a thread) next to the
     /// other exports, with a toast. Returns the SVG path.
     pub(super) fn export_erd(&mut self, vi: usize, png: bool) -> Option<std::path::PathBuf> {
-        let p = Palette::of(self.theme);
+        let p = crate::ui::tokens::active();
         let v = &self.erds[vi];
         let svg = v.svg(p);
         let name = v.file_name();
@@ -1697,7 +1697,7 @@ impl DBreakApp {
                     return;
                 };
                 if mode == "erd-light" {
-                    self.set_theme(ctx, Theme::Light);
+                    self.select_theme(ctx, "dbreak-light");
                 }
                 self.show_log = false;
                 // W1b: the diagram gets the height; the empty tool window folds.
@@ -1723,7 +1723,7 @@ impl DBreakApp {
                     return;
                 }
                 if mode == "erd-export" {
-                    let svg = self.erds.last().map(|v| v.svg(Palette::of(self.theme)));
+                    let svg = self.erds.last().map(|v| v.svg(crate::ui::tokens::active()));
                     let out = crate::env::var("ERD_OUT")
                         .unwrap_or_else(|| "docs/screenshots/v4-erd.svg".into());
                     if let Some(svg) = svg {
