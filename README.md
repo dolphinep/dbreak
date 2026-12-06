@@ -35,7 +35,11 @@ at a time.
   relationship graph, ERD Design mode with DDL per dialect (click a line's
   `1:N` label to change cardinality, required, on delete, columns, or make
   it many-to-many), find the join path between two tables, design lint,
-  present mode, schema compare with a migration script.
+  present mode, schema compare with a migration script. **ERD as code:**
+  a DBML pane beside the Design canvas, live both ways (edits on the canvas
+  patch only the lines they touch, comments stay), table groups, sticky
+  notes, enum nodes and header colours on the canvas, `.dbml` import /
+  export, Mermaid `erDiagram` export (`docs/DBML.md`).
 - **Themes:** 11 presets (DBreak Dark / Light, High Contrast, Catppuccin
   ×4, Dracula, Solarized ×2), your own TOML themes hot-reloaded without a
   restart, VS Code / TextMate theme import, a theme editor with live preview
@@ -56,6 +60,10 @@ at a time.
 ![The filter row: contains, a range and a comparison, applied on the server](docs/screenshots/x1-filter-row.png)
 
 ![Join condition suggested from the foreign key right after ON](docs/screenshots/x1-suggest-join.png)
+
+![ERD as code: the DBML pane beside the diagram, caret in orders, one error in Problems](docs/screenshots/x4-code.png)
+
+![Table groups, a sticky note and an enum node linked to orders.status](docs/screenshots/x4-groups.png)
 
 ![Click a relation's 1:N label: cardinality, required, rules and columns right on the line](docs/screenshots/x3-relation.png)
 
@@ -137,6 +145,7 @@ and `docs/PLAN.md` for what is next.
 - `CONTRIBUTING.md` — toolchain, quality gate, demo databases, screenshots.
 - `SECURITY.md` — reporting a vulnerability, threat notes.
 - `docs/THEMES.md` — theme file format, tokens, VS Code import, preset licences.
+- `docs/DBML.md` — ERD as code: supported DBML, mapping to SQL per dialect.
 - `docs/devlog.md` — the build diary behind the videos.
 
 ## Fonts

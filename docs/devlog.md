@@ -1,5 +1,88 @@
 # DBreak devlog (DataFastz until 5 Dec 2026)
 
+## X4 — ERD as code: DBML (Dec 2026)
+
+Goal from the v4 plan (owner, 6 Dec: "ERD design — I want ERD as code"): a
+DBML pane beside the Design canvas, live both ways, without vendoring the
+JavaScript DBML packages. Four commits: parser + printer + design v2
+`8befb81`, code pane `c06f2dc`, groups / notes / enums on the canvas
+`0d02d77`, docs (this one).
+
+- **Parser design.** A `logos` lexer (spans on every token; comments are
+  skipped by callbacks so the parser never sees them) feeds a hand-written
+  recursive-descent parser. Recovery is per statement at the top level
+  (skip to the matching `}` or the next column-0 keyword) and per line
+  inside blocks (table columns, `indexes`, `checks`, enum values, group
+  members), so one typo costs one error and the rest of the file still
+  loads — which is what keeps the diagram useful while you type. The tree
+  keeps byte spans for every table, column, ref, index, setting and note.
+  Mapping to the design is a second pass with its own *name* problems
+  (unknown table / column, with a did-you-mean by edit distance).
+- **Identity across parses.** Every re-parse builds a new design, but the
+  canvas, undo history and Pending DDL need stable ids. The mapper
+  reconciles against the previous design: tables by qualified name, columns
+  by name then by (same place, same type), FKs by (columns, target),
+  indexes by name then by columns. A table whose name vanished while a new
+  one with ≥ 80 % of its column names appeared is a rename, so typing a new
+  table name gives `ALTER TABLE … RENAME`, not a drop + create.
+- **Span patching instead of pretty-printing.** Printing the whole design
+  after every canvas edit would throw away comments and the user's layout.
+  `print::patch(src, map, old, new)` compares the canonical rendering of
+  each component (table header, each column line, indexes block, each
+  `Ref`, enum, group, note) in the old and new design; only components that
+  differ become edits (replace / delete / insert after the last surviving
+  sibling), applied back to front so earlier spans stay valid. New objects
+  are appended at the end. The pane re-parses its own patched text to get
+  a fresh source map, so the next edit patches the right bytes.
+- **Two writers, one document.** The pane keeps a `base` design (what its
+  text describes). Typing marks it dirty; 150 ms later a clean parse
+  replaces the design (one undo step) and becomes the base. Anything else
+  that changes the design — canvas, side pane, undo — makes it differ from
+  the base, and `follow` patches the text. With errors in the text the
+  design is not replaced and canvas edits only raise a "stale" banner;
+  guessing how to patch a broken file was not worth the surprises.
+- **Design v2.** `.design.json` gained enums, groups, notes, header colour,
+  checks and the `nm` flag on junction tables; v1 files load with them
+  empty. Enum DDL is per dialect: PostgreSQL `CREATE TYPE … AS ENUM` /
+  `ADD VALUE` diffed against the live types, MySQL inline `enum(…)`,
+  SQLite `text` + `CHECK`.
+- **Canvas extras.** `erd/extras.rs` turns groups, notes and enums into
+  world rects each frame (group = bounds of its cards + padding + a label
+  strip that is the drag handle). The canvas registers group handles before
+  the cards and nodes after them, so hit-testing matches what is on top.
+  The SVG export draws the same rects, so PNG gets them for free.
+
+Timings (release build on the owner's Mac,
+`dbml_500_tables_parse_and_print_timing`, `#[ignore]`): 500 tables of 8
+columns in an FK chain = 78 KB of DBML; print 1.75 ms, parse + map
+36.6 ms, patch after adding one column 2.05 ms. The
+150 ms debounce hides the parse; patching runs every frame a drag moves a
+card and stays well under a frame.
+
+### What broke, and the fix
+
+- `logos` rejected the greedy `//[^\n]*` skip regex; line and block comments
+  became callbacks that bump to the end and return `Skip`.
+- Composite primary keys came back as two column-level `[pk]`s and a
+  duplicate index: column `pk` is printed only for a single-column key, and
+  indexes are matched by name first, then by columns among the unmatched.
+- The fuzzy matcher of the X1 suggestion engine expects a lower-case
+  pattern; DBML statement words (`Table`) did not complete until lowered.
+- The code pane's jump to a block did nothing in the demo shot: the scroll
+  was animated and the screenshot came first. Jumps now scroll without
+  animation for a few frames (the first frame of a new pane has no content
+  height yet).
+- Renaming a table in the code also has to rename it in standalone `Ref`
+  lines, or the old name is an unknown table — that is the error you see,
+  by design, until the refs are fixed.
+
+### Left out (and why)
+
+- Orthogonal (right-angle) routing: needs obstacle-aware routing to look
+  better than the curves; stays open in `docs/PLAN.md`.
+- `records` and `Project` settings are parsed and kept in the text but not
+  mapped: sample data and project metadata are not schema.
+
 ## X2 — theme engine + shell (Dec 2026)
 
 Goal from the v4 plan: themes as data (presets + your own files + VS Code

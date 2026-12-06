@@ -157,6 +157,18 @@ X3 (ERD relations): design FKs carry `cardinality` / `parent_required` (mirrors 
 (wishlists junction collapsed to N:M → `x3-nm.png`), `erd-path` (customers + products, path + JOIN → `x3-path.png`),
 `erd-present` (present mode at orders → `x3-present.png`); all read-only, nothing saved. The live design tests now
 also apply a 1:1 relation and a junction table.
+X4 (ERD as code): `crates/dbreak/src/erd/dbml/` (pure + tested: `lexer.rs` logos tokens with spans, `parser.rs` recursive
+descent + recovery, `ast.rs`, `map.rs` DBML ⇄ design with stable ids + `SourceMap`, `print.rs` canonical `print` +
+span-patching `patch`, `complete.rs` suggestions, `mermaid.rs`; grammar from the public DBML docs only — never copy
+code from the dbml JS packages, DrawDB / ChartDB (AGPL) or pgModeler (GPL); fixtures in `dbml/fixtures/`) ·
+`crates/dbreak/src/erd/extras.rs` (pure: groups / notes / enum nodes / links as world rects; drawn by `canvas.rs` and
+`svg::diagram_with`) · `.design.json` v2 (enums, groups, notes, `color`, `checks`, `nm`; v1 migrates on load) ·
+`crates/dbreak/src/app/design_code.rs` (`CodePane` in `DesignState.code`: debounce 150 ms → `reparse`, `follow` patches
+the text after any other change, errors keep the last good design + "stale" banner, cursor sync, Problems rows via
+`toolwin::dbml_problems`) · `Cmd::ErdCodePane` (⌥⌘E) · `<ws>/erd/<name>.dbml` saved next to the JSON and wins on open ·
+settings.json `code_pane_w`. Demos `design-code` (shop seeded, code pane, caret in `orders`, one broken line →
+`x4-code.png`) and `design-groups` (two groups, a note, an enum, header colours → `x4-groups.png`); read-only, nothing
+saved. Format + mapping table: `docs/DBML.md`.
 X2 (themes + shell): themes are data — `crates/dbreak/src/theme/` (pure: `mod.rs` TOML parse / write with `base`
 layering, `checks()` WCAG pairs, user folder scan + load; `vscode.rs` VS Code `.json` / `.tmTheme` import; `plist.rs`),
 11 presets in `assets/themes/*.toml` (embedded; regenerate with `python3 assets/themes/gen_presets.py`, which nudges
@@ -207,6 +219,7 @@ stats) · `crates/dbreak/src/app/table.rs` (filter bar, find, pager, banner, cel
 editor) · `crates/dbreak/src/app/files.rs` (consoles as .sql files, Queries panel, snippets, workspace switch) ·
 `crates/dbreak/src/app/erd.rs` (ERD dock tab: toolbar, side pane, positions in `<ws>/erd/<source>.json`, export, demos) ·
 `crates/dbreak/src/app/design.rs` (W3a Design mode: editors, Pending DDL, Apply, `.design.json`) ·
+`crates/dbreak/src/app/design_code.rs` (X4 DBML code pane) ·
 `crates/dbreak/src/app/compare.rs` (W3b Compare window + tab) ·
 `crates/dbreak/src/app/editor.rs` (W4a console editor commands, multi-caret, read-only tint) · `crates/dbreak/src/app/history.rs` (W4a history
 panel + favorites + ⌘E) · `crates/dbreak/src/app/keymap_page.rs` (W4a Keymap window) · `crates/dbreak/src/keymap.rs` (W4a shortcut registry) ·

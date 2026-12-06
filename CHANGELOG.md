@@ -49,6 +49,8 @@ long write-up of each phase with screenshots is in the git history of
   Mermaid .mmd…; dropping a `.dbml` on the ERD tab imports it.
 - PostgreSQL enum types already in the database are not created again.
 - Demo `design-code` → `docs/screenshots/x4-code.png`.
+- `docs/DBML.md`: supported grammar, what is kept but not mapped, mapping to
+  SQL per dialect, Mermaid export.
 
 ### X4 — DBML parser + printer (ERD as code, pure)
 - `erd/dbml/`: a `logos` lexer with spans (`//` and `/* */` comments,
