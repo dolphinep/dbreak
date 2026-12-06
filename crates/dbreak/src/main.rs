@@ -4,6 +4,7 @@
 //! a SQL console with completion, an editable paged grid and DDL views,
 //! talking to PostgreSQL.
 
+use dbreak_config::{env, secrets, snippets, workspace};
 use dbreak_core::{
     celledit, chartspec, complete, datanav, ddl, dialect, editing, export, find, format, import,
     lint, logging, model, parsecheck, plan, plangraph, sql, suggest, view,
@@ -13,16 +14,12 @@ mod ai;
 mod app;
 mod datagen;
 mod driver;
-mod env;
 mod erd;
 mod keymap;
 mod mcp;
-mod secrets;
-mod snippets;
 mod theme;
 mod tunnel;
 mod ui;
-mod workspace;
 
 /// The DBreak mark (docs/logo.png), decoded at start for the window icon.
 /// The first window size: 1280×820, or `DBREAK_WINDOW=1180x820` (X6b, for

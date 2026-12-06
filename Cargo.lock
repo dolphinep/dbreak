@@ -962,6 +962,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "chrono",
+ "dbreak-config",
  "dbreak-core",
  "dbreak-term",
  "eframe",
@@ -995,6 +996,19 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "dbreak-config"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dbreak-core",
+ "keyring",
+ "serde",
+ "serde_json",
+ "toml",
+ "tracing",
 ]
 
 [[package]]
