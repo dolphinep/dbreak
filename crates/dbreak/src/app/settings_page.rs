@@ -424,7 +424,7 @@ impl DBreakApp {
         );
     }
 
-    fn theme_name(&self, id: &str) -> String {
+    pub(super) fn theme_name(&self, id: &str) -> String {
         self.themes
             .find(id)
             .map(|t| t.meta.name)

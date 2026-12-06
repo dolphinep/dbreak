@@ -42,6 +42,13 @@ long write-up of each phase with screenshots is in the git history of
   by one helper (`w::activity_icon`): 20 px from a Phosphor-only family,
   centred by its ink, so all sit at one optical size and centre in both
   themes. Tooltips unchanged.
+- Theme toggle (top bar sun / moon, palette): flips between the dark theme
+  and the light theme you chose. Every pick in Settings now sets
+  `theme_dark` or `theme_light` by the theme's kind (before, only with
+  Follow OS on, so the toggle fell back to the default pair); the tooltip
+  names the target. With Follow OS on, the toggle overrides the OS until
+  the OS switches again (toast both ways; a restart follows the OS).
+  State transitions unit-tested (`appearance::toggle_tests`).
 
 ### Fixed
 - Paste from other apps into the console (and anywhere else) now works: eframe was built without its `clipboard` feature, so egui only saw text copied inside DBreak. `links` is enabled too, so links in the UI open in the browser.

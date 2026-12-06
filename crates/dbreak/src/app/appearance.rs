@@ -47,6 +47,9 @@ pub(super) struct Themes {
     fingerprint: Vec<(PathBuf, SystemTime)>,
     last_poll: f64,
     os_seen: Option<egui::Theme>,
+    /// X6b: with Follow OS on, the top bar toggle overrides the OS until it
+    /// switches away from this theme (not saved: a restart follows the OS).
+    os_override: Option<egui::Theme>,
     /// Re-apply on the next frame (visuals changed).
     pub dirty: bool,
 }
@@ -72,6 +75,7 @@ impl Themes {
             fingerprint,
             last_poll: 0.0,
             os_seen: None,
+            os_override: None,
             dirty: false,
         };
         // X6b: DBREAK_UI_FONT=inter|plex-sans|source-sans wins for one run.
@@ -133,6 +137,56 @@ impl Themes {
     }
 }
 
+/// X6b: a picked theme becomes the dark or the light slot by its kind.
+fn pick_slot(dark: &mut String, light: &mut String, id: &str, kind: Kind) {
+    match kind {
+        Kind::Dark => *dark = id.to_owned(),
+        Kind::Light => *light = id.to_owned(),
+    }
+}
+
+/// X6b: where the toggle goes from a dark (or light) theme: the other slot,
+/// or the default of that kind when the slot's theme is gone.
+fn toggle_target(is_dark: bool, dark: &str, light: &str, exists: impl Fn(&str) -> bool) -> String {
+    let (slot, fallback) = if is_dark {
+        (light, default_light())
+    } else {
+        (dark, default_dark())
+    };
+    if exists(slot) {
+        slot.to_owned()
+    } else {
+        fallback
+    }
+}
+
+/// X6b: what Follow OS does this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OsStep {
+    Stay,
+    /// The OS theme changed (or is first seen): show that slot.
+    Follow(egui::Theme),
+    /// The OS switched away from the theme it had when the toggle
+    /// overrode it: drop the override and follow again.
+    Resume(egui::Theme),
+}
+
+fn os_step(
+    os: Option<egui::Theme>,
+    seen: Option<egui::Theme>,
+    overridden_at: Option<egui::Theme>,
+) -> OsStep {
+    let Some(os) = os else {
+        return OsStep::Stay;
+    };
+    match overridden_at {
+        Some(at) if at == os => OsStep::Stay,
+        Some(_) => OsStep::Resume(os),
+        None if seen != Some(os) => OsStep::Follow(os),
+        None => OsStep::Stay,
+    }
+}
+
 impl DBreakApp {
     /// Switch to theme `id` (presets or user themes) without a restart.
     pub(super) fn select_theme(&mut self, ctx: &egui::Context, id: &str) {
@@ -141,34 +195,44 @@ impl DBreakApp {
                 .push(ToastKind::Error, format!("no theme named {id}"));
             return;
         };
-        // With Follow OS on, picking a theme sets the slot of its kind.
-        if self.themes.follow_os {
-            match t.meta.kind {
-                Kind::Dark => self.themes.dark_id = id.to_owned(),
-                Kind::Light => self.themes.light_id = id.to_owned(),
-            }
-        }
+        // X6b: picking a theme always sets the slot of its kind, so the top
+        // bar toggle comes back to it (was: only with Follow OS on).
+        pick_slot(
+            &mut self.themes.dark_id,
+            &mut self.themes.light_id,
+            id,
+            t.meta.kind,
+        );
         self.themes.selected = id.to_owned();
         self.themes.current = t;
         self.themes.apply(ctx);
     }
 
-    /// The top bar / palette toggle: to the other member of the dark /
-    /// light pair (stops following the OS).
+    /// The top bar / palette toggle: between the chosen dark theme and the
+    /// chosen light theme (X6b: `theme_dark` / `theme_light`, set by every
+    /// pick). With Follow OS on, the toggle overrides the OS until the OS
+    /// switches again.
     pub(super) fn toggle_theme(&mut self, ctx: &egui::Context) {
-        self.themes.follow_os = false;
-        let id = if self.themes.is_dark() {
-            self.themes.light_id.clone()
-        } else {
-            self.themes.dark_id.clone()
+        let id = {
+            let t = &self.themes;
+            toggle_target(t.is_dark(), &t.dark_id, &t.light_id, |id| {
+                t.find(id).is_some()
+            })
         };
-        let id = if self.themes.find(&id).is_some() {
-            id
-        } else if self.themes.is_dark() {
-            default_light()
-        } else {
-            default_dark()
+        let Some(next) = self.themes.find(&id) else {
+            return;
         };
+        if self.themes.follow_os {
+            let os = ctx.system_theme();
+            self.themes.os_override = os;
+            if os.is_some() {
+                let back = if next.is_dark() { "light" } else { "dark" };
+                self.toasts.push(
+                    ToastKind::Info,
+                    format!("Follow OS paused: back to the OS theme when it switches to {back}"),
+                );
+            }
+        }
         self.select_theme(ctx, &id);
     }
 
@@ -229,11 +293,24 @@ impl DBreakApp {
         }
         if self.themes.follow_os {
             let os = ctx.system_theme();
-            if os.is_some() && os != self.themes.os_seen {
+            let step = os_step(os, self.themes.os_seen, self.themes.os_override);
+            if os.is_some() {
                 self.themes.os_seen = os;
+            }
+            let target = match step {
+                OsStep::Stay => None,
+                OsStep::Follow(t) => Some(t),
+                OsStep::Resume(t) => {
+                    self.themes.os_override = None;
+                    self.toasts
+                        .push(ToastKind::Info, "Following the OS theme again");
+                    Some(t)
+                }
+            };
+            if let Some(os) = target {
                 let id = match os {
-                    Some(egui::Theme::Light) => self.themes.light_id.clone(),
-                    _ => self.themes.dark_id.clone(),
+                    egui::Theme::Light => self.themes.light_id.clone(),
+                    egui::Theme::Dark => self.themes.dark_id.clone(),
                 };
                 if let Some(t) = self.themes.find(&id) {
                     self.themes.selected = id;
@@ -243,6 +320,7 @@ impl DBreakApp {
             }
         } else {
             self.themes.os_seen = None;
+            self.themes.os_override = None;
         }
         if self.themes.dirty {
             self.themes.dirty = false;
@@ -356,4 +434,57 @@ fn file_label(p: &std::path::Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod toggle_tests {
+    use super::*;
+    use egui::Theme::{Dark, Light};
+
+    /// The slots after picks, then where the toggle goes.
+    #[test]
+    fn the_toggle_flips_between_the_picked_dark_and_light_themes() {
+        let (mut dark, mut light) = (default_dark(), default_light());
+        pick_slot(&mut dark, &mut light, "dracula", Kind::Dark);
+        pick_slot(&mut dark, &mut light, "solarized-light", Kind::Light);
+        let all = |_: &str| true;
+        assert_eq!(toggle_target(true, &dark, &light, all), "solarized-light");
+        assert_eq!(toggle_target(false, &dark, &light, all), "dracula");
+        // Picking another dark theme only changes the dark slot.
+        pick_slot(&mut dark, &mut light, "catppuccin-mocha", Kind::Dark);
+        assert_eq!(light, "solarized-light");
+        assert_eq!(toggle_target(false, &dark, &light, all), "catppuccin-mocha");
+    }
+
+    #[test]
+    fn a_missing_slot_falls_back_to_the_default_of_its_kind() {
+        let only_builtin = |id: &str| id.starts_with("dbreak-");
+        assert_eq!(
+            toggle_target(true, "dracula", "gone-light", only_builtin),
+            default_light()
+        );
+        assert_eq!(
+            toggle_target(false, "gone-dark", "dbreak-light", only_builtin),
+            default_dark()
+        );
+    }
+
+    #[test]
+    fn follow_os_follows_changes_and_a_toggle_holds_until_the_os_switches() {
+        // First sight and changes are followed; the same theme is not.
+        assert_eq!(os_step(Some(Dark), None, None), OsStep::Follow(Dark));
+        assert_eq!(os_step(Some(Dark), Some(Dark), None), OsStep::Stay);
+        assert_eq!(
+            os_step(Some(Light), Some(Dark), None),
+            OsStep::Follow(Light)
+        );
+        assert_eq!(os_step(None, Some(Dark), None), OsStep::Stay);
+        // Toggled while the OS was dark: held while it stays dark…
+        assert_eq!(os_step(Some(Dark), Some(Dark), Some(Dark)), OsStep::Stay);
+        // …and dropped when it switches to light.
+        assert_eq!(
+            os_step(Some(Light), Some(Dark), Some(Dark)),
+            OsStep::Resume(Light)
+        );
+    }
 }

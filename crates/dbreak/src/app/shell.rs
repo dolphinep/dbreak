@@ -949,12 +949,14 @@ impl DBreakApp {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.window_buttons(ui);
-                let (glyph, tip) = if self.themes.is_dark() {
-                    (icon::SUN, "switch to the light theme")
+                // X6b: the tooltip names the theme the toggle goes to.
+                let (glyph, other) = if self.themes.is_dark() {
+                    (icon::SUN, &self.themes.light_id)
                 } else {
-                    (icon::MOON, "switch to the dark theme")
+                    (icon::MOON, &self.themes.dark_id)
                 };
-                if w::icon_button(ui, glyph, tip).clicked() {
+                let tip = format!("switch to {}", self.theme_name(other));
+                if w::icon_button(ui, glyph, &tip).clicked() {
                     self.toggle_theme(ui.ctx());
                 }
                 w::icon_toggle(
