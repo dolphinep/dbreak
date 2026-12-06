@@ -2264,7 +2264,8 @@ mod pager_fit_tests {
     #[test]
     fn reduced_widths_never_exceed_the_space_when_it_can_fit() {
         let ps = parts();
-        for avail in (450..800).step_by(7) {
+        // Everything reduced = 400 + 60: from there on it always fits.
+        for avail in (460..800).step_by(7) {
             let avail = avail as f32;
             let full = pager_fit(avail, 400.0, &ps);
             let used: f32 = 400.0
