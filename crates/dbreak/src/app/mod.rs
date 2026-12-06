@@ -755,6 +755,8 @@ pub struct DBreakApp {
     compare_dlg: Option<compare::CompareDlg>,
     /// X5: `Import migrations…` (ERD Design mode).
     migrations_dlg: Option<migrations::MigrationsDlg>,
+    /// X5: `Export migration…`.
+    export_mig_dlg: Option<migrations::ExportMigDlg>,
     compares: Vec<compare::CompareView>,
     /// Bring this Compare tab to the front once.
     focus_compare: Option<u64>,
@@ -1106,6 +1108,7 @@ impl DBreakApp {
             erd_png: None,
             compare_dlg: None,
             migrations_dlg: None,
+            export_mig_dlg: None,
             compares: Vec::new(),
             focus_compare: None,
             demo_db: None,
@@ -1266,6 +1269,7 @@ impl DBreakApp {
                 | "design-groups"
                 | "migrations"
                 | "timeline"
+                | "export-migration"
         ) {
             self.design_demo(ctx, &mode);
             return;
@@ -5026,6 +5030,7 @@ impl eframe::App for DBreakApp {
         self.import_window(&ctx);
         self.compare_window(&ctx);
         self.migrations_window(&ctx);
+        self.export_migration_window(&ctx);
         self.confirm_window(&ctx);
         self.related_window(&ctx);
         self.viewer_io();
@@ -5228,6 +5233,7 @@ impl DBreakApp {
                         "design-groups",
                         "migrations",
                         "timeline",
+                        "export-migration",
                         "compare",
                         "compare-window",
                         "format",

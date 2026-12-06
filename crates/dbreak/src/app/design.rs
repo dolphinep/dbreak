@@ -83,6 +83,11 @@ pub(super) enum Obj {
 }
 
 impl DesignState {
+    /// The live schema (as a design) the Pending DDL is made against.
+    pub fn live(&self) -> &Design {
+        &self.current
+    }
+
     pub fn new(doc: Design) -> Self {
         Self {
             doc,
@@ -319,6 +324,12 @@ pub(super) enum DesignAct {
     FromSql(Option<std::path::PathBuf>),
     /// X5: the `Import migrations…` window.
     Migrations,
+    /// X5: `Export migration…` (a new file in a migration folder).
+    ExportMigration,
+    /// X5: save a timestamped copy of the design with this label.
+    Snapshot(String),
+    /// X5: compare the design with a saved snapshot.
+    CompareSnapshot(std::path::PathBuf),
 }
 
 impl DBreakApp {
@@ -999,6 +1010,9 @@ impl DBreakApp {
             DesignAct::Apply => self.apply_design(vi, false),
             DesignAct::FromSql(path) => self.design_from_sql_file(vi, path),
             DesignAct::Migrations => self.open_migrations(vi, None),
+            DesignAct::ExportMigration => self.open_export_migration(vi),
+            DesignAct::Snapshot(label) => self.save_snapshot(vi, &label),
+            DesignAct::CompareSnapshot(path) => self.compare_snapshot(vi, &path),
             DesignAct::CopyDdl => {
                 if let Some(ds) = &self.erds[vi].design {
                     let text = ddl_gen::script(&ds.stmts);
@@ -1518,7 +1532,7 @@ impl DBreakApp {
                         }
                     }
                     ds.code = Some(cp);
-                } else if mode == "migrations" || mode == "timeline" {
+                } else if mode == "migrations" || mode == "timeline" || mode == "export-migration" {
                     // X5: the bundled golang-migrate folder (6 steps on the
                     // shop schema): the window after import, or the
                     // timeline at step 4 with its highlights.
@@ -1537,8 +1551,30 @@ impl DBreakApp {
                         self.open_timeline(d);
                     }
                     let v = &mut self.erds[vi];
-                    migrations::goto(v, 4);
-                    v.side = false;
+                    if mode == "export-migration" {
+                        // X5: HEAD edited (a column added), Export open.
+                        if let Some(ds) = v.design.as_mut()
+                            && let Some(t) = ds
+                                .doc
+                                .tables
+                                .iter()
+                                .find(|t| t.name == "orders")
+                                .map(|t| t.id)
+                            && let Some(c) = ds.doc.add_column(t)
+                            && let Some(col) = ds.doc.table_mut(t).and_then(|x| x.col_mut(c))
+                        {
+                            col.name = "coupon_code".into();
+                            col.ty = PType::Varchar(40);
+                        }
+                        self.open_export_migration(vi);
+                        if let Some(d) = self.export_mig_dlg.as_mut() {
+                            d.set_name("add_coupon_code");
+                        }
+                        self.erds[vi].side = false;
+                    } else {
+                        migrations::goto(v, 4);
+                        v.side = false;
+                    }
                 } else if mode == "design-alter" {
                     self.new_design(vi, "shop", true);
                     let ds = self.erds[vi].design.as_mut().expect("design");

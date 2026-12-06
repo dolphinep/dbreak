@@ -337,6 +337,8 @@ struct Targets {
     schemas: Vec<String>,
     /// W3a: saved designs of the workspace.
     designs: Vec<String>,
+    /// X5: snapshots of the open design (label, file), newest first.
+    snapshots: Vec<(String, std::path::PathBuf)>,
 }
 
 /// PNG renders off the UI thread; the result comes back here.
@@ -542,6 +544,12 @@ impl DBreakApp {
                 })
                 .unwrap_or_default(),
             designs: design::list_designs(self.ws_dir.as_deref()),
+            snapshots: match (&self.erds[vi].design, &self.ws_dir) {
+                (Some(ds), Some(ws)) if self.erds[vi].design_on => {
+                    migrations::list_snapshots(ws, &ds.doc.name)
+                }
+                _ => Vec::new(),
+            },
         };
         if self.erds[vi].present.is_none() {
             let v = &mut self.erds[vi];
@@ -2040,6 +2048,61 @@ fn design_tools(
                 acts.push(ErdAct::Design(act));
                 ui.close();
             }
+        }
+        // X5: migrations + snapshots.
+        ui.separator();
+        if ui
+            .button(format!("{}  Export migration…", icon::FILE_SQL))
+            .on_hover_text("the Pending DDL as a new migration file (up + down)")
+            .clicked()
+        {
+            acts.push(ErdAct::Design(DesignAct::ExportMigration));
+            ui.close();
+        }
+        if ui
+            .button(format!(
+                "{}  Import migrations…",
+                icon::CLOCK_COUNTER_CLOCKWISE
+            ))
+            .clicked()
+        {
+            acts.push(ErdAct::Design(DesignAct::Migrations));
+            ui.close();
+        }
+        ui.horizontal(|ui| {
+            let id = ui.make_persistent_id("design_snapshot_label");
+            let mut label: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+            ui.add(
+                egui::TextEdit::singleline(&mut label)
+                    .hint_text("snapshot label")
+                    .desired_width(130.0),
+            );
+            if ui
+                .button(format!("{}  Snapshot", icon::CAMERA))
+                .on_hover_text("save a timestamped copy of this design")
+                .clicked()
+            {
+                acts.push(ErdAct::Design(DesignAct::Snapshot(label.clone())));
+                label.clear();
+                ui.close();
+            }
+            ui.data_mut(|d| d.insert_temp(id, label));
+        });
+        if targets.snapshots.is_empty() {
+            ui.add_enabled(
+                false,
+                egui::Button::new(format!("{}  Compare with snapshot", icon::GIT_DIFF)),
+            )
+            .on_disabled_hover_text("no snapshots of this design yet");
+        } else {
+            ui.menu_button(format!("{}  Compare with snapshot", icon::GIT_DIFF), |ui| {
+                for (label, path) in &targets.snapshots {
+                    if ui.button(label).clicked() {
+                        acts.push(ErdAct::Design(DesignAct::CompareSnapshot(path.clone())));
+                        ui.close();
+                    }
+                }
+            });
         }
         ui.separator();
         if ui

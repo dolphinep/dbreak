@@ -174,8 +174,10 @@ X5 (SQL / migration import): `crates/dbreak/src/erd/sqlimport/` (pure + tested, 
 `layouts.rs` tool detection + ordering, `timeline.rs` snapshots / changes / down checks) · `crates/dbreak/src/app/migrations.rs`
 (`Import migrations…` window, `TimelineView` in `ErdView.timeline`, timeline bar, read-only snapshots via
 `DesignState.read_only`, canvas `Marks`) · `Cmd::ErdTimelinePrev` / `Next` / `Play`. Fixture folder
-`demo/migrations/golang-migrate/`. Demos `migrations` (→ `x5-migrations.png`) and `timeline` (step 4 →
-`x5-timeline.png`); read-only, nothing saved. `DBREAK_MIGRATIONS=dir` points both demos at another folder.
+`demo/migrations/golang-migrate/`. `erd/sqlimport/export.rs` (pure: up / down of a design against HEAD, next version +
+file layout per tool) + `Export migration…` / snapshots (`<ws>/erd/<design>.snapshots/`, Compare with snapshot = W3b tab).
+Demos `migrations` (→ `x5-migrations.png`), `timeline` (step 4 → `x5-timeline.png`) and `export-migration` (window,
+nothing written → `x5-export.png`); read-only, nothing saved. `DBREAK_MIGRATIONS=dir` points the three demos at another folder.
 X2 (themes + shell): themes are data — `crates/dbreak/src/theme/` (pure: `mod.rs` TOML parse / write with `base`
 layering, `checks()` WCAG pairs, user folder scan + load; `vscode.rs` VS Code `.json` / `.tmTheme` import; `plist.rs`),
 11 presets in `assets/themes/*.toml` (embedded; regenerate with `python3 assets/themes/gen_presets.py`, which nudges

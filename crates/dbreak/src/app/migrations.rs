@@ -14,6 +14,8 @@ use super::design::DesignState;
 use super::*;
 use crate::driver::Engine;
 use crate::erd::canvas::{Mark, Marks};
+use crate::erd::design::Design;
+use crate::erd::sqlimport::export::{self, NewMigration};
 use crate::erd::sqlimport::layouts::{self, Migration, SourceFile, Tool};
 use crate::erd::sqlimport::timeline::{self, Status, Timeline};
 use crate::erd::sqlimport::{self as sqlimport, Severity};
@@ -163,6 +165,9 @@ pub(super) struct TimelineView {
     next_at: f64,
     /// HEAD (the editable design) while a snapshot is shown.
     head: Option<Box<DesignState>>,
+    /// The folder it was read from (Export migration writes there).
+    pub folder: Option<PathBuf>,
+    pub migrations: Vec<Migration>,
 }
 
 impl TimelineView {
@@ -490,6 +495,14 @@ impl DBreakApp {
         let Some(vi) = self.find_erd(dlg.view) else {
             return;
         };
+        let folder = dlg.folder.clone();
+        let migrations: Vec<Migration> = dlg
+            .migrations
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !dlg.skip.contains(i))
+            .map(|(_, m)| m.clone())
+            .collect();
         let Some(t) = dlg.timeline else {
             return;
         };
@@ -508,6 +521,8 @@ impl DBreakApp {
             playing: false,
             next_at: 0.0,
             head: None,
+            folder,
+            migrations,
         }));
         self.log(
             format!("design {name}: {n} migrations imported ({failed} failed)"),
@@ -847,4 +862,401 @@ fn folder_label(f: &Path) -> String {
         Ok(h) if !h.is_empty() && s.starts_with(&h) => format!("~{}", &s[h.len()..]),
         _ => s,
     }
+}
+
+/// The `Export migration…` window.
+pub(super) struct ExportMigDlg {
+    view: u64,
+    folder: Option<PathBuf>,
+    tool: Tool,
+    existing: Vec<Migration>,
+    name: String,
+    /// From the timeline: HEAD of the folder. `None`: the live schema.
+    from_timeline: bool,
+    error: Option<String>,
+}
+
+/// Snapshots of design `name` in `<ws>/erd/<name>.snapshots/`, newest first.
+pub(super) fn list_snapshots(ws: &Path, name: &str) -> Vec<(String, PathBuf)> {
+    let dir = snapshot_dir(ws, name);
+    let mut out: Vec<(String, PathBuf)> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let stem = n.strip_suffix(".design.json")?.to_owned();
+            // `20261206-093005_label` → `2026-12-06 09:30 · label`.
+            let (ts, label) = stem.split_once('_').unwrap_or((stem.as_str(), ""));
+            let shown = match (
+                ts.get(0..4),
+                ts.get(4..6),
+                ts.get(6..8),
+                ts.get(9..11),
+                ts.get(11..13),
+            ) {
+                (Some(y), Some(mo), Some(d), Some(h), Some(mi)) => {
+                    format!("{y}-{mo}-{d} {h}:{mi}  {label}")
+                }
+                _ => stem.clone(),
+            };
+            Some((shown.trim().to_owned(), e.path()))
+        })
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1));
+    out
+}
+
+fn snapshot_dir(ws: &Path, name: &str) -> PathBuf {
+    let json = design::design_path(ws, name);
+    let file = json
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem = file.strip_suffix(".design.json").unwrap_or(&file);
+    json.with_file_name(format!("{stem}.snapshots"))
+}
+
+impl ExportMigDlg {
+    pub fn set_name(&mut self, name: &str) {
+        name.clone_into(&mut self.name);
+    }
+}
+
+impl DBreakApp {
+    /// X5: save a timestamped copy of the open design.
+    pub(super) fn save_snapshot(&mut self, vi: usize, label: &str) {
+        let Some(ws) = self.ws_dir.clone() else {
+            return;
+        };
+        let Some(ds) = self.erds[vi].design.as_ref() else {
+            return;
+        };
+        if self.demo.is_some() || self.screenshot_path.is_some() {
+            return;
+        }
+        let dir = snapshot_dir(&ws, &ds.doc.name);
+        let now = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let label = export::slug(label);
+        let path = dir.join(format!("{now}_{label}.design.json"));
+        let body = ds.doc.to_json();
+        match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, body)) {
+            Ok(()) => self.notify(ToastKind::Success, format!("Snapshot {label} saved")),
+            Err(e) => self.notify(ToastKind::Error, format!("snapshot not saved: {e}")),
+        }
+    }
+
+    /// X5: the W3b compare tab, design (A) against a snapshot (B).
+    pub(super) fn compare_snapshot(&mut self, vi: usize, path: &Path) {
+        let Some(ds) = self.erds[vi].design.as_ref() else {
+            return;
+        };
+        let left = compare::Side::Design {
+            name: ds.doc.name.clone(),
+            doc: Box::new(ds.doc.clone()),
+        };
+        let snap = match std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|t| Design::from_json(&t))
+        {
+            Ok(d) => d,
+            Err(e) => {
+                self.notify(ToastKind::Error, format!("snapshot not read: {e}"));
+                return;
+            }
+        };
+        let label = path
+            .file_name()
+            .map(|n| {
+                n.to_string_lossy()
+                    .trim_end_matches(".design.json")
+                    .to_owned()
+            })
+            .unwrap_or_default();
+        let right = compare::Side::Design {
+            name: format!("snapshot {label}"),
+            doc: Box::new(snap),
+        };
+        self.open_compare_tab(left, right, crate::erd::compare::Options::default());
+    }
+
+    /// X5: open `Export migration…` for view `vi`.
+    pub(super) fn open_export_migration(&mut self, vi: usize) {
+        let v = &self.erds[vi];
+        if v.design.as_ref().is_some_and(|d| d.read_only) {
+            self.notify(ToastKind::Info, "go to HEAD on the timeline to export");
+            return;
+        }
+        let mut dlg = ExportMigDlg {
+            view: v.uid,
+            folder: None,
+            tool: Tool::GolangMigrate,
+            existing: Vec::new(),
+            name: String::new(),
+            from_timeline: false,
+            error: None,
+        };
+        if let Some(tl) = &v.timeline {
+            dlg.folder = tl.folder.clone();
+            dlg.tool = tl.t.tool;
+            dlg.existing = tl.migrations.clone();
+            dlg.from_timeline = true;
+        }
+        self.export_mig_dlg = Some(dlg);
+    }
+
+    pub(super) fn export_migration_window(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = self.export_mig_dlg.take() else {
+            return;
+        };
+        let Some(vi) = self.find_erd(dlg.view) else {
+            return;
+        };
+        let p = crate::ui::tokens::pal_ctx(ctx);
+        let v = &self.erds[vi];
+        let Some(ds) = v.design.as_ref().filter(|d| !d.read_only) else {
+            return;
+        };
+        let head: Design = match (&v.timeline, dlg.from_timeline) {
+            (Some(tl), true) => tl.t.head().clone(),
+            _ => ds.live().clone(),
+        };
+        let engine = ds.doc.engine;
+        let now = chrono::Local::now().naive_local();
+        let plan = export::plan(
+            dlg.tool,
+            &dlg.existing,
+            &head,
+            &ds.doc,
+            engine,
+            if dlg.name.trim().is_empty() {
+                &ds.doc.name
+            } else {
+                &dlg.name
+            },
+            now,
+        );
+        let mut pick = false;
+        let mut write = false;
+        let mut close = false;
+        let mut reread = false;
+        let shown = crate::ui::dialog::modal(
+            ctx,
+            "export_migration",
+            icon::FILE_SQL,
+            "Export migration",
+            crate::ui::dialog::W_L,
+            false,
+            |ui| {
+                let from = if dlg.from_timeline {
+                    "Up = this design against the folder's HEAD; down = the reverse."
+                } else {
+                    "Up = the Pending DDL against the data source; down = the reverse."
+                };
+                ui.label(RichText::new(from).size(FS_SMALL).color(p.text_dim));
+                ui.add_space(S2);
+                egui::Grid::new("expmig_grid")
+                    .num_columns(2)
+                    .spacing([S3, S2])
+                    .show(ui, |ui| {
+                        ui.label("Folder");
+                        ui.horizontal(|ui| {
+                            let shown = dlg
+                                .folder
+                                .as_deref()
+                                .map(folder_label)
+                                .unwrap_or_else(|| "choose a migration folder".into());
+                            ui.label(
+                                RichText::new(format!("{}  {shown}", icon::FOLDER_OPEN)).color(
+                                    if dlg.folder.is_some() {
+                                        p.text
+                                    } else {
+                                        p.text_faint
+                                    },
+                                ),
+                            );
+                            if ui.button("Choose…").clicked() {
+                                pick = true;
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Tool");
+                        let before = dlg.tool;
+                        egui::ComboBox::from_id_salt("expmig_tool")
+                            .selected_text(dlg.tool.label())
+                            .width(170.0)
+                            .show_ui(ui, |ui| {
+                                for t in Tool::ALL {
+                                    ui.selectable_value(&mut dlg.tool, t, t.label());
+                                }
+                            });
+                        if dlg.tool != before {
+                            reread = true;
+                        }
+                        ui.end_row();
+                        ui.label("Name");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut dlg.name)
+                                .hint_text("add_coupons")
+                                .desired_width(260.0),
+                        );
+                        ui.end_row();
+                    });
+                ui.add_space(S2);
+                preview(ui, p, &plan);
+                if let Some(e) = &dlg.error {
+                    ui.add_space(S1);
+                    ui.label(RichText::new(e).color(p.danger));
+                }
+                crate::ui::dialog::footer(ui, |ui| {
+                    let ready = dlg.folder.is_some() && plan.statements > 0;
+                    let label = format!(
+                        "Write {} file{}",
+                        plan.files.len(),
+                        if plan.files.len() == 1 { "" } else { "s" }
+                    );
+                    if crate::ui::dialog::primary(ui, &label, ready, false).clicked() {
+                        write = true;
+                    }
+                    if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            },
+        );
+        if pick
+            && self.demo.is_none()
+            && self.screenshot_path.is_none()
+            && let Some(f) = rfd::FileDialog::new().pick_folder()
+        {
+            match layouts::read_folder(&f) {
+                Ok(files) => {
+                    if !files.is_empty() {
+                        dlg.tool = layouts::detect(&files);
+                    }
+                    dlg.existing = layouts::collect(dlg.tool, &files).unwrap_or_default();
+                    dlg.folder = Some(f);
+                    dlg.error = None;
+                }
+                Err(e) => dlg.error = Some(format!("not read: {e}")),
+            }
+        } else if reread && let Some(f) = dlg.folder.clone() {
+            let files = layouts::read_folder(&f).unwrap_or_default();
+            dlg.existing = layouts::collect(dlg.tool, &files).unwrap_or_default();
+        }
+        if write && let Some(folder) = dlg.folder.clone() {
+            match write_files(&folder, &plan) {
+                Ok(()) => {
+                    let first = plan.files.first().map(|f| f.0.clone()).unwrap_or_default();
+                    self.notify(ToastKind::Success, format!("Wrote {first}"));
+                    self.log(
+                        format!("migration {} written to {}", plan.version, folder.display()),
+                        false,
+                    );
+                    self.migration_written(vi, &plan, &dlg);
+                    return;
+                }
+                Err(e) => dlg.error = Some(e),
+            }
+        }
+        if shown.cancel || close {
+            return;
+        }
+        self.export_mig_dlg = Some(dlg);
+    }
+
+    /// After an export from a timeline: the new file is its last step, and
+    /// the current design is its HEAD.
+    fn migration_written(&mut self, vi: usize, plan: &NewMigration, dlg: &ExportMigDlg) {
+        let v = &mut self.erds[vi];
+        let (Some(ds), Some(tl)) = (v.design.as_ref(), v.timeline.as_mut()) else {
+            return;
+        };
+        if !dlg.from_timeline {
+            return;
+        }
+        let mut snap = ds.doc.clone();
+        snap.mark_applied();
+        let prev = tl.t.head().clone();
+        let up = plan.files.first().map(|f| f.1.clone()).unwrap_or_default();
+        let m = Migration {
+            version: plan.version.clone(),
+            key: Vec::new(),
+            name: dlg.name.clone(),
+            file: plan.files.first().map(|f| f.0.clone()).unwrap_or_default(),
+            up,
+            down: plan.files.get(1).map(|f| f.1.clone()),
+            down_file: plan.files.get(1).map(|f| f.0.clone()),
+            date: layouts::version_date(&plan.version),
+        };
+        tl.migrations.push(m.clone());
+        tl.t.steps.push(timeline::Step {
+            migration: m,
+            status: Status::Applied,
+            report: sqlimport::Report::default(),
+            changed: timeline::changed(&prev, &snap),
+            snapshot: snap,
+            down_check: None,
+        });
+        tl.at = tl.t.steps.len();
+    }
+}
+
+fn write_files(folder: &Path, plan: &NewMigration) -> Result<(), String> {
+    for (rel, _) in &plan.files {
+        if folder.join(rel).exists() {
+            return Err(format!("{rel} exists already"));
+        }
+    }
+    for (rel, text) in &plan.files {
+        let path = folder.join(rel);
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&path, text).map_err(|e| format!("{rel}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// File names + the up / down text, read-only.
+fn preview(ui: &mut egui::Ui, p: &Palette, plan: &NewMigration) {
+    if plan.statements == 0 {
+        ui.label(RichText::new("Nothing to export: the design matches.").color(p.text_faint));
+        return;
+    }
+    let mut todo = String::new();
+    if !plan.todos.is_empty() {
+        todo = format!(" · {} TODO in the down", plan.todos.len());
+    }
+    ui.label(
+        RichText::new(format!(
+            "version {} · {} statement{}{todo}",
+            plan.version,
+            plan.statements,
+            if plan.statements == 1 { "" } else { "s" }
+        ))
+        .size(FS_SMALL)
+        .color(p.text_dim),
+    );
+    egui::ScrollArea::vertical()
+        .id_salt("expmig_preview")
+        .max_height(300.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for (rel, text) in &plan.files {
+                ui.label(
+                    RichText::new(rel)
+                        .monospace()
+                        .size(FS_SMALL)
+                        .color(p.accent_text),
+                );
+                ui.label(
+                    RichText::new(text.trim_end())
+                        .monospace()
+                        .size(FS_SMALL)
+                        .color(p.text),
+                );
+                ui.add_space(S1);
+            }
+        });
 }

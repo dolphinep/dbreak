@@ -206,6 +206,7 @@ const SHOTS: &[Shot] = &[
     // X5 (bundled demo/migrations/golang-migrate; nothing runs on a DB)
     s("migrations", "x5-migrations", PG),
     s("timeline", "x5-timeline", PG),
+    s("export-migration", "x5-export", PG),
     // X2
     s("settings", "x2-settings", PG),
     s("theme-editor", "x2-theme-editor", PG),

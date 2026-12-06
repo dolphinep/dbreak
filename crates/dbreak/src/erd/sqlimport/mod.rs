@@ -12,6 +12,7 @@
 //! per step; `export` writes a design back as a new migration.
 
 pub mod apply;
+pub mod export;
 pub mod layouts;
 pub mod timeline;
 

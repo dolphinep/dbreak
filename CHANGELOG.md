@@ -9,6 +9,31 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X5 — export migration + snapshots
+- `erd/sqlimport/export.rs` (pure): `Export migration…` (ERD ⋯ menu)
+  writes the design as a new migration in the folder's layout — up = the
+  diff against the folder's HEAD (or, without a timeline, the Pending DDL
+  against the data source), down = the reverse diff (HEAD as the target,
+  names mapped through the stable ids; renames, drops and re-adds revert),
+  notes that cannot be derived become `-- TODO:` lines. Next version: the
+  next number zero-padded like the last one (golang-migrate / dbmate /
+  plain), `V1.3` after `V1.2` (Flyway), a timestamp (sqlx, Prisma, diesel's
+  `YYYY-MM-DD-HHMMSS_name/`), a changeset with `--rollback` lines
+  (Liquibase); existing files are never overwritten. The written file
+  becomes the timeline's new last step.
+- Snapshots: `⋯ → Snapshot` saves a timestamped copy to
+  `<ws>/erd/<design>.snapshots/<YYYYmmdd-HHMMSS>_<label>.design.json`;
+  `Compare with snapshot` opens the W3b compare tab (design vs snapshot,
+  both as designs).
+- Acceptance test `export_then_reimport_gives_the_edited_design`: the demo
+  folder copied to a temp dir, HEAD edited (column added, column dropped,
+  column renamed, table added), exported as golang-migrate `000007`,
+  re-imported — the diff against the edited design is empty and the
+  generated down passes the down check. Every tool's layout reads back as
+  that tool.
+- Demo `export-migration` (HEAD + one added column, window open, nothing
+  written → `x5-export.png`).
+
 ### X5 — migration folders + schema timeline
 - `erd/sqlimport/layouts.rs` (pure): detects the tool from the folder
   layout — Prisma (`<ts>_name/migration.sql` + `migration_lock.toml`),
