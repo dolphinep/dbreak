@@ -9,6 +9,20 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X1 — grid extras
+- Selection aggregates in the status bar: COUNT, plus SUM / AVG / MIN /
+  MAX / MEDIAN over number columns; click one to copy it. Off for a
+  single cell.
+- ⌘V pastes spreadsheet cells (tabs / lines, Excel quotes) into the grid
+  from the selected cell; one value fills a selected range. ⌘⇧V pastes
+  rows as new rows, mapped by a header line or by position. Both only
+  stage edits (Submit / Revert as usual).
+- Pin column / Unpin column in the header menu, saved per table; pinned
+  columns stay on the left while the grid scrolls sideways.
+- Fixed: with a frozen first column the scrolling part drew its rows
+  beside its header instead of under it.
+- Demos `aggregate` → `x1-aggregate.png`, `paste-rows` → `x1-paste.png`.
+
 ### X1 — filter row
 - Filter row under the header (⌥⌘F or the funnel toggle), also in the
   transposed grid: `abc` contains, `=5`, `>10`, `<=2026-01-01`, `1..9`,

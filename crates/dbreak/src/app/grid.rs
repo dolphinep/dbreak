@@ -29,6 +29,9 @@ pub(super) struct GridAction {
     pub(super) filter_dirty: Option<bool>,
     /// X1: open the value picker of this column at this point.
     pub(super) value_pick: Option<(usize, egui::Pos2)>,
+    /// X1: clipboard text to paste, and whether as new rows (⌘⇧V) rather
+    /// than into the selected cells (⌘V).
+    pub(super) paste: Option<(String, bool)>,
 }
 
 /// X1: height the filter row adds under the column names.
@@ -342,6 +345,16 @@ pub(super) fn visible_cols(
         // Never hide everything: keep the first real column.
         v.extend((0..page.columns.len()).find(|&i| Some(i) != hidden));
     }
+    // X1: pinned columns first, in pin order (a stable sort keeps the rest).
+    let pin_rank = |c: &usize| {
+        let name = &page.columns[*c].name;
+        prefs
+            .pinned
+            .iter()
+            .position(|p| p == name)
+            .unwrap_or(usize::MAX)
+    };
+    v.sort_by_key(pin_rank);
     v
 }
 
@@ -525,6 +538,8 @@ enum HeaderAction {
     Hide(usize),
     ShowAll,
     Freeze,
+    /// X1: pin / unpin a column.
+    Pin(usize),
     CopyName(usize),
 }
 
@@ -1238,7 +1253,7 @@ fn header_cell(
     keys: &[KeyMark],
     sort: &[SortKey],
     hidden_count: usize,
-    freeze: bool,
+    (freeze, pinned): (bool, bool),
     out: &mut Vec<HeaderAction>,
     mark: (f32, bool),
     filter: Option<&FilterCtx<'_>>,
@@ -1267,6 +1282,14 @@ fn header_cell(
                 KeyMark::None => {}
             }
             ui.label(RichText::new(&col.name).family(semibold()).color(p.text));
+            if pinned {
+                ui.label(
+                    RichText::new(icon::PUSH_PIN)
+                        .size(FS_SMALL)
+                        .color(p.text_dim),
+                )
+                .on_hover_text("pinned column");
+            }
             if let Some(i) = sort.iter().position(|k| k.col == c) {
                 let glyph = if sort[i].asc {
                     icon::ARROW_UP
@@ -1383,6 +1406,15 @@ fn header_cell(
                 if freeze { "Unfreeze" } else { "Freeze" }
             ),
             HeaderAction::Freeze,
+        );
+        item(
+            ui,
+            format!(
+                "{}  {} column",
+                icon::PUSH_PIN,
+                if pinned { "Unpin" } else { "Pin" }
+            ),
+            HeaderAction::Pin(c),
         );
         ui.separator();
         item(
@@ -1846,6 +1878,8 @@ pub(super) fn grid(
         .count();
     let numeric: Vec<bool> = page.columns.iter().map(is_numeric_type).collect();
     let sel = selection_rect(t, view, &vis);
+    let stats = sel_stats(t, page, view, &vis, sel.clone());
+    t.sel_stats = stats;
     let (find, find_cur) = match &t.find {
         Some(f) => {
             let m = find_matches(t, view, &vis, &f.text);
@@ -1927,6 +1961,14 @@ pub(super) fn grid(
     let keys = opts.keys;
     let sort = opts.sort.clone();
     let freeze_on = opts.freeze;
+    // X1: pinned columns lead `vis`; they (or the first column when frozen)
+    // form the fixed left part.
+    let pinned_names: HashSet<&str> = opts.prefs.pinned.iter().map(String::as_str).collect();
+    let n_pinned = vis
+        .iter()
+        .take_while(|&&c| pinned_names.contains(page.columns[c].name.as_str()))
+        .count();
+    let n_frozen = n_pinned.max(usize::from(freeze_on));
     // X1 filter row: candidate values per column for the cell suggestions
     // (enum labels, booleans, the page's most frequent values).
     let enums = opts.enums;
@@ -1982,7 +2024,10 @@ pub(super) fn grid(
             keys,
             &sort,
             hidden_count,
-            freeze_on,
+            (
+                freeze_on,
+                pinned_names.contains(page.columns[c].name.as_str()),
+            ),
             out,
             mark,
             filter,
@@ -2005,12 +2050,12 @@ pub(super) fn grid(
         transposed_part(
             ui, vis_key, &vis, &mut cells, view, row_h, &header, &mut hacts, scroll_to, height,
         );
-    } else if opts.freeze && vis.len() > 1 {
-        let left_cols = &vis[..1];
-        let right_cols = &vis[1..];
+    } else if n_frozen > 0 && vis.len() > n_frozen {
+        let left_cols = &vis[..n_frozen];
+        let right_cols = &vis[n_frozen..];
         let lw = widths_for(left_cols);
         let spacing = ui.spacing().item_spacing.x;
-        let left_w = 52.0 + lw[0] + spacing * 2.0 + 2.0;
+        let left_w = 52.0 + lw.iter().sum::<f32>() + spacing * (n_frozen as f32 + 1.0) + 2.0;
         let mut offsets = (t.scroll_y, t.scroll_y);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -2049,24 +2094,28 @@ pub(super) fn grid(
                 .id_salt(("grid_h", vis_key))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let (y, ws) = table_part(
-                        ui,
-                        (vis_key, 2, "scroll"),
-                        right_cols,
-                        false,
-                        &rw,
-                        true,
-                        &mut cells,
-                        view,
-                        row_h,
-                        &header,
-                        &mut hacts,
-                        (Some(t.scroll_y), scroll_to, true),
-                        height,
-                        head_extra,
-                    );
-                    offsets.1 = y;
-                    new_widths.extend(right_cols.iter().copied().zip(ws));
+                    // The scroll area inherits the row layout around it: the
+                    // table's header and body must stack, not sit side by side.
+                    ui.vertical(|ui| {
+                        let (y, ws) = table_part(
+                            ui,
+                            (vis_key, 2, "scroll"),
+                            right_cols,
+                            false,
+                            &rw,
+                            true,
+                            &mut cells,
+                            view,
+                            row_h,
+                            &header,
+                            &mut hacts,
+                            (Some(t.scroll_y), scroll_to, true),
+                            height,
+                            head_extra,
+                        );
+                        offsets.1 = y;
+                        new_widths.extend(right_cols.iter().copied().zip(ws));
+                    });
                 });
         });
         // Whichever half the wheel moved wins; the other follows next frame.
@@ -2140,6 +2189,14 @@ pub(super) fn grid(
             }
             HeaderAction::ShowAll => opts.prefs.hidden.clear(),
             HeaderAction::Freeze => out.toggle_freeze = true,
+            HeaderAction::Pin(c) => {
+                let name = &names[c];
+                if let Some(i) = opts.prefs.pinned.iter().position(|p| p == name) {
+                    opts.prefs.pinned.remove(i);
+                } else {
+                    opts.prefs.pinned.push(name.clone());
+                }
+            }
             HeaderAction::CopyName(c) => {
                 ui.ctx().copy_text(names[c].clone());
                 out.copied = Some("Copied column name".into());
@@ -2247,8 +2304,77 @@ pub(super) fn grid(
     }
     if opts.has_keys {
         keyboard(ui, t, view, &vis, &table_name, &mut out);
+        if opts.editable && t.editing.is_none() {
+            paste_keys(ui, t, &mut out);
+        }
     }
     out
+}
+
+/// X1: ⌘V pastes into the selected cells (egui turns it into a Paste
+/// event); ⌘⇧V asks the window for the clipboard and marks that paste as
+/// new rows.
+fn paste_keys(ui: &mut egui::Ui, t: &mut ResultTab, out: &mut GridAction) {
+    if ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::PasteNewRows)) {
+        t.paste_new_rows = true;
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        return;
+    }
+    let text = ui.input_mut(|i| {
+        let at = i
+            .events
+            .iter()
+            .position(|e| matches!(e, egui::Event::Paste(_)))?;
+        match i.events.remove(at) {
+            egui::Event::Paste(s) => Some(s),
+            _ => None,
+        }
+    });
+    if let Some(text) = text {
+        out.paste = Some((text, std::mem::take(&mut t.paste_new_rows)));
+    }
+}
+
+/// X1: the selection aggregates, recomputed only when the selection (or
+/// what is under it) changed; none for a single cell.
+fn sel_stats(
+    t: &ResultTab,
+    page: &Page,
+    view: &[usize],
+    vis: &[usize],
+    sel: Option<(
+        std::ops::RangeInclusive<usize>,
+        std::ops::RangeInclusive<usize>,
+    )>,
+) -> Option<(u64, view::SelStats)> {
+    let (rows, cols) = sel.filter(|(r, c)| r.end() > r.start() || c.end() > c.start())?;
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (rows.clone(), cols.clone(), view, vis).hash(&mut h);
+        (&t.pending.cells, &t.pending.inserted).hash(&mut h);
+        (page.rows.as_ptr() as usize, page.rows.len()).hash(&mut h);
+        h.finish()
+    };
+    if let Some(prev) = t.sel_stats.as_ref().filter(|(k, _)| *k == key) {
+        return Some(prev.clone());
+    }
+    let cols: Vec<usize> = cols.map(|i| vis[i]).collect();
+    let number: Vec<bool> = page
+        .columns
+        .iter()
+        .map(|c| c.kind.view() == Kind::Number)
+        .collect();
+    let number = &number;
+    let stats = view::SelStats::of(rows.flat_map(|d| {
+        let r = view[d];
+        cols.iter().map(move |&c| {
+            let v = cell_value(t, page, r, c).filter(|v| *v != DEFAULT_TEXT);
+            (v, number[c])
+        })
+    }));
+    Some((key, stats))
 }
 
 /// Arrow keys move the selection (Shift extends it), Enter opens the viewer,

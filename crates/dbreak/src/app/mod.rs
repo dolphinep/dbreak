@@ -136,6 +136,8 @@ struct ResultOut {
     goto: Option<usize>,
     toggle_freeze: bool,
     add_row: bool,
+    /// X1: clipboard text to stage as new rows (⌘⇧V).
+    paste_rows: Option<String>,
     delete_rows: bool,
     find: bool,
     grid: Option<grid::GridAction>,
@@ -225,6 +227,11 @@ struct ResultTab {
     row_dirty_at: Option<f64>,
     /// X1: the value picker opened from a filter-row funnel.
     value_pick: Option<table::ValuePick>,
+    /// X1: aggregates of the selected cells (more than one) for the status
+    /// bar, and the hash of what they were computed from.
+    sel_stats: Option<(u64, view::SelStats)>,
+    /// X1: the next clipboard paste becomes new rows (⌘⇧V asked for it).
+    paste_new_rows: bool,
     /// X1: the suggestion popup of the WHERE input, and the value-cache
     /// generation it was built with.
     where_suggest: Option<crate::ui::suggest_popup::State>,
@@ -1522,6 +1529,67 @@ impl DBreakApp {
                 self.demo_state = 4;
                 self.demo_t0 = now;
             } else if self.demo_state == 4 && now - self.demo_t0 > 1.0 {
+                self.demo_state = 3;
+            }
+            ctx.request_repaint();
+            return;
+        }
+        // X1 "aggregate": shop.products with `name` pinned and a price × stock
+        // range selected: the status bar shows COUNT / SUM / AVG / MIN / MAX /
+        // MEDIAN. X1 "paste-rows": four spreadsheet rows with a header pasted
+        // as staged new rows (never submitted).
+        if mode == "aggregate" || mode == "paste-rows" {
+            let now = ctx.input(|i| i.time);
+            let ci = self.active;
+            if self.demo_state == 0 && !self.tables().is_empty() {
+                self.open_table("shop".into(), "products".into());
+                self.demo_state = 1;
+                self.demo_t0 = now;
+            } else if self.demo_state == 1
+                && let Some(ti) = self.consoles[ci]
+                    .tabs
+                    .iter()
+                    .position(|t| t.page.is_some() && !t.running)
+            {
+                let si = self.csrc(ci);
+                let t = &mut self.consoles[ci].tabs[ti];
+                let col = |t: &ResultTab, name: &str| {
+                    t.page
+                        .as_ref()
+                        .and_then(|pg| pg.columns.iter().position(|x| x.name == name))
+                        .unwrap_or(0)
+                };
+                if mode == "aggregate" {
+                    let key = t.prefs_key();
+                    self.grid_prefs
+                        .tables
+                        .entry(key)
+                        .or_default()
+                        .pinned
+                        .push("name".into());
+                    t.selected = Some((0, col(t, "price")));
+                    t.sel_end = Some((11, col(t, "stock")));
+                } else {
+                    t.selected = Some((2, col(t, "name")));
+                    let text = "sku\tname\tprice\tstock\n\
+                                SKU-901\tOat latte\t95.00\t12\n\
+                                SKU-902\tMatcha cloud\t110.00\t8\n\
+                                SKU-903\tButter croissant\t65.00\t30\n\
+                                SKU-904\tThai tea toast\t55.00\t\n";
+                    paste_rows(
+                        t,
+                        sources::cols_in(&self.sources, si),
+                        &shell::ColPrefs::default(),
+                        text,
+                    );
+                    t.selected =
+                        Some((t.page.as_ref().map_or(0, |p| p.rows.len()), col(t, "name")));
+                    t.sel_end = None;
+                }
+                self.focus_result = Some(t.uid);
+                self.demo_state = 2;
+                self.demo_t0 = now;
+            } else if self.demo_state == 2 && now - self.demo_t0 > 1.2 {
                 self.demo_state = 3;
             }
             ctx.request_repaint();
@@ -4506,6 +4574,20 @@ impl DBreakApp {
                     if let Some(c) = g.copied.take() {
                         o.copied = Some(c);
                     }
+                    match g.paste.take() {
+                        Some((text, true)) => o.paste_rows = Some(text),
+                        Some((text, false)) => {
+                            let page = t.page.as_ref().expect("checked");
+                            let vis = grid::visible_cols(page, t.hidden_col(), &prefs);
+                            let n = paste_cells(t, &view_rows, &vis, &text);
+                            o.copied = Some(if n == 0 {
+                                "Nothing to paste: select a cell first".to_owned()
+                            } else {
+                                format!("Pasted {n} cell{} (staged)", if n == 1 { "" } else { "s" })
+                            });
+                        }
+                        None => {}
+                    }
                 }
                 // Grid shortcuts (the result has focus, no text field does).
                 if has_keys && editable {
@@ -4604,6 +4686,29 @@ impl DBreakApp {
             if t.editable() {
                 t.record_view = false;
                 insert_row(t, sources::cols_in(&self.sources, si));
+            }
+        }
+        if let Some(text) = o.paste_rows.take() {
+            let si = self.csrc(self.active);
+            let t = &mut self.consoles[self.active].tabs[active];
+            if t.editable() {
+                t.record_view = false;
+                let prefs_key = t.prefs_key();
+                let prefs = self
+                    .grid_prefs
+                    .tables
+                    .get(&prefs_key)
+                    .cloned()
+                    .unwrap_or_default();
+                let (n, header) = paste_rows(t, sources::cols_in(&self.sources, si), &prefs, &text);
+                let how = if header { "by header" } else { "by position" };
+                self.notify(
+                    ToastKind::Info,
+                    format!(
+                        "Added {n} row{} {how} (staged)",
+                        if n == 1 { "" } else { "s" }
+                    ),
+                );
             }
         }
         if o.want_preview {
@@ -4946,6 +5051,8 @@ impl DBreakApp {
                         "suggest-join",
                         "filter-row",
                         "filter-values",
+                        "aggregate",
+                        "paste-rows",
                         "design",
                         "design-alter",
                         "compare",
@@ -5090,12 +5197,35 @@ fn insert_row(t: &mut ResultTab, columns: &HashMap<(String, String), Vec<ColumnI
     let Some(page) = &t.page else {
         return;
     };
+    let hidden = t.hidden_col();
+    let row = new_row_cells(t, columns);
+    // First visible cell that has no default: that is what the user types.
+    let first = row
+        .iter()
+        .enumerate()
+        .position(|(i, v)| Some(i) != hidden && v.as_deref() != Some(DEFAULT_TEXT))
+        .or_else(|| (0..row.len()).find(|&i| Some(i) != hidden))
+        .unwrap_or(0);
+    let after = insert_anchor(t);
+    let new_row = page.rows.len() + t.pending.inserted.len();
+    t.pending.push_insert(row, after);
+    t.scroll_to = Some(new_row);
+    grid::start_edit(t, new_row, first, None);
+}
+
+/// The cells a new row starts with (see `insert_row`).
+fn new_row_cells(
+    t: &ResultTab,
+    columns: &HashMap<(String, String), Vec<ColumnInfo>>,
+) -> Vec<Option<String>> {
+    let Some(page) = &t.page else {
+        return Vec::new();
+    };
     let info = t
         .table()
         .and_then(|(s, n, _)| columns.get(&(s.to_owned(), n.to_owned())));
     let hidden = t.hidden_col();
-    let row: Vec<Option<String>> = page
-        .columns
+    page.columns
         .iter()
         .enumerate()
         .map(|(i, c)| {
@@ -5109,19 +5239,117 @@ fn insert_row(t: &mut ResultTab, columns: &HashMap<(String, String), Vec<ColumnI
                 _ => Some(String::new()),
             }
         })
-        .collect();
-    // First visible cell that has no default: that is what the user types.
-    let first = row
+        .collect()
+}
+
+/// X1 (⌘V): paste spreadsheet text into the grid from the top-left
+/// selected cell, as staged edits; one copied value fills a whole selected
+/// range. Cells past the last row / column are dropped. Returns how many
+/// cells changed and selects the pasted range.
+fn paste_cells(t: &mut ResultTab, view: &[usize], vis: &[usize], text: &str) -> usize {
+    let clip = view::parse_clip(text);
+    if clip.is_empty() || view.is_empty() || vis.is_empty() {
+        return 0;
+    }
+    let (rows, cols) = match grid::selection_rect(t, view, vis) {
+        Some(r) => r,
+        None => return 0,
+    };
+    let (r0, c0) = (*rows.start(), *cols.start());
+    let fill = clip.len() == 1 && clip[0].len() == 1;
+    let (h, w) = if fill {
+        (rows.count(), cols.count())
+    } else {
+        (clip.len(), clip.iter().map(Vec::len).max().unwrap_or(0))
+    };
+    let mut n = 0;
+    let mut last = (r0, c0);
+    for i in 0..h {
+        let Some(&r) = view.get(r0 + i) else { break };
+        for j in 0..w {
+            let Some(&c) = vis.get(c0 + j) else { break };
+            let v = if fill {
+                clip[0][0].clone()
+            } else {
+                match clip[i].get(j) {
+                    Some(v) => v.clone(),
+                    None => continue,
+                }
+            };
+            set_cell(t, r, c, v);
+            n += 1;
+            last = (r0 + i, c0 + j);
+        }
+    }
+    if n > 0 {
+        t.selected = Some((view[r0], vis[c0]));
+        t.sel_end = Some((view[last.0], vis[last.1]));
+    }
+    n
+}
+
+/// X1 (⌘⇧V): spreadsheet rows as staged new rows below the selection. A
+/// first line naming columns maps by name, otherwise cells go to the
+/// visible columns in order; the rest keep the new-row defaults. Returns
+/// the row count and whether a header was used.
+fn paste_rows(
+    t: &mut ResultTab,
+    columns: &HashMap<(String, String), Vec<ColumnInfo>>,
+    prefs: &shell::ColPrefs,
+    text: &str,
+) -> (usize, bool) {
+    let Some(page) = &t.page else {
+        return (0, false);
+    };
+    let mut clip = view::parse_clip(text);
+    let hidden = t.hidden_col();
+    let names: Vec<&str> = page
+        .columns
         .iter()
         .enumerate()
-        .position(|(i, v)| Some(i) != hidden && v.as_deref() != Some(DEFAULT_TEXT))
-        .or_else(|| (0..row.len()).find(|&i| Some(i) != hidden))
-        .unwrap_or(0);
+        .filter(|(i, _)| Some(*i) != hidden)
+        .map(|(_, c)| c.name.as_str())
+        .collect();
+    let header = clip.len() > 1 && view::clip_has_header(&clip[0], &names);
+    let targets: Vec<Option<usize>> = if header {
+        clip.remove(0)
+            .iter()
+            .map(|v| {
+                let v = v.as_deref()?.trim();
+                page.columns
+                    .iter()
+                    .enumerate()
+                    .position(|(i, c)| Some(i) != hidden && c.name.eq_ignore_ascii_case(v))
+            })
+            .collect()
+    } else {
+        grid::visible_cols(page, hidden, prefs)
+            .into_iter()
+            .map(Some)
+            .collect()
+    };
+    let base = new_row_cells(t, columns);
     let after = insert_anchor(t);
-    let new_row = page.rows.len() + t.pending.inserted.len();
-    t.pending.push_insert(row, after);
-    t.scroll_to = Some(new_row);
-    grid::start_edit(t, new_row, first, None);
+    let n_db = page.rows.len();
+    let first_new = n_db + t.pending.inserted.len();
+    for cells in &clip {
+        let mut row = base.clone();
+        for (v, target) in cells.iter().zip(&targets) {
+            if let Some(c) = *target
+                && let Some(slot) = row.get_mut(c)
+            {
+                *slot = v.clone();
+            }
+        }
+        // Rows sharing an anchor show in the order they were added.
+        t.pending.push_insert(row, after);
+    }
+    if !clip.is_empty() {
+        t.selected = Some((first_new, t.selected.map(|(_, c)| c).unwrap_or(0)));
+        t.sel_end = None;
+        t.scroll_to = Some(first_new);
+    }
+    (clip.len(), header)
 }
 
 fn clone_row(t: &mut ResultTab, row: usize) {
@@ -5613,6 +5841,84 @@ fn save_history(h: &[HistoryEntry]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn paste_tab() -> ResultTab {
+        let col = |n: &str| db::Column {
+            name: n.into(),
+            type_name: "text".into(),
+            kind: TypeKind::Text,
+        };
+        let row = |v: &str| {
+            vec![
+                Some(format!("{v}a")),
+                Some(format!("{v}b")),
+                Some(format!("{v}c")),
+            ]
+        };
+        ResultTab {
+            page: Some(Page {
+                columns: vec![col("a"), col("b"), col("c")],
+                rows: vec![row("1"), row("2"), row("3")],
+                offset: 0,
+                page_size: 500,
+                total: 3,
+                precise: true,
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn paste_cells_fills_from_the_top_left_and_clips() {
+        let s = |v: &str| Some(v.to_owned());
+        let (view, vis) = (vec![0, 1, 2], vec![0, 1, 2]);
+        let mut t = paste_tab();
+        t.selected = Some((1, 1));
+        assert_eq!(paste_cells(&mut t, &view, &vis, "x\ty\nz\t\n"), 4);
+        assert_eq!(t.pending.cells.get(&(1, 1)), Some(&s("x")));
+        assert_eq!(t.pending.cells.get(&(2, 2)), Some(&None));
+        assert_eq!((t.selected, t.sel_end), (Some((1, 1)), Some((2, 2))));
+        // Past the last row / column is dropped.
+        let mut t = paste_tab();
+        t.selected = Some((2, 2));
+        assert_eq!(paste_cells(&mut t, &view, &vis, "p\tq\nr\ts"), 1);
+        // One value fills a whole range.
+        let mut t = paste_tab();
+        t.selected = Some((0, 0));
+        t.sel_end = Some((2, 1));
+        assert_eq!(paste_cells(&mut t, &view, &vis, "k\n"), 6);
+        assert!(t.pending.cells.values().all(|v| v == &s("k")));
+        // Nothing selected: nothing pasted.
+        assert_eq!(paste_cells(&mut paste_tab(), &view, &vis, "k"), 0);
+    }
+
+    #[test]
+    fn paste_rows_maps_by_header_or_position() {
+        let s = |v: &str| Some(v.to_owned());
+        let cols = HashMap::new();
+        let prefs = shell::ColPrefs::default();
+        let mut t = paste_tab();
+        t.selected = Some((1, 0));
+        assert_eq!(
+            paste_rows(&mut t, &cols, &prefs, "C\ta\nX\tY\nX2\t\n"),
+            (2, true)
+        );
+        assert_eq!(t.pending.inserted[0], vec![s("Y"), s(""), s("X")]);
+        assert_eq!(t.pending.inserted[1], vec![None, s(""), s("X2")]);
+        assert_eq!(t.pending.inserted_after, vec![Some(1), Some(1)]);
+        assert_eq!(t.selected, Some((3, 0)));
+        let mut t = paste_tab();
+        assert_eq!(paste_rows(&mut t, &cols, &prefs, "1\t2"), (1, false));
+        assert_eq!(t.pending.inserted[0], vec![s("1"), s("2"), s("")]);
+        // A pinned column comes first in position mapping too.
+        let pinned = shell::ColPrefs {
+            pinned: vec!["c".into()],
+            ..Default::default()
+        };
+        let mut t = paste_tab();
+        paste_rows(&mut t, &cols, &pinned, "1\t2");
+        assert_eq!(t.pending.inserted[0], vec![s("2"), s(""), s("1")]);
+    }
 
     fn table_tab(source: &str, schema: &str, name: &str, from_console: bool) -> ResultTab {
         ResultTab {

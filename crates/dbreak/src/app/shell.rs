@@ -166,6 +166,9 @@ impl GridPrefs {
 pub(super) struct ColPrefs {
     pub widths: BTreeMap<String, f32>,
     pub hidden: BTreeSet<String>,
+    /// X1: pinned columns, in the order they were pinned; they show first
+    /// and stay put while the grid scrolls sideways.
+    pub pinned: Vec<String>,
 }
 
 /// A file directly under `~/.config/dbreak` (shared by all workspaces).
@@ -1388,6 +1391,7 @@ impl DBreakApp {
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         let p = pal(ui);
         let mut open_term = false;
+        let mut copied: Option<String> = None;
         let small = |t: String, c: Color32| RichText::new(t).size(FS_SMALL + 0.5).color(c);
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = S2;
@@ -1464,6 +1468,23 @@ impl DBreakApp {
                     String::new()
                 };
                 ui.label(small(format!("{}  {what}", icon::ROWS), p.text_dim));
+                // X1: aggregates of a multi-cell selection; a click copies one.
+                if let Some((_, st)) = &t.sel_stats {
+                    w::vsep(ui);
+                    for (label, value) in st.parts() {
+                        let text = RichText::new(format!("{label} {value}"))
+                            .size(FS_SMALL + 0.5)
+                            .color(p.text_dim);
+                        if ui
+                            .add(egui::Button::new(text).frame_when_inactive(false))
+                            .on_hover_text(format!("Copy {value}"))
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(value.clone());
+                            copied = Some(format!("Copied {label} {value}"));
+                        }
+                    }
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(small(format!("{}  ⌘K", icon::COMMAND), p.text_faint));
@@ -1491,17 +1512,24 @@ impl DBreakApp {
                     format!("{glyph}  {}", self.theme.label()),
                     p.text_faint,
                 ));
-                w::vsep(ui);
-                let (line, col) = caret_line_col(c);
-                ui.label(small(format!("Ln {line}, Col {col}"), p.text_dim));
-                if !c.carets.is_empty() {
-                    ui.label(small(
-                        format!("{} carets · Esc: one", c.carets.len() + 1),
-                        p.accent_text,
-                    ));
+                // The editor's caret and name make room for selection aggregates.
+                let stats_shown = c
+                    .tabs
+                    .get(c.active_tab)
+                    .is_some_and(|t| t.sel_stats.is_some());
+                if !stats_shown {
+                    w::vsep(ui);
+                    let (line, col) = caret_line_col(c);
+                    ui.label(small(format!("Ln {line}, Col {col}"), p.text_dim));
+                    if !c.carets.is_empty() {
+                        ui.label(small(
+                            format!("{} carets · Esc: one", c.carets.len() + 1),
+                            p.accent_text,
+                        ));
+                    }
+                    w::vsep(ui);
+                    ui.label(small(c.name.clone(), p.text_faint));
                 }
-                w::vsep(ui);
-                ui.label(small(c.name.clone(), p.text_faint));
                 if self.ws_name != crate::workspace::DEFAULT_WORKSPACE {
                     w::vsep(ui);
                     ui.label(small(
@@ -1513,6 +1541,9 @@ impl DBreakApp {
         });
         if open_term {
             self.open_terminal();
+        }
+        if let Some(text) = copied {
+            self.notify(ToastKind::Info, text);
         }
     }
 

@@ -548,9 +548,205 @@ pub fn row_passes(
     })
 }
 
+/// X1: spreadsheet text from the clipboard as rows of cells: tab-separated,
+/// one row per line, Excel-style quotes (`"a\tb"`, `""` inside quotes). An
+/// empty cell is NULL, as in DBreak's own copy. A trailing newline does not
+/// make an extra row.
+pub fn parse_clip(s: &str) -> Vec<Vec<Option<String>>> {
+    let mut rows: Vec<Vec<Option<String>>> = Vec::new();
+    let mut row: Vec<Option<String>> = Vec::new();
+    let mut cell = String::new();
+    let mut quoted = false;
+    let mut chars = s.chars().peekable();
+    let finish = |cell: &mut String| (!cell.is_empty()).then(|| std::mem::take(cell));
+    while let Some(ch) = chars.next() {
+        if quoted {
+            match ch {
+                '"' if chars.peek() == Some(&'"') => {
+                    chars.next();
+                    cell.push('"');
+                }
+                '"' => quoted = false,
+                _ => cell.push(ch),
+            }
+            continue;
+        }
+        match ch {
+            '"' if cell.is_empty() => quoted = true,
+            '\t' => row.push(finish(&mut cell)),
+            '\r' => {}
+            '\n' => {
+                row.push(finish(&mut cell));
+                rows.push(std::mem::take(&mut row));
+            }
+            _ => cell.push(ch),
+        }
+    }
+    if !cell.is_empty() || !row.is_empty() {
+        row.push(finish(&mut cell));
+        rows.push(row);
+    }
+    rows
+}
+
+/// X1: whether the first clipboard row names columns: every non-empty cell
+/// matches one of `names` (case-insensitive) and at least one does.
+pub fn clip_has_header(first: &[Option<String>], names: &[&str]) -> bool {
+    let mut any = false;
+    for v in first.iter().flatten() {
+        let v = v.trim();
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(v)) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+/// X1: aggregates of the selected cells for the status bar. `count` is the
+/// non-NULL cells; the numeric ones exist when at least one cell of a
+/// number column parses.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SelStats {
+    pub cells: usize,
+    pub count: usize,
+    pub sum: Option<f64>,
+    pub avg: Option<f64>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub median: Option<f64>,
+    /// Every number was an integer (shown without decimals).
+    pub ints: bool,
+}
+
+impl SelStats {
+    /// Stats of `(value, is_number_column)` cells.
+    pub fn of<'a>(cells: impl Iterator<Item = (Option<&'a str>, bool)>) -> Self {
+        let mut st = SelStats {
+            ints: true,
+            ..Default::default()
+        };
+        let mut nums: Vec<f64> = Vec::new();
+        for (v, number) in cells {
+            st.cells += 1;
+            let Some(v) = v else { continue };
+            st.count += 1;
+            if number
+                && let Ok(x) = v.trim().parse::<f64>()
+                && x.is_finite()
+            {
+                st.ints &= x.fract() == 0.0;
+                nums.push(x);
+            }
+        }
+        if !nums.is_empty() {
+            let n = nums.len() as f64;
+            let sum: f64 = nums.iter().sum();
+            nums.sort_by(f64::total_cmp);
+            let mid = nums.len() / 2;
+            let median = if nums.len().is_multiple_of(2) {
+                f64::midpoint(nums[mid - 1], nums[mid])
+            } else {
+                nums[mid]
+            };
+            st.sum = Some(sum);
+            st.avg = Some(sum / n);
+            st.min = nums.first().copied();
+            st.max = nums.last().copied();
+            st.median = Some(median);
+        }
+        st
+    }
+
+    /// Label / value pairs in status-bar order.
+    pub fn parts(&self) -> Vec<(&'static str, String)> {
+        let mut v = vec![("COUNT", self.count.to_string())];
+        let fmt = |x: f64, exact: bool| fmt_num(x, exact && self.ints);
+        for (label, x, exact) in [
+            ("SUM", self.sum, true),
+            ("AVG", self.avg, false),
+            ("MIN", self.min, true),
+            ("MAX", self.max, true),
+            ("MEDIAN", self.median, false),
+        ] {
+            if let Some(x) = x {
+                v.push((label, fmt(x, exact)));
+            }
+        }
+        v
+    }
+}
+
+/// A number for the status bar: integers bare, otherwise up to 4 decimals
+/// with trailing zeros dropped.
+fn fmt_num(x: f64, int: bool) -> String {
+    if int || x.fract() == 0.0 && x.abs() < 1e15 {
+        return format!("{x:.0}");
+    }
+    let s = format!("{x:.4}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_grid_parses_tabs_lines_and_quotes() {
+        let s = |v: &str| Some(v.to_owned());
+        assert_eq!(
+            parse_clip("a\tb\n1\t\n"),
+            vec![vec![s("a"), s("b")], vec![s("1"), None]]
+        );
+        assert_eq!(
+            parse_clip("\"x\ty\"\t\"say \"\"hi\"\"\"\r\n\"two\nlines\""),
+            vec![vec![s("x\ty"), s("say \"hi\"")], vec![s("two\nlines")]]
+        );
+        assert!(parse_clip("").is_empty());
+        assert_eq!(parse_clip("solo"), vec![vec![s("solo")]]);
+    }
+
+    #[test]
+    fn clipboard_header_is_detected_by_column_names() {
+        let row = |v: &[&str]| v.iter().map(|x| Some((*x).to_owned())).collect::<Vec<_>>();
+        let names = ["id", "Name", "price"];
+        assert!(clip_has_header(&row(&["name", "PRICE"]), &names));
+        assert!(!clip_has_header(&row(&["name", "Coffee"]), &names));
+        assert!(!clip_has_header(&[None], &names));
+    }
+
+    #[test]
+    fn selection_stats_cover_numbers_and_text() {
+        let cells = [
+            (Some("1"), true),
+            (Some("4"), true),
+            (Some("2.5"), true),
+            (None, true),
+            (Some("abc"), false),
+        ];
+        let st = SelStats::of(cells.into_iter());
+        assert_eq!((st.cells, st.count), (5, 4));
+        assert_eq!(st.sum, Some(7.5));
+        assert_eq!(st.avg, Some(2.5));
+        assert_eq!(
+            (st.min, st.max, st.median),
+            (Some(1.0), Some(4.0), Some(2.5))
+        );
+        let parts = st.parts();
+        assert_eq!(parts[0], ("COUNT", "4".to_owned()));
+        assert_eq!(parts[1], ("SUM", "7.5".to_owned()));
+        let ints = SelStats::of([(Some("2"), true), (Some("3"), true)].into_iter());
+        assert_eq!(ints.median, Some(2.5));
+        assert_eq!(
+            ints.parts()
+                .iter()
+                .map(|p| p.1.as_str())
+                .collect::<Vec<_>>(),
+            ["2", "5", "2.5", "2", "3", "2.5"]
+        );
+        let text = SelStats::of([(Some("a"), false), (Some("b"), false)].into_iter());
+        assert_eq!(text.parts().len(), 1);
+    }
 
     fn ops(text: &str) -> Vec<(Op, String)> {
         parse_cell("c", text, true)

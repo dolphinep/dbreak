@@ -141,6 +141,11 @@ column (`ResultTab.row_chips`); `table::apply_row_filters` runs 350 ms after the
 page-only for console results). The funnel opens `table::ValuePick` (distinct values + counts via `Aux::ValuePick`, or
 `page_value_counts`). `Dialect::regex_match` (PG `~`, MySQL `regexp`, SQLite none). Demos `filter-row` (shop.products,
 three cells → `x1-filter-row.png`) and `filter-values` (shop.orders status picker → `x1-filter-values.png`), both read-only.
+Grid extras: `view::SelStats` (COUNT + SUM / AVG / MIN / MAX / MEDIAN of number columns, cached in `ResultTab.sel_stats`,
+drawn in the status bar, click copies) · ⌘V = `paste_cells` (Paste event), ⌘⇧V = `paste_rows` (`ViewportCommand::RequestPaste`
+then the next Paste; header line maps by name) — both parse with `view::parse_clip` and only stage edits · `ColPrefs.pinned`
+(pinned columns lead `visible_cols` and form the fixed left part). Demos `aggregate` (→ `x1-aggregate.png`, read-only) and
+`paste-rows` (→ `x1-paste.png`, staged rows, never submitted).
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
