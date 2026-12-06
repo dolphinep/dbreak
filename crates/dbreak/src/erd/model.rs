@@ -379,10 +379,6 @@ impl Model {
     /// X3 find path: the shortest chain of relations from table `a` to `b`
     /// (breadth first over FKs in both directions, hidden lines skipped).
     /// Each step is (relation index, walked from child to parent).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the find-path UI lands in the next X3 commit")
-    )]
     pub fn path(&self, a: usize, b: usize) -> Option<Vec<(usize, bool)>> {
         if a == b || a >= self.tables.len() || b >= self.tables.len() {
             return None;
@@ -424,10 +420,6 @@ impl Model {
 
     /// X3 "Copy JOIN": `from a join b on …` along `path` from table `a`.
     /// `quote` quotes one identifier for the target dialect.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the find-path UI lands in the next X3 commit")
-    )]
     pub fn join_sql(
         &self,
         a: usize,
@@ -440,7 +432,6 @@ impl Model {
         };
         let alias = |i: usize| quote(&self.tables[i].name);
         let mut sql = format!("select *\nfrom {}", name(a));
-        let mut at = a;
         for &(k, forward) in path {
             let r = &self.relations[k];
             let next = if forward { r.to } else { r.from };
@@ -459,9 +450,7 @@ impl Model {
                 })
                 .collect();
             sql.push_str(&format!("\njoin {} on {}", name(next), conds.join(" and ")));
-            at = next;
         }
-        let _ = at;
         sql
     }
 }

@@ -193,6 +193,8 @@ const SHOTS: &[Shot] = &[
     // X3
     s("design-relation", "x3-relation", PG),
     s("design-nm", "x3-nm", PG),
+    s("erd-path", "x3-path", PG),
+    s("erd-present", "x3-present", PG),
 ];
 
 /// The demo PostgreSQL from `demo/up.sh` (local Docker only), used when the

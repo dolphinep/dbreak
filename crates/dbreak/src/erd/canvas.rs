@@ -94,6 +94,8 @@ pub struct Canvas {
     pub anchor: Option<usize>,
     /// X3: highlighted path between two tables (relation indices).
     pub path: Vec<usize>,
+    /// X3 present mode: no minimap, bigger labels.
+    pub present: bool,
 }
 
 impl Default for Canvas {
@@ -114,6 +116,7 @@ impl Default for Canvas {
             popover: false,
             anchor: None,
             path: Vec::new(),
+            present: false,
         }
     }
 }
@@ -172,6 +175,20 @@ impl Canvas {
     pub fn center_on(&mut self, world: Pos2) {
         self.auto_fit = false;
         self.pan = self.last_rect.center() - self.last_rect.min - world.to_vec2() * self.zoom;
+    }
+
+    /// X3: move the camera a step towards `center` / `zoom` (world); true
+    /// while still moving (call every frame, repaint until false).
+    pub fn glide_to(&mut self, center: Pos2, zoom: f32) -> bool {
+        let now = self.to_world(self.last_rect.center());
+        let k = 0.2;
+        let c = now + (center - now) * k;
+        let z = self.zoom + (zoom - self.zoom) * k;
+        let done = (center - now).length() * self.zoom < 0.5 && (zoom - self.zoom).abs() < 0.002;
+        let (c, z) = if done { (center, zoom) } else { (c, z) };
+        self.zoom = z.clamp(MIN_ZOOM, MAX_ZOOM);
+        self.center_on(c);
+        !done
     }
 
     /// The selection, or the hovered table when nothing is selected.
@@ -243,7 +260,19 @@ impl Canvas {
                     )
                 });
                 if f {
-                    self.fit(world_bounds);
+                    // X3: F fits the selection when there is one.
+                    let sel = geom::bounds(
+                        self.selected
+                            .iter()
+                            .filter(|&&i| i < rects.len() && mode == Mode::Diagram)
+                            .map(|&i| rects[i]),
+                        40.0,
+                    );
+                    if self.selected.is_empty() || mode != Mode::Diagram {
+                        self.fit(world_bounds);
+                    } else {
+                        self.fit(sel);
+                    }
                 }
                 if plus {
                     self.zoom_by(1.25, None);
@@ -477,6 +506,12 @@ impl Canvas {
         let active: BTreeSet<usize> = focus
             .iter()
             .flat_map(|&i| m.neighbours(i).into_iter().chain([i]))
+            .chain(
+                self.path
+                    .iter()
+                    .filter_map(|&k| m.relations.get(k))
+                    .flat_map(|r| [r.from, r.to]),
+            )
             .collect();
         let lit = |i: usize| focus.is_empty() || active.contains(&i);
 
@@ -657,7 +692,7 @@ impl Canvas {
             } else if on {
                 (p.accent_text, 2.0)
             } else if dim {
-                (p.text_faint.gamma_multiply(0.22), 1.2)
+                (p.text_faint.gamma_multiply(DIM), 1.2)
             } else {
                 (p.text_faint, 1.3)
             };
@@ -689,7 +724,7 @@ impl Canvas {
                 continue;
             }
             let bright = lit(i);
-            let fade = |c: Color32| if bright { c } else { c.gamma_multiply(0.3) };
+            let fade = |c: Color32| if bright { c } else { c.gamma_multiply(DIM) };
             let selected = self.selected.contains(&i);
             let rad = CornerRadius::same((6.0 * z).round().clamp(1.0, 24.0) as u8);
             // Shadow, body, header.
@@ -728,7 +763,37 @@ impl Canvas {
             };
             painter.rect_stroke(sr, rad, border, StrokeKind::Inside);
             let clip = painter.with_clip_rect(sr.intersect(view));
-            let name_font = FontId::new(13.0 * z, semibold());
+            if z < OVERVIEW_Z && !self.present {
+                // X3 semantic zoom: too small for rows; name + column count,
+                // never under 11 px.
+                let g = painter.layout_no_wrap(
+                    t.name.clone(),
+                    FontId::new((15.0 * z).max(12.0), semibold()),
+                    fade(p.text),
+                );
+                let sub = painter.layout_no_wrap(
+                    format!("{} columns", t.columns.len()),
+                    FontId::proportional((11.0 * z).max(10.0)),
+                    fade(p.text_dim),
+                );
+                let h = g.size().y + sub.size().y + 2.0;
+                let top = sr.center().y - h / 2.0;
+                clip.galley(
+                    pos2(sr.center().x - g.size().x / 2.0, top),
+                    g.clone(),
+                    fade(p.text),
+                );
+                clip.galley(
+                    pos2(sr.center().x - sub.size().x / 2.0, top + g.size().y + 2.0),
+                    sub,
+                    fade(p.text_dim),
+                );
+                continue;
+            }
+            let name_font = FontId::new(
+                (13.0 * z).max(if self.present { 16.0 } else { 11.0 }),
+                semibold(),
+            );
             clip.text(
                 head.left_center() + vec2(geom::PAD_X * z, 0.0),
                 Align2::LEFT_CENTER,
@@ -987,7 +1052,7 @@ impl Canvas {
         world: Rect,
         p: &Palette,
     ) {
-        if m.tables.is_empty() || rect.width() < 360.0 || rect.height() < 260.0 {
+        if m.tables.is_empty() || self.present || rect.width() < 360.0 || rect.height() < 260.0 {
             return;
         }
         let size = vec2(156.0, 100.0);
@@ -1030,6 +1095,7 @@ impl Canvas {
             ui.scope_id().with("erd_minimap"),
             Sense::click_and_drag(),
         );
+        let r = r.on_hover_cursor(egui::CursorIcon::Grab);
         if (r.clicked() || r.dragged())
             && let Some(q) = r.interact_pointer_pos()
         {
@@ -1038,6 +1104,11 @@ impl Canvas {
         }
     }
 }
+
+/// X3: unrelated tables and lines fade to this (35 %).
+const DIM: f32 = 0.35;
+/// X3 semantic zoom: below this zoom cards show name + column count only.
+pub const OVERVIEW_Z: f32 = 0.5;
 
 /// X3: a world point within this many screen pixels of a line hovers it.
 pub const HIT_PX: f32 = 8.0;

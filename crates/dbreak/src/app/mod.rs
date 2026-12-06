@@ -1183,7 +1183,7 @@ impl DBreakApp {
         };
         if matches!(
             mode.as_str(),
-            "erd" | "erd-light" | "erd-focus" | "graph" | "erd-export"
+            "erd" | "erd-light" | "erd-focus" | "graph" | "erd-export" | "erd-path" | "erd-present"
         ) {
             self.erd_demo(ctx, &mode);
             return;
@@ -5028,6 +5028,8 @@ impl DBreakApp {
                         "erd",
                         "erd-light",
                         "erd-focus",
+                        "erd-path",
+                        "erd-present",
                         "graph",
                         "sqlite",
                         "mysql",

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{Receiver, channel};
 
-use egui::{Color32, Frame, Margin, Pos2, Rect, RichText, Sense, vec2};
+use egui::{Color32, Frame, Margin, Modifiers, Pos2, Rect, RichText, Sense, vec2};
 
 use super::*;
 use crate::erd::canvas::{Canvas, Mode};
@@ -100,6 +100,18 @@ pub(super) struct ErdView {
     /// X3: read-only relation popover (view mode): relation index.
     pub rel_pop: Option<usize>,
     rel_pop_fresh: bool,
+    /// X3 present mode: tables in reading order and the one shown.
+    present: Option<Present>,
+    /// X3 find path: `select … join …` along the highlighted path, and
+    /// the table names in walking order.
+    path_sql: Option<(String, Vec<String>)>,
+}
+
+/// X3 present mode state.
+struct Present {
+    order: Vec<usize>,
+    at: usize,
+    moving: bool,
 }
 
 impl ErdView {
@@ -171,6 +183,8 @@ impl ErdView {
             self.model.collapse_junctions();
         }
         self.rel_pop = None;
+        self.present = None;
+        self.canvas.path.clear();
         self.built = gen_;
         self.frames = 0;
         self.relayout(false);
@@ -298,6 +312,8 @@ enum ErdAct {
     /// X3: "Edit in Design mode" from the read-only relation popover:
     /// (child `schema.table`, constraint name).
     EditRelation(String, String),
+    /// X3 find path: a new console with this JOIN.
+    JoinConsole(usize, String),
 }
 
 /// What the W1b toolbar dropdowns offer: (source id, name) and the schemas
@@ -364,6 +380,8 @@ impl DBreakApp {
             collapse_nm: false,
             rel_pop: None,
             rel_pop_fresh: false,
+            present: None,
+            path_sql: None,
         });
         self.focus_erd = Some(uid);
         if let Some(si) = self.src_index(source)
@@ -509,7 +527,7 @@ impl DBreakApp {
                 .unwrap_or_default(),
             designs: design::list_designs(self.ws_dir.as_deref()),
         };
-        {
+        if self.erds[vi].present.is_none() {
             let v = &mut self.erds[vi];
             Frame::new()
                 .fill(p.surface)
@@ -561,8 +579,16 @@ impl DBreakApp {
                 &[],
             );
         } else {
+            let quote = {
+                let d = db::dialect(self.sources[si].ds.kind);
+                move |s: &str| d.quote_ident(s)
+            };
             let v = &mut self.erds[vi];
-            if v.side {
+            if ui.ui_contains_pointer() && !ui.ctx().memory(|m| m.focused().is_some()) {
+                present_keys(ui, v);
+            }
+            update_path(v, &quote);
+            if v.side && v.present.is_none() {
                 egui::Panel::right(ui.scope_id().with(("erd_side", uid)))
                     .resizable(true)
                     .default_size(290.0)
@@ -595,7 +621,11 @@ impl DBreakApp {
                 .canvas
                 .show(ui, &v.model, mode, shown, &mut v.rects, centers);
             v.frames = v.frames.saturating_add(1);
-            source_badge(ui, canvas_rect, &self.sources[si].ds, v.scope.schema());
+            if v.present.is_some() {
+                present_step(ui, v, canvas_rect);
+            } else {
+                source_badge(ui, canvas_rect, &self.sources[si].ds, v.scope.schema());
+            }
             if out.drag_stopped && mode == Mode::Diagram {
                 acts.push(ErdAct::Save);
             }
@@ -671,6 +701,11 @@ impl DBreakApp {
                 }
                 ErdAct::Design(d) => self.design_act(vi, d),
                 ErdAct::EditRelation(table, fk) => self.edit_relation_in_design(vi, &table, &fk),
+                ErdAct::JoinConsole(si, sql) => {
+                    let id = self.sources[si].ds.id.clone();
+                    let name = self.unique_console_name();
+                    self.push_console(name, format!("{sql};\n"), id);
+                }
             }
         }
     }
@@ -795,6 +830,226 @@ fn view_relation_popover(ui: &mut egui::Ui, v: &mut ErdView, acts: &mut Vec<ErdA
     }
 }
 
+/// X3 find path: with exactly two tables selected, highlight the shortest
+/// chain of relations between them (the first clicked is the start) and
+/// keep its JOIN ready.
+fn update_path(v: &mut ErdView, quote: &dyn Fn(&str) -> String) {
+    let sel: Vec<usize> = v.canvas.selected.iter().copied().collect();
+    let (a, b) = match sel.as_slice() {
+        [x, y] if v.mode == Mode::Diagram => {
+            if v.canvas.anchor == Some(*y) {
+                (*y, *x)
+            } else {
+                (*x, *y)
+            }
+        }
+        _ => {
+            v.canvas.path.clear();
+            v.path_sql = None;
+            return;
+        }
+    };
+    match v.model.path(a, b) {
+        Some(steps) => {
+            v.canvas.path = steps.iter().map(|(k, _)| *k).collect();
+            let mut chain = vec![v.model.tables[a].name.clone()];
+            for &(k, forward) in &steps {
+                let r = &v.model.relations[k];
+                let at = if forward { r.to } else { r.from };
+                chain.push(v.model.tables[at].name.clone());
+            }
+            v.path_sql = Some((v.model.join_sql(a, &steps, quote), chain));
+        }
+        None => {
+            v.canvas.path.clear();
+            v.path_sql = None;
+        }
+    }
+}
+
+/// X3: the side pane for two selected tables: the path and Copy JOIN.
+fn path_card(ui: &mut egui::Ui, v: &mut ErdView, si: usize, acts: &mut Vec<ErdAct>) {
+    let p = pal(ui);
+    let sel: Vec<usize> = v.canvas.selected.iter().copied().collect();
+    let names: Vec<String> = sel
+        .iter()
+        .map(|&i| v.model.tables[i].name.clone())
+        .collect();
+    ui.label(
+        RichText::new(format!("{}  Path", icon::PATH))
+            .family(semibold())
+            .size(15.0)
+            .color(p.text),
+    );
+    let Some((sql, chain)) = v.path_sql.clone() else {
+        ui.label(
+            RichText::new(format!(
+                "{} and {} are not connected by foreign keys.",
+                names[0], names[1]
+            ))
+            .color(p.text_dim),
+        );
+        return;
+    };
+    ui.label(
+        RichText::new(format!(
+            "{} join{}: {}",
+            v.canvas.path.len(),
+            if v.canvas.path.len() == 1 { "" } else { "s" },
+            chain.join(" → ")
+        ))
+        .color(p.text_dim),
+    );
+    ui.add_space(S1);
+    Frame::new()
+        .fill(p.bg)
+        .corner_radius(crate::ui::tokens::RADIUS)
+        .inner_margin(Margin::same(S2 as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(&sql).monospace().size(FS_SMALL).color(p.text));
+        });
+    ui.add_space(S1);
+    ui.horizontal(|ui| {
+        if w::primary_button(ui, true, icon::COPY, "Copy JOIN").clicked() {
+            ui.ctx().copy_text(sql.clone());
+        }
+        if ui
+            .button(format!("{}  New console", icon::FILE_SQL))
+            .on_hover_text("open the JOIN in a new console (not run)")
+            .clicked()
+        {
+            acts.push(ErdAct::JoinConsole(si, sql.clone()));
+        }
+    });
+    ui.add_space(S2);
+    ui.label(
+        RichText::new("Shift-click another table to change the end; Esc clears.")
+            .size(FS_SMALL)
+            .color(p.text_faint),
+    );
+}
+
+/// X3 present mode keys: toggle, ← / → step, Esc leaves.
+fn present_keys(ui: &egui::Ui, v: &mut ErdView) {
+    use crate::keymap::{Cmd, consume};
+    let (toggle, next, prev) = ui.input_mut(|i| {
+        (
+            consume(i, Cmd::ErdPresent),
+            v.present.is_some() && consume(i, Cmd::ErdPresentNext),
+            v.present.is_some() && consume(i, Cmd::ErdPresentPrev),
+        )
+    });
+    if toggle {
+        if v.present.is_some() {
+            stop_present(v);
+        } else {
+            start_present(v);
+        }
+        return;
+    }
+    if v.present.is_some() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        stop_present(v);
+        return;
+    }
+    if let Some(pr) = v.present.as_mut()
+        && (next || prev)
+        && !pr.order.is_empty()
+    {
+        let n = pr.order.len();
+        pr.at = if next {
+            (pr.at + 1) % n
+        } else {
+            (pr.at + n - 1) % n
+        };
+        pr.moving = true;
+        v.canvas.selected = BTreeSet::from([pr.order[pr.at]]);
+    }
+}
+
+/// Enter present mode at the selected table (or the first in reading order).
+fn start_present(v: &mut ErdView) {
+    if v.mode != Mode::Diagram || v.design_on || v.rects.is_empty() {
+        return;
+    }
+    let mut order: Vec<usize> = (0..v.model.tables.len())
+        .filter(|&i| !v.model.tables[i].hidden && i < v.rects.len())
+        .collect();
+    // Reading order: rows of cards top to bottom, then left to right.
+    order.sort_by(|&a, &b| {
+        let (ra, rb) = (v.rects[a], v.rects[b]);
+        ((ra.min.y / 120.0).round() as i64, ra.min.x as i64)
+            .cmp(&((rb.min.y / 120.0).round() as i64, rb.min.x as i64))
+    });
+    let at = v
+        .canvas
+        .selected
+        .iter()
+        .next()
+        .and_then(|s| order.iter().position(|i| i == s))
+        .unwrap_or(0);
+    if let Some(&t) = order.get(at) {
+        v.canvas.selected = BTreeSet::from([t]);
+    }
+    v.rel_pop = None;
+    v.canvas.present = true;
+    v.present = Some(Present {
+        order,
+        at,
+        moving: true,
+    });
+}
+
+fn stop_present(v: &mut ErdView) {
+    v.present = None;
+    v.canvas.present = false;
+    v.canvas.fit_pending = true;
+}
+
+/// One frame of present mode: glide to the current table, draw the caption.
+fn present_step(ui: &egui::Ui, v: &mut ErdView, canvas: Rect) {
+    let p = pal(ui);
+    let Some(pr) = v.present.as_mut() else {
+        return;
+    };
+    let Some(&t) = pr.order.get(pr.at) else {
+        return;
+    };
+    let r = v.rects[t];
+    // The table and its neighbours, the table filling most of the height.
+    let zoom = (canvas.height() * 0.42 / r.height())
+        .min(canvas.width() * 0.3 / r.width())
+        .clamp(0.7, 1.5);
+    pr.moving = v.canvas.glide_to(r.center(), zoom);
+    if pr.moving {
+        ui.ctx().request_repaint();
+    }
+    let tb = &v.model.tables[t];
+    let text = format!(
+        "{}   {} / {}   ·   ← →  tables   ·   Esc  exit",
+        tb.name,
+        pr.at + 1,
+        pr.order.len()
+    );
+    let g = ui
+        .painter()
+        .layout_no_wrap(text, egui::FontId::proportional(15.0), p.text);
+    let size = g.size() + vec2(28.0, 14.0);
+    let pill = Rect::from_center_size(
+        egui::pos2(canvas.center().x, canvas.bottom() - S3 - size.y / 2.0),
+        size,
+    );
+    ui.painter().rect_filled(pill, 16.0, p.surface);
+    ui.painter().rect_stroke(
+        pill,
+        16.0,
+        egui::Stroke::new(1.0, p.border_strong),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter()
+        .galley(pill.center() - g.size() / 2.0, g, p.text);
+}
+
 /// W1b: a pill in the canvas corner saying which data source (in its
 /// colour, with its dev / staging / prod group) and schema are drawn.
 fn source_badge(ui: &egui::Ui, canvas: Rect, ds: &DataSource, schema: Option<&str>) {
@@ -906,6 +1161,9 @@ fn table_menu(ui: &mut egui::Ui, si: usize, schema: &str, name: &str, acts: &mut
 
 fn erd_toolbar(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mut Vec<ErdAct>) {
     let p = pal(ui);
+    // X3: below this width the less used controls move into "⋯" so Export
+    // and the pane toggle always fit (1280 px window with the explorer).
+    let narrow = ui.available_width() < TOOLBAR_WIDE;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = S1 + 2.0;
         // W1b: where the diagram points; switching redraws at once.
@@ -917,7 +1175,7 @@ fn erd_toolbar(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mut
             .unwrap_or_else(|| v.source.clone());
         egui::ComboBox::from_id_salt(("erd_source", v.uid))
             .selected_text(format!("{}  {current}", icon::DATABASE))
-            .width(150.0)
+            .width(if narrow { 120.0 } else { 150.0 })
             .show_ui(ui, |ui| {
                 for (id, name) in &targets.sources {
                     if ui.selectable_label(*id == v.source, name).clicked() {
@@ -930,7 +1188,7 @@ fn erd_toolbar(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mut
         let schema = v.scope.schema().unwrap_or("…").to_owned();
         egui::ComboBox::from_id_salt(("erd_schema", v.uid))
             .selected_text(format!("{}  {schema}", icon::FOLDER_SIMPLE))
-            .width(110.0)
+            .width(if narrow { 90.0 } else { 110.0 })
             .show_ui(ui, |ui| {
                 for s in &targets.schemas {
                     let on = v.scope == Scope::Schema(s.clone());
@@ -968,7 +1226,7 @@ fn erd_toolbar(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mut
             v.canvas.fit_pending = true;
         }
         if v.design_on {
-            design_tools(ui, v, targets, acts);
+            design_tools(ui, v, targets, acts, narrow);
             return;
         }
         w::toolbar_group(ui, |ui| {
@@ -996,7 +1254,7 @@ fn erd_toolbar(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mut
                 v.canvas.fit_pending = true;
             }
         });
-        if v.mode == Mode::Diagram {
+        if v.mode == Mode::Diagram && !narrow {
             w::toolbar_group(ui, |ui| {
                 ui.label(RichText::new("Columns").size(12.0).color(p.text_faint));
                 for (s, label) in [(Shown::All, "All"), (Shown::Keys, "Keys only")] {
@@ -1006,7 +1264,9 @@ fn erd_toolbar(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mut
                     }
                 }
             });
-            nm_toggles(ui, v, false);
+            if !narrow {
+                nm_toggles(ui, v, false);
+            }
         }
         if let Scope::Focus { hops, .. } = &mut v.scope {
             w::toolbar_group(ui, |ui| {
@@ -1051,34 +1311,75 @@ fn erd_toolbar(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mut
                 v.canvas.fit_pending = true;
             }
         });
-        if w::icon_label_button(
-            ui,
-            true,
-            icon::ARROWS_CLOCKWISE,
-            "Re-layout",
-            "forget dragged positions and lay the diagram out again",
-        )
-        .clicked()
-        {
-            if v.mode == Mode::Graph {
-                v.sim = Some(Sim::new(&v.model));
-            } else {
-                v.relayout(true);
-                acts.push(ErdAct::Save);
-            }
-            v.canvas.fit_pending = true;
+        if !narrow && relayout_button(ui, v, true) {
+            acts.push(ErdAct::Save);
         }
-        let r = w::icon_label_button(ui, true, icon::EXPORT, "Export…", "save as SVG or PNG");
-        egui::Popup::menu(&r).show(|ui| {
-            if ui.button(format!("{}  SVG", icon::FILE_SVG)).clicked() {
-                acts.push(ErdAct::Export(false));
-            }
-            if ui.button(format!("{}  PNG (2×)", icon::FILE_PNG)).clicked() {
-                acts.push(ErdAct::Export(true));
-            }
-        });
+        // X3: everything that does not fit, plus present mode.
+        let r = w::icon_button(
+            ui,
+            icon::DOTS_THREE,
+            "more: columns, N:M, re-layout, present",
+        );
+        egui::Popup::menu(&r)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                if v.mode == Mode::Diagram {
+                    ui.label(RichText::new("Columns").size(FS_SMALL).color(p.text_faint));
+                    for (s, label) in [(Shown::All, "All columns"), (Shown::Keys, "Keys only")] {
+                        if ui.radio(v.shown == s, label).clicked() && v.shown != s {
+                            v.shown = s;
+                            v.relayout(false);
+                        }
+                    }
+                    ui.separator();
+                    if ui
+                        .checkbox(&mut v.collapse_nm, "Collapse N:M junction tables")
+                        .changed()
+                    {
+                        v.built = 0;
+                    }
+                    ui.checkbox(&mut v.canvas.chips, "Cardinality labels (1:N)");
+                    ui.separator();
+                }
+                if relayout_button(ui, v, false) {
+                    acts.push(ErdAct::Save);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        v.mode == Mode::Diagram,
+                        egui::Button::new(format!("{}  Present", icon::PRESENTATION)),
+                    )
+                    .on_hover_text(crate::keymap::hint(
+                        "full-canvas walk through the tables",
+                        crate::keymap::Cmd::ErdPresent,
+                    ))
+                    .clicked()
+                {
+                    start_present(v);
+                    ui.close();
+                }
+                ui.label(
+                    RichText::new("Select two tables to see the path between them.")
+                        .size(FS_SMALL)
+                        .color(p.text_faint),
+                );
+            });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             w::icon_toggle(ui, &mut v.side, icon::SIDEBAR_SIMPLE, "details pane");
+            let r = if narrow {
+                w::icon_button(ui, icon::EXPORT, "export: SVG or PNG")
+            } else {
+                w::icon_label_button(ui, true, icon::EXPORT, "Export…", "save as SVG or PNG")
+            };
+            egui::Popup::menu(&r).show(|ui| {
+                if ui.button(format!("{}  SVG", icon::FILE_SVG)).clicked() {
+                    acts.push(ErdAct::Export(false));
+                }
+                if ui.button(format!("{}  PNG (2×)", icon::FILE_PNG)).clicked() {
+                    acts.push(ErdAct::Export(true));
+                }
+            });
             if ui.available_width() > 150.0 {
                 ui.label(
                     RichText::new(format!(
@@ -1094,10 +1395,57 @@ fn erd_toolbar(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mut
     });
 }
 
+/// X3: an icon + label toolbar button that keeps only its icon when narrow.
+fn tool_btn(
+    ui: &mut egui::Ui,
+    narrow: bool,
+    enabled: bool,
+    glyph: &str,
+    label: &str,
+    tip: &str,
+) -> egui::Response {
+    if narrow {
+        w::icon_button_enabled(ui, enabled, glyph, &format!("{label} — {tip}"))
+    } else {
+        w::icon_label_button(ui, enabled, glyph, label, tip)
+    }
+}
+
+/// X3: toolbar width under which controls fold into "⋯".
+const TOOLBAR_WIDE: f32 = 1180.0;
+
+/// Re-layout (toolbar button or menu row); true when positions changed
+/// and should be saved.
+fn relayout_button(ui: &mut egui::Ui, v: &mut ErdView, toolbar: bool) -> bool {
+    let tip = "forget dragged positions and lay the diagram out again";
+    let clicked = if toolbar {
+        w::icon_label_button(ui, true, icon::ARROWS_CLOCKWISE, "Re-layout", tip).clicked()
+    } else {
+        ui.button(format!("{}  Re-layout", icon::ARROWS_CLOCKWISE))
+            .on_hover_text(tip)
+            .clicked()
+    };
+    if !clicked {
+        return false;
+    }
+    v.canvas.fit_pending = true;
+    if v.mode == Mode::Graph {
+        v.sim = Some(Sim::new(&v.model));
+        false
+    } else {
+        v.relayout(true);
+        true
+    }
+}
+
 /// Details of the selected table: actions, columns, indexes, constraints,
 /// relations both ways.
 fn side_pane(ui: &mut egui::Ui, v: &mut ErdView, si: usize, acts: &mut Vec<ErdAct>) {
     let p = pal(ui);
+    if v.canvas.selected.len() == 2 {
+        path_card(ui, v, si, acts);
+        return;
+    }
     let Some(&i) = v.canvas.selected.iter().next() else {
         w::empty_state(
             ui,
@@ -1394,14 +1742,42 @@ impl DBreakApp {
                     }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
+                if mode == "erd-path" || mode == "erd-present" {
+                    // X3: path customers → products, or present at orders.
+                    let v = self.erds.last_mut().expect("erd");
+                    if mode == "erd-path" {
+                        let a = v.model.find("shop.customers");
+                        let b = v.model.find("shop.products");
+                        if let (Some(a), Some(b)) = (a, b) {
+                            v.canvas.selected = BTreeSet::from([a, b]);
+                            v.canvas.anchor = Some(a);
+                            v.side = true;
+                        }
+                    } else {
+                        start_present(v);
+                    }
+                    v.frames = 0;
+                    self.demo_state = 2;
+                    return;
+                }
                 self.demo_state = 3;
+            }
+            2 => {
+                let done = self
+                    .erds
+                    .last()
+                    .is_some_and(|v| v.frames > 8 && v.present.as_ref().is_none_or(|p| !p.moving));
+                if done {
+                    self.demo_state = 3;
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                }
             }
             _ => {}
         }
     }
 }
 
-/// W3a: the Design-mode part of the toolbar.
 /// X3: "N:M" (junction tables as one line) and "1:N" (cardinality chips
 /// on the lines) toggles.
 fn nm_toggles(ui: &mut egui::Ui, v: &mut ErdView, design: bool) {
@@ -1442,12 +1818,20 @@ fn nm_toggles(ui: &mut egui::Ui, v: &mut ErdView, design: bool) {
     });
 }
 
-fn design_tools(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mut Vec<ErdAct>) {
+/// W3a: the Design-mode part of the toolbar.
+fn design_tools(
+    ui: &mut egui::Ui,
+    v: &mut ErdView,
+    targets: &Targets,
+    acts: &mut Vec<ErdAct>,
+    narrow: bool,
+) {
     use super::design::DesignAct;
     let p = pal(ui);
     w::vsep(ui);
-    let r = w::icon_label_button(
+    let r = tool_btn(
         ui,
+        narrow,
         true,
         icon::FILE_PLUS,
         "New…",
@@ -1479,8 +1863,9 @@ fn design_tools(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mu
             }
             ui.data_mut(|d| d.insert_temp(id, name));
         });
-    let r = w::icon_label_button(
+    let r = tool_btn(
         ui,
+        narrow,
         !targets.designs.is_empty(),
         icon::FOLDER_OPEN,
         "Open",
@@ -1493,14 +1878,15 @@ fn design_tools(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mu
             }
         }
     });
-    if v.design.is_some() {
+    if v.design.is_some() && !narrow {
         nm_toggles(ui, v, true);
     }
     let Some(ds) = v.design.as_mut() else {
         return;
     };
-    if w::icon_label_button(
+    if tool_btn(
         ui,
+        narrow,
         true,
         icon::FLOPPY_DISK,
         "Save",
@@ -1510,15 +1896,12 @@ fn design_tools(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mu
     {
         acts.push(ErdAct::Design(DesignAct::Save));
     }
-    if w::icon_label_button(
-        ui,
-        true,
-        icon::GIT_DIFF,
-        "Compare…",
-        "compare design with a schema: differences + migration script",
-    )
-    .clicked()
-    {
+    let compare_tip = "compare design with a schema: differences + migration script";
+    if if narrow {
+        w::icon_button(ui, icon::GIT_DIFF, compare_tip).clicked()
+    } else {
+        w::icon_label_button(ui, true, icon::GIT_DIFF, "Compare…", compare_tip).clicked()
+    } {
         acts.push(ErdAct::Design(DesignAct::Compare));
     }
     w::vsep(ui);

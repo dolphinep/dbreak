@@ -1840,6 +1840,117 @@ fn parents_first(ids: &[u32], refs: impl Fn(u32) -> Vec<u32>) -> Vec<u32> {
     out
 }
 
+/// X3 design lint: one finding (Problems pane).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+    pub table: u32,
+    pub fk: Option<u32>,
+    pub message: String,
+    /// Breaks Apply or loses data (not just slow).
+    pub error: bool,
+}
+
+/// X3: what a reviewer would flag in a design: FK without an index, table
+/// without a primary key, FK / key type mismatch, `on delete set null` on a
+/// NOT NULL column.
+pub fn lint(d: &Design) -> Vec<Issue> {
+    let ty = |c: &DColumn| {
+        let t = effective(d.engine, c).0.to_lowercase();
+        let t = t.trim_end_matches(" auto_increment").trim().to_owned();
+        match t.as_str() {
+            "serial" | "serial4" | "int4" | "int" => "integer".to_owned(),
+            "bigserial" | "serial8" | "int8" => "bigint".to_owned(),
+            "smallserial" | "int2" => "smallint".to_owned(),
+            _ => t,
+        }
+    };
+    let mut out = Vec::new();
+    for t in &d.tables {
+        if !t.columns.iter().any(|c| c.pk) {
+            out.push(Issue {
+                table: t.id,
+                fk: None,
+                message: format!("{}: no primary key", t.name),
+                error: false,
+            });
+        }
+        for f in &t.fks {
+            let cols = |ids: &[u32]| {
+                ids.iter()
+                    .filter_map(|i| t.col(*i).map(|c| c.name.clone()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let rt = d.table(f.ref_table);
+            let rname = rt.map(|r| r.name.clone()).unwrap_or_default();
+            // Indexed when the FK columns lead the PK, a unique column or an index.
+            let pk: Vec<u32> = t.columns.iter().filter(|c| c.pk).map(|c| c.id).collect();
+            let leads = |key: &[u32]| {
+                !f.columns.is_empty()
+                    && key.len() >= f.columns.len()
+                    && key[..f.columns.len()] == f.columns[..]
+            };
+            let indexed = leads(&pk)
+                || t.indexes.iter().any(|x| leads(&x.columns))
+                || (f.columns.len() == 1 && t.col(f.columns[0]).is_some_and(|c| c.unique));
+            if !indexed {
+                out.push(Issue {
+                    table: t.id,
+                    fk: Some(f.id),
+                    message: format!(
+                        "{}.{}: FK to {rname} has no index (joins and deletes on {rname} scan {})",
+                        t.name,
+                        cols(&f.columns),
+                        t.name
+                    ),
+                    error: false,
+                });
+            }
+            if let Some(rt) = rt {
+                for (c, r) in f.columns.iter().zip(&f.ref_columns) {
+                    if let (Some(c), Some(r)) = (t.col(*c), rt.col(*r))
+                        && ty(c) != ty(r)
+                    {
+                        out.push(Issue {
+                            table: t.id,
+                            fk: Some(f.id),
+                            message: format!(
+                                "{}.{} is {} but {}.{} is {}",
+                                t.name,
+                                c.name,
+                                ty(c),
+                                rt.name,
+                                r.name,
+                                ty(r)
+                            ),
+                            error: true,
+                        });
+                    }
+                }
+            }
+            let not_null = f
+                .columns
+                .iter()
+                .filter_map(|c| t.col(*c))
+                .any(|c| !c.nullable);
+            if f.on_delete == FkAction::SetNull && not_null {
+                out.push(Issue {
+                    table: t.id,
+                    fk: Some(f.id),
+                    message: format!(
+                        "{}.{}: on delete set null on a NOT NULL column (deleting a {} fails)",
+                        t.name,
+                        cols(&f.columns),
+                        singular(&rname)
+                    ),
+                    error: true,
+                });
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -2213,6 +2324,53 @@ pub(crate) mod tests {
             .replace("\"parent_required\": true", "\"parent_required\": false");
         let back = Design::from_json(&text).unwrap();
         assert!(back.fk(o, f).unwrap().parent_required);
+    }
+
+    #[test]
+    fn lint_flags_missing_index_pk_type_and_set_null() {
+        let (_, mut d) = seeded();
+        let (o, f) = orders_fk(&d);
+        let msgs = |d: &Design| lint(d).into_iter().map(|x| x.message).collect::<Vec<_>>();
+        // The fixture indexes orders.customer_id: clean. Drop the index.
+        assert!(msgs(&d).is_empty(), "{:?}", msgs(&d));
+        d.table_mut(o).unwrap().indexes.clear();
+        assert!(
+            msgs(&d)
+                .iter()
+                .any(|m| m.contains("orders.customer_id: FK to customers has no index")),
+            "{:?}",
+            msgs(&d)
+        );
+        d.fk_mut(o, f).unwrap().on_delete = FkAction::SetNull;
+        let c = d.fk(o, f).unwrap().columns[0];
+        {
+            let col = d.table_mut(o).unwrap().col_mut(c).unwrap();
+            col.nullable = false;
+            col.ty = PType::Text;
+            col.raw = "text".into();
+        }
+        let t = d.add_table([0.0, 0.0]);
+        for c in &mut d.table_mut(t).unwrap().columns {
+            c.pk = false;
+        }
+        let found = lint(&d);
+        assert!(
+            found
+                .iter()
+                .any(|x| x.error && x.message.contains("set null on a NOT NULL")),
+            "{found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|x| x.error && x.message.contains("is text but customers.id is integer")),
+            "{found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|x| x.table == t && x.message.ends_with("no primary key"))
+        );
     }
 
     #[test]

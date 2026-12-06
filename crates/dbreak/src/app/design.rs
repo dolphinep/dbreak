@@ -58,6 +58,9 @@ pub(super) struct DesignState {
     /// X3: the side pane's "Add relation" line and its error.
     inline: String,
     inline_err: Option<String>,
+    /// X3: side pane tab, and what it last followed (FK, table).
+    side_tab: SideTab,
+    side_seen: (Option<(u32, u32)>, Option<usize>),
     /// Model + card rects of this frame (indexed like `doc.tables`).
     model: crate::erd::model::Model,
     rects: Vec<Rect>,
@@ -89,6 +92,8 @@ impl DesignState {
             note: None,
             inline: String::new(),
             inline_err: None,
+            side_tab: SideTab::Table,
+            side_seen: (None, None),
             model: Default::default(),
             rects: Vec::new(),
             frames: 0,
@@ -509,20 +514,43 @@ impl DBreakApp {
                         .inner_margin(Margin::symmetric(S3 as i8, S2 as i8)),
                 )
                 .show(ui, |ui| {
-                    egui::Panel::bottom(ui.scope_id().with(("erd_pending", uid)))
-                        .resizable(true)
-                        .default_size(250.0)
-                        .min_size(120.0)
-                        .frame(Frame::new().fill(p.surface).inner_margin(Margin {
-                            left: 0,
-                            right: 0,
-                            top: S2 as i8,
-                            bottom: 0,
-                        }))
-                        .show(ui, |ui| {
-                            pending_pane(ui, ds, &src_name, connected, &mut acts)
-                        });
                     let sel = v.canvas.selected.iter().next().copied();
+                    // Follow what was just picked on the canvas.
+                    if ds.side_seen != (ds.sel_fk, sel) {
+                        if ds.sel_fk.is_some() && ds.sel_fk != ds.side_seen.0 {
+                            ds.side_tab = SideTab::Relation;
+                        } else if sel.is_some() && sel != ds.side_seen.1 {
+                            ds.side_tab = SideTab::Table;
+                        }
+                        ds.side_seen = (ds.sel_fk, sel);
+                    }
+                    let n = ds.stmts.iter().filter(|s| s.runnable).count();
+                    let ddl = if n == 0 {
+                        "Pending DDL".to_owned()
+                    } else {
+                        format!("Pending DDL ({n})")
+                    };
+                    ui.horizontal(|ui| {
+                        w::segmented(
+                            ui,
+                            &mut ds.side_tab,
+                            &[
+                                (
+                                    SideTab::Table,
+                                    "Table",
+                                    true,
+                                    "the selected table (or the design)",
+                                ),
+                                (SideTab::Relation, "Relation", true, "the selected line"),
+                                (SideTab::Ddl, &ddl, true, "SQL for the target, live"),
+                            ],
+                        );
+                    });
+                    ui.add_space(S1);
+                    if ds.side_tab == SideTab::Ddl {
+                        pending_pane(ui, ds, &src_name, connected, &mut acts);
+                        return;
+                    }
                     let r = design_side(ui, ds, sel, &mut acts);
                     if r.is_some() {
                         edit_key = r;
@@ -1221,6 +1249,14 @@ fn design_hint(ui: &egui::Ui, canvas: Rect, ds: &DesignState) {
         egui::StrokeKind::Inside,
     );
     ui.painter().galley(r.min + pad, g, p.text);
+}
+
+/// X3: the design side pane's tabs (Delete table is never covered).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SideTab {
+    Table,
+    Relation,
+    Ddl,
 }
 
 /// X3: relation keys (all through `keymap.rs`): with the popover open
@@ -1992,7 +2028,6 @@ fn pending_pane(
     let engine = ds.doc.engine;
     let runnable = ds.stmts.iter().filter(|s| s.runnable).count();
     let notes = ds.stmts.len() - runnable;
-    ui.separator();
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Pending DDL")
@@ -2111,13 +2146,23 @@ fn design_side(
     egui::ScrollArea::vertical()
         .id_salt("erd_design_side_scroll")
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            if let Some((tid, fid)) = ds.sel_fk {
-                key = fk_editor(ui, ds, tid, fid);
-            } else if let Some(i) = sel.filter(|&i| i < ds.doc.tables.len()) {
-                key = table_editor(ui, ds, i);
-            } else {
-                design_summary(ui, ds);
+        .show(ui, |ui| match (ds.side_tab, ds.sel_fk) {
+            (SideTab::Relation, Some((tid, fid))) => key = fk_editor(ui, ds, tid, fid),
+            (SideTab::Relation, None) => {
+                w::empty_state(
+                    ui,
+                    icon::LINK,
+                    "No relation selected",
+                    "Click a line or its 1:N label; R adds one between selected tables.",
+                    &[],
+                );
+            }
+            _ => {
+                if let Some(i) = sel.filter(|&i| i < ds.doc.tables.len()) {
+                    key = table_editor(ui, ds, i);
+                } else {
+                    design_summary(ui, ds);
+                }
             }
         });
     key

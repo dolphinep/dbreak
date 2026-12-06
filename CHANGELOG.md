@@ -9,6 +9,30 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X3 — ERD polish
+- Semantic zoom: below 50 % cards show only the table name (never under
+  11 px) and its column count; table names are at least 11 px at any zoom.
+- Tables and lines unrelated to the selection fade to 35 %.
+- Toolbar: under 1180 px the column / N:M / Re-layout controls fold into
+  a `⋯` menu and Export becomes an icon on the right, so it is never cut
+  at a 1280 px window (Design mode: New / Open / Save / Compare go
+  icon-only).
+- Design side pane is tabbed: Table / Relation / Pending DDL (n); it
+  follows what was picked on the canvas, so Delete table is never covered
+  by the DDL pane.
+- `F` fits the selected tables (everything when none); the minimap shows
+  a grab cursor (click / drag already moved the view).
+- Find path: with two tables selected, the shortest FK path between them
+  is highlighted and the side pane shows `select … join …` with Copy JOIN
+  and New console (not run).
+- Design lint in the Problems tab (click shows it on the diagram): FK
+  without an index, table without a primary key, FK / key type mismatch,
+  on delete set null on a NOT NULL column.
+- Present mode (`⌘⌥P` or `⋯` → Present): no toolbar, side pane, minimap or
+  badge; big labels; `←` / `→` glide the camera from table to table in
+  reading order; Esc leaves.
+- Demos `erd-path` → `x3-path.png`, `erd-present` → `x3-present.png`.
+
 ### X3 — relation editing on the line
 - Every ERD line has a `1:N` / `1:1` / `N:M` chip at its middle (≥ 22×15 px
   at any zoom, drawn above cards, pointer cursor; red dot = on delete

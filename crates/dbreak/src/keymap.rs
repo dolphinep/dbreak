@@ -115,6 +115,9 @@ pub enum Cmd {
     ErdFlip,
     ErdNextRelation,
     ErdPrevRelation,
+    ErdPresent,
+    ErdPresentNext,
+    ErdPresentPrev,
     // Terminal
     FocusTerminal,
     TermCopy,
@@ -408,7 +411,13 @@ pub static DEFS: &[Def] = &[
         A::Grid,
         &["cmd+shift+V"],
     ),
-    d(Cmd::ErdFit, "erd.fit", "Fit diagram", A::Erd, &["F"]),
+    d(
+        Cmd::ErdFit,
+        "erd.fit",
+        "Fit diagram (or the selected tables)",
+        A::Erd,
+        &["F"],
+    ),
     d(
         Cmd::ErdZoomIn,
         "erd.zoom_in",
@@ -506,6 +515,27 @@ pub static DEFS: &[Def] = &[
         "Previous relation of the selected table",
         A::Erd,
         &["shift+Tab"],
+    ),
+    d(
+        Cmd::ErdPresent,
+        "erd.present",
+        "Present mode: walk through the tables",
+        A::Erd,
+        &["cmd+alt+P"],
+    ),
+    d(
+        Cmd::ErdPresentNext,
+        "erd.present_next",
+        "Present mode: next table",
+        A::Erd,
+        &["ArrowRight"],
+    ),
+    d(
+        Cmd::ErdPresentPrev,
+        "erd.present_prev",
+        "Present mode: previous table",
+        A::Erd,
+        &["ArrowLeft"],
     ),
     d(
         Cmd::FocusTerminal,

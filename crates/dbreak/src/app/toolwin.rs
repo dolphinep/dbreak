@@ -208,9 +208,25 @@ impl DBreakApp {
         out
     }
 
-    /// Findings in the active console (the `Problems` tab title, status bar).
+    /// Findings in the active console (the `Problems` tab title, status bar)
+    /// plus X3 design lint of the open ERD designs.
     pub(super) fn problem_count(&self) -> usize {
-        self.problems(self.active).len()
+        self.problems(self.active).len() + self.design_issues().len()
+    }
+
+    /// X3: design lint of every ERD tab in Design mode: (tab uid, design
+    /// name, finding).
+    pub(super) fn design_issues(&self) -> Vec<(u64, String, crate::erd::design::Issue)> {
+        self.erds
+            .iter()
+            .filter(|v| v.design_on)
+            .filter_map(|v| v.design.as_ref().map(|d| (v.uid, d)))
+            .flat_map(|(uid, d)| {
+                crate::erd::design::lint(&d.doc)
+                    .into_iter()
+                    .map(move |x| (uid, d.doc.name.clone(), x))
+            })
+            .collect()
     }
 
     /// The `Problems` tab: click a finding to put the caret on its statement.
@@ -218,7 +234,9 @@ impl DBreakApp {
         let p = pal(ui);
         let ci = self.active;
         let list = self.problems(ci);
-        if list.is_empty() {
+        let issues = self.design_issues();
+        let mut goto: Option<(u64, crate::erd::design::Issue)> = None;
+        if list.is_empty() && issues.is_empty() {
             w::empty_state(
                 ui,
                 icon::CHECK_CIRCLE,
@@ -236,6 +254,13 @@ impl DBreakApp {
                 egui::Frame::new()
                     .inner_margin(Margin::same(S2 as i8))
                     .show(ui, |ui| {
+                        if !issues.is_empty() {
+                            design_issue_rows(ui, &issues, &mut goto);
+                            ui.add_space(S2);
+                        }
+                        if list.is_empty() {
+                            return;
+                        }
                         ui.label(
                             RichText::new(format!(
                                 "{} in {}",
@@ -286,6 +311,26 @@ impl DBreakApp {
         if let Some(at) = jump {
             self.caret_to(ci, at);
         }
+        if let Some((uid, x)) = goto {
+            self.goto_design_issue(uid, &x);
+        }
+    }
+
+    /// X3: show the table / relation a design finding is about.
+    fn goto_design_issue(&mut self, uid: u64, x: &crate::erd::design::Issue) {
+        let Some(v) = self.erds.iter_mut().find(|v| v.uid == uid) else {
+            return;
+        };
+        self.focus_erd = Some(uid);
+        let Some(ds) = v.design.as_mut() else {
+            return;
+        };
+        if let Some(i) = ds.doc.index_of(x.table) {
+            v.canvas.selected = BTreeSet::from([i]);
+            v.canvas.fit_pending = true;
+        }
+        ds.sel_fk = x.fk.map(|f| (x.table, f));
+        v.side = true;
     }
 
     /// Put console `ci`'s caret at byte `at` and focus its editor.
@@ -307,5 +352,52 @@ impl DBreakApp {
         self.ctx.memory_mut(|m| m.request_focus(editor_id));
         self.active = ci;
         self.focus_console = Some(uid);
+    }
+}
+
+/// X3: design lint rows of the Problems tab (click = show it on the ERD).
+fn design_issue_rows(
+    ui: &mut egui::Ui,
+    issues: &[(u64, String, crate::erd::design::Issue)],
+    goto: &mut Option<(u64, crate::erd::design::Issue)>,
+) {
+    let p = pal(ui);
+    ui.label(
+        RichText::new(format!(
+            "{} in ERD design{}",
+            if issues.len() == 1 {
+                "1 finding".to_owned()
+            } else {
+                format!("{} findings", issues.len())
+            },
+            issues
+                .first()
+                .map(|(_, n, _)| format!(" {n}"))
+                .unwrap_or_default()
+        ))
+        .size(FS_SMALL)
+        .color(p.text_faint),
+    );
+    ui.add_space(S1);
+    for (uid, _, x) in issues {
+        let (glyph, col) = if x.error {
+            (icon::WARNING_CIRCLE, p.danger)
+        } else {
+            (icon::WARNING, p.yolk_text)
+        };
+        let r = ui
+            .horizontal(|ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(glyph).color(col));
+                ui.label(RichText::new("ERD").monospace().color(p.text_faint));
+                ui.label(RichText::new(&x.message).color(p.text));
+            })
+            .response
+            .interact(Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("show it on the diagram");
+        if r.clicked() {
+            *goto = Some((*uid, x.clone()));
+        }
     }
 }
