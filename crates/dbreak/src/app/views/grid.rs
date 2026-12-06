@@ -2676,3 +2676,95 @@ mod thai_tests {
         }
     }
 }
+
+/// The data grid driven through AccessKit (`egui_kittest`): cells are
+/// found by their text, clicks select, header clicks ask for a sort.
+#[cfg(test)]
+mod kittest_tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    struct State {
+        tab: ResultTab,
+        prefs: shell::ColPrefs,
+        last: Option<(usize, bool)>,
+    }
+
+    fn tab() -> ResultTab {
+        let col = |n: &str| db::Column {
+            name: n.into(),
+            type_name: "text".into(),
+            kind: TypeKind::Text,
+        };
+        let row = |v: &str| vec![Some(format!("{v}a")), Some(format!("{v}b")), None];
+        ResultTab {
+            page: Some(Page {
+                columns: vec![col("alpha"), col("beta"), col("gamma")],
+                rows: vec![row("1"), row("2"), row("3")],
+                offset: 0,
+                page_size: 500,
+                total: 3,
+                precise: true,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn harness<'a>() -> Harness<'a, State> {
+        Harness::builder()
+            .with_size(egui::vec2(800.0, 400.0))
+            .with_context_setup(|ctx| crate::ui::fonts::install(ctx, Default::default()))
+            .build_ui_state(
+                |ui, s: &mut State| {
+                    let view: Vec<usize> = (0..3).collect();
+                    let opts = GridOpts {
+                        editable: false,
+                        hidden: None,
+                        keys: &[KeyMark::None; 3],
+                        prefs: &mut s.prefs,
+                        freeze: false,
+                        compact: false,
+                        has_keys: true,
+                        sort: Vec::new(),
+                        table_name: "t".into(),
+                        transposed: false,
+                        fk_cols: &[false; 3],
+                        has_incoming: false,
+                        enums: &[None, None, None],
+                        filter_row: false,
+                    };
+                    let out = grid(ui, &mut s.tab, opts, &view);
+                    if out.sort_click.is_some() {
+                        s.last = out.sort_click;
+                    }
+                },
+                State {
+                    tab: tab(),
+                    prefs: shell::ColPrefs::default(),
+                    last: None,
+                },
+            )
+    }
+
+    #[test]
+    fn grid_shows_values_and_null_and_selects_on_click() {
+        let mut h = harness();
+        h.run();
+        h.get_by_label("alpha");
+        h.get_by_label("3a");
+        assert_eq!(h.get_all_by_label("NULL").count(), 3);
+        h.get_by_label("2b").click();
+        h.run();
+        assert_eq!(h.state().tab.selected, Some((1, 1)));
+    }
+
+    #[test]
+    fn header_click_asks_for_a_sort() {
+        let mut h = harness();
+        h.run();
+        h.get_by_label("beta").click();
+        h.run();
+        assert_eq!(h.state().last, Some((1, false)));
+    }
+}

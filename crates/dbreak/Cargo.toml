@@ -65,5 +65,8 @@ futures-util.workspace = true
 bytes.workspace = true
 regex.workspace = true
 
+[dev-dependencies]
+egui_kittest.workspace = true
+
 [lints]
 workspace = true

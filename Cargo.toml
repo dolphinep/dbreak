@@ -34,6 +34,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 tokio-postgres = "0.7"
 anyhow = "1"
 thiserror = "2"
+# UI tests through AccessKit (no image snapshots: no `snapshot` / `wgpu`).
+egui_kittest = "0.38"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tracing = "0.1"
