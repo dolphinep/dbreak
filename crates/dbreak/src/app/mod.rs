@@ -1550,6 +1550,8 @@ mod tests {
             "update written, row shifted up"
         );
         assert_eq!(page.total, 3);
+        // Review #15: the page no longer mirrors the server's rows.
+        assert!(t.paging_stale);
         // The kept update moved from row 3 to row 2; the insert stays.
         assert_eq!(t.pending.cells.len(), 1);
         assert_eq!(t.pending.cells.get(&(2, 1)), Some(&s("three")));

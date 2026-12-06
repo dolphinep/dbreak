@@ -537,6 +537,9 @@ pub(super) fn apply_submitted(t: &mut ResultTab, sent: &BTreeSet<Origin>) {
         }
     }
     page.total = (page.total + added).saturating_sub(gone.len());
+    if added > 0 || !gone.is_empty() {
+        t.paging_stale = true;
+    }
 }
 
 // ------------------------------------------------------------------ grid

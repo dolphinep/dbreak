@@ -914,7 +914,13 @@ pub(super) fn pager(
         )
     };
     if more_r.clicked() {
-        out.nav = Some(Nav::More(last));
+        // Review #15: after a partial submit the loaded rows are not the
+        // server's sequence any more; read again from the top.
+        out.nav = Some(if t.paging_stale {
+            Nav::Offset(0)
+        } else {
+            Nav::More(last)
+        });
     }
     ui.label(RichText::new(range).monospace().color(p.text));
     let of_r = ui.label(RichText::new(of).monospace().color(p.text_dim));

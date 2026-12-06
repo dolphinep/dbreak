@@ -147,7 +147,9 @@ pub fn parse_time(v: &str) -> Option<f64> {
 /// their kind sort after the ones that do, then as text.
 pub fn compare_values(a: &str, b: &str, kind: Kind) -> Ordering {
     let parsed = |f: fn(&str) -> Option<f64>| match (f(a), f(b)) {
-        (Some(x), Some(y)) => Some(x.partial_cmp(&y).unwrap_or(Ordering::Equal)),
+        // Review #21: a total order (NaN after every number); `Equal` for
+        // NaN broke the sort's total order, which Rust's sort may panic on.
+        (Some(x), Some(y)) => Some(x.total_cmp(&y)),
         (Some(_), None) => Some(Ordering::Less),
         (None, Some(_)) => Some(Ordering::Greater),
         (None, None) => None,
@@ -276,7 +278,7 @@ fn cmp_sort_vals(a: &SortVal<'_>, b: &SortVal<'_>, asc: bool) -> Ordering {
         (SortVal::Null, SortVal::Null) => return Ordering::Equal,
         (SortVal::Null, _) => return Ordering::Greater,
         (_, SortVal::Null) => return Ordering::Less,
-        (SortVal::Num(x), SortVal::Num(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+        (SortVal::Num(x), SortVal::Num(y)) => x.total_cmp(y),
         (SortVal::Num(_), SortVal::Raw(_)) => Ordering::Less,
         (SortVal::Raw(_), SortVal::Num(_)) => Ordering::Greater,
         (SortVal::Raw(x), SortVal::Raw(y)) => text_cmp(x, y),
@@ -624,6 +626,20 @@ pub fn where_clause_in(d: &dyn Dialect, free: &str, chips: &[Chip]) -> String {
     }
     parts.extend(chips.iter().map(|c| c.sql_in(d)));
     parts.join(" and ")
+}
+
+/// WHERE parts joined with AND, each in parentheses when there is more than
+/// one (review #10: a free-text filter `a or b` joined bare with the keyset
+/// predicate became `a or (b and key > …)`).
+pub fn and_all(parts: &[String]) -> String {
+    match parts {
+        [one] => one.clone(),
+        _ => parts
+            .iter()
+            .map(|p| format!("({p})"))
+            .collect::<Vec<_>>()
+            .join(" and "),
+    }
 }
 
 /// Whether a row passes every chip (client-side filter).
@@ -1056,5 +1072,26 @@ mod tests {
         assert_eq!(kind_of("timestamptz"), Kind::Time);
         assert_eq!(kind_of("bool"), Kind::Bool);
         assert_eq!(kind_of("jsonb"), Kind::Text);
+    }
+
+    #[test]
+    fn and_all_keeps_an_or_filter_together() {
+        assert_eq!(and_all(&["a = 1".into()]), "a = 1");
+        assert_eq!(
+            and_all(&["status = 'a' or status = 'b'".into(), "(id > 500)".into()]),
+            "(status = 'a' or status = 'b') and ((id > 500))"
+        );
+    }
+
+    #[test]
+    fn nan_sorts_as_a_total_order() {
+        let mut v: Vec<String> = ["3", "NaN", "1", "NaN", "2", "-0", "0"]
+            .iter()
+            .map(|x| (*x).to_owned())
+            .collect();
+        for _ in 0..3 {
+            v.sort_by(|a, b| compare_values(a, b, Kind::Number));
+        }
+        assert_eq!(v, ["-0", "0", "1", "2", "3", "NaN", "NaN"]);
     }
 }

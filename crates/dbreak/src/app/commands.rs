@@ -367,7 +367,7 @@ impl DBreakApp {
                 wheres.retain(|w| !w.is_empty());
                 if !wheres.is_empty() {
                     s.push_str(" where ");
-                    s.push_str(&wheres.join(" and "));
+                    s.push_str(&view::and_all(&wheres));
                 }
                 s.push_str(&order_by(order, d));
                 paging = match offset {

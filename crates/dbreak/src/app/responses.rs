@@ -109,7 +109,10 @@ impl DBreakApp {
                                 old.total = page.total.max(old.offset + old.rows.len());
                                 old.precise = page.precise;
                             }
-                            _ => t.page = Some(page),
+                            _ => {
+                                t.page = Some(page);
+                                t.paging_stale = false;
+                            }
                         }
                         t.error = None;
                         t.affected = None;

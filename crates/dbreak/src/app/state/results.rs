@@ -182,6 +182,11 @@ pub(super) struct ResultTab {
     pub(super) plan_ui: plan_graph::PlanUi,
     /// X6: the next page arriving is appended (Fetch more).
     pub(super) append_next: bool,
+    /// Review #15: a partial submit added or removed rows in the loaded
+    /// page, so its length no longer matches the rows read from the server
+    /// (and its last row may be a local insert): Fetch more reloads from
+    /// the top instead of continuing after it.
+    pub(super) paging_stale: bool,
     /// X9 (2): how the last explorer-table page was asked for (keyset after
     /// the last row, or OFFSET and what it costs the server).
     pub(super) paging: Paging,
