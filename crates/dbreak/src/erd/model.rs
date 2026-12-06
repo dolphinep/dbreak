@@ -2,14 +2,6 @@
 //! foreign keys between them as relations with a cardinality. Built from the
 //! introspection model (`db::TableInfo`), pure and cheap (no queries).
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "X3: the relation UI uses these from the next commit"
-    )
-)]
-
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use crate::driver::TableInfo;
@@ -387,6 +379,10 @@ impl Model {
     /// X3 find path: the shortest chain of relations from table `a` to `b`
     /// (breadth first over FKs in both directions, hidden lines skipped).
     /// Each step is (relation index, walked from child to parent).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the find-path UI lands in the next X3 commit")
+    )]
     pub fn path(&self, a: usize, b: usize) -> Option<Vec<(usize, bool)>> {
         if a == b || a >= self.tables.len() || b >= self.tables.len() {
             return None;
@@ -428,6 +424,10 @@ impl Model {
 
     /// X3 "Copy JOIN": `from a join b on …` along `path` from table `a`.
     /// `quote` quotes one identifier for the target dialect.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the find-path UI lands in the next X3 commit")
+    )]
     pub fn join_sql(
         &self,
         a: usize,

@@ -190,6 +190,9 @@ const SHOTS: &[Shot] = &[
     s("filter-values", "x1-filter-values", PG),
     s("aggregate", "x1-aggregate", PG),
     s("paste-rows", "x1-paste", PG),
+    // X3
+    s("design-relation", "x3-relation", PG),
+    s("design-nm", "x3-nm", PG),
 ];
 
 /// The demo PostgreSQL from `demo/up.sh` (local Docker only), used when the

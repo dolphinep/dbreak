@@ -95,6 +95,11 @@ pub(super) struct ErdView {
     /// W3a: Design mode is on (the canvas edits `design`).
     pub design_on: bool,
     pub design: Option<Box<design::DesignState>>,
+    /// X3: draw junction tables as one N:M line.
+    pub collapse_nm: bool,
+    /// X3: read-only relation popover (view mode): relation index.
+    pub rel_pop: Option<usize>,
+    rel_pop_fresh: bool,
 }
 
 impl ErdView {
@@ -162,6 +167,10 @@ impl ErdView {
                 .focus(table, *hops)
                 .unwrap_or_default(),
         };
+        if self.collapse_nm {
+            self.model.collapse_junctions();
+        }
+        self.rel_pop = None;
         self.built = gen_;
         self.frames = 0;
         self.relayout(false);
@@ -286,6 +295,9 @@ enum ErdAct {
     Schema(String),
     /// W3a: Design-mode toolbar actions.
     Design(design::DesignAct),
+    /// X3: "Edit in Design mode" from the read-only relation popover:
+    /// (child `schema.table`, constraint name).
+    EditRelation(String, String),
 }
 
 /// What the W1b toolbar dropdowns offer: (source id, name) and the schemas
@@ -349,6 +361,9 @@ impl DBreakApp {
             frames: 0,
             design_on: false,
             design: None,
+            collapse_nm: false,
+            rel_pop: None,
+            rel_pop_fresh: false,
         });
         self.focus_erd = Some(uid);
         if let Some(si) = self.src_index(source)
@@ -519,7 +534,8 @@ impl DBreakApp {
             }
             return;
         }
-        self.erds[vi].canvas.edge_selected = None;
+        self.erds[vi].canvas.edge_selected = self.erds[vi].rel_pop;
+        self.erds[vi].canvas.popover = self.erds[vi].rel_pop.is_some();
         let s = &self.sources[si];
         if s.tables.is_empty() || self.erds[vi].built == 0 {
             let (title, hint) = if let Some(e) = &s.failed {
@@ -596,6 +612,11 @@ impl DBreakApp {
             if out.selection_changed && !v.canvas.selected.is_empty() {
                 v.side = true;
             }
+            if let Some(k) = out.edge_clicked {
+                v.rel_pop = Some(k);
+                v.rel_pop_fresh = true;
+            }
+            view_relation_popover(ui, v, &mut acts);
         }
         for a in acts {
             self.run_erd_act(vi, a);
@@ -649,6 +670,7 @@ impl DBreakApp {
                     self.retarget_erd(vi, id, Scope::Schema(s));
                 }
                 ErdAct::Design(d) => self.design_act(vi, d),
+                ErdAct::EditRelation(table, fk) => self.edit_relation_in_design(vi, &table, &fk),
             }
         }
     }
@@ -676,6 +698,100 @@ impl DBreakApp {
         {
             self.connect_source(si);
         }
+    }
+}
+
+/// X3: the read-only relation popover of the schema diagram: what the line
+/// means in words, its rules, and "Edit in Design mode".
+fn view_relation_popover(ui: &mut egui::Ui, v: &mut ErdView, acts: &mut Vec<ErdAct>) {
+    let p = pal(ui);
+    let Some(k) = v.rel_pop else {
+        return;
+    };
+    let Some(r) = v.model.relations.get(k).cloned() else {
+        v.rel_pop = None;
+        return;
+    };
+    if r.from >= v.rects.len() || r.to >= v.rects.len() || v.mode != Mode::Diagram {
+        v.rel_pop = None;
+        return;
+    }
+    let e = crate::erd::geom::edge(&v.model, &r, &v.rects, v.shown);
+    let at = v.canvas.world_to_screen(crate::erd::geom::chip_center(&e));
+    let (child, parent) = (&v.model.tables[r.from], &v.model.tables[r.to]);
+    let (one, par) = (
+        crate::erd::design::singular(&child.name),
+        crate::erd::design::singular(&parent.name),
+    );
+    let fresh = v.rel_pop_fresh;
+    v.rel_pop_fresh = false;
+    let shown = crate::ui::dialog::popover(
+        ui.ctx(),
+        ui.scope_id().with("erd_view_rel"),
+        at,
+        v.canvas.view_rect(),
+        &format!("{}  Relation  {}", icon::LINK, r.cardinality.label()),
+        320.0,
+        fresh,
+        |ui| {
+            if let Some(j) = r.junction {
+                ui.label(
+                    RichText::new(format!("{}  ⇄  {}", child.name, parent.name))
+                        .monospace()
+                        .color(p.text),
+                );
+                let jn = v
+                    .model
+                    .tables
+                    .get(j)
+                    .map(|t| t.name.clone())
+                    .unwrap_or_default();
+                ui.label(
+                    RichText::new(format!("many to many through the junction table {jn}"))
+                        .color(p.text_dim),
+                );
+                return;
+            }
+            ui.label(
+                RichText::new(format!(
+                    "{}.{}  →  {}.{}",
+                    child.name,
+                    r.from_cols.join(", "),
+                    parent.name,
+                    r.to_cols.join(", ")
+                ))
+                .monospace()
+                .color(p.text),
+            );
+            let a = if r.optional {
+                format!("Each {one} has zero or one {par}")
+            } else {
+                format!("Each {one} has one {par}")
+            };
+            let b = if r.cardinality == crate::erd::model::Cardinality::OneToOne {
+                format!("a {par} has at most one {one}")
+            } else {
+                format!("a {par} has many {}", child.name)
+            };
+            ui.label(RichText::new(format!("{a} · {b}")).color(p.text_dim));
+            let dim = |s: String| RichText::new(s).size(FS_SMALL).color(p.text_faint);
+            ui.label(dim(format!(
+                "{} · on delete {} · on update {}",
+                r.name,
+                r.on_delete.to_lowercase(),
+                r.on_update.to_lowercase()
+            )));
+            ui.add_space(S1);
+            if w::primary_button(ui, true, icon::PENCIL_SIMPLE, "Edit in Design mode")
+                .on_hover_text("seed a design from this schema and open this relation there")
+                .clicked()
+            {
+                acts.push(ErdAct::EditRelation(child.qualified(), r.name.clone()));
+            }
+        },
+    );
+    if shown.close {
+        v.rel_pop = None;
     }
 }
 
@@ -890,6 +1006,7 @@ fn erd_toolbar(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mut
                     }
                 }
             });
+            nm_toggles(ui, v, false);
         }
         if let Scope::Focus { hops, .. } = &mut v.scope {
             w::toolbar_group(ui, |ui| {
@@ -1285,6 +1402,46 @@ impl DBreakApp {
 }
 
 /// W3a: the Design-mode part of the toolbar.
+/// X3: "N:M" (junction tables as one line) and "1:N" (cardinality chips
+/// on the lines) toggles.
+fn nm_toggles(ui: &mut egui::Ui, v: &mut ErdView, design: bool) {
+    w::toolbar_group(ui, |ui| {
+        if w::icon_label_button(
+            ui,
+            true,
+            if v.collapse_nm {
+                icon::CHECK_SQUARE
+            } else {
+                icon::SQUARE
+            },
+            "N:M",
+            "collapse junction tables into one many-to-many line",
+        )
+        .clicked()
+        {
+            v.collapse_nm = !v.collapse_nm;
+            if !design {
+                v.built = 0;
+            }
+        }
+        if w::icon_label_button(
+            ui,
+            true,
+            if v.canvas.chips {
+                icon::CHECK_SQUARE
+            } else {
+                icon::SQUARE
+            },
+            "1:N",
+            "cardinality labels on the lines (click one to edit)",
+        )
+        .clicked()
+        {
+            v.canvas.chips = !v.canvas.chips;
+        }
+    });
+}
+
 fn design_tools(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mut Vec<ErdAct>) {
     use super::design::DesignAct;
     let p = pal(ui);
@@ -1336,6 +1493,9 @@ fn design_tools(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mu
             }
         }
     });
+    if v.design.is_some() {
+        nm_toggles(ui, v, true);
+    }
     let Some(ds) = v.design.as_mut() else {
         return;
     };

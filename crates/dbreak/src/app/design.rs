@@ -8,13 +8,14 @@
 //! .sql. Undo / redo (⌘Z / ⇧⌘Z) over the document; autosave to
 //! `<workspace>/erd/<name>.design.json`.
 
-use egui::{Frame, Margin, Pos2, Rect, RichText, vec2};
+use egui::{CornerRadius, Frame, Key, Margin, Pos2, Rect, RichText, Sense, TextStyle, vec2};
 
 use super::*;
-use crate::erd::canvas::Mode;
+use crate::erd::canvas::{Canvas, Drag, Mode};
 use crate::erd::ddl_gen::{self, Statement};
-use crate::erd::design::{Change, DTable, Design, FkAction, PType, diff};
+use crate::erd::design::{Change, DTable, Design, End, FkAction, PType, diff, singular};
 use crate::erd::geom::{self as eg, Shown};
+use crate::erd::model::Cardinality;
 use crate::logging::LogErr;
 use crate::ui::tokens::semibold;
 
@@ -48,8 +49,15 @@ pub(super) struct DesignState {
     /// Request id of a running Apply.
     pub applying: Option<u64>,
     pub error: Option<String>,
-    /// A new FK just made by dragging: small popup at this screen point.
-    fk_popup: Option<(u32, u32, Pos2)>,
+    /// X3: the relation popover pinned to a line.
+    pub pop: Option<Pop>,
+    /// X3: a drag dropped on a card header / empty canvas: pick the target.
+    pick: Option<Pick>,
+    /// X3: why the last relation edit did not happen (shown in the form).
+    pub note: Option<String>,
+    /// X3: the side pane's "Add relation" line and its error.
+    inline: String,
+    inline_err: Option<String>,
     /// Model + card rects of this frame (indexed like `doc.tables`).
     model: crate::erd::model::Model,
     rects: Vec<Rect>,
@@ -76,7 +84,11 @@ impl DesignState {
             changed_at: 0.0,
             applying: None,
             error: None,
-            fk_popup: None,
+            pop: None,
+            pick: None,
+            note: None,
+            inline: String::new(),
+            inline_err: None,
             model: Default::default(),
             rects: Vec::new(),
             frames: 0,
@@ -147,6 +159,57 @@ impl DesignState {
     fn table_at(&self, i: usize) -> Option<&DTable> {
         self.doc.tables.get(i)
     }
+}
+
+/// X3: what the relation popover is open on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PopTarget {
+    /// (table id, FK id).
+    Fk(u32, u32),
+    /// A junction table drawn as one N:M line (table id).
+    Junction(u32),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Pop {
+    pub target: PopTarget,
+    /// Opened this frame (the opening click is not "outside").
+    pub fresh: bool,
+    /// Flip asked once: it adds a column, the second click does it.
+    pub flip_ask: bool,
+    /// N:M chosen: the junction table name being typed.
+    pub nm: Option<String>,
+}
+
+impl Pop {
+    pub fn fk(tid: u32, fid: u32) -> Self {
+        Self {
+            target: PopTarget::Fk(tid, fid),
+            fresh: true,
+            flip_ask: false,
+            nm: None,
+        }
+    }
+}
+
+/// X3: a drag that still needs its target, chosen from a list.
+#[derive(Clone, Copy, Debug)]
+enum PickFor {
+    /// New FK from (table id, column id).
+    Link(u32, u32),
+    /// Re-attach an end of FK (table id, FK id).
+    End(u32, u32, End),
+    /// `R` with one table selected: the child (table id); pick the parent.
+    NewRelation(u32),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Pick {
+    what: PickFor,
+    /// List this table's columns; `None` lists tables.
+    table: Option<u32>,
+    at: Pos2,
+    fresh: bool,
 }
 
 /// `<workspace>/erd/<name>.design.json`
@@ -250,6 +313,30 @@ impl DBreakApp {
             ),
             false,
         );
+    }
+
+    /// X3: "Edit in Design mode" on a read-only relation: seed a design
+    /// (unless one is open) and open that FK's popover.
+    pub(super) fn edit_relation_in_design(&mut self, vi: usize, table: &str, fk: &str) {
+        if self.erds[vi].design.is_none() {
+            self.new_design(vi, "", true);
+        }
+        let v = &mut self.erds[vi];
+        v.design_on = true;
+        v.rel_pop = None;
+        let Some(ds) = v.design.as_mut() else {
+            return;
+        };
+        let found = ds
+            .doc
+            .tables
+            .iter()
+            .filter(|t| t.qualified() == table)
+            .find_map(|t| t.fks.iter().find(|f| f.name == fk).map(|f| (t.id, f.id)));
+        if let Some((t, f)) = found {
+            ds.sel_fk = Some((t, f));
+            ds.pop = Some(Pop::fk(t, f));
+        }
     }
 
     fn open_design(&mut self, vi: usize, name: &str) {
@@ -370,13 +457,14 @@ impl DBreakApp {
         let before = ds.doc.clone();
         let mut edit_key: Option<egui::Id> = None;
 
-        // ---- keys: undo / redo / delete
+        // ---- keys: undo / redo / delete, X3 relation keys
         if !typing {
+            use crate::keymap::{Cmd, consume, pressed};
             let (redo, undo, del) = ui.input_mut(|i| {
                 (
-                    crate::keymap::consume(i, crate::keymap::Cmd::ErdRedo),
-                    crate::keymap::consume(i, crate::keymap::Cmd::ErdUndo),
-                    crate::keymap::pressed(i, crate::keymap::Cmd::ErdDelete),
+                    consume(i, Cmd::ErdRedo),
+                    consume(i, Cmd::ErdUndo),
+                    pressed(i, Cmd::ErdDelete),
                 )
             });
             if redo {
@@ -386,12 +474,13 @@ impl DBreakApp {
             }
             if (undo || redo) && ds.doc != before {
                 v.canvas.selected.retain(|&i| i < ds.doc.tables.len());
+                ds.doc.sync_fks();
             }
+            relation_keys(ui, ds, &mut v.canvas);
             if del {
+                ds.pop = None;
                 if let Some((t, f)) = ds.sel_fk.take() {
-                    if let Some(t) = ds.doc.table_mut(t) {
-                        t.fks.retain(|x| x.id != f);
-                    }
+                    ds.doc.remove_fk(t, f);
                 } else {
                     let ids: Vec<u32> = v
                         .canvas
@@ -452,6 +541,9 @@ impl DBreakApp {
 
         // ---- canvas
         ds.model = ds.doc.to_model();
+        if v.collapse_nm {
+            ds.model.collapse_junctions();
+        }
         ds.rects = ds
             .doc
             .tables
@@ -462,6 +554,7 @@ impl DBreakApp {
             })
             .collect();
         v.canvas.design = true;
+        v.canvas.popover = ds.pop.is_some() || ds.pick.is_some();
         // X3: lines map to FKs by id (two FKs may share a name).
         v.canvas.edge_selected = ds
             .sel_fk
@@ -502,8 +595,17 @@ impl DBreakApp {
                 && let Some(t) = ds.doc.fk_owner(f)
             {
                 ds.sel_fk = Some((t, f));
+                ds.pop = Some(Pop::fk(t, f));
+                ds.note = None;
                 v.canvas.selected.clear();
-                v.side = true;
+            } else if let Some(j) = r.junction
+                && let Some(t) = ds.doc.tables.get(j)
+            {
+                ds.sel_fk = None;
+                ds.pop = Some(Pop {
+                    target: PopTarget::Junction(t.id),
+                    ..Pop::fk(0, 0)
+                });
             }
         } else if out.selection_changed && !v.canvas.selected.is_empty() {
             ds.sel_fk = None;
@@ -519,11 +621,50 @@ impl DBreakApp {
                 && let Some(fk) = ds.doc.add_fk(from, to)
             {
                 ds.sel_fk = Some((from.0, fk));
+                ds.pop = Some(Pop::fk(from.0, fk));
                 v.canvas.selected.clear();
-                let at = ui
-                    .input(|i| i.pointer.hover_pos())
-                    .unwrap_or(canvas_rect.center());
-                ds.fk_popup = Some((from.0, fk, at));
+            }
+        }
+        if let Some((k, end, (tj, cj))) = out.retarget
+            && let Some(f) = ds.model.relations.get(k).and_then(|r| r.fk_id)
+            && let Some(t) = ds.doc.fk_owner(f)
+            && let Some(to) = ds
+                .doc
+                .tables
+                .get(tj)
+                .and_then(|x| Some((x.id, x.columns.get(cj)?.id)))
+        {
+            ds.note = ds.doc.retarget_fk(t, f, end, to).err();
+            ds.sel_fk = Some((t, f));
+            ds.pop = Some(Pop::fk(t, f));
+        }
+        if let Some((drag, card, at)) = out.drop_pick {
+            let table = card.and_then(|i| ds.doc.tables.get(i)).map(|t| t.id);
+            let what = match drag {
+                Drag::Link(ti, ci) => ds
+                    .doc
+                    .tables
+                    .get(ti)
+                    .and_then(|t| Some(PickFor::Link(t.id, t.columns.get(ci)?.id))),
+                Drag::End(k, end) => ds
+                    .model
+                    .relations
+                    .get(k)
+                    .and_then(|r| r.fk_id)
+                    .and_then(|f| Some(PickFor::End(ds.doc.fk_owner(f)?, f, end))),
+            };
+            if let Some(what) = what {
+                // The child end stays in its table: list that table's columns.
+                let table = match what {
+                    PickFor::End(t, _, End::Child) => Some(t),
+                    _ => table,
+                };
+                ds.pick = Some(Pick {
+                    what,
+                    table,
+                    at,
+                    fresh: true,
+                });
             }
         }
         if let Some((i, r)) = out.context {
@@ -548,7 +689,14 @@ impl DBreakApp {
             });
         }
         design_hint(ui, canvas_rect, ds);
-        fk_popup(ui, ds);
+        let side_key = relation_popover(ui, ds, &v.canvas);
+        if side_key.0.is_some() {
+            edit_key = side_key.0;
+        }
+        if side_key.1 {
+            v.side = true;
+        }
+        pick_popup(ui, ds, &v.canvas);
 
         // ---- record the change (one undo step per field / drag)
         // FK flags follow the columns (null / unique edited in the table).
@@ -854,7 +1002,7 @@ impl DBreakApp {
     pub(super) fn design_demo(&mut self, ctx: &egui::Context, mode: &str) {
         match self.demo_state {
             0 => {
-                let need_shop = mode == "design-alter";
+                let need_shop = mode != "design";
                 let Some(si) = self.sources.iter().position(|s| {
                     !s.tables.is_empty()
                         && (!need_shop || s.tables.iter().any(|t| t.schema == "shop"))
@@ -880,7 +1028,40 @@ impl DBreakApp {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     return;
                 }
-                if mode == "design-alter" {
+                if mode == "design-relation" || mode == "design-nm" {
+                    // X3: the orders → customers line with its popover, or
+                    // a wishlists junction drawn as one N:M line.
+                    self.new_design(vi, "shop", true);
+                    let v = &mut self.erds[vi];
+                    let ds = v.design.as_mut().expect("design");
+                    let id_of =
+                        |d: &Design, n: &str| d.tables.iter().find(|t| t.name == n).map(|t| t.id);
+                    if mode == "design-relation" {
+                        let found = id_of(&ds.doc, "orders")
+                            .zip(id_of(&ds.doc, "customers"))
+                            .and_then(|(o, c)| {
+                                ds.doc
+                                    .table(o)
+                                    .and_then(|t| t.fks.iter().find(|f| f.ref_table == c))
+                                    .map(|f| (o, f.id))
+                            });
+                        if let Some((t, f)) = found {
+                            ds.sel_fk = Some((t, f));
+                            ds.pop = Some(Pop::fk(t, f));
+                        }
+                    } else if let (Some(c), Some(p)) =
+                        (id_of(&ds.doc, "customers"), id_of(&ds.doc, "products"))
+                        && let Some(j) = ds.doc.add_junction(c, p, Some("wishlists"))
+                    {
+                        v.collapse_nm = true;
+                        ds.pop = Some(Pop {
+                            target: PopTarget::Junction(j),
+                            fresh: true,
+                            flip_ask: false,
+                            nm: None,
+                        });
+                    }
+                } else if mode == "design-alter" {
                     self.new_design(vi, "shop", true);
                     let ds = self.erds[vi].design.as_mut().expect("design");
                     let doc = &mut ds.doc;
@@ -914,7 +1095,42 @@ impl DBreakApp {
                 let ready = self.erds.last().is_some_and(|v| {
                     !v.canvas.fit_pending && v.design.as_ref().is_some_and(|d| d.frames > 6)
                 });
-                if ready {
+                if ready && (mode == "design-relation" || mode == "design-nm") {
+                    // Zoom onto the popover's line so the shot reads.
+                    let v = self.erds.last_mut().expect("erd");
+                    let ds = v.design.as_mut().expect("design");
+                    let target = ds.pop.as_ref().map(|p| p.target);
+                    let rel = ds.model.relations.iter().find(|r| match target {
+                        Some(PopTarget::Fk(_, f)) => r.fk_id == Some(f),
+                        Some(PopTarget::Junction(j)) => {
+                            ds.doc.index_of(j).is_some_and(|j| r.junction == Some(j))
+                        }
+                        None => false,
+                    });
+                    if let Some(r) = rel
+                        && r.from < ds.rects.len()
+                        && r.to < ds.rects.len()
+                    {
+                        let c = eg::chip_center(&eg::edge(&ds.model, r, &ds.rects, Shown::All));
+                        v.canvas.zoom = 0.8;
+                        v.canvas.center_on(c + vec2(-80.0, 60.0));
+                    }
+                    ds.frames = 0;
+                    v.side = false;
+                    self.demo_state = 4;
+                } else if ready {
+                    self.demo_state = 3;
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+            }
+            4 => {
+                if self
+                    .erds
+                    .last()
+                    .and_then(|v| v.design.as_ref())
+                    .is_some_and(|d| d.frames > 6)
+                {
                     self.demo_state = 3;
                 } else {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -1007,54 +1223,749 @@ fn design_hint(ui: &egui::Ui, canvas: Rect, ds: &DesignState) {
     ui.painter().galley(r.min + pad, g, p.text);
 }
 
-/// The small window after dragging a new FK: on delete / on update.
-fn fk_popup(ui: &mut egui::Ui, ds: &mut DesignState) {
-    let Some((tid, fid, at)) = ds.fk_popup else {
+/// X3: relation keys (all through `keymap.rs`): with the popover open
+/// `1` `2` `3` = 1:1 / 1:N / N:M, `N` = parent required on / off, `⇧F` =
+/// flip; `Enter` opens the popover of the selected line; `Tab` / `⇧Tab`
+/// walk the lines of the selected table; `R` = new relation from the
+/// selected table(s).
+fn relation_keys(ui: &egui::Ui, ds: &mut DesignState, canvas: &mut Canvas) {
+    use crate::keymap::{Cmd, consume, pressed};
+    let (enter, one, two, three, null, flip, new_rel) = ui.input(|i| {
+        (
+            pressed(i, Cmd::ErdOpenRelation),
+            pressed(i, Cmd::ErdOneToOne),
+            pressed(i, Cmd::ErdOneToMany),
+            pressed(i, Cmd::ErdManyToMany),
+            pressed(i, Cmd::ErdToggleRequired),
+            pressed(i, Cmd::ErdFlip),
+            pressed(i, Cmd::ErdNewRelation),
+        )
+    });
+    if let Some(Pop {
+        target: PopTarget::Fk(t, f),
+        ..
+    }) = ds.pop.clone()
+    {
+        if one || two {
+            let c = if one {
+                Cardinality::OneToOne
+            } else {
+                Cardinality::OneToMany
+            };
+            ds.note = ds.doc.set_cardinality(t, f, c).err();
+            if let Some(p) = ds.pop.as_mut() {
+                p.nm = None;
+            }
+        }
+        if three {
+            let name = nm_default(&ds.doc, t, f);
+            if let Some(p) = ds.pop.as_mut() {
+                p.nm = Some(name);
+            }
+        }
+        if null {
+            let req = ds.doc.fk(t, f).is_some_and(|x| x.parent_required);
+            ds.note = ds.doc.set_parent_required(t, f, !req).err();
+        }
+        if flip {
+            do_flip(ds, t, f);
+        }
+    } else if enter && let Some((t, f)) = ds.sel_fk {
+        ds.pop = Some(Pop::fk(t, f));
+    }
+    // Tab / ⇧Tab: the lines touching the selected table, in turn.
+    let table = canvas
+        .selected
+        .iter()
+        .next()
+        .and_then(|&i| ds.doc.tables.get(i))
+        .map(|t| t.id)
+        .filter(|_| canvas.selected.len() == 1);
+    if let Some(tid) = table {
+        let (next, prev) = ui.input_mut(|i| {
+            (
+                consume(i, Cmd::ErdNextRelation),
+                consume(i, Cmd::ErdPrevRelation),
+            )
+        });
+        if next || prev {
+            let lines: Vec<(u32, u32)> = ds
+                .doc
+                .tables
+                .iter()
+                .flat_map(|t| t.fks.iter().map(move |f| (t.id, f.id, f.ref_table)))
+                .filter(|(t, _, r)| *t == tid || *r == tid)
+                .map(|(t, f, _)| (t, f))
+                .collect();
+            if !lines.is_empty() {
+                let at = ds.sel_fk.and_then(|s| lines.iter().position(|x| *x == s));
+                let n = lines.len();
+                let k = match (at, next) {
+                    (None, true) => 0,
+                    (None, false) => n - 1,
+                    (Some(a), true) => (a + 1) % n,
+                    (Some(a), false) => (a + n - 1) % n,
+                };
+                ds.sel_fk = Some(lines[k]);
+                ds.pop = None;
+                if let Some(r) = ds
+                    .model
+                    .relations
+                    .iter()
+                    .find(|r| r.fk_id == Some(lines[k].1))
+                    && r.to < ds.rects.len()
+                    && r.from < ds.rects.len()
+                {
+                    let e = eg::edge(&ds.model, r, &ds.rects, Shown::All);
+                    canvas.center_on(eg::chip_center(&e));
+                }
+            }
+        }
+    }
+    if new_rel {
+        let sel: Vec<u32> = canvas
+            .selected
+            .iter()
+            .filter_map(|&i| ds.doc.tables.get(i).map(|t| t.id))
+            .collect();
+        let anchor = canvas
+            .anchor
+            .and_then(|i| ds.doc.tables.get(i))
+            .map(|t| t.id);
+        match sel.as_slice() {
+            [a, b] => {
+                let (child, parent) = if anchor == Some(*b) {
+                    (*b, *a)
+                } else {
+                    (*a, *b)
+                };
+                match ds.doc.add_relation(child, parent) {
+                    Some(f) => {
+                        ds.sel_fk = Some((child, f));
+                        ds.pop = Some(Pop::fk(child, f));
+                        canvas.selected.clear();
+                    }
+                    None => {
+                        ds.note = Some("the parent needs a one-column primary key".into());
+                    }
+                }
+            }
+            [child] => {
+                ds.pick = Some(Pick {
+                    what: PickFor::NewRelation(*child),
+                    table: None,
+                    at: canvas.view_rect().center(),
+                    fresh: true,
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `orders_customers` for an N:M made from FK `orders → customers`.
+fn nm_default(d: &Design, tid: u32, fid: u32) -> String {
+    let child = d.table(tid).map(|t| t.name.clone()).unwrap_or_default();
+    let parent = d
+        .fk(tid, fid)
+        .and_then(|f| d.table(f.ref_table))
+        .map(|t| t.name.clone())
+        .unwrap_or_default();
+    d.unique_table_name(&format!("{child}_{parent}"))
+}
+
+/// Flip (asks once when it would add a column).
+fn do_flip(ds: &mut DesignState, tid: u32, fid: u32) {
+    let asks = ds.doc.flip_adds_column(tid, fid);
+    let asked = ds.pop.as_ref().is_some_and(|p| p.flip_ask);
+    if asks.is_some() && !asked {
+        if let Some(p) = ds.pop.as_mut() {
+            p.flip_ask = true;
+        } else {
+            ds.pop = Some(Pop {
+                flip_ask: true,
+                ..Pop::fk(tid, fid)
+            });
+        }
+        return;
+    }
+    let parent = ds.doc.fk(tid, fid).map(|f| f.ref_table);
+    match (ds.doc.flip_fk(tid, fid), parent) {
+        (Some(g), Some(parent)) => {
+            ds.sel_fk = Some((parent, g));
+            ds.pop = Some(Pop {
+                fresh: false,
+                ..Pop::fk(parent, g)
+            });
+            ds.note = None;
+        }
+        _ => ds.note = Some("flip needs a one-column primary key on the child".into()),
+    }
+}
+
+/// What the relation form asks for.
+#[derive(Default)]
+struct FormOut {
+    /// Text field being edited (one undo step per field).
+    key: Option<egui::Id>,
+    /// "Details": show the side pane.
+    side: bool,
+    close: bool,
+}
+
+/// X3: the relation editor, in the popover (`compact`) and the side pane:
+/// cardinality, required both ways, on delete / update, name, columns,
+/// flip, delete. Every change is a document edit (one undo step).
+fn relation_form(
+    ui: &mut egui::Ui,
+    ds: &mut DesignState,
+    tid: u32,
+    fid: u32,
+    compact: bool,
+) -> FormOut {
+    let p = pal(ui);
+    let mut out = FormOut::default();
+    let engine = ds.doc.engine;
+    let (Some(t), Some(f)) = (ds.doc.table(tid).cloned(), ds.doc.fk(tid, fid).cloned()) else {
+        ds.sel_fk = None;
+        out.close = true;
+        return out;
+    };
+    let Some(rt) = ds.doc.table(f.ref_table).cloned() else {
+        out.close = true;
+        return out;
+    };
+    let names = |tab: &DTable, ids: &[u32]| -> Vec<String> {
+        ids.iter()
+            .filter_map(|i| tab.col(*i).map(|c| c.name.clone()))
+            .collect()
+    };
+    let (from, to) = (names(&t, &f.columns), names(&rt, &f.ref_columns));
+    let dim = |s: String| RichText::new(s).size(FS_SMALL).color(p.text_faint);
+    let (one, par) = (singular(&t.name), singular(&rt.name));
+    ui.label(
+        RichText::new(format!(
+            "{}.{}  →  {}.{}",
+            t.name,
+            from.join(", "),
+            rt.name,
+            to.join(", ")
+        ))
+        .monospace()
+        .color(p.text),
+    );
+    let a = if f.parent_required {
+        format!("Each {one} has one {par}")
+    } else {
+        format!("Each {one} has zero or one {par}")
+    };
+    let b = match (f.cardinality, f.child_required) {
+        (Cardinality::OneToOne, _) => format!("a {par} has at most one {one}"),
+        (_, true) => format!("a {par} has one or more {}", t.name),
+        _ => format!("a {par} has many {}", t.name),
+    };
+    ui.label(RichText::new(format!("{a} · {b}")).color(p.text_dim));
+
+    // Cardinality.
+    let nm_open = compact && ds.pop.as_ref().is_some_and(|x| x.nm.is_some());
+    let mut card = if nm_open {
+        Cardinality::ManyToMany
+    } else {
+        f.cardinality
+    };
+    let k = |c: crate::keymap::Cmd| crate::keymap::label(c);
+    let tips = [
+        format!(
+            "unique FK: a {par} has at most one {one} ({})",
+            k(crate::keymap::Cmd::ErdOneToOne)
+        ),
+        format!(
+            "a {par} has many {} ({})",
+            t.name,
+            k(crate::keymap::Cmd::ErdOneToMany)
+        ),
+        format!(
+            "many to many through a junction table ({})",
+            k(crate::keymap::Cmd::ErdManyToMany)
+        ),
+    ];
+    ui.horizontal(|ui| {
+        ui.label(dim("cardinality".into()));
+        if w::segmented(
+            ui,
+            &mut card,
+            &[
+                (Cardinality::OneToOne, "1:1", true, &tips[0]),
+                (Cardinality::OneToMany, "1:N", true, &tips[1]),
+                (Cardinality::ManyToMany, "N:M", true, &tips[2]),
+            ],
+        ) {
+            match card {
+                Cardinality::ManyToMany if compact => {
+                    let name = nm_default(&ds.doc, tid, fid);
+                    if let Some(x) = ds.pop.as_mut() {
+                        x.nm = Some(name);
+                    }
+                }
+                Cardinality::ManyToMany => {
+                    let name = nm_default(&ds.doc, tid, fid);
+                    match ds.doc.make_many_to_many(tid, fid, Some(&name)) {
+                        Some(_) => {
+                            ds.sel_fk = None;
+                            out.close = true;
+                        }
+                        None => {
+                            ds.note =
+                                Some("N:M needs a one-column primary key on both tables".into())
+                        }
+                    }
+                }
+                c => {
+                    if let Some(x) = ds.pop.as_mut() {
+                        x.nm = None;
+                    }
+                    ds.note = ds.doc.set_cardinality(tid, fid, c).err();
+                }
+            }
+        }
+    });
+    if nm_open {
+        let mut name = ds
+            .pop
+            .as_ref()
+            .and_then(|x| x.nm.clone())
+            .unwrap_or_default();
+        let mut create = false;
+        ui.horizontal(|ui| {
+            ui.label(dim("junction".into()));
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut name)
+                    .desired_width(150.0)
+                    .id_salt("erd_nm_name"),
+            );
+            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                create = true;
+            }
+            if w::primary_button(ui, !name.trim().is_empty(), icon::PLUS, "Create").clicked() {
+                create = true;
+            }
+        });
+        ui.label(dim(format!(
+            "new table {} with {}_id + {}_id; this FK goes, its column stays",
+            name.trim(),
+            one,
+            par
+        )));
+        if let Some(x) = ds.pop.as_mut() {
+            x.nm = Some(name.clone());
+        }
+        if create {
+            match ds.doc.make_many_to_many(tid, fid, Some(&name)) {
+                Some(j) => {
+                    ds.sel_fk = None;
+                    ds.pop = Some(Pop {
+                        target: PopTarget::Junction(j),
+                        fresh: false,
+                        flip_ask: false,
+                        nm: None,
+                    });
+                }
+                None => ds.note = Some("N:M needs a one-column primary key on both tables".into()),
+            }
+            return out;
+        }
+    }
+
+    // Required, both ways.
+    let mut req = f.parent_required;
+    if ui
+        .checkbox(&mut req, format!("Every {one} must have a {par}"))
+        .on_hover_text(format!(
+            "NOT NULL on {} ({})",
+            from.join(", "),
+            k(crate::keymap::Cmd::ErdToggleRequired)
+        ))
+        .changed()
+    {
+        ds.note = ds.doc.set_parent_required(tid, fid, req).err();
+    }
+    ui.label(dim(if req {
+        format!("    {} is NOT NULL", from.join(", "))
+    } else {
+        format!("    {} may be NULL", from.join(", "))
+    }));
+    let mut child_req = f.child_required;
+    if ui
+        .checkbox(
+            &mut child_req,
+            format!("Every {par} has at least one {one}"),
+        )
+        .on_hover_text("SQL cannot enforce this; it only changes the line's mark")
+        .changed()
+        && let Some(x) = ds.doc.fk_mut(tid, fid)
+    {
+        x.child_required = child_req;
+    }
+    ui.label(dim("    documentation only, no SQL".into()));
+
+    // Rules, name, columns.
+    egui::Grid::new(("erd_rel_grid", compact))
+        .num_columns(2)
+        .spacing([S2, 5.0])
+        .show(ui, |ui| {
+            if let Some(x) = ds.doc.fk_mut(tid, fid) {
+                ui.label(dim("on delete".into()));
+                action_combo(ui, &format!("rel_del_{compact}"), &mut x.on_delete);
+                ui.end_row();
+                ui.label(dim("on update".into()));
+                action_combo(ui, &format!("rel_upd_{compact}"), &mut x.on_update);
+                ui.end_row();
+                ui.label(dim("name".into()));
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut x.name)
+                        .desired_width(200.0)
+                        .id_salt(("rel_name", compact)),
+                );
+                field(ui, r, &mut out.key);
+                ui.end_row();
+            }
+            if f.columns.len() == 1 {
+                let pick = |ui: &mut egui::Ui, salt: &str, tab: &DTable, cur: u32| -> Option<u32> {
+                    let mut chosen = None;
+                    egui::ComboBox::from_id_salt((salt, compact))
+                        .selected_text(tab.col(cur).map(|c| c.name.clone()).unwrap_or_default())
+                        .width(150.0)
+                        .show_ui(ui, |ui| {
+                            for c in &tab.columns {
+                                if ui.selectable_label(c.id == cur, &c.name).clicked()
+                                    && c.id != cur
+                                {
+                                    chosen = Some(c.id);
+                                }
+                            }
+                        });
+                    chosen
+                };
+                ui.label(dim(format!("{} column", t.name)));
+                if let Some(c) = pick(ui, "rel_child_col", &t, f.columns[0]) {
+                    ds.note = ds.doc.retarget_fk(tid, fid, End::Child, (tid, c)).err();
+                }
+                ui.end_row();
+                ui.label(dim(format!("{} column", rt.name)));
+                if let Some(c) = pick(ui, "rel_parent_col", &rt, f.ref_columns[0]) {
+                    ds.note = ds.doc.retarget_fk(tid, fid, End::Parent, (rt.id, c)).err();
+                }
+                ui.end_row();
+            }
+        });
+
+    // Warnings.
+    let warn = |ui: &mut egui::Ui, text: String| {
+        ui.label(
+            RichText::new(format!("{}  {text}", icon::WARNING))
+                .size(FS_SMALL)
+                .color(p.yolk_text),
+        );
+    };
+    if f.on_delete == FkAction::SetNull && f.parent_required {
+        warn(ui, "on delete set null needs a nullable FK column".into());
+        if ui.small_button("Make it nullable").clicked() {
+            ds.note = ds.doc.set_parent_required(tid, fid, false).err();
+        }
+    }
+    let ref_unique = {
+        let fake = crate::erd::design::DFk {
+            columns: f.ref_columns.clone(),
+            ..Default::default()
+        };
+        Design::fk_unique(&rt, &fake)
+    };
+    if !ref_unique {
+        warn(
+            ui,
+            format!(
+                "{}.{} must be unique: add a unique constraint",
+                rt.name,
+                to.join(", ")
+            ),
+        );
+    }
+    for (c, r) in f.columns.iter().zip(&f.ref_columns) {
+        if let (Some(c), Some(r)) = (t.col(*c), rt.col(*r)) {
+            let (a, b) = (
+                crate::erd::design::effective(engine, c).0,
+                crate::erd::design::effective(engine, r).0,
+            );
+            if a != b {
+                warn(
+                    ui,
+                    format!("types differ: {} {a} vs {} {b}", c.name, r.name),
+                );
+            }
+        }
+    }
+    if let Some(n) = &ds.note {
+        warn(ui, n.clone());
+    }
+
+    // Buttons.
+    ui.add_space(2.0);
+    let asks = ds.doc.flip_adds_column(tid, fid);
+    let asked = ds.pop.as_ref().is_some_and(|x| x.flip_ask);
+    if asked && let Some(col) = &asks {
+        ui.label(dim(format!(
+            "Flip adds the column {col}. Click Flip again to go on."
+        )));
+    }
+    ui.horizontal(|ui| {
+        if ui
+            .button(format!("{}  Flip", icon::ARROWS_LEFT_RIGHT))
+            .on_hover_text(format!(
+                "the FK moves to {} and points at {} ({})",
+                rt.name,
+                t.name,
+                k(crate::keymap::Cmd::ErdFlip)
+            ))
+            .clicked()
+        {
+            do_flip(ds, tid, fid);
+        }
+        let del =
+            egui::Button::new(RichText::new(format!("{}  Delete", icon::TRASH)).color(p.danger));
+        if ui
+            .add(del)
+            .on_hover_text(format!(
+                "remove this foreign key ({})",
+                k(crate::keymap::Cmd::ErdDelete)
+            ))
+            .clicked()
+        {
+            ds.doc.remove_fk(tid, fid);
+            ds.sel_fk = None;
+            out.close = true;
+        }
+        if compact
+            && ui
+                .button(format!("Details {}", icon::CARET_RIGHT))
+                .clicked()
+        {
+            out.side = true;
+        }
+    });
+    out
+}
+
+/// X3: the popover pinned to the selected line's chip. Returns the text
+/// field being edited and whether to show the side pane.
+fn relation_popover(
+    ui: &mut egui::Ui,
+    ds: &mut DesignState,
+    canvas: &Canvas,
+) -> (Option<egui::Id>, bool) {
+    let Some(pop) = ds.pop.clone() else {
+        return (None, false);
+    };
+    let k = match pop.target {
+        PopTarget::Fk(_, f) => ds.model.relations.iter().position(|r| r.fk_id == Some(f)),
+        PopTarget::Junction(t) => ds.doc.index_of(t).and_then(|j| {
+            ds.model
+                .relations
+                .iter()
+                .position(|r| r.junction == Some(j))
+        }),
+    };
+    let anchor = k.and_then(|k| {
+        let r = &ds.model.relations[k];
+        (r.from < ds.rects.len() && r.to < ds.rects.len())
+            .then(|| eg::chip_center(&eg::edge(&ds.model, r, &ds.rects, Shown::All)))
+    });
+    let at = match (anchor, pop.target) {
+        (Some(a), _) => canvas.world_to_screen(a),
+        // A junction drawn expanded: pin to its card.
+        (None, PopTarget::Junction(t)) => match ds.doc.index_of(t).and_then(|i| ds.rects.get(i)) {
+            Some(r) => canvas.world_to_screen(r.right_center()),
+            None => {
+                ds.pop = None;
+                return (None, false);
+            }
+        },
+        (None, _) => {
+            ds.pop = None;
+            return (None, false);
+        }
+    };
+    let title = match pop.target {
+        PopTarget::Fk(..) => format!("{}  Relation", icon::LINK),
+        PopTarget::Junction(_) => format!("{}  Many to many", icon::LINK),
+    };
+    let mut form = FormOut::default();
+    let shown = crate::ui::dialog::popover(
+        ui.ctx(),
+        ui.scope_id().with("erd_rel_pop"),
+        at,
+        canvas.view_rect(),
+        &title,
+        330.0,
+        pop.fresh,
+        |ui| match pop.target {
+            PopTarget::Fk(t, f) => form = relation_form(ui, ds, t, f, true),
+            PopTarget::Junction(t) => form.close = junction_form(ui, ds, t),
+        },
+    );
+    if let Some(x) = ds.pop.as_mut() {
+        x.fresh = false;
+    }
+    if shown.close || form.close {
+        ds.pop = None;
+        ds.note = None;
+    }
+    (form.key, form.side)
+}
+
+/// X3: a collapsed junction table: what it links, delete it.
+fn junction_form(ui: &mut egui::Ui, ds: &mut DesignState, tid: u32) -> bool {
+    let p = pal(ui);
+    let Some(t) = ds.doc.table(tid).cloned() else {
+        return true;
+    };
+    let ends: Vec<String> = t
+        .fks
+        .iter()
+        .filter_map(|f| ds.doc.table(f.ref_table).map(|r| r.name.clone()))
+        .collect();
+    ui.label(RichText::new(ends.join("  ⇄  ")).monospace().color(p.text));
+    ui.label(
+        RichText::new(format!(
+            "through the junction table {} ({} columns, primary key of both FKs). \
+             Turn off Collapse N:M to edit it like any table.",
+            t.name,
+            t.columns.len()
+        ))
+        .color(p.text_dim),
+    );
+    let mut close = false;
+    ui.horizontal(|ui| {
+        if ui
+            .button(format!("{}  Select table", icon::TABLE))
+            .clicked()
+        {
+            ask_select(ui, tid);
+            close = true;
+        }
+        if ui
+            .add(egui::Button::new(
+                RichText::new(format!("{}  Delete N:M", icon::TRASH)).color(p.danger),
+            ))
+            .on_hover_text("drop the junction table")
+            .clicked()
+        {
+            ds.doc.remove_table(tid);
+            close = true;
+        }
+    });
+    close
+}
+
+/// X3: a drag dropped on a card header or empty canvas: choose the column
+/// (or table, then its primary key) from a list.
+fn pick_popup(ui: &mut egui::Ui, ds: &mut DesignState, canvas: &Canvas) {
+    let Some(pick) = ds.pick else {
         return;
     };
-    let mut open = true;
-    let mut done = false;
-    egui::Window::new("New foreign key")
-        .id(ui.scope_id().with("erd_fk_popup"))
-        .fixed_pos(at + vec2(12.0, 12.0))
-        .collapsible(false)
-        .resizable(false)
-        .open(&mut open)
-        .show(ui.ctx(), |ui| {
-            let Some(fk) = ds
-                .doc
-                .table_mut(tid)
-                .and_then(|t| t.fks.iter_mut().find(|f| f.id == fid))
-            else {
-                done = true;
-                return;
-            };
-            ui.label(RichText::new(&fk.name).monospace());
-            egui::Grid::new("erd_fk_popup_grid")
-                .num_columns(2)
-                .show(ui, |ui| {
-                    ui.label("on delete");
-                    action_combo(ui, "fkp_del", &mut fk.on_delete);
-                    ui.end_row();
-                    ui.label("on update");
-                    action_combo(ui, "fkp_upd", &mut fk.on_update);
-                    ui.end_row();
-                });
-            ui.horizontal(|ui| {
-                if ui.button(format!("{}  OK", icon::CHECK)).clicked() {
-                    done = true;
-                }
-                if ui.button(format!("{}  Remove", icon::TRASH)).clicked() {
-                    if let Some(t) = ds.doc.table_mut(tid) {
-                        t.fks.retain(|f| f.id != fid);
+    let pk_of = |d: &Design, t: u32| {
+        d.table(t)
+            .and_then(|t| t.columns.iter().find(|c| c.pk))
+            .map(|c| c.id)
+    };
+    let mut chosen: Option<(u32, Option<u32>)> = None;
+    let title = match (pick.what, pick.table) {
+        (PickFor::NewRelation(_), _) => "Reference which table?".to_owned(),
+        (_, None) => "Pick a table".to_owned(),
+        (_, Some(t)) => format!(
+            "Pick a column of {}",
+            ds.doc.table(t).map(|t| t.name.clone()).unwrap_or_default()
+        ),
+    };
+    let shown = crate::ui::dialog::popover(
+        ui.ctx(),
+        ui.scope_id().with("erd_pick"),
+        pick.at,
+        canvas.view_rect(),
+        &title,
+        240.0,
+        pick.fresh,
+        |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(260.0)
+                .show(ui, |ui| match pick.table {
+                    None => {
+                        for t in &ds.doc.tables {
+                            let skip = matches!(pick.what, PickFor::NewRelation(c) if c == t.id);
+                            if !skip
+                                && ui
+                                    .add(
+                                        egui::Button::new(format!("{}  {}", icon::TABLE, t.name))
+                                            .frame_when_inactive(false),
+                                    )
+                                    .clicked()
+                            {
+                                chosen = Some((t.id, None));
+                            }
+                        }
                     }
-                    ds.sel_fk = None;
-                    done = true;
-                }
-            });
-        });
-    if done || !open {
-        ds.fk_popup = None;
+                    Some(tid) => {
+                        if let Some(t) = ds.doc.table(tid) {
+                            let mut cols: Vec<&crate::erd::design::DColumn> =
+                                t.columns.iter().collect();
+                            cols.sort_by_key(|c| !c.pk);
+                            for c in cols {
+                                let g = if c.pk { icon::KEY } else { icon::COLUMNS };
+                                if ui
+                                    .add(
+                                        egui::Button::new(format!("{g}  {}", c.name))
+                                            .frame_when_inactive(false),
+                                    )
+                                    .clicked()
+                                {
+                                    chosen = Some((tid, Some(c.id)));
+                                }
+                            }
+                        }
+                    }
+                });
+        },
+    );
+    if let Some(x) = ds.pick.as_mut() {
+        x.fresh = false;
+    }
+    if shown.close {
+        ds.pick = None;
+    }
+    let Some((table, col)) = chosen else {
+        return;
+    };
+    ds.pick = None;
+    let col = col.or_else(|| pk_of(&ds.doc, table));
+    match (pick.what, col) {
+        (PickFor::Link(ct, cc), Some(c)) => {
+            if let Some(f) = ds.doc.add_fk((ct, cc), (table, c)) {
+                ds.sel_fk = Some((ct, f));
+                ds.pop = Some(Pop::fk(ct, f));
+            }
+        }
+        (PickFor::End(t, f, end), Some(c)) => {
+            ds.note = ds.doc.retarget_fk(t, f, end, (table, c)).err();
+            ds.sel_fk = Some((t, f));
+            ds.pop = Some(Pop::fk(t, f));
+        }
+        (PickFor::NewRelation(child), _) => match ds.doc.add_relation(child, table) {
+            Some(f) => {
+                ds.sel_fk = Some((child, f));
+                ds.pop = Some(Pop::fk(child, f));
+            }
+            None => ds.note = Some("the parent needs a one-column primary key".into()),
+        },
+        _ => ds.note = Some("that table has no primary key: pick a column".into()),
     }
 }
 
@@ -1309,33 +2220,9 @@ fn fk_editor(ui: &mut egui::Ui, ds: &mut DesignState, tid: u32, fid: u32) -> Opt
         ui.label(RichText::new(format!("({})", to.join(", "))).color(p.text_dim));
     });
     ui.add_space(S2);
-    let fk = ds
-        .doc
-        .table_mut(tid)
-        .and_then(|t| t.fks.iter_mut().find(|f| f.id == fid))?;
-    egui::Grid::new("erd_fk_grid")
-        .num_columns(2)
-        .spacing([S2, 6.0])
-        .show(ui, |ui| {
-            ui.label("name");
-            let r = ui.add(egui::TextEdit::singleline(&mut fk.name).desired_width(220.0));
-            field(ui, r, &mut key);
-            ui.end_row();
-            ui.label("on delete");
-            action_combo(ui, "fk_del", &mut fk.on_delete);
-            ui.end_row();
-            ui.label("on update");
-            action_combo(ui, "fk_upd", &mut fk.on_update);
-            ui.end_row();
-        });
-    ui.add_space(S2);
-    if ui
-        .button(format!("{}  Delete foreign key", icon::TRASH))
-        .clicked()
-        && let Some(t) = ds.doc.table_mut(tid)
-    {
-        t.fks.retain(|x| x.id != fid);
-        ds.sel_fk = None;
+    let out = relation_form(ui, ds, tid, fid, false);
+    if out.key.is_some() {
+        key = out.key;
     }
     key
 }
@@ -1577,39 +2464,98 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
     }
     ui.add_space(S2);
 
-    // ---- foreign keys of this table
-    let fks: Vec<(u32, String, String)> = {
-        let t = &ds.doc.tables[i];
-        t.fks
-            .iter()
-            .map(|f| {
-                let rn = ds
-                    .doc
-                    .table(f.ref_table)
-                    .map(|r| r.name.clone())
-                    .unwrap_or_default();
-                (f.id, f.name.clone(), rn)
-            })
-            .collect()
-    };
+    // ---- relations of this table (X3: both directions, framed rows)
+    let rels: Vec<(u32, u32, String)> = ds
+        .doc
+        .tables
+        .iter()
+        .flat_map(|t| t.fks.iter().map(move |f| (t, f)))
+        .filter(|(t, f)| t.id == tid || f.ref_table == tid)
+        .map(|(t, f)| {
+            let rt = ds.doc.table(f.ref_table);
+            let cols = |tab: Option<&DTable>, ids: &[u32]| {
+                ids.iter()
+                    .filter_map(|i| tab.and_then(|x| x.col(*i)).map(|c| c.name.clone()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let mut text = format!(
+                "{}.{} → {}.{} · {}",
+                t.name,
+                cols(Some(t), &f.columns),
+                rt.map(|r| r.name.clone()).unwrap_or_default(),
+                cols(rt, &f.ref_columns),
+                f.cardinality.label()
+            );
+            if f.on_delete != FkAction::NoAction {
+                text.push_str(&format!(" · {}", f.on_delete.sql()));
+            }
+            (t.id, f.id, text)
+        })
+        .collect();
     ui.label(
-        RichText::new(format!("Foreign keys  {}", fks.len()))
+        RichText::new(format!("Relations  {}", rels.len()))
             .family(semibold())
             .color(p.text_dim),
     );
-    if fks.is_empty() {
-        ui.label(dim("drag a column's edge dot onto another table's column"));
+    if rels.is_empty() {
+        ui.label(dim(
+            "drag a column's edge dot onto another table's column, or type one below",
+        ));
     }
-    for (fid, name, rn) in fks {
-        if ui
-            .add(
-                egui::Button::new(format!("{}  {name} → {rn}", icon::LINK))
-                    .frame_when_inactive(false),
-            )
-            .clicked()
-        {
-            ds.sel_fk = Some((tid, fid));
+    for (t, f, text) in rels {
+        let r = Frame::new()
+            .stroke(egui::Stroke::new(1.0, p.border))
+            .corner_radius(CornerRadius::same(crate::ui::tokens::RADIUS))
+            .inner_margin(Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(format!("{}  {text}", icon::LINK))
+                        .size(FS_SMALL)
+                        .color(p.text),
+                );
+            })
+            .response
+            .interact(Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("edit this relation");
+        if r.clicked() {
+            ds.sel_fk = Some((t, f));
+            ds.pop = Some(Pop::fk(t, f));
         }
+    }
+    ui.add_space(S1);
+    ui.label(dim("Add relation"));
+    let r = ui
+        .add(
+            egui::TextEdit::singleline(&mut ds.inline)
+                .hint_text("customer_id > customers.id")
+                .desired_width(f32::INFINITY)
+                .font(TextStyle::Monospace)
+                .id_salt(("erd_inline_ref", tid)),
+        )
+        .on_hover_text(
+            "column > table.column: many to one · - one to one · < one to many · <> many to many",
+        );
+    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !ds.inline.trim().is_empty() {
+        match ds.doc.apply_inline_ref(tid, &ds.inline.clone()) {
+            Ok((t, f)) => {
+                ds.inline.clear();
+                ds.inline_err = None;
+                if f != 0 {
+                    ds.sel_fk = Some((t, f));
+                }
+            }
+            Err(e) => ds.inline_err = Some(e),
+        }
+    }
+    if let Some(e) = &ds.inline_err {
+        ui.label(
+            RichText::new(format!("{}  {e}", icon::WARNING))
+                .size(FS_SMALL)
+                .color(p.yolk_text),
+        );
     }
     ui.add_space(S3);
     if ui
@@ -1647,6 +2593,42 @@ mod tests {
         assert!(ds.undo() && ds.undo());
         assert!(ds.doc.tables.is_empty());
         assert!(!ds.undo());
+    }
+
+    #[test]
+    fn relation_edits_are_one_undo_step_each() {
+        let mut d = Design::new("d", Engine::Postgres, "public");
+        demo_bakery(&mut d);
+        let mut ds = DesignState::new(d);
+        let (tid, fid) = ds
+            .doc
+            .tables
+            .iter()
+            .find_map(|t| t.fks.first().map(|f| (t.id, f.id)))
+            .unwrap();
+        let tables = ds.doc.tables.len();
+        // 1:N -> 1:1 is one step.
+        let before = ds.doc.clone();
+        ds.doc
+            .set_cardinality(tid, fid, Cardinality::OneToOne)
+            .unwrap();
+        ds.changed(before, None, 0.0);
+        // Making it N:M (new junction + FK dropped) is one step too.
+        let before = ds.doc.clone();
+        assert!(ds.doc.make_many_to_many(tid, fid, Some("j")).is_some());
+        ds.changed(before, None, 0.0);
+        assert_eq!(ds.doc.tables.len(), tables + 1);
+        assert!(ds.undo());
+        assert_eq!(ds.doc.tables.len(), tables);
+        assert_eq!(
+            ds.doc.fk(tid, fid).unwrap().cardinality,
+            Cardinality::OneToOne
+        );
+        assert!(ds.undo());
+        assert_eq!(
+            ds.doc.fk(tid, fid).unwrap().cardinality,
+            Cardinality::OneToMany
+        );
     }
 
     #[test]

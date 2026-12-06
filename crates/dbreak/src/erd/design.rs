@@ -12,14 +12,6 @@
 //! Saved as `<workspace>/erd/<name>.design.json`: versioned, plain structs
 //! in declaration order (stable keys), vectors in user order.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "X3: the relation UI uses these from the next commit"
-    )
-)]
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};

@@ -170,3 +170,94 @@ pub fn confirm_key(ui: &Ui, danger: bool) -> bool {
 pub fn command_enter(ui: &Ui) -> bool {
     ui.input(|i| i.key_pressed(Key::Enter) && i.modifiers.command)
 }
+
+/// What one frame of a popover came to.
+pub struct Popped {
+    /// Esc, the × or a click outside it: close.
+    pub close: bool,
+}
+
+/// X3: a non-modal popover pinned next to a screen point (a line on the
+/// ERD canvas): the dialog frame without a scrim, a small header with
+/// title and ×, kept inside `bounds`. Esc or a click outside closes it
+/// (`fresh`: opened this frame, so the opening click does not count).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one call site per popover; plain arguments read best"
+)]
+pub fn popover(
+    ctx: &egui::Context,
+    id: egui::Id,
+    at: egui::Pos2,
+    bounds: egui::Rect,
+    title: &str,
+    width: f32,
+    fresh: bool,
+    body: impl FnOnce(&mut Ui),
+) -> Popped {
+    let p = pal_ctx(ctx);
+    let mut close_x = false;
+    // Right of and below the point, flipped when it would leave `bounds`.
+    let guess = egui::vec2(width + 24.0, 360.0);
+    let x = if at.x + 14.0 + guess.x > bounds.right() {
+        (at.x - 14.0 - guess.x).max(bounds.left())
+    } else {
+        at.x + 14.0
+    };
+    let y = (at.y - 24.0).clamp(bounds.top(), (bounds.bottom() - guess.y).max(bounds.top()));
+    let frame = Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0, p.border_strong))
+        .corner_radius(CornerRadius::same(RADIUS + 2))
+        .inner_margin(Margin::symmetric(12, 10))
+        .shadow(egui::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(90),
+        });
+    let r = egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(egui::pos2(x, y))
+        .fade_in(false)
+        .constrain_to(bounds)
+        .show(ctx, |ui| {
+            frame
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(title).family(semibold()).color(p.text));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(icon::X).size(13.0))
+                                        .frame_when_inactive(false)
+                                        .min_size(egui::vec2(22.0, 20.0)),
+                                )
+                                .on_hover_text("Close (Esc)")
+                                .clicked()
+                            {
+                                close_x = true;
+                            }
+                        });
+                    });
+                    body(ui)
+                })
+                .inner
+        });
+    let rect = r.response.rect;
+    let any_popup = egui::Popup::is_any_open(ctx);
+    let esc = !any_popup && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    let outside = !fresh
+        && !any_popup
+        && ctx.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|q| !rect.expand(4.0).contains(q))
+        });
+    Popped {
+        close: close_x || esc || outside,
+    }
+}

@@ -1220,7 +1220,10 @@ impl DBreakApp {
             self.editor_demo(ctx, &mode);
             return;
         }
-        if mode == "design" || mode == "design-alter" {
+        if matches!(
+            mode.as_str(),
+            "design" | "design-alter" | "design-relation" | "design-nm"
+        ) {
             self.design_demo(ctx, &mode);
             return;
         }
@@ -5055,6 +5058,8 @@ impl DBreakApp {
                         "paste-rows",
                         "design",
                         "design-alter",
+                        "design-relation",
+                        "design-nm",
                         "compare",
                         "compare-window",
                         "format",

@@ -9,6 +9,32 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X3 — relation editing on the line
+- Every ERD line has a `1:N` / `1:1` / `N:M` chip at its middle (≥ 22×15 px
+  at any zoom, drawn above cards, pointer cursor; red dot = on delete
+  cascade). Line hit area widened to 8 px. Toolbar toggles `N:M` (collapse
+  junction tables into one line) and `1:N` (chips on / off).
+- Design mode: clicking a chip or line opens a popover pinned to it:
+  cardinality 1:1 / 1:N / N:M (N:M asks for the junction name), "Every
+  order must have a customer" (NOT NULL) and "Every customer has at least
+  one order" (documentation only), on delete / on update, constraint name,
+  child and parent column, warnings (SET NULL on NOT NULL with a fix,
+  non-unique target, type mismatch), Flip (asks first when it adds a
+  column), Delete, Details. The side pane uses the same form.
+- Drag either end handle of the selected line onto another column to
+  retarget the FK; dropping on a header or empty canvas opens a picker.
+- Side pane: every relation of the selected table as a framed row (click
+  to edit), plus an "Add relation" box: `customer_id > customers.id`
+  (`>` many-to-one, `-` one-to-one, `<` one-to-many, `<>` many-to-many).
+- Keys (`keymap.rs`, area ERD): `R` new relation (two tables selected: the
+  first clicked references the other; one: pick the parent), `Enter` edit
+  the selected line, `1` / `2` / `3` and `N` / `⇧F` while the popover is
+  open, `Tab` / `⇧Tab` walk the lines of the selected table.
+- Schema (read-only) ERD: clicking a line shows the relation in words with
+  "Edit in Design mode" (seeds a design and opens that FK).
+- Each relation edit is one undo step. Demos `design-relation` →
+  `x3-relation.png`, `design-nm` → `x3-nm.png`.
+
 ### X3 — relation model and crow's feet
 - Diagram lines map to design FKs by a stable `fk_id`, no longer by name:
   two FKs with the same (or an empty) name each select their own line.
