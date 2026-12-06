@@ -28,6 +28,7 @@ mod assistant;
 mod chart;
 mod compare;
 mod confirm;
+mod datagen_win;
 mod design;
 mod design_code;
 mod editor;
@@ -125,6 +126,12 @@ impl Pending {
     }
 }
 
+/// X6: when a Load distinct values result came, and its (value, count) rows.
+type DistinctEntry = (std::time::Instant, Vec<(Option<String>, i64)>);
+
+/// X6: seconds a Load distinct values result is reused.
+const DISTINCT_TTL: f64 = 300.0;
+
 /// What one frame of a result view asks the app to do afterwards.
 #[derive(Default)]
 struct ResultOut {
@@ -212,6 +219,8 @@ struct ResultTab {
     plan: Option<plan::Plan>,
     /// X6: Tree / Graph / Compare and the graph camera.
     plan_ui: plan_graph::PlanUi,
+    /// X6: the next page arriving is appended (Fetch more).
+    append_next: bool,
     /// Hidden from the in-editor results list (the tab stays).
     inline_hidden: bool,
     /// Column statistics panel open.
@@ -675,6 +684,8 @@ pub struct DBreakApp {
     /// X1: common values per (source, schema, table, column) for value
     /// suggestions, the ones being fetched, and a counter bumped on arrival.
     value_cache: HashMap<(String, String, String, String), Vec<String>>,
+    /// X6: Load distinct values results by source id + query: (time, rows).
+    distinct_cache: HashMap<String, DistinctEntry>,
     value_pending: HashSet<(String, String, String, String)>,
     value_gen: u64,
     /// `value_gen` the open popups were built with.
@@ -769,6 +780,8 @@ pub struct DBreakApp {
 
     // ---- W3b schema compare
     compare_dlg: Option<compare::CompareDlg>,
+    /// X6: the Generate data window.
+    gen_win: Option<Box<datagen_win::GenWin>>,
     /// X5: `Import migrations…` (ERD Design mode).
     migrations_dlg: Option<migrations::MigrationsDlg>,
     /// X5: `Export migration…`.
@@ -1064,6 +1077,7 @@ impl DBreakApp {
             demo_force_complete: false,
             recent_completions: Vec::new(),
             value_cache: HashMap::new(),
+            distinct_cache: HashMap::new(),
             value_pending: HashSet::new(),
             value_gen: 0,
             value_gen_seen: 0,
@@ -1124,6 +1138,7 @@ impl DBreakApp {
             focus_erd: None,
             erd_png: None,
             compare_dlg: None,
+            gen_win: None,
             migrations_dlg: None,
             export_mig_dlg: None,
             compares: Vec::new(),
@@ -1532,6 +1547,65 @@ impl DBreakApp {
         // replies (FakeProvider: no network, no key).
         if matches!(mode.as_str(), "assistant" | "ai-error" | "settings-ai") {
             self.assistant_demo(&mode);
+            return;
+        }
+        // X6 "fetch-more": public.orders, then Fetch more twice (rows
+        // appended under the first page; read-only).
+        if mode == "fetch-more" {
+            let ready = |app: &Self| {
+                app.consoles[app.active]
+                    .tabs
+                    .last()
+                    .is_some_and(|t| t.page.is_some() && !t.running)
+            };
+            match self.demo_state {
+                0 if !self.tables().is_empty() => {
+                    self.page_size = 200;
+                    self.open_table("public".into(), "orders".into());
+                    self.demo_state = 1;
+                }
+                1 | 2 if ready(self) => {
+                    let i = self.consoles[self.active].tabs.len() - 1;
+                    let next = self.consoles[self.active].tabs[i]
+                        .page
+                        .as_ref()
+                        .map_or(0, |p| p.offset + p.rows.len());
+                    self.consoles[self.active].tabs[i].append_next = true;
+                    self.reload_page(i, next);
+                    self.demo_state = if self.demo_state == 1 { 2 } else { 4 };
+                }
+                4 if ready(self) => {
+                    let i = self.consoles[self.active].tabs.len() - 1;
+                    let t = &mut self.consoles[self.active].tabs[i];
+                    t.scroll_to = Some(590);
+                    t.selected = Some((590, 1));
+                    self.demo_state = 3;
+                }
+                _ => {}
+            }
+            return;
+        }
+        // X6 "generator": Generate data… on shop.orders with its parents
+        // switched on (window only: nothing is applied).
+        if mode == "generator" {
+            if self.demo_state == 0
+                && let Some(si) = self.csrc(self.active)
+                && self.sources[si]
+                    .tables
+                    .iter()
+                    .any(|t| t.schema == "shop" && t.name == "orders")
+            {
+                self.open_generator(si, "shop", "orders");
+                if let Some(g) = self.gen_win.as_mut() {
+                    for t in &mut g.plan.tables {
+                        t.include = true;
+                        t.rows = if t.name == "orders" { 200 } else { 50 };
+                    }
+                    g.plan.batch = 50;
+                    g.dirty = true;
+                }
+                self.demo_state = 3;
+            }
             return;
         }
         // X6 "explain-graph": explain analyze a join → Graph view.
@@ -2498,7 +2572,16 @@ impl DBreakApp {
                             // "explain (…) select …" → "plan: select …"
                             t.title = format!("plan: {}", tab_title(plan::strip_explain(&t.sql)));
                         }
-                        t.page = Some(page);
+                        // X6 Fetch more: the next rows go under the loaded ones.
+                        let append = std::mem::take(&mut t.append_next);
+                        match t.page.as_mut() {
+                            Some(old) if append && page.offset == old.offset + old.rows.len() => {
+                                old.rows.extend(page.rows);
+                                old.total = page.total.max(old.offset + old.rows.len());
+                                old.precise = page.precise;
+                            }
+                            _ => t.page = Some(page),
+                        }
                         t.error = None;
                         t.affected = None;
                         t.elapsed_ms = elapsed_ms;
@@ -2648,7 +2731,7 @@ impl DBreakApp {
                 self.import_response(r);
             }
             r @ Response::DdlApplied { .. } => {
-                if !self.structure_applied(&r) {
+                if !self.structure_applied(&r) && !self.generator_applied(&r) {
                     self.design_applied(r);
                 }
             }
@@ -4153,6 +4236,16 @@ impl DBreakApp {
         let mut o = ResultOut::default();
         let csrc = self.csrc(self.active);
         let flavor = self.flavor(self.active);
+        // X6: the catalog row estimate of an explorer table (pager).
+        let estimate = self.consoles[self.active].tabs[active]
+            .table()
+            .filter(|(_, _, from_console)| !from_console)
+            .and_then(|(s, n, _)| {
+                self.tables()
+                    .iter()
+                    .find(|x| x.schema == s && x.name == n)
+                    .and_then(|x| x.row_estimate)
+            });
         {
             let t = &mut self.consoles[self.active].tabs[active];
             let table_name = t
@@ -4669,7 +4762,7 @@ impl DBreakApp {
                     }
                 });
                 let shown = view_rows.len();
-                let pg = table::pager(ui, t, shown, page_size);
+                let pg = table::pager(ui, t, shown, page_size, estimate);
                 if pg.nav.is_some() {
                     o.nav = pg.nav;
                 }
@@ -4690,8 +4783,23 @@ impl DBreakApp {
                         let text = t.row_text.get(&name).cloned().unwrap_or_default();
                         let mut vp = table::ValuePick::new(name.clone(), at, &text, !server);
                         if server {
-                            o.value_pick_sql =
-                                table::value_pick_sql(t, dialect, &name).map(|sql| (t.uid, sql));
+                            // X6: distinct values are cached per source +
+                            // query for DISTINCT_TTL seconds.
+                            if let Some(sql) = table::value_pick_sql(t, dialect, &name) {
+                                let key = format!("{}\u{1f}{sql}", t.source_id);
+                                match self.distinct_cache.get(&key) {
+                                    Some((at, items))
+                                        if at.elapsed().as_secs_f64() < DISTINCT_TTL =>
+                                    {
+                                        vp.items = Some(items.clone());
+                                        vp.cached = true;
+                                    }
+                                    _ => {
+                                        vp.cache_key = Some(key);
+                                        o.value_pick_sql = Some((t.uid, sql));
+                                    }
+                                }
+                            }
                         } else if let Some(pg) = &t.page {
                             vp.items = Some(table::page_value_counts(pg, &name));
                         }
@@ -4959,6 +5067,10 @@ impl DBreakApp {
         match o.nav {
             Some(Nav::Offset(off)) => self.reload_page(active, off),
             Some(Nav::Last) => self.load(active, None),
+            Some(Nav::More(off)) => {
+                self.consoles[self.active].tabs[active].append_next = true;
+                self.reload_page(active, off);
+            }
             None => {}
         }
         if o.submit {
@@ -5135,6 +5247,7 @@ impl eframe::App for DBreakApp {
         self.export_window(&ctx);
         self.import_window(&ctx);
         self.compare_window(&ctx);
+        self.generator_window(&ctx);
         self.migrations_window(&ctx);
         self.export_migration_window(&ctx);
         self.confirm_window(&ctx);
@@ -5280,6 +5393,8 @@ impl DBreakApp {
                     || m == "plan"
                     || m == "explain-graph"
                     || m == "explain-compare"
+                    || m == "generator"
+                    || m == "fetch-more"
                     || m == "chain"
                     || m == "palette"
                     || [

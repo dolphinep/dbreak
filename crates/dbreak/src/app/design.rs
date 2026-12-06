@@ -302,6 +302,8 @@ pub(super) fn list_designs(ws: Option<&std::path::Path>) -> Vec<String> {
 
 /// What the Design-mode UI asks the app to do after drawing.
 pub(super) enum DesignAct {
+    /// X6: Generate data… for every table of the design.
+    Generate,
     New(String),
     Seed,
     Open(String),
@@ -1011,6 +1013,13 @@ impl DBreakApp {
             DesignAct::FromSql(path) => self.design_from_sql_file(vi, path),
             DesignAct::Migrations => self.open_migrations(vi, None),
             DesignAct::ExportMigration => self.open_export_migration(vi),
+            DesignAct::Generate => {
+                if let Some(ds) = &self.erds[vi].design {
+                    let doc = ds.doc.clone();
+                    let source = self.erds[vi].source.clone();
+                    self.open_generator_for_design(&doc, source);
+                }
+            }
             DesignAct::Snapshot(label) => self.save_snapshot(vi, &label),
             DesignAct::CompareSnapshot(path) => self.compare_snapshot(vi, &path),
             DesignAct::CopyDdl => {

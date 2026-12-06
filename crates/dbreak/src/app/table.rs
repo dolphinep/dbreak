@@ -11,6 +11,8 @@ use crate::view::{self, Chip, Op};
 pub(super) enum Nav {
     Offset(usize),
     Last,
+    /// X6: the next page appended to the loaded rows (from this offset).
+    More(usize),
 }
 
 /// X1: what the result area shows (the toolbar's segmented control).
@@ -692,6 +694,7 @@ pub(super) fn pager(
     t: &mut ResultTab,
     shown_rows: usize,
     page_size: usize,
+    estimate: Option<i64>,
 ) -> PagerOut {
     let mut out = PagerOut::default();
     let p = pal(ui);
@@ -732,6 +735,24 @@ pub(super) fn pager(
                 out.nav = Some(Nav::Last);
             }
         });
+        // X6: append the next page instead of replacing this one (staged
+        // edits must be submitted or reverted first: their rows stay put).
+        let can_more = !is_last && t.pending.is_empty() && !t.running;
+        if w::icon_label_button(
+            ui,
+            can_more,
+            icon::ARROW_LINE_DOWN,
+            &format!("Fetch {} more", with_commas(size_now.max(1))),
+            if t.pending.is_empty() {
+                "load the next rows below these (the grid keeps what is loaded)"
+            } else {
+                "submit or revert the staged edits first"
+            },
+        )
+        .clicked()
+        {
+            out.nav = Some(Nav::More(last));
+        }
         ui.add_space(S1);
         let range = if n == 0 {
             "no rows".to_owned()
@@ -752,6 +773,15 @@ pub(super) fn pager(
                     .color(p.text_dim),
             )
             .on_hover_text("more rows exist; the exact total is not counted yet");
+            // X6: the planner's row estimate of the table, until counted.
+            if let Some(e) = estimate.filter(|e| *e > 0) {
+                ui.label(
+                    RichText::new(format!("≈ {} est.", with_commas(e as usize)))
+                        .size(FS_SMALL)
+                        .color(p.text_faint),
+                )
+                .on_hover_text("the catalog's row estimate (statistics), not a count");
+            }
             if t.counting {
                 ui.spinner();
             } else if ui
@@ -1748,6 +1778,10 @@ pub(super) struct ValuePick {
     pub from_page: bool,
     /// Frames since it opened (the opening click must not close it).
     pub age: u32,
+    /// X6: key of the distinct-values cache (source + query) this picker
+    /// fills when its rows arrive; `cached` = served from the cache.
+    pub cache_key: Option<String>,
+    pub cached: bool,
 }
 
 impl ValuePick {
@@ -1775,6 +1809,8 @@ impl ValuePick {
             chosen,
             from_page,
             age: 0,
+            cache_key: None,
+            cached: false,
         }
     }
 
@@ -1868,6 +1904,8 @@ pub(super) fn value_pick_popup(ctx: &egui::Context, t: &mut ResultTab) -> Option
                         ui.label(
                             RichText::new(if vp.from_page {
                                 "on this page"
+                            } else if vp.cached {
+                                "whole table · cached"
                             } else {
                                 "whole table"
                             })

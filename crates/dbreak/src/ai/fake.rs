@@ -49,6 +49,13 @@ To see which dishes are off:\n\n\
 select title, kind from cafe.specials where active is not true order by kind;\n\
 ```";
 
+const GENERATOR_REPLY: &str = "Most picks look right. Two changes: `products.sku` reads better as a \
+short code than lorem words, and `payments.method` should come from a fixed list:\n\n\
+```json\n\
+{\"generators\": {\"products.sku\": \"uuid\", \"payments.method\": \"enum pick\", \"customers.full_name\": \"full name\"}}\n\
+```\n\n\
+Nothing here runs by itself: apply the choices, check the preview, then Apply or open the script in a console.";
+
 fn reply_for(req: &ChatRequest) -> &'static str {
     let last = req
         .turns
@@ -57,6 +64,8 @@ fn reply_for(req: &ChatRequest) -> &'static str {
         .unwrap_or_default();
     if last.contains("analyse this result") {
         RESULT_REPLY
+    } else if last.contains("test-data generator") {
+        GENERATOR_REPLY
     } else if last.contains("error") {
         ERROR_REPLY
     } else if last.contains("plan") {

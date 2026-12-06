@@ -9,6 +9,7 @@ mod app;
 mod celledit;
 mod chartspec;
 mod complete;
+mod datagen;
 mod datanav;
 mod ddl;
 mod driver;

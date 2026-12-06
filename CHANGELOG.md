@@ -9,6 +9,36 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X6 — data: fetch more, distinct values, data generator
+- Pager: `Fetch N more` appends the next page under the loaded rows (the
+  grid is row-virtualised, so a few thousand rows stay smooth); off while
+  edits are staged. Uses the same paged `Run` as next page (not a held
+  server cursor). Explorer tables show the catalog's row estimate
+  (`≈ 12,000 est.`) beside `600+` until `count` is pressed.
+- Column header menu: `Load distinct values` opens the X1 value picker
+  (distinct values + counts over the whole table, under the other
+  filters). Results are cached per source + query for 5 minutes (the
+  picker says "cached").
+- Generate data… (explorer table menu, ERD Design menu): `datagen.rs`
+  (pure, seeded SplitMix64) + `app/datagen_win.rs`. Per column: skip,
+  sequence, uuid, full / first / last name, email, phone, address, city,
+  lorem, date range, enum pick, FK pick, int / decimal range, bool ratio,
+  constant, plus a NULL share for nullable columns. Picked automatically
+  from names, types, enum types, MySQL `enum(…)` and CHECK constraints
+  (`in (…)` / `= any (array[…])` lists, `between` / `>=` / `<=` bounds).
+  FK picks are scalar subqueries over the parent table (`order by
+  random() limit 1`), so parents generated earlier in the script count;
+  tables whose rows may collide on picked keys use `on conflict do
+  nothing` / `insert ignore` / `insert or ignore`. Output: INSERT batches
+  in FK order → preview → Open in console / Save .sql… / Apply (prod
+  guard, linter + confirmation `ConfirmWhat::ApplyGenerated`, one
+  transaction). `Ask AI to choose` sends the column list to the
+  Assistant; a reply with `{"generators": {…}}` gets `Apply generators`,
+  which only changes the choices.
+- Demos `generator` (shop.orders + parents → `x6-generator.png`, window
+  only) and `fetch-more` (public.orders, two appends →
+  `x6-fetch-more.png`); both read-only.
+
 ### X6 — Explain graph + compare plans
 - Plan tabs get `Tree | Graph | Compare`. Graph (`app/plan_graph.rs` +
   pure `plangraph.rs`): the plan as a left-to-right tree drawn with the

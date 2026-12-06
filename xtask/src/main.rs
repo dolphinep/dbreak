@@ -211,6 +211,8 @@ const SHOTS: &[Shot] = &[
     s("structure", "x6-structure", PG),
     s("explain-graph", "x6-explain", PG),
     s("explain-compare", "x6-explain-compare", PG),
+    s("generator", "x6-generator", PG),
+    s("fetch-more", "x6-fetch-more", PG),
     // X2
     s("settings", "x2-settings", PG),
     s("theme-editor", "x2-theme-editor", PG),

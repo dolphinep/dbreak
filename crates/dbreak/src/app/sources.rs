@@ -285,6 +285,8 @@ pub(super) enum ExplorerAct {
     Compare(usize, Option<String>),
     /// W4b: fetch the tooltip facts of a table (row estimate, size, …).
     TableStats(usize, String, String),
+    /// X6: Generate data… for a table (source, schema, table).
+    Generate(usize, String, String),
 }
 
 impl DBreakApp {
@@ -1517,6 +1519,7 @@ impl DBreakApp {
                 ExplorerAct::SchemaConsole(si, s) => self.schema_console(si, &s),
                 ExplorerAct::ErdTable(si, s, n) => self.erd_table(si, &s, &n),
                 ExplorerAct::ExportTable(si, s, n) => self.export_table(si, &s, &n),
+                ExplorerAct::Generate(si, s, n) => self.open_generator(si, &s, &n),
                 ExplorerAct::ExportSchema(si, s) => self.export_schema(si, &s),
                 ExplorerAct::Rename(si, s, n) => self.start_rename(si, &s, &n),
                 ExplorerAct::FilterColumn(si, s, n, c) => self.filter_by_column(si, &s, &n, &c),

@@ -1434,6 +1434,11 @@ fn header_cell(
         ui.separator();
         item(
             ui,
+            format!("{}  Load distinct values", icon::FUNNEL_SIMPLE),
+            HeaderAction::ValuePick(c, resp.rect.left_bottom()),
+        );
+        item(
+            ui,
             format!("{}  Copy column name", icon::COPY),
             HeaderAction::CopyName(c),
         );

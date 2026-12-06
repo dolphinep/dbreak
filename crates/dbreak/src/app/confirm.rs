@@ -50,6 +50,8 @@ pub(super) enum ConfirmWhat {
     ApplyStructure {
         tab: u64,
     },
+    /// X6: insert the open Generate data window's script.
+    ApplyGenerated,
 }
 
 pub(super) struct Confirm {
@@ -374,6 +376,7 @@ impl DBreakApp {
                     ConfirmWhat::ApplyDesign { .. } | ConfirmWhat::ApplyStructure { .. } => {
                         "Apply DDL".to_owned()
                     }
+                    ConfirmWhat::ApplyGenerated => "Insert rows".to_owned(),
                     ConfirmWhat::Run { .. } => "Run".to_owned(),
                 };
                 crate::ui::dialog::footer(ui, |ui| {
@@ -448,6 +451,7 @@ impl DBreakApp {
                 }
             }
             ConfirmWhat::ApplyStructure { tab } => self.apply_structure(tab, true),
+            ConfirmWhat::ApplyGenerated => self.apply_generated(Vec::new(), true),
             ConfirmWhat::DeleteSource { id } => {
                 if let Some(si) = self.src_index(&id) {
                     self.delete_source(si);

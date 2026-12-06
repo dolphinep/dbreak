@@ -287,6 +287,9 @@ impl DBreakApp {
         if item(ui, icon::EXPORT, "Export data…") {
             acts.push(ExplorerAct::ExportTable(si, s.clone(), n.clone()));
         }
+        if t.kind == "TABLE" && item(ui, icon::MAGIC_WAND, "Generate data…") {
+            acts.push(ExplorerAct::Generate(si, s.clone(), n.clone()));
+        }
         if t.kind == "TABLE" && item(ui, icon::UPLOAD_SIMPLE, "Import from CSV…") {
             acts.push(ExplorerAct::Import(
                 si,

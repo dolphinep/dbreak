@@ -29,6 +29,8 @@ pub(super) struct Msg {
     pub streaming: bool,
     /// W4b: a chart proposed in a fenced JSON block, once complete.
     pub chart: Option<crate::chartspec::ChartSpec>,
+    /// X6: generator choices in a fenced `{"generators": …}` block.
+    pub generators: Option<BTreeMap<String, String>>,
     /// W4b: the result tab the question was about ("Ask about this result").
     pub about: Option<u64>,
 }
@@ -48,6 +50,7 @@ impl Msg {
             model: String::new(),
             streaming: false,
             chart: None,
+            generators: None,
             about: None,
         }
     }
@@ -229,7 +232,7 @@ impl DBreakApp {
     }
 
     /// Send `prompt`, showing `shown` in the chat instead (quick asks).
-    fn ai_send_as(&mut self, prompt: String, shown: Option<String>) {
+    pub(super) fn ai_send_as(&mut self, prompt: String, shown: Option<String>) {
         let prompt = prompt.trim().to_owned();
         if prompt.is_empty() || self.assistant.job.is_some() {
             return;
@@ -264,6 +267,7 @@ impl DBreakApp {
             model: String::new(),
             streaming: true,
             chart: None,
+            generators: None,
             about: None,
         };
         match provider {
@@ -319,6 +323,7 @@ impl DBreakApp {
             m.streaming = false;
             m.sql = ai::extract_sql(&m.text);
             m.chart = crate::chartspec::spec_from_reply(&m.text);
+            m.generators = crate::datagen::from_reply(&m.text);
             let line = match (&m.error, m.usage, m.ms) {
                 (Some(e), _, _) => format!("assistant: {e}"),
                 (None, Some(u), Some(ms)) => format!(
@@ -532,6 +537,7 @@ impl DBreakApp {
         let mut insert: Option<(String, InsertMode)> = None;
         let mut run: Option<String> = None;
         let mut apply: Option<usize> = None;
+        let mut apply_gen: Option<usize> = None;
         let mut clear = false;
         let mut stop = false;
 
@@ -605,6 +611,15 @@ impl DBreakApp {
                                 && chart_button(ui, m.about.is_some())
                             {
                                 apply = Some(i);
+                            }
+                            if m.generators.is_some()
+                                && !m.streaming
+                                && ui
+                                    .button(format!("{}  Apply generators", icon::MAGIC_WAND))
+                                    .on_hover_text("use these choices in the Generate data window (nothing runs)")
+                                    .clicked()
+                            {
+                                apply_gen = Some(i);
                             }
                             ui.add_space(S3);
                         }
@@ -694,6 +709,14 @@ impl DBreakApp {
         }
         if let Some(s) = run {
             self.ai_run(&s);
+        }
+        if let Some(map) = apply_gen.and_then(|i| {
+            self.assistant
+                .messages
+                .get(i)
+                .and_then(|m| m.generators.clone())
+        }) {
+            self.apply_generators(&map);
         }
         if let Some(i) = apply
             && let Some((spec, about)) = self

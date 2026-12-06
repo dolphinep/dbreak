@@ -2049,6 +2049,16 @@ fn design_tools(
                 ui.close();
             }
         }
+        if ui
+            .button(format!("{}  Generate data…", icon::MAGIC_WAND))
+            .on_hover_text(
+                "test rows for the design's tables (preview first, nothing runs by itself)",
+            )
+            .clicked()
+        {
+            acts.push(ErdAct::Design(DesignAct::Generate));
+            ui.close();
+        }
         // X5: migrations + snapshots.
         ui.separator();
         if ui

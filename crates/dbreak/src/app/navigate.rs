@@ -295,6 +295,10 @@ impl DBreakApp {
                             })
                             .collect(),
                     );
+                    if let (Some(key), Some(items)) = (vp.cache_key.take(), &vp.items) {
+                        self.distinct_cache
+                            .insert(key, (Instant::now(), items.clone()));
+                    }
                 }
                 Response::Error { message, .. } => vp.error = Some(message),
                 _ => {}
