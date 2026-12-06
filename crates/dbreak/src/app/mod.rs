@@ -93,6 +93,7 @@ mod toolwin;
 mod welcome;
 // Console and result-tab state, the commands that change it, worker
 // responses and the two big views (X7: split out of this file).
+mod action;
 mod commands;
 #[path = "state/console.rs"]
 mod console_state;
@@ -110,6 +111,7 @@ mod results_ui;
 #[cfg(feature = "demo")]
 #[path = "demo/screenshot.rs"]
 mod screenshot;
+use action::{ChainAction, ConsoleAction};
 use assistant::{Ask, Assistant};
 use confirm::{Check, Confirm};
 use console_state::*;

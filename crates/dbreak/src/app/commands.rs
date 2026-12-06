@@ -503,4 +503,170 @@ impl DBreakApp {
     }
 
     // ---------------------------------------------------------------- UI
+
+    /// Apply what the result view recorded this frame (`ResultOut`): grid
+    /// preferences, Ask, foreign keys, statistics, staged rows, preview,
+    /// count, paging and submit, in that order.
+    pub(super) fn apply_result(
+        &mut self,
+        active: usize,
+        mut o: ResultOut,
+        stats_act: navigate::StatsAct,
+    ) {
+        if o.toggle_freeze {
+            self.grid_prefs.freeze_first = !self.grid_prefs.freeze_first;
+        }
+        if let Some(a) = o.ai.take() {
+            self.ask(a);
+        }
+        // W4b: foreign keys, Related rows, whole-table statistics.
+        if let Some(g) = &o.grid {
+            if let Some((r, c)) = g.go_fk {
+                self.follow_fk(active, r, c);
+            } else if let Some((r, at)) = g.related {
+                self.open_related(active, r, at);
+            }
+        }
+        if let Some(col) = stats_act.compute {
+            self.compute_stats(active, col);
+        }
+        if stats_act.cancel {
+            self.cancel_stats(active);
+        }
+        if let Some(m) = o.blocked {
+            self.log(m, true);
+        }
+        if let Some(m) = o.copied {
+            self.notify(ToastKind::Info, m);
+        }
+        if o.open_export {
+            let uid = self.consoles[self.active].tabs[active].uid;
+            self.open_export_dialog(uid);
+        }
+        if o.ask_result {
+            self.ask_about_result(active);
+        }
+        self.chart_export(active);
+        if o.add_row {
+            let si = self.csrc(self.active);
+            let t = &mut self.consoles[self.active].tabs[active];
+            if t.editable() {
+                t.record_view = false;
+                insert_row(t, sources::cols_in(&self.sources, si));
+            }
+        }
+        if let Some(text) = o.paste_rows.take() {
+            let si = self.csrc(self.active);
+            let t = &mut self.consoles[self.active].tabs[active];
+            if t.editable() {
+                t.record_view = false;
+                let prefs_key = t.prefs_key();
+                let prefs = self
+                    .grid_prefs
+                    .tables
+                    .get(&prefs_key)
+                    .cloned()
+                    .unwrap_or_default();
+                let (n, header) = paste_rows(t, sources::cols_in(&self.sources, si), &prefs, &text);
+                let how = if header { "by header" } else { "by position" };
+                self.notify(
+                    ToastKind::Info,
+                    format!(
+                        "Added {n} row{} {how} (staged)",
+                        if n == 1 { "" } else { "s" }
+                    ),
+                );
+            }
+        }
+        if o.want_preview {
+            let t = &self.consoles[self.active].tabs[active];
+            let preview = match build_dml(t, self.dialect()) {
+                Ok(d) => d
+                    .into_iter()
+                    .map(|d| d.preview)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                Err(e) => e,
+            };
+            self.consoles[self.active].tabs[active].preview = Some(preview);
+        }
+        if o.count {
+            self.count_rows(active);
+        }
+        if let Some(n) = o.page_size {
+            self.page_size = n;
+            o.nav = Some(Nav::Offset(0));
+        }
+        if let Some(row) = o.goto {
+            let abs = row - 1;
+            let t = &mut self.consoles[self.active].tabs[active];
+            if let Some(pg) = &t.page {
+                if abs >= pg.offset && abs < pg.offset + pg.rows.len() {
+                    let r = abs - pg.offset;
+                    let c = t.selected.map(|(_, c)| c).unwrap_or(0);
+                    t.selected = Some((r, c));
+                    t.sel_end = None;
+                    t.scroll_to = Some(r);
+                } else {
+                    t.select_after_load = Some(abs);
+                    t.goto_row.clear();
+                    let size = self.page_size.max(1);
+                    o.nav = Some(Nav::Offset(abs / size * size));
+                }
+            }
+        }
+        self.want_values(o.value_target.take());
+        if let Some((uid, sql)) = o.value_pick_sql.take() {
+            self.send_aux(self.active, sql, navigate::Aux::ValuePick { uid });
+        }
+        match o.nav {
+            Some(Nav::Offset(off)) => self.reload_page(active, off),
+            Some(Nav::Last) => self.load(active, None),
+            Some(Nav::More(off)) => {
+                self.consoles[self.active].tabs[active].append_next = true;
+                self.reload_page(active, off);
+            }
+            None => {}
+        }
+        if o.submit {
+            self.submit(active);
+        }
+    }
+
+    /// Apply a console header / editor action.
+    pub(super) fn apply_console(&mut self, ctx: &egui::Context, a: ConsoleAction) {
+        match a {
+            ConsoleAction::NewConsole => self.new_console(ctx),
+            ConsoleAction::BindSource(id) => self.bind_console(self.active, &id),
+            ConsoleAction::RunAtCaret => {
+                self.consoles[self.active].completion = None;
+                self.execute_at_caret();
+            }
+        }
+    }
+
+    /// Apply a button of the statement-chain error panel of console `ci`.
+    pub(super) fn apply_chain(&mut self, ci: usize, a: ChainAction) {
+        let c = &mut self.consoles[ci];
+        c.chain_error = None;
+        match a {
+            ChainAction::Stop => {
+                let n = c.queue.len();
+                c.queue.clear();
+                c.chain_current = None;
+                self.log(format!("stopped; {n} statement(s) skipped"), false);
+            }
+            ChainAction::Retry => {
+                if let Some(st) = c.chain_current.take() {
+                    c.queue.push_front(st);
+                }
+                self.advance_chain(ci);
+            }
+            ChainAction::Ignore => self.advance_chain(ci),
+            ChainAction::IgnoreAll => {
+                c.ignore_errors = true;
+                self.advance_chain(ci);
+            }
+        }
+    }
 }

@@ -96,8 +96,7 @@ impl DBreakApp {
                 t.gamma_multiply(if ui.visuals().dark_mode { 0.07 } else { 0.06 }),
             );
         }
-        let mut add = false;
-        let mut switch_to: Option<String> = None;
+        let mut acts: Vec<ConsoleAction> = Vec::new();
         egui::Frame::new()
             .fill(p.bg)
             .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
@@ -117,7 +116,7 @@ impl DBreakApp {
                     )
                     .clicked()
                     {
-                        add = true;
+                        acts.push(ConsoleAction::NewConsole);
                     }
                     w::icon_toggle(
                         ui,
@@ -129,7 +128,7 @@ impl DBreakApp {
                     w::vsep(ui);
                     let current = self.consoles[self.active].source.clone();
                     if let Some(id) = self.source_combo(ui, ("console_src", uid), &current) {
-                        switch_to = Some(id);
+                        acts.push(ConsoleAction::BindSource(id));
                     }
                     let c = &self.consoles[self.active];
                     let (fg, bg, text) = if c.connected {
@@ -195,12 +194,8 @@ impl DBreakApp {
             line_y,
             egui::Stroke::new(1.0, p.border),
         );
-        if add {
-            let ctx = ui.ctx().clone();
-            self.new_console(&ctx);
-        }
-        if let Some(id) = switch_to {
-            self.bind_console(self.active, &id);
+        for a in acts {
+            self.apply_console(ui.ctx(), a);
         }
         let editor_id = editor::editor_id(uid);
         // Snippets win over the completion popup when the word is an abbreviation.
@@ -482,8 +477,7 @@ impl DBreakApp {
         let has_focus = output.response.has_focus();
         let wants_run = has_focus && crate::keymap::take(ui.ctx(), crate::keymap::Cmd::Run);
         if wants_run {
-            self.consoles[self.active].completion = None;
-            self.execute_at_caret();
+            self.apply_console(ui.ctx(), ConsoleAction::RunAtCaret);
         }
 
         egui::Frame::new()
@@ -633,7 +627,7 @@ impl DBreakApp {
         };
         let p = pal(ui);
         let left = self.consoles[ci].queue.len();
-        let mut action: Option<&str> = None;
+        let mut action: Option<ChainAction> = None;
         ui.add_space(S2);
         w::callout(ui, p.danger, p.danger_bg, |ui| {
             ui.set_width(ui.available_width());
@@ -655,44 +649,35 @@ impl DBreakApp {
             ui.label(RichText::new(clip_error(&err)).monospace().color(p.text));
             ui.add_space(S1);
             ui.horizontal(|ui| {
-                for (b, tip) in [
-                    ("Stop", "skip the rest (Esc)"),
-                    ("Retry", "run the failed statement again"),
-                    ("Ignore", "go on with the next statement"),
-                    ("Ignore all", "go on and ignore further errors"),
+                for (b, tip, a) in [
+                    ("Stop", "skip the rest (Esc)", ChainAction::Stop),
+                    (
+                        "Retry",
+                        "run the failed statement again",
+                        ChainAction::Retry,
+                    ),
+                    (
+                        "Ignore",
+                        "go on with the next statement",
+                        ChainAction::Ignore,
+                    ),
+                    (
+                        "Ignore all",
+                        "go on and ignore further errors",
+                        ChainAction::IgnoreAll,
+                    ),
                 ] {
                     if ui.button(b).on_hover_text(tip).clicked() {
-                        action = Some(b);
+                        action = Some(a);
                     }
                 }
                 if ui.input(|i| i.key_pressed(Key::Escape)) {
-                    action = Some("Stop");
+                    action = Some(ChainAction::Stop);
                 }
             });
         });
-        let Some(a) = action else {
-            return;
-        };
-        let c = &mut self.consoles[ci];
-        c.chain_error = None;
-        match a {
-            "Stop" => {
-                let n = c.queue.len();
-                c.queue.clear();
-                c.chain_current = None;
-                self.log(format!("stopped; {n} statement(s) skipped"), false);
-            }
-            "Retry" => {
-                if let Some(st) = c.chain_current.take() {
-                    c.queue.push_front(st);
-                }
-                self.advance_chain(ci);
-            }
-            "Ignore" => self.advance_chain(ci),
-            _ => {
-                c.ignore_errors = true;
-                self.advance_chain(ci);
-            }
+        if let Some(a) = action {
+            self.apply_chain(ci, a);
         }
     }
 }
