@@ -1764,7 +1764,7 @@ impl DBreakApp {
                                         "f" => (icon::LINK, "FK"),
                                         "u" => (icon::FINGERPRINT, "UQ"),
                                         "c" => (icon::CHECK_SQUARE, "CK"),
-                                        _ => (icon::DOT_OUTLINE, ""),
+                                        _ => (icon::CIRCLE_DASHED, ""),
                                     };
                                     ui.horizontal(|ui| {
                                         ui.label(RichText::new(g).color(p.text_dim));

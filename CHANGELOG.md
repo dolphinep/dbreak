@@ -25,6 +25,17 @@ long write-up of each phase with screenshots is in the git history of
   captions, Fetch more's label) and both sides are clipped to their own
   rects, so nothing overlaps at 1180 px and above (`table::pager_fit`,
   tested). `DBREAK_WINDOW=WxH` sets the first window size (layout checks).
+- UI font: Settings → Appearance → UI font = IBM Plex Sans (new default:
+  same family as the Thai fallback and the mono face), Inter (before) or
+  Source Sans 3 (`appearance.ui_face`, `DBREAK_UI_FONT`). Plex Sans and
+  Source Sans 3 are bundled unmodified (OFL, Reserved Font Names); Inter
+  stays in every family as the fallback for ⌘ ⌥ ⇧ ↵. Grid rows are sized
+  from the taller of the mono and UI line boxes, so text and number cells
+  share a baseline under any face; a test checks stacked Thai marks and
+  below vowels stay inside the row for every face, size (12–14) and density.
+  History / source status dots use `CIRCLE_DASHED` (Plex Sans maps the
+  codepoint of `DOT_OUTLINE`; a test scans the sources for such icons).
+  Shots `x6b-font-inter.png`, `x6b-font-plex.png`, `x6b-font-source.png`.
 
 ### Fixed
 - Paste from other apps into the console (and anywhere else) now works: eframe was built without its `clipboard` feature, so egui only saw text copied inside DBreak. `links` is enabled too, so links in the UI open in the browser.

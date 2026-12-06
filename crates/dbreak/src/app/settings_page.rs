@@ -289,6 +289,15 @@ impl DBreakApp {
                     }
                 });
                 ui.end_row();
+                label(ui, "UI font");
+                ui.horizontal(|ui| {
+                    for f in crate::ui::fonts::UiFace::ALL {
+                        ui.selectable_value(&mut a.ui_face, f, f.label());
+                    }
+                })
+                .response
+                .on_hover_text("menus, labels and grid text; the editor, values and terminal stay IBM Plex Mono");
+                ui.end_row();
                 label(ui, "UI font size");
                 ui.horizontal(|ui| {
                     for s in [12.0, 13.0, 14.0] {

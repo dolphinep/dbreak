@@ -411,7 +411,7 @@ impl DBreakApp {
                             let (mark, mc) = match e.ok {
                                 Some(true) => (icon::CHECK, p.success),
                                 Some(false) => (icon::WARNING_CIRCLE, p.danger),
-                                None => (icon::DOT_OUTLINE, p.text_faint),
+                                None => (icon::CIRCLE_DASHED, p.text_faint),
                             };
                             ui.label(RichText::new(mark).color(mc));
                             ui.add(

@@ -81,6 +81,8 @@ impl Density {
 #[serde(default)]
 pub struct Appearance {
     pub density: Density,
+    /// X6b: the UI face (settings.json `appearance.ui_face`).
+    pub ui_face: crate::ui::fonts::UiFace,
     pub ui_font: f32,
     pub editor_font: f32,
     pub term_font: f32,
@@ -92,6 +94,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             density: Density::Normal,
+            ui_face: crate::ui::fonts::UiFace::default(),
             ui_font: FS_BODY,
             editor_font: 13.0,
             term_font: FS_MONO,
@@ -206,6 +209,7 @@ pub fn term_font_size() -> f32 {
 pub fn apply(ctx: &egui::Context, t: &theme::Theme, a: Appearance) {
     let p = intern(Palette::of_theme(t));
     let a = a.clamped();
+    crate::ui::fonts::ensure(ctx, a.ui_face);
     *ACTIVE
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = p;

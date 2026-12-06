@@ -182,6 +182,16 @@ Anything not mapped keeps the value of the base theme (DBreak Dark / Light,
 or High Contrast for `hc*` types). `text_dim` / `text_faint` that miss
 4.5:1 are lifted until they pass.
 
+## UI font (X6b)
+
+Settings → Appearance → UI font picks the face of menus, labels and grid
+text (settings.json `appearance.ui_face`: `plex-sans` (default), `inter`,
+`source-sans`; `DBREAK_UI_FONT=<id>` overrides it for one run). The editor,
+grid values and the terminal stay IBM Plex Mono, and IBM Plex Sans Thai
+Looped is the Thai fallback of every face. The fonts are not part of a theme
+file. Sources and licences (all OFL 1.1, IBM Plex and Source Sans 3 shipped
+unmodified because of their Reserved Font Names): `assets/fonts/README.md`.
+
 ## For developers
 
 - Pure engine: `crates/dbreak/src/theme/` (`mod.rs` parse / write /

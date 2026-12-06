@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use super::*;
 use crate::theme::{self as th, Kind, Theme, UserTheme};
+use crate::ui::fonts::UiFace;
 use crate::ui::tokens::{self, Appearance};
 
 /// Where Run / Explain / Auto-Manual / the source picker live (X2).
@@ -73,6 +74,13 @@ impl Themes {
             os_seen: None,
             dirty: false,
         };
+        // X6b: DBREAK_UI_FONT=inter|plex-sans|source-sans wins for one run.
+        if let Some(f) = crate::env::var("UI_FONT")
+            .as_deref()
+            .and_then(UiFace::parse)
+        {
+            t.appearance.ui_face = f;
+        }
         // DBREAK_THEME=<id> (or the old light / dark) wins for one run.
         if let Some(env) = crate::env::var("THEME") {
             t.selected = th::normalize_id(&env);

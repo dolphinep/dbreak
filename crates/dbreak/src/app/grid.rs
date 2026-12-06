@@ -1882,7 +1882,12 @@ pub(super) fn grid(
         return out;
     };
     let p = pal(ui);
-    let mono = ui.text_style_height(&TextStyle::Monospace);
+    // X6b: the taller of the two line boxes a cell can hold (values in
+    // Plex Mono, text in the UI face), so text and number cells share one
+    // baseline whatever the UI font.
+    let mono = ui
+        .text_style_height(&TextStyle::Monospace)
+        .max(ui.text_style_height(&TextStyle::Body));
     // W4b: compact keeps 2.5 px above / below the line box so stacked Thai
     // marks (ปั้น) and below vowels (ปู่) are not clipped by the cell.
     // X2: the app-wide density; the grid's own compact toggle wins.
@@ -2578,14 +2583,21 @@ mod tests {
 
 #[cfg(test)]
 mod thai_tests {
-    use crate::ui::tokens::{FS_BODY, FS_MONO};
+    use crate::ui::fonts::UiFace;
+    use crate::ui::tokens::{Density, FS_BODY, FS_MONO};
     use egui::{Color32, FontFamily, FontId};
 
-    /// Lay out `text` with the app's fonts; returns (advance width, line
-    /// height, ink top, ink bottom) relative to the line box.
-    fn measure(text: &str, size: f32, family: FontFamily) -> (f32, f32, f32, f32) {
+    /// Lay out `text` with the app's fonts (UI face `face`); returns
+    /// (advance width, line height, ink top, ink bottom) relative to the
+    /// line box.
+    fn measure_with(
+        face: UiFace,
+        text: &str,
+        size: f32,
+        family: FontFamily,
+    ) -> (f32, f32, f32, f32) {
         let ctx = egui::Context::default();
-        crate::ui::fonts::install(&ctx);
+        crate::ui::fonts::install(&ctx, face);
         let mut out = (0.0, 0.0, 0.0, 0.0);
         let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
             let g = ui.painter().layout_no_wrap(
@@ -2602,6 +2614,10 @@ mod thai_tests {
         });
         full.textures_delta.clear();
         out
+    }
+
+    fn measure(text: &str, size: f32, family: FontFamily) -> (f32, f32, f32, f32) {
+        measure_with(UiFace::default(), text, size, family)
     }
 
     #[test]
@@ -2630,6 +2646,34 @@ mod thai_tests {
                 bottom <= h + spill + 0.01,
                 "bottom {bottom} h {h} spill {spill}"
             );
+        }
+    }
+
+    #[test]
+    fn thai_ink_fits_every_row_for_every_ui_font_and_density() {
+        // X6b: the row is the taller line box (mono or the UI face) + the
+        // density's pad; stacked marks and below vowels must stay inside.
+        let thai = "ปั้นสิบนึ่ง ญู ปู่ กุ้ง";
+        for face in UiFace::ALL {
+            for ui_size in [12.0, 13.0, 14.0] {
+                let mono_h = measure_with(face, "x", FS_MONO, FontFamily::Monospace).1;
+                let body_h = measure_with(face, "x", ui_size, FontFamily::Proportional).1;
+                let line = mono_h.max(body_h);
+                for d in Density::ALL {
+                    let row = line + d.row_pad();
+                    for (size, fam) in [
+                        (ui_size, FontFamily::Proportional),
+                        (FS_MONO, FontFamily::Monospace),
+                    ] {
+                        let (_, h, top, bottom) = measure_with(face, thai, size, fam.clone());
+                        let spill = (row - h) / 2.0;
+                        assert!(
+                            top >= -spill - 0.01 && bottom <= h + spill + 0.01,
+                            "{face:?} {ui_size} {d:?} {fam:?}: ink {top}..{bottom} in {h} + {spill}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

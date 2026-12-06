@@ -213,6 +213,19 @@ const SHOTS: &[Shot] = &[
     s("explain-compare", "x6-explain-compare", PG),
     s("generator", "x6-generator", PG),
     s("fetch-more", "x6-fetch-more", PG),
+    // X6b: the three UI fonts on the same table
+    env(
+        s("table:menu", "x6b-font-inter", PG),
+        &[("DBREAK_UI_FONT", "inter")],
+    ),
+    env(
+        s("table:menu", "x6b-font-plex", PG),
+        &[("DBREAK_UI_FONT", "plex-sans")],
+    ),
+    env(
+        s("table:menu", "x6b-font-source", PG),
+        &[("DBREAK_UI_FONT", "source-sans")],
+    ),
     // X2
     s("settings", "x2-settings", PG),
     s("theme-editor", "x2-theme-editor", PG),

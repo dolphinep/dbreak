@@ -827,7 +827,7 @@ pub struct DBreakApp {
 
 impl DBreakApp {
     pub fn new(cc: &eframe::CreationContext<'_>, ws_name: String) -> Self {
-        crate::ui::fonts::install(&cc.egui_ctx);
+        crate::ui::fonts::install(&cc.egui_ctx, Default::default());
         // Demo / screenshot runs never read or write the owner's saved state.
         let unattended =
             crate::env::var_os("SCREENSHOT").is_some() || crate::env::var_os("DEMO").is_some();
