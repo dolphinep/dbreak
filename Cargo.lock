@@ -962,6 +962,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "chrono",
+ "dbreak-core",
  "dbreak-term",
  "eframe",
  "egui",
@@ -992,6 +993,20 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "toml",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "dbreak-core"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "regex",
+ "rust_xlsxwriter",
+ "serde",
+ "serde_json",
+ "sqlparser",
  "tracing",
  "tracing-subscriber",
 ]

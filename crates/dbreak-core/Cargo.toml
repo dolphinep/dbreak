@@ -1,0 +1,22 @@
+[package]
+name = "dbreak-core"
+description = "DBreak's pure core: data model, SQL dialects, SQL text tools, grid / plan / export logic. No UI, no network."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+regex.workspace = true
+rust_xlsxwriter.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlparser.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

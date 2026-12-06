@@ -4,39 +4,24 @@
 //! a SQL console with completion, an editable paged grid and DDL views,
 //! talking to PostgreSQL.
 
+use dbreak_core::{
+    celledit, chartspec, complete, datanav, ddl, dialect, editing, export, find, format, import,
+    lint, logging, model, parsecheck, plan, plangraph, sql, suggest, view,
+};
+
 mod ai;
 mod app;
-mod celledit;
-mod chartspec;
-mod complete;
 mod datagen;
-mod datanav;
-mod ddl;
-mod dialect;
 mod driver;
-mod editing;
 mod env;
 mod erd;
-mod export;
-mod find;
-mod format;
-mod import;
 mod keymap;
-mod lint;
-mod logging;
 mod mcp;
-mod model;
-mod parsecheck;
-mod plan;
-mod plangraph;
 mod secrets;
 mod snippets;
-mod sql;
-mod suggest;
 mod theme;
 mod tunnel;
 mod ui;
-mod view;
 mod workspace;
 
 /// The DBreak mark (docs/logo.png), decoded at start for the window icon.
