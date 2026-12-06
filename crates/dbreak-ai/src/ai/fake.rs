@@ -161,6 +161,10 @@ order by price desc;\n\
 /// orders, newest first.
 const INLINE_REPLY: &str = "```sql\nselect id, customer_id, status, placed_at\nfrom shop.orders\nwhere status = 'new'\n  and placed_at >= now() - interval '7 days'\norder by placed_at desc;\n```";
 
+/// The canned index advice: one useful index and one the pre-check drops
+/// (the primary key already covers it).
+const INDEX_REPLY: &str = r#"{"suggestions":[{"table":"shop.orders","columns":["status","placed_at"],"kind":"btree","why":"The plan filters shop.orders on status and sorts by placed_at with a sequential scan; this index serves both.","create_sql":"create index orders_status_placed_idx on shop.orders (status, placed_at)"},{"table":"shop.orders","columns":["id"],"kind":"btree","why":"Lookups by id.","create_sql":"create index orders_id_idx on shop.orders (id)"}]}"#;
+
 const PLAN_REPLY: &str = "The planner reads all of `orders` with a sequential scan, then hashes `menu` \
 to join. With a few thousand rows that is fine; on a large table filter first and index the join key:\n\n\
 ```sql\n\
@@ -192,7 +196,9 @@ fn reply_for(req: &ChatRequest) -> &'static str {
         .last()
         .map(|t| t.text.to_ascii_lowercase())
         .unwrap_or_default();
-    if last.contains(&super::inline::MARK.to_ascii_lowercase()) {
+    if last.contains(&super::index_advice::MARK.to_ascii_lowercase()) {
+        INDEX_REPLY
+    } else if last.contains(&super::inline::MARK.to_ascii_lowercase()) {
         INLINE_REPLY
     } else if last.contains("analyse this result") {
         RESULT_REPLY

@@ -20,6 +20,7 @@ pub mod agent;
 pub mod claude;
 pub mod context;
 pub mod fake;
+pub mod index_advice;
 pub mod inline;
 pub mod ollama;
 

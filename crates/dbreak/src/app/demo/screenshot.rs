@@ -55,6 +55,7 @@ impl DBreakApp {
                         "assistant",
                         "assistant-tools",
                         "assistant-inline",
+                        "index-advice",
                         "ai-error",
                         "settings-ai",
                         "settings-privacy",

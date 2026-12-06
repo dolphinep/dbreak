@@ -252,6 +252,8 @@ const SHOTS: &[Shot] = &[
     s("more-available", "x9-more-available", PG),
     // X9 (4): ⌘I inline edit in the console (Fake provider; nothing runs)
     s("assistant-inline", "x9-assistant-inline", PG),
+    // X9 (4): Suggest indexes on a plan (Fake provider; nothing is created)
+    s("index-advice", "x9-index-advice", PG),
     // X9 (4): per-source AI privacy in Settings → AI (in memory only)
     env(
         s("settings-privacy", "x9-settings-privacy", PG),

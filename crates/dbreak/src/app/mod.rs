@@ -65,6 +65,8 @@ mod grid;
 mod history;
 #[path = "views/import_dialog.rs"]
 mod import_dialog;
+#[path = "views/index_advice.rs"]
+mod index_advice;
 #[path = "views/inline_ai.rs"]
 mod inline_ai;
 #[path = "views/keymap_page.rs"]
@@ -358,6 +360,8 @@ pub struct DBreakApp {
     proposals_ui: proposals::ProposalsUi,
     /// X9 (4): the inline ⌘I edit in the console, when open.
     inline: Option<inline_ai::InlineAi>,
+    /// X9 (4): index advice for a plan tab, when asked.
+    index_advice: Option<index_advice::IndexAdvice>,
 
     // ---- V6 MCP server
     mcp: mcp::McpState,
@@ -745,6 +749,7 @@ impl DBreakApp {
             proposals: proposals_store,
             proposals_ui: Default::default(),
             inline: None,
+            index_advice: None,
             mcp: mcp::McpState::new(settings_mcp),
             related: None,
         };
@@ -963,6 +968,7 @@ impl DBreakApp {
         self.tick_mcp();
         let ctx = ui.ctx().clone();
         self.tick_proposals(ctx.input(|i| i.time));
+        self.index_advice_poll();
         self.tick_sources(&ctx);
         self.tick_erds();
         let now = ctx.input(|i| i.time);

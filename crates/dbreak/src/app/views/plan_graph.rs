@@ -362,6 +362,9 @@ impl DBreakApp {
         let ci = self.active;
         let mut explain = false;
         let mut pin = false;
+        let mut suggest = false;
+        let mut advice_act = None;
+        let advice = self.index_advice.take();
         // Out of the console while the tab is borrowed; put back below.
         let pinned = self.consoles[ci].pinned_plan.take();
         let pinned_title = pinned.as_ref().map(|p| p.0.clone());
@@ -421,6 +424,15 @@ impl DBreakApp {
                         {
                             explain = true;
                         }
+                        if ui
+                            .small_button(format!("{}  Suggest indexes", icon::LIGHTNING))
+                            .on_hover_text(
+                                "ask the assistant for indexes this plan needs (strict JSON, checked against the existing indexes; nothing runs)",
+                            )
+                            .clicked()
+                        {
+                            suggest = true;
+                        }
                         if let Some(title) = &pinned_title {
                             ui.label(
                                 RichText::new(format!("pinned: {title}"))
@@ -430,6 +442,10 @@ impl DBreakApp {
                         }
                     });
                     ui.add_space(S1);
+                    if let Some(a) = advice.as_ref().filter(|a| a.tab_uid == t.uid) {
+                        advice_act = index_advice::cards(ui, a);
+                        ui.add_space(S1);
+                    }
                     match t.plan_ui.mode {
                         PlanMode::Tree => plan_view(ui, t, false),
                         PlanMode::Graph => {
@@ -445,6 +461,13 @@ impl DBreakApp {
                 });
         }
         self.consoles[ci].pinned_plan = pinned;
+        self.index_advice = advice;
+        if let Some(a) = advice_act {
+            self.index_advice_act(a);
+        }
+        if suggest {
+            self.suggest_indexes(active);
+        }
         if pin {
             let t = &self.consoles[ci].tabs[active];
             if let Some(p) = &t.plan {

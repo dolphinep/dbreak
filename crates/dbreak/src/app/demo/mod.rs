@@ -58,6 +58,7 @@ pub(super) const MODES: &[&str] = &[
     "history",
     "import-preview",
     "import",
+    "index-advice",
     "json-tree",
     "keymap",
     "layout",
@@ -490,6 +491,39 @@ impl DBreakApp {
                     g.dirty = true;
                 }
                 self.demo_state = 3;
+            }
+            return;
+        }
+        // X9 (4) "index-advice": explain a filtered, sorted read on
+        // shop.orders, then Suggest indexes (Fake provider: one kept, one
+        // dropped by the pre-check). Nothing is created.
+        if mode == "index-advice" {
+            const Q: &str = "select id, customer_id, placed_at from shop.orders where status = 'new' order by placed_at desc limit 20";
+            match self.demo_state {
+                0 if !self.tables().is_empty() => {
+                    self.consoles[self.active].editor = Q.into();
+                    self.consoles[self.active].cursor = Some(5..5);
+                    self.explain_at_caret(false);
+                    self.demo_state = 1;
+                }
+                1 => {
+                    let c = &self.consoles[self.active];
+                    if let Some(i) = c.tabs.iter().position(|t| {
+                        t.plan.is_some() && !t.running && t.sql.contains("status = 'new'")
+                    }) {
+                        self.consoles[self.active].active_tab = i;
+                        self.suggest_indexes(i);
+                        self.demo_state = 2;
+                    }
+                }
+                2 if self
+                    .index_advice
+                    .as_ref()
+                    .is_some_and(|a| a.result.is_some()) =>
+                {
+                    self.demo_state = 3;
+                }
+                _ => {}
             }
             return;
         }
