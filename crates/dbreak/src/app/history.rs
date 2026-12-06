@@ -494,7 +494,7 @@ impl DBreakApp {
                         ToastKind::Info,
                         format!(
                             "opened in a console on {source} — {} runs it",
-                            crate::keymap::label(crate::keymap::Cmd::Run)
+                            crate::keymap::label(&self.ctx, crate::keymap::Cmd::Run)
                         ),
                     );
                 }

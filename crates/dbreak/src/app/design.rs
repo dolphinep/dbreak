@@ -586,7 +586,7 @@ impl DBreakApp {
             .ctx()
             .memory(|m| m.has_focus(design_code::editor_id(uid)));
         if (code_focused || ui.rect_contains_pointer(ui.max_rect()))
-            && ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::ErdCodePane))
+            && crate::keymap::take(ui.ctx(), crate::keymap::Cmd::ErdCodePane)
         {
             acts.push(DesignAct::ToggleCode);
         }
@@ -598,12 +598,13 @@ impl DBreakApp {
 
         // ---- keys: undo / redo / delete, X3 relation keys
         if !typing && !ds.read_only {
-            use crate::keymap::{Cmd, consume, pressed};
+            use crate::keymap::Cmd;
+            let km = crate::keymap::of(ui.ctx());
             let (redo, undo, del) = ui.input_mut(|i| {
                 (
-                    consume(i, Cmd::ErdRedo),
-                    consume(i, Cmd::ErdUndo),
-                    pressed(i, Cmd::ErdDelete),
+                    km.consume(i, Cmd::ErdRedo),
+                    km.consume(i, Cmd::ErdUndo),
+                    km.pressed(i, Cmd::ErdDelete),
                 )
             });
             if redo {
@@ -1777,16 +1778,17 @@ enum SideTab {
 /// walk the lines of the selected table; `R` = new relation from the
 /// selected table(s).
 fn relation_keys(ui: &egui::Ui, ds: &mut DesignState, canvas: &mut Canvas) {
-    use crate::keymap::{Cmd, consume, pressed};
+    use crate::keymap::Cmd;
+    let km = crate::keymap::of(ui.ctx());
     let (enter, one, two, three, null, flip, new_rel) = ui.input(|i| {
         (
-            pressed(i, Cmd::ErdOpenRelation),
-            pressed(i, Cmd::ErdOneToOne),
-            pressed(i, Cmd::ErdOneToMany),
-            pressed(i, Cmd::ErdManyToMany),
-            pressed(i, Cmd::ErdToggleRequired),
-            pressed(i, Cmd::ErdFlip),
-            pressed(i, Cmd::ErdNewRelation),
+            km.pressed(i, Cmd::ErdOpenRelation),
+            km.pressed(i, Cmd::ErdOneToOne),
+            km.pressed(i, Cmd::ErdOneToMany),
+            km.pressed(i, Cmd::ErdManyToMany),
+            km.pressed(i, Cmd::ErdToggleRequired),
+            km.pressed(i, Cmd::ErdFlip),
+            km.pressed(i, Cmd::ErdNewRelation),
         )
     });
     if let Some(Pop {
@@ -1832,8 +1834,8 @@ fn relation_keys(ui: &egui::Ui, ds: &mut DesignState, canvas: &mut Canvas) {
     if let Some(tid) = table {
         let (next, prev) = ui.input_mut(|i| {
             (
-                consume(i, Cmd::ErdNextRelation),
-                consume(i, Cmd::ErdPrevRelation),
+                km.consume(i, Cmd::ErdNextRelation),
+                km.consume(i, Cmd::ErdPrevRelation),
             )
         });
         if next || prev {
@@ -2021,7 +2023,8 @@ fn relation_form(
     } else {
         f.cardinality
     };
-    let k = |c: crate::keymap::Cmd| crate::keymap::label(c);
+    let km = crate::keymap::of(ui.ctx());
+    let k = |c: crate::keymap::Cmd| km.label(c);
     let tips = [
         format!(
             "unique FK: a {par} has at most one {one} ({})",

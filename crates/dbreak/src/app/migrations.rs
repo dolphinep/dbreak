@@ -272,12 +272,13 @@ pub(super) fn timeline_bar(ui: &mut egui::Ui, v: &mut erd::ErdView, keys: bool) 
     let now = ui.input(|i| i.time);
     let mut act: Option<BarAct> = None;
     if keys {
-        use crate::keymap::{Cmd, consume};
+        use crate::keymap::Cmd;
+        let km = crate::keymap::of(ui.ctx());
         let (prev, next, play) = ui.input_mut(|i| {
             (
-                consume(i, Cmd::ErdTimelinePrev),
-                consume(i, Cmd::ErdTimelineNext),
-                consume(i, Cmd::ErdTimelinePlay),
+                km.consume(i, Cmd::ErdTimelinePrev),
+                km.consume(i, Cmd::ErdTimelineNext),
+                km.consume(i, Cmd::ErdTimelinePlay),
             )
         });
         if prev {
@@ -325,20 +326,29 @@ pub(super) fn timeline_bar(ui: &mut egui::Ui, v: &mut erd::ErdView, keys: bool) 
                     tl.playing = false;
                     act = Some(BarAct::Goto(0));
                 }
-                let prev_tip =
-                    crate::keymap::hint("previous migration", crate::keymap::Cmd::ErdTimelinePrev);
+                let prev_tip = crate::keymap::hint(
+                    ui.ctx(),
+                    "previous migration",
+                    crate::keymap::Cmd::ErdTimelinePrev,
+                );
                 if w::icon_button_enabled(ui, tl.at > 0, icon::CARET_LEFT, &prev_tip).clicked() {
                     tl.playing = false;
                     act = Some(BarAct::Goto(tl.at.saturating_sub(1)));
                 }
-                let play_tip =
-                    crate::keymap::hint("play / pause", crate::keymap::Cmd::ErdTimelinePlay);
+                let play_tip = crate::keymap::hint(
+                    ui.ctx(),
+                    "play / pause",
+                    crate::keymap::Cmd::ErdTimelinePlay,
+                );
                 let glyph = if tl.playing { icon::PAUSE } else { icon::PLAY };
                 if w::icon_button(ui, glyph, &play_tip).clicked() {
                     toggle_play(tl, now);
                 }
-                let next_tip =
-                    crate::keymap::hint("next migration", crate::keymap::Cmd::ErdTimelineNext);
+                let next_tip = crate::keymap::hint(
+                    ui.ctx(),
+                    "next migration",
+                    crate::keymap::Cmd::ErdTimelineNext,
+                );
                 if w::icon_button_enabled(ui, tl.at < n, icon::CARET_RIGHT, &next_tip).clicked() {
                     tl.playing = false;
                     act = Some(BarAct::Goto((tl.at + 1).min(n)));

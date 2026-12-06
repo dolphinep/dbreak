@@ -38,8 +38,8 @@ impl DBreakApp {
         let p = pal(ui);
         let idx = self.console_result_indices(ci);
         let Some(&last) = idx.last() else {
-            let run = crate::keymap::label(crate::keymap::Cmd::Run);
-            let hide = crate::keymap::label(crate::keymap::Cmd::ToggleToolWindow);
+            let run = crate::keymap::label(ui.ctx(), crate::keymap::Cmd::Run);
+            let hide = crate::keymap::label(ui.ctx(), crate::keymap::Cmd::ToggleToolWindow);
             w::empty_state(
                 ui,
                 icon::ROWS,
@@ -138,6 +138,7 @@ impl DBreakApp {
                                             .frame(false),
                                         )
                                         .on_hover_text(crate::keymap::hint(
+                                            ui.ctx(),
                                             "close this result",
                                             crate::keymap::Cmd::CloseResult,
                                         ))

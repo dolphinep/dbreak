@@ -76,7 +76,7 @@ impl DBreakApp {
                             (
                                 icon::KEYBOARD,
                                 "Keyboard cheat sheet",
-                                &cheat_hint(),
+                                &cheat_hint(ui.ctx()),
                                 3,
                             ),
                         ];
@@ -108,7 +108,7 @@ impl DBreakApp {
                             ("New console", km::Cmd::NewConsole),
                         ] {
                             ui.horizontal(|ui| {
-                                w::key_hint(ui, &km::label(cmd));
+                                w::key_hint(ui, &km::label(ui.ctx(), cmd));
                                 ui.label(RichText::new(what).color(p.text_dim));
                             });
                         }
@@ -157,7 +157,7 @@ impl DBreakApp {
         if !self.cheat_sheet {
             return;
         }
-        let keymap = km::current();
+        let keymap = km::of(ctx);
         let p = tokens::active();
         let list_h = (ctx.content_rect().height() - 200.0).clamp(240.0, 620.0);
         let mut close = false;
@@ -217,8 +217,8 @@ impl DBreakApp {
     }
 }
 
-fn cheat_hint() -> String {
-    match km::label(km::Cmd::CheatSheet) {
+fn cheat_hint(ctx: &egui::Context) -> String {
+    match km::label(ctx, km::Cmd::CheatSheet) {
         k if k.is_empty() => "every shortcut on one page".to_owned(),
         k => format!("every shortcut on one page ({k})"),
     }

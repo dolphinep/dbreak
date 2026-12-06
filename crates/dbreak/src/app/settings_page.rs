@@ -344,6 +344,7 @@ impl DBreakApp {
             .spacing([S4, S2 + 2.0])
             .show(ui, |ui| {
                 label(ui, "SQL keywords").on_hover_text(km::hint(
+                    ui.ctx(),
                     "how Format writes keywords",
                     km::Cmd::FormatStatement,
                 ));

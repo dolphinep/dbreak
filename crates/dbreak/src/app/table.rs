@@ -165,10 +165,8 @@ pub(super) fn filter_bar(
                         } else {
                             None
                         };
-                        let forced = focused
-                            && ctx.input_mut(|i| {
-                                crate::keymap::consume(i, crate::keymap::Cmd::Complete)
-                            });
+                        let forced =
+                            focused && crate::keymap::take(&ctx, crate::keymap::Cmd::Complete);
                         if let Some(item) = &accept {
                             out.where_enter_eaten = true;
                             accept_into(&ctx, id, filter, item);

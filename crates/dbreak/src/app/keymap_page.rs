@@ -22,14 +22,14 @@ fn keymap_path() -> Option<std::path::PathBuf> {
 }
 
 /// Load `keymap.toml` at start (persisting runs only).
-pub(super) fn load_keymap(persist: bool) -> Option<String> {
+pub(super) fn load_keymap(ctx: &egui::Context, persist: bool) -> Option<String> {
     if !persist {
         return None;
     }
     let text = std::fs::read_to_string(keymap_path()?).ok()?;
     match Keymap::from_toml(&text) {
         Ok(k) => {
-            km::install(k);
+            km::install(ctx, k);
             None
         }
         Err(e) => Some(format!("keymap.toml not read (defaults in use): {e}")),
@@ -67,7 +67,7 @@ fn is_modifier_only(e: &Event) -> bool {
 
 impl DBreakApp {
     fn save_keymap(&mut self, k: Keymap) {
-        km::install(k.clone());
+        km::install(&self.ctx, k.clone());
         if !self.persist {
             return;
         }
@@ -123,7 +123,7 @@ impl DBreakApp {
             );
             return;
         }
-        let mut k = km::current();
+        let mut k = Keymap::clone(&km::of(&self.ctx));
         let mut chords = k.chords(cmd);
         match slot {
             Some(n) if n < chords.len() => chords[n] = chord,
@@ -146,7 +146,7 @@ impl DBreakApp {
     /// window and on Settings → Keymap (X2).
     pub(super) fn keymap_body(&mut self, ui: &mut egui::Ui, list_h: f32) {
         let p = pal(ui);
-        let k = km::current();
+        let k = Keymap::clone(&km::of(ui.ctx()));
         let conflicts = k.conflicts();
         let mut new_k: Option<Keymap> = None;
         let capture = self.keymap_page.capture;
@@ -376,7 +376,7 @@ impl DBreakApp {
         if let Some(c) = Chord::parse("cmd+alt+F") {
             k.set(Cmd::FormatFile, vec![c]);
         }
-        km::install(k);
+        km::install(&self.ctx, k);
         self.keymap_page.open = true;
         self.keymap_page.capture = Some((Cmd::FormatStatement, Some(0)));
         self.demo_state = 3;

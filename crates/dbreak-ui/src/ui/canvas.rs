@@ -291,11 +291,12 @@ impl Canvas {
             }
             let typing = ui.ctx().memory(|mem| mem.focused().is_some());
             if !typing {
+                let km = crate::keymap::of(ui.ctx());
                 let (f, plus, minus, esc) = ui.input(|i| {
                     (
-                        crate::keymap::pressed(i, crate::keymap::Cmd::ErdFit),
-                        crate::keymap::pressed(i, crate::keymap::Cmd::ErdZoomIn),
-                        crate::keymap::pressed(i, crate::keymap::Cmd::ErdZoomOut),
+                        km.pressed(i, crate::keymap::Cmd::ErdFit),
+                        km.pressed(i, crate::keymap::Cmd::ErdZoomIn),
+                        km.pressed(i, crate::keymap::Cmd::ErdZoomOut),
                         i.key_pressed(Key::Escape),
                     )
                 });

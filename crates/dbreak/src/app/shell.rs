@@ -963,13 +963,13 @@ impl DBreakApp {
                     ui,
                     &mut self.show_log,
                     icon::TERMINAL_WINDOW,
-                    &km::hint("Output", km::Cmd::ToggleOutput),
+                    &km::hint(ui.ctx(), "Output", km::Cmd::ToggleOutput),
                 );
                 w::icon_toggle(
                     ui,
                     &mut self.show_history,
                     icon::CLOCK_COUNTER_CLOCKWISE,
-                    &km::hint("History", km::Cmd::ToggleHistory),
+                    &km::hint(ui.ctx(), "History", km::Cmd::ToggleHistory),
                 );
                 if !slim {
                     ui.add_space(S1);
@@ -992,7 +992,7 @@ impl DBreakApp {
                     ui.label(RichText::new(icon::MAGNIFYING_GLASS).color(p.text_faint));
                     ui.label(RichText::new("Search commands, tables").color(p.text_faint));
                     ui.add_space(S3);
-                    w::key_hint(ui, &km::label(km::Cmd::Palette));
+                    w::key_hint(ui, &km::label(ui.ctx(), km::Cmd::Palette));
                 });
             })
             .response
@@ -1137,6 +1137,7 @@ impl DBreakApp {
         let can = self.csrc(self.active).is_some();
         if w::primary_button(ui, can, icon::PLAY, "Run")
             .on_hover_text(km::hint(
+                ui.ctx(),
                 "run the statement at the caret, or the selection",
                 km::Cmd::Run,
             ))
@@ -1151,6 +1152,7 @@ impl DBreakApp {
                 icon::TREE_STRUCTURE,
                 "Explain",
                 &km::hint(
+                    ui.ctx(),
                     "EXPLAIN (FORMAT JSON) the statement at the caret",
                     km::Cmd::Explain,
                 ),
@@ -1282,7 +1284,7 @@ impl DBreakApp {
             &mut self.side,
             SideView::Explorer,
             icon::DATABASE,
-            &km::hint("Explorer", km::Cmd::ToggleSide),
+            &km::hint(ui.ctx(), "Explorer", km::Cmd::ToggleSide),
         );
         item(
             ui,
@@ -1310,7 +1312,11 @@ impl DBreakApp {
         }
         self.terminal_button(ui);
         let (rect, r) = ui.allocate_exact_size(vec2(ACTIVITY_BAR_W, 40.0), Sense::click());
-        let r = r.on_hover_text(km::hint("Assistant (writes a query)", km::Cmd::Assistant));
+        let r = r.on_hover_text(km::hint(
+            ui.ctx(),
+            "Assistant (writes a query)",
+            km::Cmd::Assistant,
+        ));
         if r.hovered() {
             ui.painter()
                 .rect_filled(rect.shrink2(vec2(6.0, 2.0)), 6.0, p.surface2);
@@ -1338,7 +1344,7 @@ impl DBreakApp {
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
             let (rect, r) = ui.allocate_exact_size(vec2(ACTIVITY_BAR_W, 40.0), Sense::click());
-            let r = r.on_hover_text(km::hint("Settings", km::Cmd::Settings));
+            let r = r.on_hover_text(km::hint(ui.ctx(), "Settings", km::Cmd::Settings));
             if r.hovered() {
                 ui.painter()
                     .rect_filled(rect.shrink2(vec2(6.0, 2.0)), 6.0, p.surface2);
@@ -1545,13 +1551,13 @@ impl DBreakApp {
             cmd(
                 icon::PLAY,
                 "Run statement at caret",
-                &km::label(km::Cmd::Run),
+                &km::label(&self.ctx, km::Cmd::Run),
                 Action::Run,
             ),
             cmd(
                 icon::TREE_STRUCTURE,
                 "Explain plan",
-                &km::label(km::Cmd::Explain),
+                &km::label(&self.ctx, km::Cmd::Explain),
                 Action::Explain(false),
             ),
             cmd(
@@ -1563,7 +1569,7 @@ impl DBreakApp {
             cmd(
                 icon::PLUS,
                 "New console",
-                &km::label(km::Cmd::NewConsole),
+                &km::label(&self.ctx, km::Cmd::NewConsole),
                 Action::NewConsole,
             ),
             cmd(
@@ -1587,7 +1593,7 @@ impl DBreakApp {
             cmd(
                 icon::MAGNIFYING_GLASS,
                 "Find in result page",
-                &km::label(km::Cmd::FindInResult),
+                &km::label(&self.ctx, km::Cmd::FindInResult),
                 Action::FindInResult,
             ),
             cmd(icon::ROWS, "Toggle compact rows", "", Action::ToggleCompact),
@@ -1600,25 +1606,25 @@ impl DBreakApp {
             cmd(
                 icon::X,
                 "Close result tab",
-                &km::label(km::Cmd::CloseResult),
+                &km::label(&self.ctx, km::Cmd::CloseResult),
                 Action::CloseResult,
             ),
             cmd(
                 icon::CLOCK_COUNTER_CLOCKWISE,
                 "Toggle history",
-                &km::label(km::Cmd::ToggleHistory),
+                &km::label(&self.ctx, km::Cmd::ToggleHistory),
                 Action::ToggleHistory,
             ),
             cmd(
                 icon::TERMINAL_WINDOW,
                 "Toggle output",
-                &km::label(km::Cmd::ToggleOutput),
+                &km::label(&self.ctx, km::Cmd::ToggleOutput),
                 Action::ToggleOutput,
             ),
             cmd(
                 icon::SIDEBAR_SIMPLE,
                 "Toggle side panel",
-                &km::label(km::Cmd::ToggleSide),
+                &km::label(&self.ctx, km::Cmd::ToggleSide),
                 Action::ToggleSide,
             ),
             cmd(
@@ -1655,7 +1661,7 @@ impl DBreakApp {
             cmd(
                 icon::CARET_UP_DOWN,
                 "Collapse / expand the tool window",
-                &km::label(km::Cmd::ToggleToolWindow),
+                &km::label(&self.ctx, km::Cmd::ToggleToolWindow),
                 Action::ToggleToolWindow,
             ),
             cmd(
@@ -1674,7 +1680,7 @@ impl DBreakApp {
             cmd(
                 icon::SPARKLE,
                 "Write query… (assistant)",
-                &km::label(km::Cmd::Assistant),
+                &km::label(&self.ctx, km::Cmd::Assistant),
                 Action::Ask(Ask::WriteQuery),
             ),
             cmd(
@@ -1930,13 +1936,13 @@ impl DBreakApp {
         v.push(cmd(
             icon::MAGNIFYING_GLASS,
             "Find in files…",
-            &km::label(km::Cmd::FindInFiles),
+            &km::label(&self.ctx, km::Cmd::FindInFiles),
             Action::FindInFiles,
         ));
         v.push(cmd(
             icon::KEYBOARD,
             "Keymap",
-            &km::label(km::Cmd::Keymap),
+            &km::label(&self.ctx, km::Cmd::Keymap),
             Action::Keymap,
         ));
         // X2: every theme, plus a copy of the current one to edit by hand.
@@ -1954,7 +1960,7 @@ impl DBreakApp {
         v.push(cmd(
             icon::GEAR,
             "Settings",
-            &km::label(km::Cmd::Settings),
+            &km::label(&self.ctx, km::Cmd::Settings),
             Action::OpenSettings,
         ));
         v.push(cmd(
@@ -1978,7 +1984,7 @@ impl DBreakApp {
         v.push(cmd(
             icon::TERMINAL,
             "Show terminal",
-            &km::label(km::Cmd::FocusTerminal),
+            &km::label(&self.ctx, km::Cmd::FocusTerminal),
             Action::FocusTerminal,
         ));
         // W4a editor commands (keys from the keymap registry).
@@ -1989,7 +1995,7 @@ impl DBreakApp {
                     icon: icon::PENCIL_SIMPLE_LINE,
                     label: format!("Edit: {}", d.label),
                     detail: "editor",
-                    keys: crate::keymap::label(*c),
+                    keys: crate::keymap::label(&self.ctx, *c),
                 },
                 Action::Editor(*c),
             ));

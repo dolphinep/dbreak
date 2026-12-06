@@ -894,7 +894,7 @@ impl Cells<'_> {
                     ui,
                     icon::ARROW_SQUARE_OUT,
                     "Go to referenced row",
-                    &crate::keymap::label(crate::keymap::Cmd::GoToReferenced),
+                    &crate::keymap::label(ui.ctx(), crate::keymap::Cmd::GoToReferenced),
                     CellAction::GoFk(r, c),
                 );
             }
@@ -906,7 +906,7 @@ impl Cells<'_> {
                     ui,
                     icon::TREE_STRUCTURE,
                     "Related rows…",
-                    &crate::keymap::label(crate::keymap::Cmd::RelatedRows),
+                    &crate::keymap::label(ui.ctx(), crate::keymap::Cmd::RelatedRows),
                     CellAction::Related(r, rect.left_bottom()),
                 );
             }
@@ -1478,8 +1478,7 @@ fn filter_cell(
         text.push_str(&item.insert);
         accepted = true;
     }
-    let forced =
-        focused && ctx.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::Complete));
+    let forced = focused && crate::keymap::take(&ctx, crate::keymap::Cmd::Complete);
     let enter = focused && st.is_none() && !accepted && ctx.input(|i| i.key_pressed(Key::Enter));
     let err = f.errs.get(col);
     let stroke = if err.is_some() {
@@ -2320,13 +2319,13 @@ pub(super) fn grid(
     }
     if opts.has_keys && t.editing.is_none() {
         // W4b: ⌘↓ / ⌘⇧↓ before the arrows move the selection.
-        use crate::keymap::{Cmd, consume};
+        use crate::keymap::Cmd;
         if let Some((r, c)) = t.selected {
-            if ui.input_mut(|i| consume(i, Cmd::GoToReferenced)) {
+            if crate::keymap::take(ui.ctx(), Cmd::GoToReferenced) {
                 if opts.fk_cols.get(c).copied().unwrap_or(false) {
                     out.go_fk = Some((r, c));
                 }
-            } else if ui.input_mut(|i| consume(i, Cmd::RelatedRows)) && opts.has_incoming {
+            } else if crate::keymap::take(ui.ctx(), Cmd::RelatedRows) && opts.has_incoming {
                 let at = sel_rect
                     .map(|r| r.left_bottom())
                     .unwrap_or_else(|| ui.max_rect().left_top());
@@ -2347,7 +2346,7 @@ pub(super) fn grid(
 /// event); ⌘⇧V asks the window for the clipboard and marks that paste as
 /// new rows.
 fn paste_keys(ui: &mut egui::Ui, t: &mut ResultTab, out: &mut GridAction) {
-    if ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::PasteNewRows)) {
+    if crate::keymap::take(ui.ctx(), crate::keymap::Cmd::PasteNewRows) {
         t.paste_new_rows = true;
         ui.ctx()
             .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
@@ -2427,7 +2426,7 @@ fn keyboard(
         ui.ctx().copy_text(text);
         out.copied = Some(label);
     }
-    if ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::GridSelectAll)) {
+    if crate::keymap::take(ui.ctx(), crate::keymap::Cmd::GridSelectAll) {
         t.selected = Some((view[0], vis[0]));
         t.sel_end = Some((view[view.len() - 1], vis[vis.len() - 1]));
         return;

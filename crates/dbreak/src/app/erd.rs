@@ -1010,12 +1010,13 @@ fn path_card(ui: &mut egui::Ui, v: &mut ErdView, si: usize, acts: &mut Vec<ErdAc
 
 /// X3 present mode keys: toggle, ← / → step, Esc leaves.
 fn present_keys(ui: &egui::Ui, v: &mut ErdView) {
-    use crate::keymap::{Cmd, consume};
+    use crate::keymap::Cmd;
+    let km = crate::keymap::of(ui.ctx());
     let (toggle, next, prev) = ui.input_mut(|i| {
         (
-            consume(i, Cmd::ErdPresent),
-            v.present.is_some() && consume(i, Cmd::ErdPresentNext),
-            v.present.is_some() && consume(i, Cmd::ErdPresentPrev),
+            km.consume(i, Cmd::ErdPresent),
+            v.present.is_some() && km.consume(i, Cmd::ErdPresentNext),
+            v.present.is_some() && km.consume(i, Cmd::ErdPresentPrev),
         )
     });
     if toggle {
@@ -1429,6 +1430,7 @@ fn erd_toolbar(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mut
                         egui::Button::new(format!("{}  Present", icon::PRESENTATION)),
                     )
                     .on_hover_text(crate::keymap::hint(
+                        ui.ctx(),
                         "full-canvas walk through the tables",
                         crate::keymap::Cmd::ErdPresent,
                     ))
@@ -2008,6 +2010,7 @@ fn design_tools(
     }
     // X4: the DBML code pane + the file / export overflow.
     let code_tip = crate::keymap::hint(
+        ui.ctx(),
         "DBML code beside the diagram",
         crate::keymap::Cmd::ErdCodePane,
     );
@@ -2160,7 +2163,7 @@ fn design_tools(
         if w::icon_button(
             ui,
             icon::ARROW_U_UP_LEFT,
-            &crate::keymap::hint("undo", crate::keymap::Cmd::ErdUndo),
+            &crate::keymap::hint(ui.ctx(), "undo", crate::keymap::Cmd::ErdUndo),
         )
         .clicked()
         {
@@ -2169,7 +2172,7 @@ fn design_tools(
         if w::icon_button(
             ui,
             icon::ARROW_U_UP_RIGHT,
-            &crate::keymap::hint("redo", crate::keymap::Cmd::ErdRedo),
+            &crate::keymap::hint(ui.ctx(), "redo", crate::keymap::Cmd::ErdRedo),
         )
         .clicked()
         {

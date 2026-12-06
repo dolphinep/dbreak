@@ -1,9 +1,11 @@
 //! W4a: one registry for every keyboard shortcut.
 //!
 //! Each command has an id (used in `keymap.toml`), a label, an area (how the
-//! Keymap page groups it) and default chords. Handlers ask
-//! `keymap::consume(input, Cmd::…)`; menus, tooltips and the palette ask
-//! `keymap::label(Cmd::…)`, so the table and the handlers share the data.
+//! Keymap page groups it) and default chords. The keymap in use lives in
+//! the egui context ([`of`] / [`install`]): handlers ask
+//! `keymap::take(ctx, Cmd::…)` (or `keymap::of(ctx).consume(input, …)`
+//! inside an input closure); menus, tooltips and the palette ask
+//! `keymap::label(ctx, Cmd::…)`, so the table and the handlers share the data.
 //! Rows marked `fixed` are documented here but handled by the widget itself
 //! (arrows in the grid, keys typed into the terminal) and cannot be rebound.
 //!
@@ -20,7 +22,7 @@
 //! `consume_key`, which ignores extra Shift / Alt.
 
 use std::collections::BTreeMap;
-use std::sync::{LazyLock, RwLock};
+use std::sync::Arc;
 
 use egui::{Event, Key, Modifiers};
 
@@ -968,67 +970,94 @@ fn default_chords(cmd: Cmd) -> Vec<Chord> {
         .collect()
 }
 
-static CURRENT: LazyLock<RwLock<Keymap>> = LazyLock::new(|| RwLock::new(Keymap::default()));
-
-/// The keymap in use (a copy).
-pub fn current() -> Keymap {
-    CURRENT.read().map(|k| k.clone()).unwrap_or_default()
+/// Where the keymap in use lives: the egui context's temp data, so every
+/// window (and every test harness) has its own and nothing is global.
+fn data_id() -> egui::Id {
+    egui::Id::unique("dbreak.keymap")
 }
 
-pub fn install(k: Keymap) {
-    if let Ok(mut g) = CURRENT.write() {
-        *g = k;
-    }
+/// The keymap in use (shared; the defaults until one is installed).
+///
+/// Never call this inside an `input` / `input_mut` / `memory` closure: it
+/// locks the context. Fetch it first and use [`Keymap::consume`] /
+/// [`Keymap::pressed`] inside the closure.
+pub fn of(ctx: &egui::Context) -> Arc<Keymap> {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_insert_with(data_id(), || Arc::new(Keymap::default()))
+            .clone()
+    })
+}
+
+/// Make `k` the keymap in use for `ctx`.
+pub fn install(ctx: &egui::Context, k: Keymap) {
+    ctx.data_mut(|d| d.insert_temp(data_id(), Arc::new(k)));
 }
 
 /// First chord of `cmd` for menus / tooltips ("" when unbound).
-pub fn label(cmd: Cmd) -> String {
-    current()
-        .chords(cmd)
-        .first()
-        .map(|c| c.label())
-        .unwrap_or_default()
+pub fn label(ctx: &egui::Context, cmd: Cmd) -> String {
+    of(ctx).label(cmd)
 }
 
 /// "Label (⌘K)" for tooltips.
-pub fn hint(text: &str, cmd: Cmd) -> String {
-    match label(cmd) {
-        k if k.is_empty() => text.to_owned(),
-        k => format!("{text} ({k})"),
-    }
+pub fn hint(ctx: &egui::Context, text: &str, cmd: Cmd) -> String {
+    of(ctx).hint(text, cmd)
 }
 
-/// Consume a key press bound to `cmd` (exact modifiers). True if found.
-pub fn consume(i: &mut egui::InputState, cmd: Cmd) -> bool {
-    let chords = CURRENT.read().map(|k| k.chords(cmd)).unwrap_or_default();
-    if chords.is_empty() {
-        return false;
+/// Consume a key press bound to `cmd` from `ctx`'s input. True if found.
+pub fn take(ctx: &egui::Context, cmd: Cmd) -> bool {
+    let k = of(ctx);
+    ctx.input_mut(|i| k.consume(i, cmd))
+}
+
+impl Keymap {
+    /// First chord of `cmd` ("" when unbound).
+    pub fn label(&self, cmd: Cmd) -> String {
+        self.chords(cmd)
+            .first()
+            .map(|c| c.label())
+            .unwrap_or_default()
     }
-    let mut hit = false;
-    i.events.retain(|e| {
-        if let Event::Key {
-            key,
-            pressed: true,
-            modifiers,
-            ..
-        } = e
-            && chords.iter().any(|c| c.matches(*key, *modifiers))
-        {
-            hit = true;
+
+    /// "Label (⌘K)" for tooltips.
+    pub fn hint(&self, text: &str, cmd: Cmd) -> String {
+        match self.label(cmd) {
+            k if k.is_empty() => text.to_owned(),
+            k => format!("{text} ({k})"),
+        }
+    }
+
+    /// Consume a key press bound to `cmd` (exact modifiers). True if found.
+    pub fn consume(&self, i: &mut egui::InputState, cmd: Cmd) -> bool {
+        let chords = self.chords(cmd);
+        if chords.is_empty() {
             return false;
         }
-        true
-    });
-    hit
-}
+        let mut hit = false;
+        i.events.retain(|e| {
+            if let Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = e
+                && chords.iter().any(|c| c.matches(*key, *modifiers))
+            {
+                hit = true;
+                return false;
+            }
+            true
+        });
+        hit
+    }
 
-/// Like `consume` but leaves the event for others.
-pub fn pressed(i: &egui::InputState, cmd: Cmd) -> bool {
-    let chords = CURRENT.read().map(|k| k.chords(cmd)).unwrap_or_default();
-    i.events.iter().any(|e| {
-        matches!(e, Event::Key { key, pressed: true, modifiers, .. }
-            if chords.iter().any(|c| c.matches(*key, *modifiers)))
-    })
+    /// Like `consume` but leaves the event for others.
+    pub fn pressed(&self, i: &egui::InputState, cmd: Cmd) -> bool {
+        let chords = self.chords(cmd);
+        i.events.iter().any(|e| {
+            matches!(e, Event::Key { key, pressed: true, modifiers, .. }
+                if chords.iter().any(|c| c.matches(*key, *modifiers)))
+        })
+    }
 }
 
 #[cfg(test)]

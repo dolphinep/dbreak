@@ -331,7 +331,7 @@ impl DBreakApp {
             if w::icon_button(
                 ui,
                 icon::FILE_PLUS,
-                &crate::keymap::hint("New console", crate::keymap::Cmd::NewConsole),
+                &crate::keymap::hint(ui.ctx(), "New console", crate::keymap::Cmd::NewConsole),
             )
             .clicked()
             {

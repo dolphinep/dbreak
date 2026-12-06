@@ -1155,7 +1155,7 @@ impl DBreakApp {
             related: None,
         };
         app.load_favorites();
-        if let Some(note) = keymap_page::load_keymap(app.persist) {
+        if let Some(note) = keymap_page::load_keymap(&cc.egui_ctx, app.persist) {
             app.log(note, true);
         }
         if layout_migrated {
@@ -3419,7 +3419,7 @@ impl DBreakApp {
                     if w::icon_button(
                         ui,
                         icon::PLUS,
-                        &crate::keymap::hint("New console: its own connection and transaction", crate::keymap::Cmd::NewConsole),
+                        &crate::keymap::hint(ui.ctx(), "New console: its own connection and transaction", crate::keymap::Cmd::NewConsole),
                     )
                     .clicked()
                     {
@@ -3477,8 +3477,8 @@ impl DBreakApp {
                                 ui.add_space(S1);
                             };
                             hint(ui, ":name", "parameter");
-                            hint(ui, &crate::keymap::label(crate::keymap::Cmd::Complete), "complete");
-                            hint(ui, &crate::keymap::label(crate::keymap::Cmd::Run), "run");
+                            hint(ui, &crate::keymap::label(ui.ctx(), crate::keymap::Cmd::Complete), "complete");
+                            hint(ui, &crate::keymap::label(ui.ctx(), crate::keymap::Cmd::Run), "run");
                             let used = start - ui.cursor().right();
                             ui.ctx().data_mut(|d| d.insert_temp(width_id, used));
                         } else if room >= 24.0 {
@@ -3487,8 +3487,8 @@ impl DBreakApp {
                                 icon::QUESTION,
                                 &format!(
                                     "{} run · {} complete · :name parameter",
-                                    crate::keymap::label(crate::keymap::Cmd::Run),
-                                    crate::keymap::label(crate::keymap::Cmd::Complete)
+                                    crate::keymap::label(ui.ctx(), crate::keymap::Cmd::Run),
+                                    crate::keymap::label(ui.ctx(), crate::keymap::Cmd::Complete)
                                 ),
                             );
                         }
@@ -3543,8 +3543,7 @@ impl DBreakApp {
             }
         }
         let focused_now = ui.memory(|m| m.has_focus(editor_id));
-        if focused_now && ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::Complete))
-        {
+        if focused_now && crate::keymap::take(ui.ctx(), crate::keymap::Cmd::Complete) {
             forced = true;
         }
         // Stays on for the whole "complete" demo, so the popup is still open on
@@ -3787,8 +3786,7 @@ impl DBreakApp {
             }
         }
         let has_focus = output.response.has_focus();
-        let wants_run =
-            has_focus && ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::Run));
+        let wants_run = has_focus && crate::keymap::take(ui.ctx(), crate::keymap::Cmd::Run);
         if wants_run {
             self.consoles[self.active].completion = None;
             self.execute_at_caret();
@@ -4369,13 +4367,14 @@ impl DBreakApp {
                 ui.horizontal(|ui| {
                     ui.set_height(structure::TOOLBAR_ROW_H);
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    use crate::keymap::{Cmd, hint};
+                    use crate::keymap::Cmd;
+                    let km = crate::keymap::of(ui.ctx());
                     // X6b: Data | Structure at the left of this row.
                     if let Some(v) = tview.as_mut() {
                         structure::view_toggle(ui, v);
                         w::vsep(ui);
                     }
-                    if w::icon_button(ui, icon::ARROWS_CLOCKWISE, &hint("Reload page", Cmd::ReloadPage))
+                    if w::icon_button(ui, icon::ARROWS_CLOCKWISE, &km.hint("Reload page", Cmd::ReloadPage))
                         .clicked()
                     {
                         o.nav = Some(Nav::Offset(cur_offset));
@@ -4383,7 +4382,7 @@ impl DBreakApp {
                     if w::icon_button(
                         ui,
                         icon::MAGNIFYING_GLASS,
-                        &hint("Find in page", Cmd::FindInResult),
+                        &km.hint("Find in page", Cmd::FindInResult),
                     )
                     .clicked()
                     {
@@ -4407,14 +4406,12 @@ impl DBreakApp {
                     // X1: the filter row under the column names (⌥⌘F).
                     let mut row = t.filter_row;
                     let row_key = has_keys
-                        && ui.input_mut(|i| {
-                            crate::keymap::consume(i, Cmd::ToggleFilterRow)
-                        });
+                        && crate::keymap::take(ui.ctx(), Cmd::ToggleFilterRow);
                     if w::icon_toggle(
                         ui,
                         &mut row,
                         icon::FUNNEL_SIMPLE,
-                        &hint(
+                        &km.hint(
                             "Filter row: abc · =5 · >10 · 1..9 · a,b,c · null · ~re",
                             Cmd::ToggleFilterRow,
                         ),
@@ -4429,7 +4426,7 @@ impl DBreakApp {
                         if w::icon_button(
                             ui,
                             icon::PLUS,
-                            &hint("Add a row (at the top, or below the selected row)", Cmd::NewRow),
+                            &km.hint("Add a row (at the top, or below the selected row)", Cmd::NewRow),
                         )
                         .clicked()
                         {
@@ -4439,7 +4436,7 @@ impl DBreakApp {
                             ui,
                             t.selected.is_some(),
                             icon::MINUS,
-                            &hint("Delete the selected rows", Cmd::DeleteRows),
+                            &km.hint("Delete the selected rows", Cmd::DeleteRows),
                         )
                         .clicked()
                         {
@@ -4469,7 +4466,7 @@ impl DBreakApp {
                             }
                             let n = t.pending.count();
                             if w::primary_button(ui, true, icon::CHECK, &format!("Submit {n}"))
-                                .on_hover_text(hint(
+                                .on_hover_text(km.hint(
                                     "Send the staged changes in one transaction",
                                     Cmd::SubmitGrid,
                                 ))
@@ -4709,10 +4706,7 @@ impl DBreakApp {
                 ui.add_space(S1);
                 // Find (Cmd+F).
                 if o.find
-                    || (has_keys
-                        && ui.input_mut(|i| {
-                            crate::keymap::consume(i, crate::keymap::Cmd::FindInResult)
-                        }))
+                    || (has_keys && crate::keymap::take(ui.ctx(), crate::keymap::Cmd::FindInResult))
                 {
                     let f = t.find.get_or_insert_with(Default::default);
                     f.focus = true;
@@ -4952,10 +4946,10 @@ impl DBreakApp {
                 }
                 // Grid shortcuts (the result has focus, no text field does).
                 if has_keys && editable {
-                    if ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::NewRow)) {
+                    if crate::keymap::take(ui.ctx(), crate::keymap::Cmd::NewRow) {
                         o.add_row = true;
                     }
-                    if ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::DeleteRows)) {
+                    if crate::keymap::take(ui.ctx(), crate::keymap::Cmd::DeleteRows) {
                         o.delete_rows = true;
                     }
                 }
@@ -4977,7 +4971,7 @@ impl DBreakApp {
                     && has_pending
                     && !ui.memory(|m| m.focused().is_some())
                     && ui.ui_contains_pointer()
-                    && ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::SubmitGrid))
+                    && crate::keymap::take(ui.ctx(), crate::keymap::Cmd::SubmitGrid)
                 {
                     o.submit = true;
                 }
@@ -5268,7 +5262,7 @@ impl eframe::App for DBreakApp {
         // A chord being recorded on the Keymap page takes every key.
         self.keymap_capture(ui.ctx());
         // ⌘⇧F before anything that takes ⌘F (find in a result).
-        if ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::FindInFiles)) {
+        if crate::keymap::take(ui.ctx(), crate::keymap::Cmd::FindInFiles) {
             self.open_find(None, None);
         }
         self.ai_poll();
@@ -5382,8 +5376,8 @@ impl DBreakApp {
     /// Global shortcuts, from the keymap registry (`crate::keymap`, the
     /// Keymap page shows and rebinds them).
     fn keymap(&mut self, ctx: &egui::Context) {
-        use crate::keymap::{Cmd, consume};
-        let hit = |c: Cmd| ctx.input_mut(|i| consume(i, c));
+        use crate::keymap::Cmd;
+        let hit = |c: Cmd| crate::keymap::take(ctx, c);
         if hit(Cmd::Palette) {
             self.palette.toggle();
         }

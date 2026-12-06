@@ -311,11 +311,12 @@ impl DBreakApp {
 
     /// Editor keys of the registry, while the editor has focus.
     pub(super) fn editor_keys(&mut self, ctx: &egui::Context) {
+        let km = keymap::of(ctx);
         let hits: Vec<Cmd> = ctx.input_mut(|i| {
             EDITOR_KEYS
                 .iter()
                 .copied()
-                .filter(|c| keymap::consume(i, *c))
+                .filter(|c| km.consume(i, *c))
                 .collect()
         });
         for cmd in hits {
@@ -456,7 +457,10 @@ impl DBreakApp {
                         Some(cmd) => {
                             let d = keymap::def(*cmd);
                             if ui
-                                .add(egui::Button::new(d.label).shortcut_text(keymap::label(*cmd)))
+                                .add(
+                                    egui::Button::new(d.label)
+                                        .shortcut_text(keymap::label(ui.ctx(), *cmd)),
+                                )
                                 .clicked()
                             {
                                 pick = Some(*cmd);

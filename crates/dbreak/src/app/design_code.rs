@@ -238,8 +238,7 @@ pub(super) fn code_pane(
     } else {
         None
     };
-    let forced =
-        focused && ctx.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::Complete));
+    let forced = focused && crate::keymap::take(&ctx, crate::keymap::Cmd::Complete);
     let mut edited = false;
     if let Some(item) = &accept {
         table::accept_into(&ctx, id, &mut cp.text, item);
