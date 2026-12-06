@@ -290,6 +290,52 @@ impl DBreakApp {
 }
 
 impl DBreakApp {
+    /// Import a VS Code `.json` / `.tmTheme` file (picker), save it as a
+    /// user theme and select it.
+    pub(super) fn import_theme_dialog(&mut self, ctx: &egui::Context) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Import a VS Code theme")
+            .add_filter("VS Code / TextMate theme", &["json", "jsonc", "tmTheme"])
+            .pick_file()
+        else {
+            return;
+        };
+        self.import_theme_file(ctx, &path);
+    }
+
+    pub(super) fn import_theme_file(&mut self, ctx: &egui::Context, path: &std::path::Path) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) => {
+                self.toasts
+                    .push(ToastKind::Error, format!("{}: {e}", file_label(path)));
+                return;
+            }
+        };
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "imported".into());
+        match th::vscode::import(&text, &stem) {
+            Ok((t, notes)) => {
+                for n in &notes {
+                    self.log(format!("import {}: {n}", file_label(path)), false);
+                }
+                let name = t.meta.name.clone();
+                self.save_user_theme(ctx, t);
+                self.toasts.push(
+                    ToastKind::Success,
+                    format!("imported {name} (notes in Output)"),
+                );
+            }
+            Err(e) => self
+                .toasts
+                .push(ToastKind::Error, format!("{}: {e}", file_label(path))),
+        }
+    }
+}
+
+impl DBreakApp {
     /// True while the theme editor previews a working copy (hot reload
     /// must not replace it).
     pub(super) fn theme_editor_open(&self) -> bool {

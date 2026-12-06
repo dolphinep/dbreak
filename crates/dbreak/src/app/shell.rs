@@ -1298,6 +1298,16 @@ impl DBreakApp {
                 ui.label("");
                 ui.checkbox(&mut self.themes.follow_os, "follow the OS (dark ↔ light)");
                 ui.end_row();
+                ui.label("");
+                if ui
+                    .button(format!("{}  Import VS Code theme…", icon::DOWNLOAD_SIMPLE))
+                    .on_hover_text("a VS Code colour theme .json or a TextMate .tmTheme; saved as a user theme")
+                    .clicked()
+                {
+                    let ctx = ui.ctx().clone();
+                    self.import_theme_dialog(&ctx);
+                }
+                ui.end_row();
                 for chk in crate::theme::contrast_warnings(&self.themes.current) {
                     ui.label("");
                     ui.label(
@@ -2031,6 +2041,12 @@ impl DBreakApp {
             ));
         }
         v.push(cmd(
+            icon::DOWNLOAD_SIMPLE,
+            "Import theme… (VS Code .json / .tmTheme)",
+            "",
+            Action::ImportTheme,
+        ));
+        v.push(cmd(
             icon::PALETTE,
             "Theme: save a copy as a user theme (edit the TOML, it reloads live)",
             "",
@@ -2089,6 +2105,7 @@ impl DBreakApp {
             }
             Action::ToggleTheme => self.toggle_theme(ctx),
             Action::SelectTheme(id) => self.select_theme(ctx, &id),
+            Action::ImportTheme => self.import_theme_dialog(ctx),
             Action::SaveThemeCopy => {
                 let mut t = self.themes.current.clone();
                 t.meta.name = format!("{} (copy)", t.meta.name);
@@ -2243,6 +2260,8 @@ pub(super) enum Action {
     Run,
     /// X2: switch to a theme by id.
     SelectTheme(String),
+    /// X2: import a VS Code / TextMate theme file.
+    ImportTheme,
     /// X2: write the current theme to the user theme folder and select it.
     SaveThemeCopy,
     /// W3b: the Compare schemas window.

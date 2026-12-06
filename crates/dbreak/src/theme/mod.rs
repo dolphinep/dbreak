@@ -12,6 +12,9 @@
 //! `ui::tokens` is the egui-facing view over the active theme; this module
 //! only parses, serialises, checks contrast and lists files.
 
+pub mod plist;
+pub mod vscode;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;

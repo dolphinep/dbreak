@@ -9,6 +9,22 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X2 — VS Code theme import
+- `Import theme…` (palette, Settings) reads a VS Code colour theme `.json`
+  (comments and trailing commas allowed, `include` ignored) or a TextMate
+  `.tmTheme` (small built-in plist reader, no new dependency), maps it
+  onto DBreak roles per uxui §3.6 (first VS Code key present wins; syntax
+  from `tokenColors` by longest scope prefix with SQL probes such as
+  `keyword.other.DML.sql`), saves it as a user TOML and selects it.
+- Unmapped roles keep the base theme's value (DBreak Dark / Light / High
+  Contrast by the file's `type`); `text_dim` / `text_faint` that miss
+  4.5:1 are lifted; every mapping note and remaining contrast warning goes
+  to Output.
+- Test fixture `crates/dbreak/tests/fixtures/onedarkish-color-theme.json`
+  (hand-written, shaped like One Dark Pro, not the real file): editor
+  keyword / string / comment / operator, grid NULL / selection, terminal
+  ANSI / fg / bg / cursor match the fixture values.
+
 ### X2 — theme engine
 - Themes are data: `Theme { meta, ui, syntax, grid, terminal }` read from
   TOML (`crate::theme`, pure + tested). 11 built-in presets embedded from
