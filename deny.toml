@@ -24,6 +24,7 @@ allow = [
   "BSD-3-Clause",
   "ISC",
   "MPL-2.0",
+  "BSL-1.0", # clipboard-win + error-code (Windows clipboard via arboard), OSI-approved permissive
   "Unicode-3.0",
   "Zlib",
   "CC0-1.0",
