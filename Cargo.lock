@@ -965,6 +965,7 @@ dependencies = [
  "dbreak-config",
  "dbreak-core",
  "dbreak-driver",
+ "dbreak-erd",
  "dbreak-term",
  "ecolor",
  "eframe",
@@ -1045,6 +1046,25 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tracing",
+]
+
+[[package]]
+name = "dbreak-erd"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dbreak-config",
+ "dbreak-core",
+ "dbreak-driver",
+ "ecolor",
+ "emath",
+ "image",
+ "logos",
+ "resvg",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sqlparser",
 ]
 
 [[package]]

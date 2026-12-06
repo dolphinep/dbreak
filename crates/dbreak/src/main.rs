@@ -6,15 +6,14 @@
 
 use dbreak_config::{env, secrets, snippets, workspace};
 use dbreak_core::{
-    celledit, chartspec, complete, datanav, ddl, dialect, editing, export, find, format, import,
-    lint, logging, model, parsecheck, plan, plangraph, sql, suggest, view,
+    celledit, chartspec, complete, datanav, ddl, editing, export, find, format, import, lint,
+    logging, model, parsecheck, plan, plangraph, sql, suggest, view,
 };
 use dbreak_driver as driver;
+use dbreak_erd::{datagen, erd};
 
 mod ai;
 mod app;
-mod datagen;
-mod erd;
 mod keymap;
 mod mcp;
 mod theme;

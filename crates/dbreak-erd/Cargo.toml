@@ -1,0 +1,31 @@
+[package]
+name = "dbreak-erd"
+description = "DBreak's ER diagrams without a UI: schema model, layouts, Design documents + DDL diff, schema compare, DBML, SQL / migration import, SVG / PNG export, data generator."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dbreak-core.workspace = true
+chrono.workspace = true
+ecolor.workspace = true
+emath.workspace = true
+logos.workspace = true
+resvg.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlparser.workspace = true
+
+[dev-dependencies]
+# Acceptance tests apply designs to real sessions (SQLite always, the demo
+# PostgreSQL when DBREAK_TEST_PG is set).
+dbreak-config.workspace = true
+dbreak-driver.workspace = true
+image.workspace = true
+rusqlite.workspace = true
+
+[lints]
+workspace = true
