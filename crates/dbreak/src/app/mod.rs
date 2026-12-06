@@ -163,6 +163,8 @@ pub struct DBreakApp {
     keyword_case: crate::format::KeywordCase,
     /// X4: DBML code pane width (remembered in settings).
     code_pane_w: f32,
+    /// X9 (2): the first frame has been built (startup timing).
+    drew_once: bool,
     /// X9 (2): Settings → Editor → close an unread open result after (min).
     cursor_idle_min: u32,
     /// W4a: ⇧F6 rename popup.
@@ -355,7 +357,9 @@ pub struct DBreakApp {
 
 impl DBreakApp {
     pub fn new(cc: &eframe::CreationContext<'_>, ws_name: String) -> Self {
+        bench::phase("window + GL context (eframe)");
         crate::ui::fonts::install(&cc.egui_ctx, Default::default());
+        bench::phase("fonts");
         // Demo / screenshot runs never read or write the owner's saved state.
         let unattended =
             crate::env::var_os("SCREENSHOT").is_some() || crate::env::var_os("DEMO").is_some();
@@ -381,8 +385,10 @@ impl DBreakApp {
             Some(d) => shell::load_settings(d),
             None => Settings::default(),
         };
+        bench::phase("config dir + settings.json");
         let themes = appearance::Themes::from_settings(&settings, ws_dir.is_some());
         themes.apply(&cc.egui_ctx);
+        bench::phase("themes");
         let ctx = cc.egui_ctx.clone();
         let demo = if cfg!(feature = "demo") {
             crate::env::var("DEMO")
@@ -420,6 +426,7 @@ impl DBreakApp {
             );
             Secrets::with_backend(backend, file)
         };
+        bench::phase("workspace.toml + secrets backend");
         let mut sources: Vec<SourceState> = ws_file
             .sources
             .iter()
@@ -571,6 +578,7 @@ impl DBreakApp {
             .as_deref()
             .and_then(|d| shell::load_layout(d, &uids))
             .unwrap_or_else(|| (shell::default_dock(uids[0]), false));
+        bench::phase("sources + consoles + layout");
         let snippets = files::all_snippets(ws_dir.as_deref());
         // The console in front of the restored layout is the active one.
         let front = dock.main_surface().iter().find_map(|n| {
@@ -584,6 +592,12 @@ impl DBreakApp {
             .and_then(|u| consoles.iter().position(|c| c.uid == u))
             .unwrap_or(0);
 
+        bench::phase("snippets");
+        let history = match history_path() {
+            Some(p) if persist => history_file::load(&p),
+            _ => Vec::new(),
+        };
+        bench::phase("history");
         let mut app = Self {
             explorer_filter: String::new(),
             consoles,
@@ -592,10 +606,7 @@ impl DBreakApp {
             page_size: bench::Bench::page_size().unwrap_or(db::DEFAULT_PAGE_SIZE),
             tx_mode: TxMode::Auto,
             next_id: 1,
-            history: match history_path() {
-                Some(p) if persist => history_file::load(&p),
-                _ => Vec::new(),
-            },
+            history,
             history_compact: false,
             show_history: false,
             hist: Default::default(),
@@ -606,6 +617,7 @@ impl DBreakApp {
             keyword_case: settings.keyword_case,
             code_pane_w: settings.code_pane_w,
             cursor_idle_min: settings.cursor_idle_min,
+            drew_once: false,
             rename: None,
             param_prompt: None,
             param_values: BTreeMap::new(),
@@ -760,6 +772,7 @@ impl DBreakApp {
                 e.draft.group = Group::Dev;
             }
         }
+        bench::phase("rest of App::new");
         app
     }
 
@@ -890,6 +903,29 @@ impl DBreakApp {
 
 impl eframe::App for DBreakApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let first_frame = !self.drew_once;
+        if first_frame {
+            bench::phase("event loop to the first ui()");
+        }
+        self.ui_frame(ui, frame);
+        if first_frame {
+            self.drew_once = true;
+            bench::phase("first ui() (layout, font atlas)");
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.persist && self.history_compact {
+            save_history(&self.history);
+        }
+        let ctx = self.ctx.clone();
+        self.autosave_consoles(&ctx, true);
+        self.save_workspace_if_changed();
+    }
+}
+
+impl DBreakApp {
+    fn ui_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         for line in crate::env::take_notes() {
             self.log(line, false);
         }
@@ -951,15 +987,6 @@ impl eframe::App for DBreakApp {
         #[cfg(feature = "demo")]
         self.maybe_screenshot(&ctx);
         self.bench_tick(&ctx, frame.info().cpu_usage);
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if self.persist && self.history_compact {
-            save_history(&self.history);
-        }
-        let ctx = self.ctx.clone();
-        self.autosave_consoles(&ctx, true);
-        self.save_workspace_if_changed();
     }
 }
 

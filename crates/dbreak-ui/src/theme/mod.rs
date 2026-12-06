@@ -17,7 +17,7 @@ pub mod vscode;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use egui::Color32;
 
@@ -695,17 +695,36 @@ const PRESETS: &[(&str, &str)] = &[
     ),
 ];
 
-static BUILTIN: LazyLock<Vec<Theme>> = LazyLock::new(|| {
-    let mut out: Vec<Theme> = Vec::new();
-    for (id, text) in PRESETS {
-        let found = |b: &str| out.iter().find(|t| t.meta.id == b).cloned();
-        match parse(id, text, &found) {
-            Ok((t, _)) => out.push(t),
-            Err(e) => tracing::error!("built-in theme {id}: {e}"),
-        }
-    }
-    out
-});
+/// X9 (2): presets are parsed one at a time, when first asked for (start-up
+/// needs one or two; the gallery asks for all of them).
+static PARSED: [OnceLock<Option<Theme>>; PRESETS.len()] =
+    [const { OnceLock::new() }; PRESETS.len()];
+
+fn preset(i: usize) -> Option<&'static Theme> {
+    PARSED[i]
+        .get_or_init(|| {
+            let (id, text) = PRESETS[i];
+            // `extends` names an earlier preset (parsed on demand too).
+            let found = |b: &str| {
+                PRESETS[..i]
+                    .iter()
+                    .position(|(p, _)| *p == b)
+                    .and_then(preset)
+                    .cloned()
+            };
+            match parse(id, text, &found) {
+                Ok((t, _)) => Some(t),
+                Err(e) => {
+                    tracing::error!("built-in theme {id}: {e}");
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
+static BUILTIN: LazyLock<Vec<Theme>> =
+    LazyLock::new(|| (0..PRESETS.len()).filter_map(preset).cloned().collect());
 
 /// Every built-in preset.
 pub fn builtin() -> &'static [Theme] {
@@ -714,7 +733,10 @@ pub fn builtin() -> &'static [Theme] {
 
 /// A built-in preset by id.
 pub fn builtin_by_id(id: &str) -> Option<&'static Theme> {
-    BUILTIN.iter().find(|t| t.meta.id == id)
+    (0..PRESETS.len())
+        .filter(|&i| PRESETS[i].0 == id)
+        .find_map(preset)
+        .filter(|t| t.meta.id == id)
 }
 
 /// DBreak Dark / Light (always present).
@@ -838,6 +860,14 @@ mod tests {
             assert!(notes.is_empty(), "{id}: {notes:?}");
             assert!(!t.meta.name.is_empty());
             assert!(!t.meta.license.is_empty(), "{id}: licence missing");
+            // X9 (2): parsed on demand, the same theme as in the full list.
+            let one = builtin_by_id(id).expect("by id");
+            assert_eq!(one.meta.id, *id);
+            assert!(
+                builtin()
+                    .iter()
+                    .any(|b| b.meta.id == *id && b.meta.name == one.meta.name)
+            );
         }
     }
 

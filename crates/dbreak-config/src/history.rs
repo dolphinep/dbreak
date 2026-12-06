@@ -45,13 +45,15 @@ pub fn load(path: &Path) -> Vec<HistoryEntry> {
 }
 
 fn parse(text: &str) -> Vec<HistoryEntry> {
+    // X9 (2): the file is append-only between compactions and can hold far
+    // more than LIMIT lines; only the newest LIMIT that parse are decoded.
     let mut h: Vec<HistoryEntry> = text
         .lines()
+        .rev()
         .filter_map(|l| serde_json::from_str(l).ok())
+        .take(LIMIT)
         .collect();
-    if h.len() > LIMIT {
-        h.drain(0..h.len() - LIMIT);
-    }
+    h.reverse();
     for (i, e) in h.iter_mut().enumerate() {
         e.seq = i as u64 + 1;
     }

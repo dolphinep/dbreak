@@ -39,6 +39,26 @@ fn since_start_ms() -> u128 {
     START.get_or_init(Instant::now).elapsed().as_millis()
 }
 
+/// X9 (2) `DBREAK_BENCH_STARTUP=1`: one stderr line per startup step with
+/// the time since the previous step (`main` = process start to this call).
+pub fn phase(name: &str) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    if !*ON.get_or_init(|| crate::env::var_os("BENCH_STARTUP").is_some()) {
+        return;
+    }
+    let now = Instant::now();
+    let Ok(mut last) = LAST.lock() else {
+        return;
+    };
+    let from = last.unwrap_or_else(|| *START.get_or_init(Instant::now));
+    eprintln!(
+        "dbreak bench: startup {name} {:.1} ms",
+        now.duration_since(from).as_secs_f64() * 1000.0
+    );
+    *last = Some(now);
+}
+
 #[derive(Default)]
 pub(super) struct Bench {
     on: bool,

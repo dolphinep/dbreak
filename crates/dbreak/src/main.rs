@@ -111,6 +111,7 @@ fn main() -> eframe::Result {
         ),
         ..Default::default()
     };
+    app::bench::phase("main: arguments, window icon");
     eframe::run_native(
         "DBreak",
         options,
