@@ -1,5 +1,76 @@
 # DBreak devlog (DataFastz until 5 Dec 2026)
 
+## X3 — ERD relation editing on the line (Dec 2026)
+
+Owner's feedback (6 Dec): "in ERD design I can't find where to change a
+relation; when I click a relationship line I want to pick 1-to-many / null
+or not null right there". Four commits: relation model + crow's feet
+`44bdea7`, relation editing UI `3a4e6a6`, ERD polish `54ec151`, live
+acceptance + docs (this one).
+
+- **Lines matched FKs by name, which was wrong.** Clicking a line looked up
+  the design FK whose constraint name equalled the relation's name. Two FKs
+  with the same name (SQLite FKs are unnamed; a fresh design FK has an empty
+  name until saved; two tables can both have `fk_customer`) selected the
+  first one, so the wrong FK got edited. Relations now carry the design's
+  stable `fk_id`; `two_fks_with_the_same_name_map_to_their_own_lines` pins it.
+- **Crow's feet were half wrong.** Information-engineering notation puts
+  each side's *minimum* next to the *other* table. The parent end was right
+  (`|○` for a nullable FK, `||` for NOT NULL), but the child end always drew
+  a bar as its minimum: "every customer has at least one order", which SQL
+  never enforces and was almost never true. The child end is now the crow's
+  foot (1:N) or a bar (1:1) plus `○` (zero or more) by default, or `|` (one
+  or more) only when `child_required` is ticked (documentation only).
+  "Nullable" now means any FK column is nullable (MATCH SIMPLE skips the
+  check then), not all of them. Collapsed N:M lines get feet and circles at
+  both ends. Six `marks_*` tests cover every combination.
+- **Hit testing, measured.** The old line hit area was 6 px and a line is
+  1.3 px wide at 100 %, so at Fit (≈ 0.45 zoom on `shop`) clicking a line
+  took several tries. Lines now hover within 8 px (screen) at any zoom, and
+  every line has a chip at its middle that stays a target of at least
+  22 × 15 px (30 × 17 at 100 %), drawn above cards. The chip is the
+  discoverable handle; the line is the shortcut.
+- **Cardinality is the columns, not a flag.** `DFk.cardinality` and
+  `parent_required` are stored, but `sync_fks` re-derives them from the
+  columns (unique FK columns or a unique index = 1:1, NOT NULL = required)
+  after every edit, undo and load, so the DDL can never disagree with the
+  picture. 1:N → 1:1 is one `add constraint … unique`; a composite FK gets a
+  unique index; 1:1 back drops it; SQLite gets the table-rebuild note.
+- **N:M is one edit.** Picking N:M on a line asks for a name, creates the
+  junction (composite PK, two cascade FKs) and drops the original FK in one
+  undo step. Diff output is CREATE TABLE with both FKs inline + one DROP
+  FK, not separate ADD FKs. Junction detection (exactly two FKs, PK = their
+  columns, extra columns only timestamps, not referenced) lets the `N:M`
+  toggle draw them as one line; collapsing flags tables `hidden` instead of
+  removing them so every index into the model stays valid.
+- **Popover, not a modal.** `ui::dialog::popover` is the dialog frame
+  without the scrim, pinned beside the chip and kept inside the canvas;
+  Esc, × or a click outside closes it, and the opening click does not count.
+  The first screenshot caught it half transparent: egui `Area` fades in, so
+  it uses `fade_in(false)` like the other windows.
+- **Timings** (release, 500 tables chained by 499 FKs): design lint 1.0 ms,
+  find path (BFS) 0.30 ms, JOIN text 0.26 ms. The Problems tab counts lint
+  findings every frame; 12 tables cost microseconds, 500 would cost about
+  1 ms, so a cache keyed on the design generation is the next step if
+  someone opens a huge design.
+- **Keys** go through `keymap.rs` (area ERD): `R`, `Enter`, `1` `2` `3`,
+  `N`, `⇧F`, `Tab` / `⇧Tab`, `⌘⌥P`, `←` `→`. Flip is `⇧F` because `F` is
+  fit; present mode is `⌘⌥P` because `⌘⇧P` already opens the palette and
+  the keymap's conflict check refuses a second owner.
+- **Acceptance:** the SQLite (always) and PG (`#[ignore]`, scratch schema
+  `w3_live`) round trips now also add a 1:1 relation (unique, NOT NULL) and
+  a junction table made with the relation editor, apply them, read the
+  schema back, check the inferred 1:1 / required / junction and that
+  nothing is left to diff.
+
+### Left out
+- Present mode hides the ERD's own chrome (toolbar, side pane, minimap,
+  badge) but not the app's explorer and top bar.
+- Find path and the read-only popover work on the schema diagram; Design
+  mode has the popover editor but not find path yet.
+- `D` / `U` focus jumps to the on delete / on update dropdowns (erd.md §3.7)
+  were not added; the dropdowns are one click away in the popover.
+
 ## X1 — daily use, round 2 (Dec 2026)
 
 Second phase of v4: the things that slow down a normal day — finding the

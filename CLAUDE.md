@@ -146,6 +146,17 @@ drawn in the status bar, click copies) · ⌘V = `paste_cells` (Paste event), �
 then the next Paste; header line maps by name) — both parse with `view::parse_clip` and only stage edits · `ColPrefs.pinned`
 (pinned columns lead `visible_cols` and form the fixed left part). Demos `aggregate` (→ `x1-aggregate.png`, read-only) and
 `paste-rows` (→ `x1-paste.png`, staged rows, never submitted).
+X3 (ERD relations): design FKs carry `cardinality` / `parent_required` (mirrors of the columns, re-derived by
+`Design::sync_fks` after every edit, undo and load) and `child_required` (doc only); diagram relations map to them by
+`Relation.fk_id`, never by name. Relation edits live in `crates/dbreak/src/erd/design.rs` (`set_cardinality`,
+`set_parent_required`, `add_relation`, `add_junction`, `make_many_to_many`, `flip_fk`, `retarget_fk`,
+`apply_inline_ref` for `customer_id > customers.id`, `lint` → Problems tab); `Model::junctions` /
+`collapse_junctions` (hidden flags, indices stay valid) / `path` / `join_sql` in `model.rs`; chips + end handles in
+`canvas.rs`; the popover is `ui::dialog::popover` (non-modal, `fade_in(false)`) filled by `relation_form` in
+`app/design.rs`. Demos `design-relation` (shop seeded, orders → customers popover → `x3-relation.png`), `design-nm`
+(wishlists junction collapsed to N:M → `x3-nm.png`), `erd-path` (customers + products, path + JOIN → `x3-path.png`),
+`erd-present` (present mode at orders → `x3-present.png`); all read-only, nothing saved. The live design tests now
+also apply a 1:1 relation and a junction table.
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no

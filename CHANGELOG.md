@@ -9,6 +9,13 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X3 — live acceptance
+- `sqlite_live_design_apply_and_read_back` (always) and
+  `pg_live_design_apply_and_read_back` (`#[ignore]`, scratch schema
+  `w3_live`) also add a 1:1 relation (unique + NOT NULL) and a junction
+  table made with the relation editor, apply them, read the schema back and
+  check the inferred 1:1 / required / junction, with nothing left to diff.
+
 ### X3 — ERD polish
 - Semantic zoom: below 50 % cards show only the table name (never under
   11 px) and its column count; table names are at least 11 px at any zoom.

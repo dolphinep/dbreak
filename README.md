@@ -32,8 +32,10 @@ at a time.
   aggregates, paste from a spreadsheet, column statistics, charts, export
   (CSV, JSON, Excel, SQL …) and import from CSV.
 - **Schema:** explorer with right-click menus, DDL view, ER diagram and
-  relationship graph, ERD Design mode with DDL per dialect, schema compare
-  with a migration script.
+  relationship graph, ERD Design mode with DDL per dialect (click a line's
+  `1:N` label to change cardinality, required, on delete, columns, or make
+  it many-to-many), find the join path between two tables, design lint,
+  present mode, schema compare with a migration script.
 - **Around it:** a built-in terminal, an assistant (Claude API or local
   Ollama) that never runs anything by itself, and a read-only MCP server.
 
@@ -42,6 +44,8 @@ at a time.
 ![The filter row: contains, a range and a comparison, applied on the server](docs/screenshots/x1-filter-row.png)
 
 ![Join condition suggested from the foreign key right after ON](docs/screenshots/x1-suggest-join.png)
+
+![Click a relation's 1:N label: cardinality, required, rules and columns right on the line](docs/screenshots/x3-relation.png)
 
 ![ER diagram of the demo shop schema](docs/screenshots/v4-erd.png)
 
@@ -103,7 +107,7 @@ The SSH tunnel has a live test that is ignored by default:
 `DBREAK_TEST_SSH=user@host:port DBREAK_TEST_SSH_KEY=path PG…=… cargo test ssh_tunnel_live -- --ignored`.
 
 Keys: Cmd+Enter run (in a result: Submit) · Cmd+I assistant: write a query · Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close result · Cmd+Shift+H history · Cmd+Shift+E explain · Cmd+Shift+O output · Cmd+J collapse / expand the tool window · Ctrl+Space complete.
-In an ERD: F fit · + / - zoom · Esc clear selection · ctrl+scroll / pinch zoom · shift-click add to selection.
+In an ERD: F fit (the selection, if any) · + / - zoom · Esc clear selection · ctrl+scroll / pinch zoom · shift-click add to selection · two tables selected = join path + Copy JOIN · Cmd+Alt+P present (← / → tables, Esc exits). Design mode: click a line or its `1:N` label to edit it · R new relation · Enter edit the selected line · 1 / 2 / 3 = 1:1 / 1:N / N:M and N = required while it is open · Shift+F flip · Tab / Shift+Tab walk the lines of a table.
 In a result: Cmd+F find · Cmd+C copy as TSV · Cmd+V paste cells · Cmd+Shift+V paste as new rows · Cmd+Alt+F filter row · Cmd+A select all · Enter cell viewer · Cmd+N new row · Cmd+Delete delete rows · arrows / Shift+arrows move / extend.
 
 ## Status

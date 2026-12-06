@@ -933,6 +933,54 @@ mod tests {
             .collect();
         assert_eq!(cols, ["id", "shop_id", "unit_price", "note"]);
         assert!(diff(&live, &design).is_empty());
+
+        // X3: a 1:1 relation and a junction table made with the relation
+        // editor; apply, read back, the inferred kind matches, nothing left.
+        use super::super::model::Cardinality;
+        let id_of = |d: &Design, n: &str| d.tables.iter().find(|t| t.name == n).unwrap().id;
+        let (shops, items) = (id_of(&design, "w3_shops"), id_of(&design, "w3_items"));
+        let prof = design.add_table([0.0, 0.0]);
+        design.table_mut(prof).unwrap().name = "w3_profiles".into();
+        let f = design.add_relation(prof, shops).unwrap();
+        design
+            .set_cardinality(prof, f, Cardinality::OneToOne)
+            .unwrap();
+        design.set_parent_required(prof, f, true).unwrap();
+        design
+            .add_junction(shops, items, Some("w3_shop_items"))
+            .unwrap();
+        let st = ddl_for(&diff(&live, &design), d);
+        assert_eq!(st.len(), 2, "two CREATE TABLE: {st:#?}");
+        apply(
+            h,
+            st.into_iter()
+                .inspect(|s| assert!(s.runnable, "{}", s.sql))
+                .map(|s| s.sql)
+                .collect(),
+            d.transactional_ddl(),
+        );
+        design.mark_applied();
+        let live = Design::from_schema("live", engine, schema, &schema_of(h, schema));
+        let left = diff(&live, &design);
+        assert!(left.is_empty(), "{engine:?} after X3 apply: {left:#?}");
+        let p = id_of(&live, "w3_profiles");
+        let fk = &live.table(p).unwrap().fks[0];
+        assert_eq!(fk.cardinality, Cardinality::OneToOne, "{engine:?}");
+        assert!(fk.parent_required, "{engine:?}");
+        let m = live.to_model();
+        assert!(
+            m.junctions()
+                .iter()
+                .any(|(t, _, _)| m.tables[*t].name == "w3_shop_items"),
+            "{engine:?}: junction not detected"
+        );
+        let r = m
+            .relations
+            .iter()
+            .find(|r| m.tables[r.from].name == "w3_profiles")
+            .unwrap();
+        assert_eq!(r.cardinality, Cardinality::OneToOne);
+        assert!(!r.optional);
     }
 
     fn schema_of(h: &DbHandle, schema: &str) -> Vec<TableInfo> {
