@@ -7,8 +7,11 @@
 
 use tracing_subscriber::EnvFilter;
 
-/// Default filter when neither `DBREAK_LOG` nor `RUST_LOG` is set.
-const DEFAULT_FILTER: &str = "error,dbreak=warn,dbreak_term=warn";
+/// Default filter when neither `DBREAK_LOG` nor `RUST_LOG` is set: warnings
+/// from every DBreak crate (X7: one target per workspace crate), errors from
+/// dependencies.
+const DEFAULT_FILTER: &str = "error,dbreak=warn,dbreak_core=warn,dbreak_config=warn,\
+dbreak_driver=warn,dbreak_erd=warn,dbreak_term=warn,dbreak_ai=warn,dbreak_mcp=warn,dbreak_ui=warn";
 
 /// Installs the global subscriber. Safe to call once at start.
 pub fn init() {
