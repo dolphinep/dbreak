@@ -1,5 +1,65 @@
 # DBreak devlog (DataFastz until 5 Dec 2026)
 
+## X1 — daily use, round 2 (Dec 2026)
+
+Second phase of v4: the things that slow down a normal day — finding the
+right column, filtering, reading numbers off a selection, pasting a sheet.
+Five commits: UX quick wins `4f84e79`, suggestion engine `9354c8f`, one
+popup `92429f5`, filter row `f92fb0b`, grid extras `aa01a27`.
+
+- **Suggestion engine, timed.** The first cut scored and cloned every
+  candidate before sorting: 3.8 ms worst case on a 500-table × 30-column
+  catalog (release). Scoring first and keeping the best 50 with
+  `select_nth_unstable_by_key` brought it to 0.48 ms; the bench is an
+  ignored test (`suggest_bench_500_tables_by_30_columns`).
+- **Clause detection** walks the tokens back from the caret at the same
+  paren depth, so `where x in (select | from t)` sees the inner SELECT list
+  and the outer WHERE does not leak in. Scope is built per query block; the
+  inner block ranks above the outer one, CTE and derived-table columns
+  included.
+- **Common values are a side query, carefully.** `select v, count(*) … from
+  (select col as v from t limit 10000)` top 5, cached per column. It is
+  skipped while the console runs something, inside a transaction and in
+  Manual mode, so a suggestion can never wait on — or join — the user's
+  transaction.
+- **Focus gotcha.** The WHERE-bar popup never showed in the demo shot:
+  `Response::has_focus()` is false while the OS window is in the background
+  (as it is during `cargo xtask shots`). Popups now check
+  `ctx.memory(|m| m.has_focus(id))`.
+- **Dialogs caught mid fade-in** by the screenshot: `Modal` areas and the
+  popup use `fade_in(false)`, like the palette and toasts already did.
+- **Filter row.** Each cell is parsed by `view::parse_cell` into chips that
+  the cell owns (`row_chips`), so the chip bar, the WHERE bar and the filter
+  row never fight over the same filter. Explorer tables re-query 350 ms after
+  the last key (Enter applies at once); console results filter the loaded
+  page only, and say "filtering this page".
+- **Mini-language limits.** `a,b,c` is an IN list, so a value that itself
+  contains a comma cannot be typed — the value picker can still choose it
+  (it writes a quoted single value, or a list). `~re` needs a regex operator:
+  PostgreSQL `~`, MySQL `regexp`; SQLite has none built in, so the cell shows
+  an error there instead of a filter that matches nothing.
+- **Value picker** counts over the whole table under the other filters
+  (`group by … limit 200`, no sampling — slow on very large tables) and
+  leaves out the column's own filter, so ticking more values works. Console
+  results count the page.
+- **Paste.** egui-winit turns ⌘V into an `Event::Paste` but only for ⌘
+  alone; ⌘⇧V arrives as a plain key. It sends
+  `ViewportCommand::RequestPaste` and marks the next Paste event as "new
+  rows" — no clipboard crate needed. The parser follows Excel's TSV quoting
+  (and DBreak's own copy: an empty cell is NULL), so copy → paste round
+  trips. Everything is a staged edit; nothing reaches the database until
+  Submit.
+- **Freeze bug found by Pin column.** With a frozen first column, the
+  scrolling half drew its rows to the right of its header: the horizontal
+  ScrollArea inherits the `horizontal_top` layout it sits in, so the table's
+  header and body were laid out side by side. One `ui.vertical` fixes both
+  freeze and pinned columns.
+- **Status bar room.** The aggregates (COUNT / SUM / AVG / MIN / MAX /
+  MEDIAN) overlapped the editor's Ln/Col; while a selection has aggregates,
+  the caret position and console name step aside. Stats are cached on a
+  hash of the selection, the visible rows / columns and the staged edits.
+- **Tests.** 279 + 16 at X0 → 318 + 16 (8 + 2 ignored).
+
 ## X0 — tooling + workspace shell (Dec 2026)
 
 First phase of v4 (`planning/dbreak-v4.md`, steps 0–2 of the code-structure

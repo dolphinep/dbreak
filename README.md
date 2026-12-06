@@ -20,12 +20,17 @@ at a time.
 - **Workspace:** many data sources, passwords in the OS keychain, prod guard
   and read-only sources, consoles saved as `.sql` files, snippets, several
   workspaces.
-- **Console:** completion, SQL formatter, multi-caret, editing commands,
-  `:name` parameters, history with favorites, a keymap you can change.
-- **Data grid:** staged edits submitted in one transaction, sort, filter
-  chips, transpose and Record view, editors by column type, JSON tree,
-  foreign-key navigation, column statistics, charts, export (CSV, JSON,
-  Excel, SQL …) and import from CSV.
+- **Console:** context-aware suggestions (scope with aliases / CTEs /
+  subqueries, join conditions from foreign keys, real column values),
+  snippets with `${1:x}` placeholders, SQL formatter, multi-caret, editing
+  commands, `:name` parameters, history with favorites, a keymap you can
+  change.
+- **Data grid:** staged edits submitted in one transaction, sort, a filter
+  row with a small mini-language and a value picker, filter chips and a
+  WHERE bar with the same suggestions, transpose and Record view, editors by
+  column type, JSON tree, foreign-key navigation, pinned columns, selection
+  aggregates, paste from a spreadsheet, column statistics, charts, export
+  (CSV, JSON, Excel, SQL …) and import from CSV.
 - **Schema:** explorer with right-click menus, DDL view, ER diagram and
   relationship graph, ERD Design mode with DDL per dialect, schema compare
   with a migration script.
@@ -33,6 +38,10 @@ at a time.
   Ollama) that never runs anything by itself, and a read-only MCP server.
 
 ![Results with a chart view](docs/screenshots/w4-chart.png)
+
+![The filter row: contains, a range and a comparison, applied on the server](docs/screenshots/x1-filter-row.png)
+
+![Join condition suggested from the foreign key right after ON](docs/screenshots/x1-suggest-join.png)
 
 ![ER diagram of the demo shop schema](docs/screenshots/v4-erd.png)
 
@@ -86,6 +95,7 @@ W1b adds `layout` (three tables beside the console, a result in the bottom pane,
 W2a adds `terminal` (an in-app tab for a prod copy of the env source: `psql` connects from the environment, then `\dt`; it needs `psql` on PATH or Homebrew's `libpq`) and `terminal-colors` (the colour test) — the `w2-*.png` shots; both run `/bin/sh` with a plain prompt in a folder under the temp dir, never your shell's rc files. The V6 popup shot `v6-terminal.png` is kept as it was.
 W2b adds `menus` (a table's right-click menu held open → `w2-menu-table.png`), `menus:source` (→ `w2-menu-source.png`), `menus:schema`, `menus:column` and `menus:rename` (Rename public.menu → menus stops at the confirmation dialog; nothing runs); `DBREAK_TITLEBAR=native|custom` picks the title bar for one run (`w2-titlebar.png` = `DBREAK_AUTORUN=1`, no demo).
 W2c adds `import` (the Import window on `demo/import-sample.csv`, new table `public.import_sample`; nothing is imported → `w2-import.png`), `find` (usages of `menu.price` in the Find tab → `w2-find.png`), `goto` (palette with `price` → `w2-goto.png`) and `goto-col` (`shop.reviews.body` opened from Go to → `w2-goto-col.png`); `find` / `goto` want `demo/seed-w2c.sql` (loaded by `demo/up.sh`).
+X1 adds `suggest-join`, `suggest-where`, `filter-row`, `filter-values`, `aggregate` and `paste-rows` (the `x1-*.png` shots; `paste-rows` only stages rows, nothing is submitted).
 The pre-rename `DATAFASTZ_*` names are still read when the `DBREAK_*` one is unset (deprecated; a line in Output says so).
 `--workspace <name>` (or `-w`) opens a workspace other than `default`; `--mcp` runs the MCP server on stdio instead of the window.
 
@@ -94,7 +104,7 @@ The SSH tunnel has a live test that is ignored by default:
 
 Keys: Cmd+Enter run (in a result: Submit) · Cmd+I assistant: write a query · Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close result · Cmd+Shift+H history · Cmd+Shift+E explain · Cmd+Shift+O output · Cmd+J collapse / expand the tool window · Ctrl+Space complete.
 In an ERD: F fit · + / - zoom · Esc clear selection · ctrl+scroll / pinch zoom · shift-click add to selection.
-In a result: Cmd+F find · Cmd+C copy as TSV · Cmd+A select all · Enter cell viewer · Cmd+N new row · Cmd+Delete delete rows · arrows / Shift+arrows move / extend.
+In a result: Cmd+F find · Cmd+C copy as TSV · Cmd+V paste cells · Cmd+Shift+V paste as new rows · Cmd+Alt+F filter row · Cmd+A select all · Enter cell viewer · Cmd+N new row · Cmd+Delete delete rows · arrows / Shift+arrows move / extend.
 
 ## Status
 
