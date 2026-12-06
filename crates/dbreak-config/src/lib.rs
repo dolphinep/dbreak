@@ -4,6 +4,7 @@
 //! `dbreak-core` only; no UI, no database I/O.
 
 pub mod env;
+pub mod history;
 pub mod secrets;
 pub mod snippets;
 pub mod workspace;

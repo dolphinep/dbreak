@@ -602,25 +602,7 @@ struct GuardBlock {
     message: String,
 }
 
-/// One statement run from a console, kept in the history panel and on disk.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-struct HistoryEntry {
-    when: String,
-    console: String,
-    /// Data source name (V3; empty in older files).
-    #[serde(default)]
-    source: String,
-    sql: String,
-    /// W4a: order number in this run (not saved; set on load).
-    #[serde(skip)]
-    seq: u64,
-    /// W4a: did it run without an error? None = older entry / still running.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ok: Option<bool>,
-}
-
-/// Most recent statements kept (older ones fall off the file).
-const HISTORY_LIMIT: usize = 500;
+use dbreak_config::history::{self as history_file, HistoryEntry};
 
 pub struct DBreakApp {
     explorer_filter: String,
@@ -633,6 +615,9 @@ pub struct DBreakApp {
     next_id: u64,
 
     history: Vec<HistoryEntry>,
+    /// X7: `history.jsonl` is append-only while running; an ok / error mark
+    /// set in place or entries trimmed past the limit compact it at exit.
+    history_compact: bool,
     show_history: bool,
     /// W4a: history panel search + filters.
     hist: history::HistoryState,
@@ -1044,7 +1029,11 @@ impl DBreakApp {
             page_size: db::DEFAULT_PAGE_SIZE,
             tx_mode: TxMode::Auto,
             next_id: 1,
-            history: if persist { load_history() } else { Vec::new() },
+            history: match history_path() {
+                Some(p) if persist => history_file::load(&p),
+                _ => Vec::new(),
+            },
+            history_compact: false,
             show_history: false,
             hist: Default::default(),
             favorites: Vec::new(),
@@ -1239,14 +1228,18 @@ impl DBreakApp {
             source: self.source_name(ci),
             sql: sql_text.to_owned(),
         };
-        self.history.push(e);
-        if self.history.len() > HISTORY_LIMIT {
-            let drop = self.history.len() - HISTORY_LIMIT;
-            self.history.drain(0..drop);
-        }
         // Demo / screenshot runs never write the owner's config folder.
-        if self.persist {
-            save_history(&self.history);
+        if self.persist
+            && let Some(p) = history_path()
+        {
+            history_file::append(&p, &e);
+        }
+        self.history.push(e);
+        if self.history.len() > history_file::LIMIT {
+            let drop = self.history.len() - history_file::LIMIT;
+            self.history.drain(0..drop);
+            // The file keeps growing until it is compacted at exit.
+            self.history_compact = true;
         }
         seq
     }
@@ -5319,6 +5312,9 @@ impl eframe::App for DBreakApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.persist && self.history_compact {
+            save_history(&self.history);
+        }
         let ctx = self.ctx.clone();
         self.autosave_consoles(&ctx, true);
         self.save_workspace_if_changed();
@@ -6318,37 +6314,11 @@ fn history_path() -> Option<std::path::PathBuf> {
     shell::config_path("history.jsonl")
 }
 
-fn load_history() -> Vec<HistoryEntry> {
-    let Some(p) = history_path() else {
-        return Vec::new();
-    };
-    let Ok(text) = std::fs::read_to_string(p) else {
-        return Vec::new();
-    };
-    let mut h: Vec<HistoryEntry> = text
-        .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect();
-    for (i, e) in h.iter_mut().enumerate() {
-        e.seq = i as u64 + 1;
-    }
-    h
-}
-
+/// Compact `history.jsonl` to what is in memory (X7: the file is otherwise
+/// append-only; see `dbreak_config::history`).
 fn save_history(h: &[HistoryEntry]) {
-    let Some(p) = history_path() else {
-        return;
-    };
-    if let Some(dir) = p.parent() {
-        std::fs::create_dir_all(dir).log_warn("create the history dir");
-    }
-    let body: String = h
-        .iter()
-        .filter_map(|e| serde_json::to_string(e).ok())
-        .map(|l| l + "\n")
-        .collect();
-    if let Err(e) = std::fs::write(&p, body) {
-        tracing::warn!("history not saved: {e}");
+    if let Some(p) = history_path() {
+        history_file::rewrite(&p, h);
     }
 }
 

@@ -217,9 +217,8 @@ impl DBreakApp {
         };
         if let Some(e) = self.history.iter_mut().rev().find(|e| e.seq == seq) {
             e.ok = Some(ok);
-            if self.persist {
-                save_history(&self.history);
-            }
+            // Written at exit (the file is append-only while running).
+            self.history_compact = true;
         }
     }
 
@@ -235,6 +234,7 @@ impl DBreakApp {
         });
         if clear {
             self.history.clear();
+            self.history_compact = false;
             if self.persist {
                 save_history(&self.history);
             }
