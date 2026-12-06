@@ -185,6 +185,14 @@ impl DBreakApp {
             })
     }
 
+    /// X9 (4): the AI privacy of the active console's source.
+    pub(super) fn ai_privacy(&self) -> wsp::AiPrivacy {
+        self.csrc(self.active)
+            .map_or(wsp::AiPrivacy::SchemaAndSamples, |si| {
+                self.sources[si].ds.ai_privacy()
+            })
+    }
+
     /// System prompt + context for the next turn.
     fn ai_context(&self) -> (String, ai::context::Built) {
         let dialect = self.dialect().name();
@@ -195,24 +203,27 @@ impl DBreakApp {
             .filter(|r| r.start < r.end && r.end <= c.editor.len())
             .map(|r| c.editor[r].to_owned());
         let err = self.last_error().map(|(e, _)| e);
-        let (cols, rows): (Vec<String>, Vec<Vec<Option<String>>>) = if self.ai.share_sample_rows {
-            c.tabs
-                .get(c.active_tab)
-                .and_then(|t| t.page.as_ref())
-                .map(|p| {
-                    (
-                        p.columns.iter().map(|c| c.name.clone()).collect(),
-                        p.rows.iter().take(5).map(|r| r.to_vec()).collect(),
-                    )
-                })
-                .unwrap_or_default()
-        } else {
-            Default::default()
-        };
+        let privacy = self.ai_privacy();
+        let (cols, rows): (Vec<String>, Vec<Vec<Option<String>>>) =
+            if self.ai.share_sample_rows && privacy.rows() {
+                c.tabs
+                    .get(c.active_tab)
+                    .and_then(|t| t.page.as_ref())
+                    .map(|p| {
+                        (
+                            p.columns.iter().map(|c| c.name.clone()).collect(),
+                            p.rows.iter().take(5).map(|r| r.to_vec()).collect(),
+                        )
+                    })
+                    .unwrap_or_default()
+            } else {
+                Default::default()
+            };
         let built = ai::context::build(&ai::context::Input {
             dialect,
             source: &self.source_name(self.active),
-            tables: self.tables(),
+            // `nothing`: no schema either.
+            tables: if privacy.schema() { self.tables() } else { &[] },
             console: &c.editor,
             selection: selection.as_deref(),
             last_error: err.as_deref(),
@@ -247,6 +258,9 @@ impl DBreakApp {
         let s = &self.sources[si];
         if s.connected.is_none() {
             return Err(format!("{} is not connected", s.ds.name));
+        }
+        if s.ds.ai_privacy() == wsp::AiPrivacy::Nothing {
+            return Err(format!("privacy of {} is nothing", s.ds.name));
         }
         let name = s.ds.name.clone();
         let db = self.ro_db(si);
@@ -329,12 +343,16 @@ impl DBreakApp {
             Ok(_) => self.ai_tools(),
             Err(_) => Err(String::new()),
         };
+        let privacy = match self.ai_privacy() {
+            wsp::AiPrivacy::SchemaAndSamples => String::new(),
+            pv => format!(" · privacy: {}", pv.label()),
+        };
         let chip = match &tools {
-            Ok(_) => format!("{} · tools", built.chip()),
+            Ok(_) => format!("{}{privacy} · tools", built.chip()),
             Err(why) if !why.is_empty() && self.ai.agent_tools => {
-                format!("{} · tools off: {why}", built.chip())
+                format!("{}{privacy} · tools off: {why}", built.chip())
             }
-            Err(_) => built.chip(),
+            Err(_) => format!("{}{privacy}", built.chip()),
         };
         let mut reply = Msg {
             role: Role::Assistant,
@@ -660,6 +678,15 @@ impl DBreakApp {
                 self.demo_state = 1;
             }
             ("assistant-tools", 1) if reply_done(&self.assistant) => self.demo_state = 3,
+            ("settings-privacy", 0) => {
+                // In memory only: demo runs never save the workspace.
+                if let Some(si) = self.csrc(self.active) {
+                    self.sources[si].ds.ai.privacy = Some(wsp::AiPrivacy::SchemaOnly);
+                }
+                self.open_settings(Some(settings_page::Page::Ai));
+                self.tool_collapse = Some(Some(true));
+                self.demo_state = 3;
+            }
             ("settings-ai", 0) => {
                 self.open_settings(Some(settings_page::Page::Ai));
                 self.show_assistant = true;
@@ -1032,6 +1059,59 @@ impl DBreakApp {
         ui.label(small(
             "Sent each turn: dialect, schema summary, console text or selection, last error. Never host, user or password.",
         ));
+        // X9 (4): the agent loop.
+        ui.add_space(S2);
+        ui.checkbox(
+            &mut self.ai.agent_tools,
+            "let the assistant read the database (list_tables, describe_table, run_query, explain, get_erd, propose_change)",
+        );
+        ui.add_enabled_ui(self.ai.agent_tools, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(dim("Max rounds"));
+                ui.add(egui::DragValue::new(&mut self.ai.max_rounds).range(1..=20));
+                ui.label(dim("Token budget per question"));
+                ui.add(
+                    egui::DragValue::new(&mut self.ai.token_budget)
+                        .range(1_000..=1_000_000)
+                        .speed(1000),
+                );
+            });
+        });
+        ui.label(small(
+            "Tools are read-only (the sessions are read-only too). Changes come back as proposals or SQL blocks; only a click in DBreak applies them.",
+        ));
+        // X9 (4): the effective privacy per data source.
+        ui.add_space(S2);
+        ui.label(dim(
+            "Privacy per data source (change it in the source's settings)",
+        ));
+        egui::Grid::new("ai_privacy_grid")
+            .num_columns(3)
+            .spacing([S3, 2.0])
+            .show(ui, |ui| {
+                for s in &self.sources {
+                    let pv = s.ds.ai_privacy();
+                    ui.label(RichText::new(&s.ds.name).color(sources::src_color(&s.ds)));
+                    ui.label(
+                        RichText::new(format!(
+                            "{}{}",
+                            pv.label(),
+                            if s.ds.ai.privacy.is_none() {
+                                " (group default)"
+                            } else {
+                                ""
+                            }
+                        ))
+                        .color(if pv == wsp::AiPrivacy::Nothing {
+                            p.danger
+                        } else {
+                            p.text
+                        }),
+                    );
+                    ui.label(small(pv.help()));
+                    ui.end_row();
+                }
+            });
     }
 }
 

@@ -284,6 +284,13 @@ impl DBreakApp {
     /// "Ask about this result": columns + types, the statement, and sample
     /// rows only when Settings → Assistant allows sharing them.
     pub(super) fn ask_about_result(&mut self, tab: usize) {
+        if self.ai_privacy() == wsp::AiPrivacy::Nothing {
+            self.notify(
+                ToastKind::Info,
+                "AI privacy of this data source is \"nothing\": nothing is sent",
+            );
+            return;
+        }
         let c = &self.consoles[self.active];
         let Some(t) = c.tabs.get(tab) else {
             return;
@@ -311,7 +318,8 @@ impl DBreakApp {
         if !t.sql.trim().is_empty() {
             prompt.push_str(&format!("\nStatement:\n```sql\n{}\n```\n", t.sql.trim()));
         }
-        let shared = self.ai.share_sample_rows;
+        // X9 (4): the source's AI privacy wins over the sample toggle.
+        let shared = self.ai.share_sample_rows && self.ai_privacy().rows();
         if shared {
             prompt.push_str(&format!(
                 "\nFirst {} rows (tab separated, NULL as \\N):\n",

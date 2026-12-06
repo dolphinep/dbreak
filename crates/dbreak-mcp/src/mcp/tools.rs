@@ -9,6 +9,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::driver::{Dialect, Page, TableInfo};
+use crate::workspace::AiPrivacy;
 
 pub const DEFAULT_LIMIT: usize = 100;
 pub const MAX_LIMIT: usize = 1000;
@@ -27,6 +28,8 @@ pub struct SourceInfo {
     /// The source's access mode in the app: `read-only`, `read-write`, `full`.
     pub access: String,
     pub mode: crate::workspace::AccessMode,
+    /// X9 (4): what of this source may reach the model.
+    pub privacy: AiPrivacy,
 }
 
 /// What the tools need from the databases.
@@ -408,8 +411,54 @@ pub fn call(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<String
     call_full(db, name, args).map(|o| o.text)
 }
 
-/// [`call`] with the summary and rows for a tool card.
+/// X9 (4): the privacy gate at the tool boundary. `nothing` refuses every
+/// tool on the source.
+pub fn privacy_gate(privacy: Option<AiPrivacy>) -> Result<(), String> {
+    match privacy {
+        Some(AiPrivacy::Nothing) => Err(
+            "refused: this data source's AI privacy is \"nothing\" in DBreak: no schema or rows are shared with AI (the user changes this in the source settings)"
+                .into(),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// X9 (4): the privacy filter at the tool boundary. `schema_only`: a
+/// `run_query` result reaches the model as columns + row count; the rows
+/// stay in `rows` for the app's tool card and `withheld` says so.
+pub fn privacy_filter(privacy: Option<AiPrivacy>, tool: &str, mut out: ToolOut) -> ToolOut {
+    if tool != "run_query" || privacy.is_none_or(AiPrivacy::rows) {
+        return out;
+    }
+    let mut v: Value = serde_json::from_str(&out.text).unwrap_or(Value::Null);
+    if let Some(o) = v.as_object_mut() {
+        o.remove("rows");
+        o.insert("rows_withheld".into(), Value::Bool(true));
+        o.insert(
+            "privacy".into(),
+            json!("schema_only: the rows are shown to the user in DBreak, not sent to you; reason from the columns and the row count"),
+        );
+        out.text = v.to_string();
+    } else {
+        out.text = json!({"rows_withheld": true}).to_string();
+    }
+    out.withheld = true;
+    out
+}
+
+/// [`call`] with the summary and rows for a tool card. The source's AI
+/// privacy is applied here, so every caller (MCP server, Assistant) gets it.
 pub fn call_full(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<ToolOut, String> {
+    let privacy = args
+        .get("source")
+        .and_then(Value::as_str)
+        .and_then(|s| db.sources().into_iter().find(|i| i.name == s))
+        .map(|i| i.privacy);
+    privacy_gate(privacy)?;
+    call_inner(db, name, args).map(|o| privacy_filter(privacy, name, o))
+}
+
+fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<ToolOut, String> {
     let pretty = |v: Value| serde_json::to_string_pretty(&v).unwrap_or_default();
     match name {
         "list_sources" => {
@@ -427,6 +476,7 @@ pub fn call_full(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<T
                                 "group": s.group,
                                 "read_only": s.read_only,
                                 "access": s.access,
+                                "ai_privacy": s.privacy.key(),
                             })
                         })
                         .collect(),
@@ -661,6 +711,7 @@ mod tests {
                     read_only: true,
                     access: "read-only".into(),
                     mode: crate::workspace::AccessMode::ReadOnly,
+                    privacy: AiPrivacy::SchemaAndSamples,
                 },
                 SourceInfo {
                     name: "dev".into(),
@@ -670,6 +721,27 @@ mod tests {
                     read_only: false,
                     access: "full".into(),
                     mode: crate::workspace::AccessMode::Full,
+                    privacy: AiPrivacy::SchemaAndSamples,
+                },
+                SourceInfo {
+                    name: "prod".into(),
+                    engine: "PostgreSQL",
+                    database: "prod".into(),
+                    group: "prod".into(),
+                    read_only: true,
+                    access: "read-only".into(),
+                    mode: crate::workspace::AccessMode::ReadOnly,
+                    privacy: AiPrivacy::SchemaOnly,
+                },
+                SourceInfo {
+                    name: "secret".into(),
+                    engine: "PostgreSQL",
+                    database: "secret".into(),
+                    group: "prod".into(),
+                    read_only: true,
+                    access: "read-only".into(),
+                    mode: crate::workspace::AccessMode::ReadOnly,
+                    privacy: AiPrivacy::Nothing,
                 },
             ]
         }
@@ -677,7 +749,7 @@ mod tests {
             Some(&self.store)
         }
         fn dialect(&self, source: &str) -> Result<&'static dyn Dialect, String> {
-            if source == "shop" {
+            if matches!(source, "shop" | "prod" | "secret") {
                 Ok(crate::driver::dialect(crate::workspace::Kind::Postgres))
             } else {
                 Err(format!("no data source `{source}`"))
@@ -717,6 +789,69 @@ mod tests {
 
     fn args(v: Value) -> Map<String, Value> {
         v.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn privacy_policy_at_the_tool_boundary() {
+        let db = fake();
+        let q = |source: &str| {
+            call_full(
+                &db,
+                "run_query",
+                &args(json!({"source": source, "sql": "select id, name from menu", "limit": 3})),
+            )
+        };
+        // schema_and_samples: rows reach the model.
+        let open = q("shop").unwrap();
+        assert!(!open.withheld);
+        let v: Value = serde_json::from_str(&open.text).unwrap();
+        assert_eq!(v["rows"].as_array().unwrap().len(), 3);
+        // schema_only: columns + row count only; the card keeps the rows.
+        let only = q("prod").unwrap();
+        assert!(only.withheld);
+        let v: Value = serde_json::from_str(&only.text).unwrap();
+        assert!(v.get("rows").is_none());
+        assert_eq!(v["row_count"], 3);
+        assert_eq!(v["columns"][1]["name"], "name");
+        assert_eq!(v["rows_withheld"], true);
+        assert!(!only.text.contains("\"x\""), "{}", only.text);
+        assert_eq!(only.rows.as_ref().unwrap().rows.len(), 4);
+        // schema_only still allows the schema.
+        assert!(
+            call(
+                &db,
+                "describe_table",
+                &args(json!({"source": "prod", "table": "menu"}))
+            )
+            .is_ok()
+        );
+        // nothing: every tool refuses, before the database is asked.
+        let ran = db.ran.lock().unwrap().len();
+        for (tool, a) in [
+            ("list_tables", json!({"source": "secret"})),
+            (
+                "describe_table",
+                json!({"source": "secret", "table": "menu"}),
+            ),
+            ("run_query", json!({"source": "secret", "sql": "select 1"})),
+            ("explain", json!({"source": "secret", "sql": "select 1"})),
+            ("get_erd", json!({"source": "secret"})),
+        ] {
+            let e = call(&db, tool, &args(a)).unwrap_err();
+            assert!(e.contains("privacy"), "{tool}: {e}");
+        }
+        assert_eq!(db.ran.lock().unwrap().len(), ran);
+        // list_sources says which policy each source has.
+        let list: Value =
+            serde_json::from_str(&call(&db, "list_sources", &Map::new()).unwrap()).unwrap();
+        assert_eq!(list[2]["ai_privacy"], "schema_only");
+        assert_eq!(list[3]["ai_privacy"], "nothing");
+        // The filter leaves other tools alone.
+        let out = ToolOut::new("plan".into(), "plan".into());
+        assert_eq!(
+            privacy_filter(Some(AiPrivacy::SchemaOnly), "explain", out).text,
+            "plan"
+        );
     }
 
     #[test]

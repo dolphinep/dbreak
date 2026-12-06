@@ -113,6 +113,7 @@ impl Imported {
             pre_connect: String::new(),
             no_confirm: false,
             password_mode: PasswordMode::Ask,
+            ai: Default::default(),
             data_files: Vec::new(),
         }
     }

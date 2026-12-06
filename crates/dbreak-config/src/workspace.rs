@@ -206,6 +206,96 @@ pub struct DataSource {
     /// keychain (every source before X6b); new sources start as `ask`.
     #[serde(default, skip_serializing_if = "PasswordMode::is_keychain")]
     pub password_mode: PasswordMode,
+    /// X9 (4): what the AI assistant / MCP clients may see of this source
+    /// (`[source.ai] privacy = "schema_only"`). Missing = the group default
+    /// ([`AiPrivacy::default_for`]).
+    #[serde(default, skip_serializing_if = "SourceAi::is_empty")]
+    pub ai: SourceAi,
+}
+
+/// X9 (4): per-source AI settings (`[source.ai]` in workspace.toml).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceAi {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub privacy: Option<AiPrivacy>,
+}
+
+impl SourceAi {
+    pub fn is_empty(&self) -> bool {
+        self.privacy.is_none()
+    }
+}
+
+/// X9 (4): what of a data source reaches an AI model.
+///
+/// * `SchemaAndSamples` — schema, plus rows from tool calls (`run_query`)
+///   and, when "share sample rows" is on, result samples.
+/// * `SchemaOnly` — schema only: `run_query` returns columns + row count to
+///   the model (the rows show in the app only); no sample rows.
+/// * `Nothing` — no schema, no rows: every AI tool on the source refuses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiPrivacy {
+    SchemaOnly,
+    SchemaAndSamples,
+    Nothing,
+}
+
+impl AiPrivacy {
+    pub const ALL: [AiPrivacy; 3] = [
+        AiPrivacy::SchemaAndSamples,
+        AiPrivacy::SchemaOnly,
+        AiPrivacy::Nothing,
+    ];
+
+    /// The TOML spelling.
+    pub fn key(self) -> &'static str {
+        match self {
+            AiPrivacy::SchemaOnly => "schema_only",
+            AiPrivacy::SchemaAndSamples => "schema_and_samples",
+            AiPrivacy::Nothing => "nothing",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AiPrivacy::SchemaOnly => "schema only",
+            AiPrivacy::SchemaAndSamples => "schema and samples",
+            AiPrivacy::Nothing => "nothing",
+        }
+    }
+
+    pub fn help(self) -> &'static str {
+        match self {
+            AiPrivacy::SchemaAndSamples => {
+                "tables and columns, plus rows the AI reads with run_query (and sample rows when shared)"
+            }
+            AiPrivacy::SchemaOnly => {
+                "tables and columns only: query results reach the model as columns + row count; rows stay in DBreak"
+            }
+            AiPrivacy::Nothing => "no schema, no rows: AI tools refuse this source",
+        }
+    }
+
+    /// What a source of `group` gets when it has no setting: prod keeps its
+    /// rows away from the model.
+    pub fn default_for(group: Group) -> Self {
+        if group == Group::Prod {
+            AiPrivacy::SchemaOnly
+        } else {
+            AiPrivacy::SchemaAndSamples
+        }
+    }
+
+    /// Schema (tables, columns) may be sent.
+    pub fn schema(self) -> bool {
+        self != AiPrivacy::Nothing
+    }
+
+    /// Row values may be sent.
+    pub fn rows(self) -> bool {
+        self == AiPrivacy::SchemaAndSamples
+    }
 }
 
 /// X9: what a data source lets DBreak send (`docs/SAFETY.md`).
@@ -413,6 +503,7 @@ impl Default for DataSource {
             pre_connect: String::new(),
             no_confirm: false,
             password_mode: PasswordMode::Keychain,
+            ai: SourceAi::default(),
             data_files: Vec::new(),
         }
     }
@@ -424,6 +515,13 @@ impl DataSource {
     pub fn access(&self) -> AccessMode {
         self.access
             .unwrap_or_else(|| AccessMode::migrated(self.read_only, self.group))
+    }
+
+    /// X9 (4): the effective AI privacy (the setting, else the group's).
+    pub fn ai_privacy(&self) -> AiPrivacy {
+        self.ai
+            .privacy
+            .unwrap_or_else(|| AiPrivacy::default_for(self.group))
     }
 
     /// X9: set the access mode (and the pre-X9 `read_only` flag with it).
@@ -1079,6 +1177,58 @@ mod tests {
     /// X9: a pre-X9 file has `read_only` and groups only; loading it gives
     /// every source an access mode and saving writes it (plus `read_only`
     /// for an older DBreak).
+    #[test]
+    fn ai_privacy_defaults_by_group_and_round_trips() {
+        let text = r#"
+[[source]]
+id = "a"
+name = "dev db"
+group = "dev"
+host = "h"
+port = 5432
+user = "u"
+database = "d"
+
+[[source]]
+id = "c"
+name = "prod"
+group = "prod"
+host = "h"
+port = 5432
+user = "u"
+database = "d"
+
+[[source]]
+id = "s"
+name = "secret"
+host = "h"
+port = 5432
+user = "u"
+database = "d"
+
+[source.ai]
+privacy = "nothing"
+"#;
+        let f = WorkspaceFile::from_toml(text).unwrap();
+        let pv: Vec<AiPrivacy> = f.sources.iter().map(DataSource::ai_privacy).collect();
+        assert_eq!(
+            pv,
+            [
+                AiPrivacy::SchemaAndSamples,
+                AiPrivacy::SchemaOnly,
+                AiPrivacy::Nothing
+            ]
+        );
+        // Missing stays missing (the group default can change later).
+        assert!(f.sources[1].ai.privacy.is_none());
+        let out = f.to_toml();
+        assert_eq!(out.matches("[source.ai]").count(), 1, "{out}");
+        assert!(out.contains("privacy = \"nothing\""), "{out}");
+        assert_eq!(WorkspaceFile::from_toml(&out).unwrap(), f);
+        assert!(AiPrivacy::SchemaOnly.schema() && !AiPrivacy::SchemaOnly.rows());
+        assert!(!AiPrivacy::Nothing.schema());
+    }
+
     #[test]
     fn access_mode_is_migrated_on_load_and_written() {
         let old = r#"

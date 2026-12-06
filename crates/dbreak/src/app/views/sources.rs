@@ -1915,6 +1915,39 @@ impl DBreakApp {
                             });
                         });
                         ui.end_row();
+                        // X9 (4): what the AI assistant / MCP clients see.
+                        label(ui, "AI privacy");
+                        ui.vertical(|ui| {
+                            let mut pv = e.draft.ai_privacy();
+                            let opts: Vec<(wsp::AiPrivacy, &str, bool, &str)> = wsp::AiPrivacy::ALL
+                                .iter()
+                                .map(|m| (*m, m.label(), true, m.help()))
+                                .collect();
+                            if w::segmented(ui, &mut pv, &opts) {
+                                e.draft.ai.privacy = Some(pv);
+                            }
+                            let default = wsp::AiPrivacy::default_for(e.draft.group);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}{}",
+                                    pv.help(),
+                                    if e.draft.ai.privacy.is_none() {
+                                        format!(" (default for {})", e.draft.group.label().to_lowercase())
+                                    } else if pv == default {
+                                        String::new()
+                                    } else {
+                                        format!(" (default: {})", default.label())
+                                    }
+                                ))
+                                .size(FS_SMALL)
+                                .color(if pv == wsp::AiPrivacy::Nothing {
+                                    p.danger
+                                } else {
+                                    p.text_dim
+                                }),
+                            );
+                        });
+                        ui.end_row();
                         if e.draft.kind.networked() {
                             label(ui, "SSH");
                             ui.checkbox(&mut e.use_ssh, "connect through an SSH tunnel");

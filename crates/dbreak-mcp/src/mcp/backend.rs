@@ -134,6 +134,7 @@ impl Db for DbBackend {
                 read_only: s.ds.guarded(),
                 access: s.ds.access().label().to_owned(),
                 mode: s.ds.access(),
+                privacy: s.ds.ai_privacy(),
             })
             .collect()
     }

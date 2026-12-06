@@ -79,6 +79,7 @@ pub(super) const MODES: &[&str] = &[
     "related",
     "settings",
     "settings-ai",
+    "settings-privacy",
     "settings-security",
     "sort",
     "source-command",
@@ -409,7 +410,7 @@ impl DBreakApp {
         // replies (FakeProvider: no network, no key).
         if matches!(
             mode.as_str(),
-            "assistant" | "assistant-tools" | "ai-error" | "settings-ai"
+            "assistant" | "assistant-tools" | "ai-error" | "settings-ai" | "settings-privacy"
         ) {
             self.assistant_demo(&mode);
             return;

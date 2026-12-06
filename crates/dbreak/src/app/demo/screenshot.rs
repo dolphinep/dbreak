@@ -56,6 +56,7 @@ impl DBreakApp {
                         "assistant-tools",
                         "ai-error",
                         "settings-ai",
+                        "settings-privacy",
                         "settings",
                         "theme-editor",
                         "welcome",

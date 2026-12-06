@@ -250,6 +250,11 @@ const SHOTS: &[Shot] = &[
     s("access-modes", "x9-access-modes", PG),
     s("export-ask", "x9-export-ask", PG),
     s("more-available", "x9-more-available", PG),
+    // X9 (4): per-source AI privacy in Settings → AI (in memory only)
+    env(
+        s("settings-privacy", "x9-settings-privacy", PG),
+        &[("DBREAK_WINDOW", "1440x1100")],
+    ),
     // X9 (4): an AI proposal under review (memory store; nothing applied)
     s("proposal-preview", "x9-proposal-preview", PG),
     // X9 (3): SSH client choice in the source editor (nothing connects);
