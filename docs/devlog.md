@@ -1,5 +1,35 @@
 # DBreak devlog (DataFastz until 5 Dec 2026)
 
+## X7 — workspace crates (Dec 2026)
+
+The single `dbreak` crate became nine crates plus xtask. The import cycles
+all went through `driver/`. Shared types (Engine, Column, Page, TableInfo …)
+lived in `driver/mod.rs`, and the pure modules (view, export, plan, ddl,
+suggest, the ERD) imported them, while the driver imported those modules
+back. Moving the types to `model.rs` and the SQL dialects to `dialect/`
+broke every cycle. After that, each crate was cut with `git mv` alone, and a
+root `pub use` in each new `lib.rs` kept the old `crate::x` paths working, so
+the move commits stayed pure renames. Most of the visibility churn landed in
+the `app/mod.rs` split (6,495 → 1,328 lines). A script cut it into
+`state/`, `views/` and `demo/`, and every item that crossed a file became
+`pub(super)`. `#[path]` keeps the moved files direct children of `app`, so
+none of them needed `pub(crate)`. The global keymap became an `Arc<Keymap>`
+in the egui context, which touched about 110 call sites. One trap: calling
+`keymap::of(ctx)` inside an `ctx.input(..)` closure deadlocks, so fetch the
+keymap first. Compile times improved:
+- clean `-p dbreak` + build: 20.5 → 7.2 s
+- editing a view file: 1.9 s
+- editing `core/sql.rs`: 5.0 s (was 3.4 s, because more crates rebuild below
+  the bin)
+
+Binaries grew a little:
+- dist (fat LTO): 32.5 → 34.2 MB
+- release (thin LTO): 51.4 → 59.5 MB
+
+The likely cause is lost inlining or generic deduplication across crates,
+which needs cargo-bloat to confirm. The pixel diff of all 83 demo shots
+before and after showed only timing text changes.
+
 ## X6b — the owner's hand test (Dec 2026)
 
 The owner used X6 for an afternoon and came back with six things, with a

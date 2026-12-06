@@ -116,6 +116,11 @@ cd dbreak
 cargo build --release      # binary: target/release/dbreak
 ```
 
+`cargo xtask dist` builds a smaller, stripped binary into `target/dist/`.
+Engines and the SSH tunnel are cargo features of `dbreak-driver` (all on by
+default), and `cargo build -p dbreak --no-default-features` leaves out the
+demo / screenshot mode.
+
 Linux needs `libxkbcommon-dev libgl1-mesa-dev libssl-dev libdbus-1-dev`.
 macOS is the daily driver; Linux builds in CI; Windows builds in CI but the
 terminal and some paths are untested there.
@@ -169,7 +174,7 @@ In a result: Cmd+F find · Cmd+C copy as TSV · Cmd+V paste cells · Cmd+Shift+V
 ## Status
 
 A personal project, in active development, built in phases (R1–R5, V1–V6,
-W1–W4 done; v4 = X0–X7 in progress). Expect rough edges; saved file formats
+W1–W4 done; v4 = X0–X7 done). Expect rough edges; saved file formats
 are migrated when they change. See `CHANGELOG.md` for what each phase added
 and `docs/PLAN.md` for what is next.
 

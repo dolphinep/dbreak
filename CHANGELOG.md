@@ -9,6 +9,38 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X7 — code structure: workspace crates (7 Dec 2026)
+
+Changed (no behaviour or look changes; all 83 demo shots retaken and compared):
+- The code is a Cargo workspace of 9 crates + `xtask`: `dbreak-core` (pure logic),
+  `dbreak-config` (env, keychain, workspace / history files), `dbreak-driver` (sessions; cargo
+  features `postgres` `mysql` `sqlite` `ssh`), `dbreak-erd` (ERD without UI, emath / ecolor only),
+  `dbreak-ai`, `dbreak-mcp`, `dbreak-term`, `dbreak-ui` (design system, theme engine, keymap, SQL
+  highlighting, ERD canvas) and the `dbreak` binary. `cargo xtask crate-graph` checks the layering
+  rules (core without egui / tokio / network; only `dbreak-ui` and the binary on egui).
+- Import cycles broken first: `model/` + `dialect/` in core, `From<TypeKind> for view::Kind`,
+  keywords in the dialects, the export directory passed in.
+- `app/mod.rs` (6,495 lines) split into `state/` (console, result tabs, grid edits + DML),
+  `action.rs` + `commands.rs` (console / chain-error actions, `apply_result`), `responses.rs`,
+  `views/` (one file per window or panel) and `demo/`; `mod.rs` is 1,328 lines.
+- Demo / screenshot code is behind the `demo` cargo feature (default on); unknown `DBREAK_DEMO`
+  modes are reported in Output, and a test keeps the mode list in step with `cargo xtask shots`.
+- The keymap is no longer a global: it lives in the egui context (`keymap::of` / `install` /
+  `take` / `label` / `hint`).
+- History is append-only (`history.jsonl` gets one line per run, compacted on exit) instead of
+  rewriting the file after every statement.
+- Database sessions share one tokio runtime (`dbreak_driver::runtime()`) instead of one per session,
+  per cancel and per Test connection.
+- `thiserror` errors in `dbreak-term` (`SpawnError`) and `dbreak-config` (`ConfigError`).
+
+Added:
+- `cargo xtask dist` (profile `dist`: fat LTO, one codegen unit, stripped → `target/dist/`) and
+  `cargo xtask crate-graph`; `cargo xtask shots --debug | --bin <path> | --timeout <s>`.
+- CI: driver feature matrix, `dbreak --no-default-features` (no demo), crate-graph step; the draft
+  release workflow uploads the dist binary.
+- UI tests with `egui_kittest` 0.38 (AccessKit queries, no image snapshots): keymap per context,
+  modal dialog, segmented control (Settings), data grid select + header sort.
+
 ### X6b — owner's hands-on fixes (6 Dec 2026)
 - Table tabs: the `Data | Structure` switch no longer takes a row of its
   own. It is a compact icon + label toggle at the left of the toolbar row
