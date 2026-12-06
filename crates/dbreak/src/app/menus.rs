@@ -284,6 +284,9 @@ impl DBreakApp {
                 Some(key),
             ));
         }
+        if item(ui, icon::SPARKLE, "Describe for AI…") {
+            acts.push(ExplorerAct::Describe(si, s.clone(), n.clone()));
+        }
         ui.separator();
         if item(ui, icon::EXPORT, "Export data…") {
             acts.push(ExplorerAct::ExportTable(si, s.clone(), n.clone()));

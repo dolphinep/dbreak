@@ -5,7 +5,7 @@
 //! talking to PostgreSQL.
 
 use dbreak_ai as ai;
-use dbreak_config::{connimport, env, secrets, snippets, workspace};
+use dbreak_config::{connimport, env, secrets, semantics, snippets, workspace};
 use dbreak_core::{
     celledit, chartspec, complete, datanav, ddl, editing, export, find, format, import, lint,
     logging, parsecheck, plan, plangraph, sql, suggest, view,

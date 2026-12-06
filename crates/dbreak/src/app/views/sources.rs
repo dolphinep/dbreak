@@ -360,6 +360,8 @@ pub(super) enum ExplorerAct {
     TableStats(usize, String, String),
     /// X6: Generate data… for a table (source, schema, table).
     Generate(usize, String, String),
+    /// X9 (4): Describe for AI… (semantics.toml).
+    Describe(usize, String, String),
 }
 
 impl DBreakApp {
@@ -2369,6 +2371,7 @@ impl DBreakApp {
                 ExplorerAct::ErdTable(si, s, n) => self.erd_table(si, &s, &n),
                 ExplorerAct::ExportTable(si, s, n) => self.export_table(si, &s, &n),
                 ExplorerAct::Generate(si, s, n) => self.open_generator(si, &s, &n),
+                ExplorerAct::Describe(si, s, n) => self.open_describe(si, &s, &n),
                 ExplorerAct::ExportSchema(si, s) => self.export_schema(si, &s),
                 ExplorerAct::Rename(si, s, n) => self.start_rename(si, &s, &n),
                 ExplorerAct::FilterColumn(si, s, n, c) => self.filter_by_column(si, &s, &n, &c),

@@ -43,6 +43,8 @@ mod confirm;
 mod datafiles;
 #[path = "views/datagen_win.rs"]
 mod datagen_win;
+#[path = "views/describe.rs"]
+mod describe;
 #[path = "views/design.rs"]
 mod design;
 #[path = "views/design_code.rs"]
@@ -362,6 +364,11 @@ pub struct DBreakApp {
     inline: Option<inline_ai::InlineAi>,
     /// X9 (4): index advice for a plan tab, when asked.
     index_advice: Option<index_advice::IndexAdvice>,
+    /// X9 (4): the workspace's semantic layer (`semantics.toml`).
+    semantics: crate::semantics::SemanticsFile,
+    /// Why `semantics.toml` could not be read (it is then never written).
+    semantics_error: Option<String>,
+    describe_win: Option<describe::DescribeWin>,
 
     // ---- V6 MCP server
     mcp: mcp::McpState,
@@ -550,6 +557,12 @@ impl DBreakApp {
             .unwrap_or_else(|| "select * from menu\n".to_owned());
         let queries = ws_dir.as_ref().map(|d| d.join("queries"));
         let proposals_store = proposals::store_for(ws_dir.as_deref());
+        let (semantics, semantics_error) =
+            match ws_dir.as_deref().map(crate::semantics::SemanticsFile::load) {
+                Some(Ok(f)) => (f, None),
+                Some(Err(e)) => (Default::default(), Some(e)),
+                None => (Default::default(), None),
+            };
         let mut consoles: Vec<Console> = Vec::new();
         if let Some(q) = &queries {
             for e in &ws_file.consoles {
@@ -750,6 +763,9 @@ impl DBreakApp {
             proposals_ui: Default::default(),
             inline: None,
             index_advice: None,
+            semantics,
+            semantics_error,
+            describe_win: None,
             mcp: mcp::McpState::new(settings_mcp),
             related: None,
         };
@@ -1004,6 +1020,7 @@ impl DBreakApp {
         self.confirm_window(&ctx);
         self.commit_preview_window(&ctx);
         self.proposals_window(&ctx);
+        self.describe_window(&ctx);
         self.related_window(&ctx);
         self.viewer_io();
         self.cheat_sheet_window(&ctx);

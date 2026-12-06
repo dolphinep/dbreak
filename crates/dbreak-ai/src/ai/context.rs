@@ -5,6 +5,8 @@
 //!
 //! Never connection details: no host, user or password.
 
+use std::collections::BTreeMap;
+
 use crate::model::TableInfo;
 
 /// Rough token count (≈ 4 characters per token), enough for budgeting.
@@ -17,6 +19,78 @@ pub const DEFAULT_BUDGET: usize = 6000;
 const CONSOLE_CHARS: usize = 4000;
 const ERROR_CHARS: usize = 1500;
 const CELL_CHARS: usize = 60;
+
+const DESC_CHARS: usize = 200;
+const COL_DESC_CHARS: usize = 120;
+
+/// X9 (4): descriptions of one table for the model.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TableDesc {
+    pub description: Option<String>,
+    /// Column → description.
+    pub columns: BTreeMap<String, String>,
+}
+
+/// X9 (4): the semantic layer as the model sees it: `schema.table` →
+/// descriptions, plus a glossary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Descriptions {
+    pub tables: BTreeMap<String, TableDesc>,
+    pub glossary: Vec<(String, String)>,
+}
+
+/// The database's comments, with `file` on top: a description in the
+/// workspace's `semantics.toml` replaces the comment of the same table or
+/// column; blank ones are skipped.
+pub fn merge(tables: &[TableInfo], file: &Descriptions) -> Descriptions {
+    let mut out = Descriptions {
+        glossary: file.glossary.clone(),
+        ..Default::default()
+    };
+    let nonblank = |s: &Option<String>| {
+        s.as_ref()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    for t in tables {
+        let mut d = TableDesc {
+            description: nonblank(&t.comment),
+            columns: BTreeMap::new(),
+        };
+        for c in &t.columns {
+            if let Some(v) = nonblank(&c.comment) {
+                d.columns.insert(c.name.clone(), v);
+            }
+        }
+        if d.description.is_some() || !d.columns.is_empty() {
+            out.tables.insert(format!("{}.{}", t.schema, t.name), d);
+        }
+    }
+    for (key, f) in &file.tables {
+        let d = out.tables.entry(key.clone()).or_default();
+        if let Some(v) = nonblank(&f.description) {
+            d.description = Some(v);
+        }
+        for (c, v) in &f.columns {
+            if !v.trim().is_empty() {
+                d.columns.insert(c.clone(), v.trim().to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// At most `max` characters, "…" when cut (one line).
+fn short(s: &str, max: usize) -> String {
+    let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= max {
+        one
+    } else {
+        let mut t: String = one.chars().take(max.saturating_sub(1)).collect();
+        t.push('…');
+        t
+    }
+}
 
 pub struct Sample<'a> {
     pub columns: &'a [String],
@@ -31,6 +105,8 @@ pub struct Input<'a> {
     pub selection: Option<&'a str>,
     pub last_error: Option<&'a str>,
     pub sample: Option<Sample<'a>>,
+    /// X9 (4): merged descriptions ([`merge`]); `None` = none.
+    pub descriptions: Option<&'a Descriptions>,
     pub budget_tokens: usize,
 }
 
@@ -45,6 +121,8 @@ pub struct Built {
     pub approx_tokens: usize,
     pub has_error: bool,
     pub has_sample: bool,
+    /// X9 (4): description lines sent (tables, columns, glossary).
+    pub descriptions: usize,
 }
 
 impl Built {
@@ -65,6 +143,9 @@ impl Built {
         parts.push("console".into());
         if self.has_error {
             parts.push("error".into());
+        }
+        if self.descriptions > 0 {
+            parts.push(format!("{} descriptions", self.descriptions));
         }
         if self.has_sample {
             parts.push("5 sample rows".into());
@@ -224,6 +305,60 @@ pub fn build(input: &Input<'_>) -> Built {
             head.push('\n');
         }
     }
+    // Descriptions: after the schema (keys come first), in what is left of
+    // the budget; each one cut to a line with "…".
+    let mut n_desc = 0;
+    if let Some(d) = input.descriptions {
+        let mut left = input
+            .budget_tokens
+            .saturating_sub(approx_tokens(&head) + approx_tokens(&tail) + 16);
+        let mut lines: Vec<String> = Vec::new();
+        for t in &input.tables[..shown.min(input.tables.len())] {
+            let Some(td) = d.tables.get(&format!("{}.{}", t.schema, t.name)) else {
+                continue;
+            };
+            if let Some(desc) = &td.description {
+                lines.push(format!(
+                    "- {}.{}: {}",
+                    t.schema,
+                    t.name,
+                    short(desc, DESC_CHARS)
+                ));
+            } else {
+                lines.push(format!("- {}.{}:", t.schema, t.name));
+            }
+            for (c, v) in &td.columns {
+                lines.push(format!("  - {c}: {}", short(v, COL_DESC_CHARS)));
+            }
+        }
+        for (term, meaning) in &d.glossary {
+            lines.push(format!("- glossary {term}: {}", short(meaning, DESC_CHARS)));
+        }
+        if !lines.is_empty() && left > 40 {
+            let mut block = String::from("\nDescriptions (from DB comments and semantics.toml):\n");
+            left = left.saturating_sub(approx_tokens(&block));
+            let total = lines.len();
+            for l in lines {
+                let cost = approx_tokens(&l) + 1;
+                if cost + 10 > left {
+                    break;
+                }
+                left -= cost;
+                block.push_str(&l);
+                block.push('\n');
+                n_desc += 1;
+            }
+            if n_desc < total {
+                block.push_str(&format!(
+                    "… {} more description lines left out\n",
+                    total - n_desc
+                ));
+            }
+            if n_desc > 0 {
+                head.push_str(&block);
+            }
+        }
+    }
     let text = head + &tail;
     Built {
         approx_tokens: approx_tokens(&text),
@@ -233,6 +368,7 @@ pub fn build(input: &Input<'_>) -> Built {
         keys_only,
         has_error,
         has_sample,
+        descriptions: n_desc,
     }
 }
 
@@ -288,8 +424,98 @@ mod tests {
             selection: None,
             last_error: Some("ERROR: boom"),
             sample: None,
+            descriptions: None,
             budget_tokens: budget,
         }
+    }
+
+    #[test]
+    fn semantics_file_overrides_db_comments() {
+        let mut t = table(1, 2);
+        t.comment = Some("from the database".into());
+        t.columns[0].comment = Some("db: the id".into());
+        t.columns[2].comment = Some("db: attribute".into());
+        let mut file = Descriptions::default();
+        file.tables.insert(
+            "public.table_1".into(),
+            TableDesc {
+                description: Some("from semantics.toml".into()),
+                columns: [
+                    ("id".to_owned(), "file: the id".to_owned()),
+                    ("parent_id".to_owned(), "file: parent".to_owned()),
+                    ("attribute_number_0".to_owned(), "   ".to_owned()),
+                ]
+                .into(),
+            },
+        );
+        file.glossary
+            .push(("AOV".into(), "average order value".into()));
+        let m = merge(std::slice::from_ref(&t), &file);
+        let d = &m.tables["public.table_1"];
+        assert_eq!(d.description.as_deref(), Some("from semantics.toml"));
+        assert_eq!(d.columns["id"], "file: the id");
+        assert_eq!(d.columns["parent_id"], "file: parent");
+        // A blank file value does not hide the comment.
+        assert_eq!(d.columns["attribute_number_0"], "db: attribute");
+        // Without a file entry the comment stays.
+        let only_db = merge(std::slice::from_ref(&t), &Descriptions::default());
+        assert_eq!(
+            only_db.tables["public.table_1"].description.as_deref(),
+            Some("from the database")
+        );
+
+        let tables = vec![table(0, 1), t];
+        let mut i = input(&tables, DEFAULT_BUDGET);
+        i.descriptions = Some(&m);
+        let b = build(&i);
+        assert!(
+            b.text.contains(
+                "- public.table_1: from semantics.toml\n  - attribute_number_0: db: attribute"
+            ),
+            "{}",
+            b.text
+        );
+        assert!(b.text.contains("- glossary AOV: average order value"));
+        assert_eq!(b.descriptions, 5);
+        assert!(b.chip().contains("5 descriptions"));
+    }
+
+    #[test]
+    fn descriptions_come_after_keys_and_fit_the_budget() {
+        let tables: Vec<_> = (0..40).map(|i| table(i, 30)).collect();
+        let mut d = Descriptions::default();
+        for t in &tables {
+            d.tables.insert(
+                format!("{}.{}", t.schema, t.name),
+                TableDesc {
+                    description: Some("word ".repeat(200)),
+                    columns: BTreeMap::new(),
+                },
+            );
+        }
+        let mut i = input(&tables, 2000);
+        i.descriptions = Some(&d);
+        let b = build(&i);
+        // The schema keeps its keys; descriptions only take what is left.
+        assert_eq!(b.tables_shown, 40);
+        assert!(b.approx_tokens <= 2000, "{}", b.approx_tokens);
+        assert!(b.descriptions < 40);
+        assert!(b.text.contains("more description lines left out"));
+        // Long ones are cut to a line ending in "…".
+        let line = b
+            .text
+            .lines()
+            .find(|l| l.starts_with("- public.table_"))
+            .unwrap();
+        assert!(
+            line.ends_with('…') && line.chars().count() < DESC_CHARS + 30,
+            "{line}"
+        );
+        // No budget left: no descriptions at all, the schema unchanged.
+        let mut tiny = input(&tables, 300);
+        tiny.descriptions = Some(&d);
+        let without = build(&input(&tables, 300));
+        assert_eq!(build(&tiny).text, without.text);
     }
 
     #[test]

@@ -204,6 +204,7 @@ impl DBreakApp {
             .map(|r| c.editor[r].to_owned());
         let err = self.last_error().map(|(e, _)| e);
         let privacy = self.ai_privacy();
+        let descriptions = self.ai_descriptions();
         let (cols, rows): (Vec<String>, Vec<Vec<Option<String>>>) =
             if self.ai.share_sample_rows && privacy.rows() {
                 c.tabs
@@ -231,6 +232,7 @@ impl DBreakApp {
                 columns: &cols,
                 rows: &rows,
             }),
+            descriptions: privacy.schema().then_some(&descriptions),
             budget_tokens: ai::context::DEFAULT_BUDGET,
         });
         let base = if self.ai.system_prompt.trim().is_empty() {
