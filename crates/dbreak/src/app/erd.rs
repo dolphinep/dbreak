@@ -276,8 +276,10 @@ impl ErdView {
             return ds.svg(p);
         }
         match (self.mode, &self.sim) {
-            (Mode::Graph, Some(sim)) => crate::erd::svg::graph(&self.model, &sim.pos, p),
-            _ => crate::erd::svg::diagram(&self.model, &self.rects, self.shown, p),
+            (Mode::Graph, Some(sim)) => {
+                crate::erd::svg::graph(&self.model, &sim.pos, &p.erd_colors())
+            }
+            _ => crate::erd::svg::diagram(&self.model, &self.rects, self.shown, &p.erd_colors()),
         }
     }
 }
@@ -468,13 +470,14 @@ impl DBreakApp {
             let (tx, rx) = channel();
             let ctx = self.ctx.clone();
             crate::logging::spawn("erd-png", move || {
-                let r = crate::erd::png::from_svg(&svg, 2.0).and_then(|bytes| {
-                    if let Some(d) = path.parent() {
-                        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-                    }
-                    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
-                    Ok(path)
-                });
+                let r = crate::erd::png::from_svg(&svg, 2.0, &crate::ui::fonts::FONT_FILES)
+                    .and_then(|bytes| {
+                        if let Some(d) = path.parent() {
+                            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+                        }
+                        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+                        Ok(path)
+                    });
                 let _ = tx.send(r);
                 ctx.request_repaint();
             });
@@ -1807,7 +1810,11 @@ impl DBreakApp {
                             Err(e) => tracing::error!("ERD SVG not written: {e}"),
                         }
                         if let Some(png) = crate::env::var("ERD_PNG") {
-                            match crate::erd::png::from_svg(&svg, 2.0) {
+                            match crate::erd::png::from_svg(
+                                &svg,
+                                2.0,
+                                &crate::ui::fonts::FONT_FILES,
+                            ) {
                                 Ok(bytes) => {
                                     std::fs::write(&png, bytes).log_warn("write the ERD PNG");
                                 }

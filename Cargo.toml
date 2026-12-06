@@ -19,6 +19,9 @@ dbreak-term = { path = "crates/dbreak-term", version = "0.1.0" }
 
 eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "glow", "links", "wayland", "x11"] }
 egui = "0.38"
+# X7: the ERD crate uses egui's geometry and colour types without egui.
+emath = "0.38"
+ecolor = "0.38"
 egui_extras = { version = "0.38", default-features = false }
 egui_dock = { version = "0.23", features = ["serde"] }
 egui-phosphor = "0.15"

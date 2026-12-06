@@ -1,12 +1,13 @@
 //! PNG export: rasterise our own SVG with resvg (tiny-skia underneath), at
 //! 2× by default. Same geometry and colours as the SVG, the app's bundled
-//! fonts, no GPU and no offscreen egui pass.
+//! fonts (passed in: `dbreak_ui::fonts::FONT_FILES`), no GPU and no
+//! offscreen egui pass.
 
-pub fn from_svg(svg: &str, scale: f32) -> Result<Vec<u8>, String> {
+pub fn from_svg(svg: &str, scale: f32, fonts: &[&[u8]]) -> Result<Vec<u8>, String> {
     let mut opt = resvg::usvg::Options::default();
     {
         let db = opt.fontdb_mut();
-        for data in crate::ui::fonts::FONT_FILES {
+        for data in fonts {
             db.load_font_data(data.to_vec());
         }
         db.set_sans_serif_family("Inter");
@@ -50,9 +51,18 @@ mod tests {
     fn png_is_rendered_at_twice_the_svg_size() {
         let m = Model::build(&breakfast(), Some("public"));
         let r = layout(&m, &LayoutOpts::default());
-        let rects: Vec<egui::Rect> = m.tables.iter().map(|t| r[&t.qualified()]).collect();
-        let svg = super::super::svg::diagram(&m, &rects, Shown::All, crate::ui::tokens::dark());
-        let png = from_svg(&svg, 2.0).expect("png");
+        let rects: Vec<emath::Rect> = m.tables.iter().map(|t| r[&t.qualified()]).collect();
+        let svg = super::super::svg::diagram(
+            &m,
+            &rects,
+            Shown::All,
+            &super::super::svg::Colors::test_dark(),
+        );
+        let inter: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/Inter-Regular.ttf"
+        ));
+        let png = from_svg(&svg, 2.0, &[inter]).expect("png");
         let img = image::load_from_memory(&png).expect("decodes");
         let view = super::super::geom::bounds(rects.iter().copied(), 48.0);
         assert_eq!(img.width(), (view.width() * 2.0).ceil() as u32);

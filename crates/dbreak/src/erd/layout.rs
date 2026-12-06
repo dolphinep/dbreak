@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use egui::{Rect, Vec2, pos2};
+use emath::{Rect, Vec2, pos2};
 
 use super::geom::{Shown, card_size};
 use super::model::Model;

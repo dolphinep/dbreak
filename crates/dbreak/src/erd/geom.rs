@@ -2,7 +2,7 @@
 //! card sizes, column row positions, edge curves and the crow's-foot marks.
 //! Everything is in world units (1 unit = 1 px at 100 %).
 
-use egui::{Pos2, Rect, Vec2, pos2, vec2};
+use emath::{Pos2, Rect, Vec2, pos2, vec2};
 
 use super::model::{Cardinality, Model, Relation, Table};
 

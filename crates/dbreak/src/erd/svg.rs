@@ -4,16 +4,72 @@
 
 use std::fmt::Write;
 
-use egui::{Color32, Pos2, Rect};
+use ecolor::Color32;
+use emath::{Pos2, Rect};
 
 use super::extras::{self, Extras, NodeKind};
 use super::geom::{self, Shown};
 use super::graph;
 use super::model::Model;
-use crate::ui::tokens::Palette;
 
 const FONT: &str = "Inter, 'IBM Plex Sans Thai Looped', sans-serif";
 const MONO: &str = "'IBM Plex Mono', monospace";
+
+/// The colours an ERD export uses (X7: a plain struct, so the ERD crate does
+/// not depend on the UI's theme; the app fills it from its palette).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Colors {
+    pub bg: Color32,
+    pub surface: Color32,
+    pub surface2: Color32,
+    pub border: Color32,
+    pub text: Color32,
+    pub text_dim: Color32,
+    pub text_faint: Color32,
+    pub accent: Color32,
+    pub accent_text: Color32,
+    pub yolk: Color32,
+    pub yolk_text: Color32,
+}
+
+#[cfg(test)]
+impl Colors {
+    /// A fixed dark set for tests.
+    pub fn test_dark() -> Self {
+        let c = Color32::from_rgb;
+        Self {
+            bg: c(0x1b, 0x1d, 0x22),
+            surface: c(0x24, 0x27, 0x2e),
+            surface2: c(0x2e, 0x32, 0x3a),
+            border: c(0x3a, 0x3f, 0x4a),
+            text: c(0xe6, 0xe8, 0xec),
+            text_dim: c(0xa8, 0xae, 0xb8),
+            text_faint: c(0x7a, 0x80, 0x8c),
+            accent: c(0x5b, 0x9b, 0xf5),
+            accent_text: c(0x8a, 0xb8, 0xff),
+            yolk: c(0xf5, 0xc2, 0x42),
+            yolk_text: c(0xf7, 0xcf, 0x63),
+        }
+    }
+
+    /// A fixed light set for tests.
+    pub fn test_light() -> Self {
+        let c = Color32::from_rgb;
+        Self {
+            bg: c(0xfa, 0xfa, 0xf7),
+            surface: c(0xff, 0xff, 0xff),
+            surface2: c(0xf0, 0xf0, 0xec),
+            border: c(0xd8, 0xd8, 0xd2),
+            text: c(0x1f, 0x22, 0x28),
+            text_dim: c(0x55, 0x5b, 0x66),
+            text_faint: c(0x80, 0x86, 0x90),
+            accent: c(0x2f, 0x6f, 0xd6),
+            accent_text: c(0x1f, 0x5a, 0xb8),
+            yolk: c(0xd9, 0xa4, 0x1c),
+            yolk_text: c(0x8a, 0x64, 0x00),
+        }
+    }
+}
 
 fn hex(c: Color32) -> String {
     format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
@@ -69,12 +125,12 @@ fn open(out: &mut String, view: Rect, bg: Color32) {
 }
 
 /// The ER diagram: `rects[i]` is the card of `m.tables[i]`.
-pub fn diagram(m: &Model, rects: &[Rect], shown: Shown, p: &Palette) -> String {
+pub fn diagram(m: &Model, rects: &[Rect], shown: Shown, p: &Colors) -> String {
     diagram_with(m, rects, shown, p, &Extras::default())
 }
 
 /// X4: the diagram with a design's groups, notes and enum nodes.
-pub fn diagram_with(m: &Model, rects: &[Rect], shown: Shown, p: &Palette, x: &Extras) -> String {
+pub fn diagram_with(m: &Model, rects: &[Rect], shown: Shown, p: &Colors, x: &Extras) -> String {
     let view = geom::bounds(
         rects
             .iter()
@@ -262,7 +318,7 @@ pub fn diagram_with(m: &Model, rects: &[Rect], shown: Shown, p: &Palette, x: &Ex
 }
 
 /// X4: enum links, sticky notes and enum nodes.
-fn nodes(s: &mut String, x: &Extras, rects: &[Rect], p: &Palette) {
+fn nodes(s: &mut String, x: &Extras, rects: &[Rect], p: &Colors) {
     for l in &x.links {
         if let Some((a, b)) = extras::link_ends(x, l, rects) {
             let _ = writeln!(
@@ -332,12 +388,12 @@ fn nodes(s: &mut String, x: &Extras, rects: &[Rect], p: &Palette) {
 }
 
 /// The relationship graph: circles sized by rows, straight FK lines.
-pub fn graph(m: &Model, centers: &[Pos2], p: &Palette) -> String {
+pub fn graph(m: &Model, centers: &[Pos2], p: &Colors) -> String {
     let rects: Vec<Rect> = m
         .tables
         .iter()
         .zip(centers)
-        .map(|(t, c)| Rect::from_center_size(*c, egui::Vec2::splat(graph::radius(t.rows) * 2.0)))
+        .map(|(t, c)| Rect::from_center_size(*c, emath::Vec2::splat(graph::radius(t.rows) * 2.0)))
         .collect();
     let view = geom::bounds(rects.iter().copied(), 64.0);
     let mut s = String::new();
@@ -399,7 +455,16 @@ mod tests {
     use super::super::layout::{LayoutOpts, layout};
     use super::super::model::fixture::breakfast;
     use super::*;
-    use crate::ui::tokens::{dark, light};
+
+    fn dark() -> &'static Colors {
+        static C: std::sync::LazyLock<Colors> = std::sync::LazyLock::new(Colors::test_dark);
+        &C
+    }
+
+    fn light() -> &'static Colors {
+        static C: std::sync::LazyLock<Colors> = std::sync::LazyLock::new(Colors::test_light);
+        &C
+    }
 
     fn rects(m: &Model) -> Vec<Rect> {
         let r = layout(m, &LayoutOpts::default());

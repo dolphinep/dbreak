@@ -133,6 +133,23 @@ impl std::ops::Deref for Palette {
 }
 
 impl Palette {
+    /// X7: the colours an ERD export (SVG / PNG) uses.
+    pub fn erd_colors(&self) -> crate::erd::svg::Colors {
+        crate::erd::svg::Colors {
+            bg: self.bg,
+            surface: self.surface,
+            surface2: self.surface2,
+            border: self.border,
+            text: self.text,
+            text_dim: self.text_dim,
+            text_faint: self.text_faint,
+            accent: self.accent,
+            accent_text: self.accent_text,
+            yolk: self.yolk,
+            yolk_text: self.yolk_text,
+        }
+    }
+
     pub fn of_theme(t: &theme::Theme) -> Palette {
         Palette {
             ui: t.ui,

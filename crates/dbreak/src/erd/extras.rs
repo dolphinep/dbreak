@@ -3,7 +3,8 @@
 //! (with a dotted link to every column of that type). Built per frame from
 //! the [`Design`] and the card rects; painted by `canvas` and `svg`.
 
-use egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
+use ecolor::Color32;
+use emath::{Pos2, Rect, Vec2, pos2, vec2};
 
 use super::design::Design;
 use super::geom;
@@ -300,7 +301,7 @@ mod tests {
             &m,
             &rects,
             geom::Shown::All,
-            crate::ui::tokens::active(),
+            &crate::erd::svg::Colors::test_dark(),
             &x,
         );
         for needle in [
@@ -312,7 +313,7 @@ mod tests {
         ] {
             assert!(svg.contains(needle), "{needle} missing");
         }
-        assert!(crate::erd::png::from_svg(&svg, 1.0).is_ok());
+        assert!(crate::erd::png::from_svg(&svg, 1.0, &[]).is_ok());
     }
 
     #[test]

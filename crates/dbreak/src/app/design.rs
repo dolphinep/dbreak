@@ -187,7 +187,7 @@ impl DesignState {
     /// X4: the design as SVG, groups / notes / enums included.
     pub fn svg(&self, p: &Palette) -> String {
         let x = crate::erd::extras::build(&self.doc, &self.rects);
-        crate::erd::svg::diagram_with(&self.model, &self.rects, Shown::All, p, &x)
+        crate::erd::svg::diagram_with(&self.model, &self.rects, Shown::All, &p.erd_colors(), &x)
     }
 
     fn table_at(&self, i: usize) -> Option<&DTable> {

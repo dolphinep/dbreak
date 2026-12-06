@@ -2,7 +2,7 @@
 //! out by a small force simulation (Fruchterman–Reingold with cooling). The
 //! canvas runs a few steps per frame for about a second, then freezes it.
 
-use egui::{Pos2, Vec2, pos2, vec2};
+use emath::{Pos2, Vec2, pos2, vec2};
 
 use super::model::Model;
 

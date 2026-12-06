@@ -2,7 +2,7 @@
 //! scroll), zoom to the cursor (ctrl+scroll, pinch, 10 %–400 %), drag cards,
 //! click / shift-click selection, Liam-style "highlight related" (the
 //! selection and its neighbours stay bright, the rest dims), edge tooltips,
-//! a minimap. Geometry comes from [`super::geom`] so exports match.
+//! a minimap. Geometry comes from [`crate::erd::geom`] so exports match.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,11 +12,11 @@ use egui::{
     Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
-use super::design::End;
-use super::extras::{Extra, Extras, NodeKind};
-use super::geom::{self, Edge, Shown};
-use super::graph;
-use super::model::Model;
+use crate::erd::design::End;
+use crate::erd::extras::{Extra, Extras, NodeKind};
+use crate::erd::geom::{self, Edge, Shown};
+use crate::erd::graph;
+use crate::erd::model::Model;
 use crate::ui::tokens::{Palette, pal, semibold};
 use crate::ui::widgets::icon;
 
@@ -681,7 +681,7 @@ impl Canvas {
         let z = self.zoom;
         let x = &self.extras;
         for l in &x.links {
-            if let Some((a, b)) = super::extras::link_ends(x, l, rects) {
+            if let Some((a, b)) = crate::erd::extras::link_ends(x, l, rects) {
                 painter.extend(Shape::dashed_line(
                     &[self.to_screen(a), self.to_screen(b)],
                     Stroke::new(1.2, p.text_faint),
@@ -705,13 +705,14 @@ impl Canvas {
             let (fill, head, title_col) = match n.kind {
                 NodeKind::Note => {
                     let c = n.color.unwrap_or(p.yolk);
-                    let f = super::extras::mix(p.surface, c, 0.22);
+                    let f = crate::erd::extras::mix(p.surface, c, 0.22);
                     (f, f, mix_text(c, p))
                 }
                 NodeKind::Enum => (p.surface, p.surface2, p.text),
             };
             painter.rect_filled(sr, rad, fill);
-            let hr = Rect::from_min_size(sr.min, vec2(sr.width(), super::extras::NODE_HEAD * z));
+            let hr =
+                Rect::from_min_size(sr.min, vec2(sr.width(), crate::erd::extras::NODE_HEAD * z));
             painter.rect_filled(
                 hr,
                 CornerRadius {
@@ -755,7 +756,7 @@ impl Canvas {
                 clip.text(
                     pos2(
                         sr.left() + geom::PAD_X * z,
-                        hr.bottom() + (5.0 + (k as f32 + 0.5) * super::extras::LINE_H) * z,
+                        hr.bottom() + (5.0 + (k as f32 + 0.5) * crate::erd::extras::LINE_H) * z,
                     ),
                     Align2::LEFT_CENTER,
                     line,
@@ -974,7 +975,7 @@ impl Canvas {
             let bright = lit(i);
             let fade = |c: Color32| if bright { c } else { c.gamma_multiply(DIM) };
             let selected = self.selected.contains(&i);
-            let tc = t.color.as_deref().and_then(super::extras::hex);
+            let tc = t.color.as_deref().and_then(crate::erd::extras::hex);
             let rad = CornerRadius::same((6.0 * z).round().clamp(1.0, 24.0) as u8);
             // Shadow, body, header.
             painter.rect_filled(
@@ -995,7 +996,7 @@ impl Canvas {
                 },
                 // X4: DBML `headercolor` tints the header and its bar.
                 fade(match &tc {
-                    Some(c) => super::extras::mix(p.surface2, *c, 0.35),
+                    Some(c) => crate::erd::extras::mix(p.surface2, *c, 0.35),
                     None => p.surface2,
                 }),
             );
@@ -1177,7 +1178,7 @@ impl Canvas {
         painter: &Painter,
         p: &Palette,
         e: Edge,
-        r: &super::model::Relation,
+        r: &crate::erd::model::Relation,
         picked: bool,
         hl: bool,
         dim: bool,
@@ -1430,5 +1431,5 @@ fn row_at(m: &Model, rects: &[Rect], shown: Shown, q: Pos2) -> Option<(usize, us
 
 /// A label colour from a user colour that still reads on the canvas.
 fn mix_text(c: Color32, p: &Palette) -> Color32 {
-    super::extras::mix(c, p.text, 0.35)
+    crate::erd::extras::mix(c, p.text, 0.35)
 }
