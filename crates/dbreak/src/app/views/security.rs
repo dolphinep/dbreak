@@ -212,8 +212,9 @@ impl DBreakApp {
         );
         ui.add_space(S3);
         let mut edit: Option<usize> = None;
+        let mut set_mode: Option<(usize, wsp::AccessMode)> = None;
         egui::Grid::new("ds_list")
-            .num_columns(3)
+            .num_columns(4)
             .striped(true)
             .spacing([S4, S2])
             .show(ui, |ui| {
@@ -224,6 +225,15 @@ impl DBreakApp {
                         crate::ui::tokens::FS_BODY,
                     )));
                     ui.label(RichText::new(s.ds.label()).monospace().color(p.text_dim));
+                    // X9: the access mode, changed in place.
+                    let mut mode = s.ds.access();
+                    let opts: Vec<(wsp::AccessMode, &str, bool, &str)> = wsp::AccessMode::ALL
+                        .iter()
+                        .map(|m| (*m, m.label(), true, m.help()))
+                        .collect();
+                    if w::segmented(ui, &mut mode, &opts) {
+                        set_mode = Some((si, mode));
+                    }
                     ui.horizontal(|ui| {
                         let how = if s.saved {
                             s.ds.password_mode.label()
@@ -238,9 +248,22 @@ impl DBreakApp {
                     ui.end_row();
                 }
             });
+        if let Some((si, mode)) = set_mode {
+            self.set_source_access(si, mode);
+        }
         if let Some(si) = edit {
             self.open_editor(si);
         }
+        ui.add_space(S2);
+        ui.label(
+            RichText::new(
+                "Access: read-only refuses every write (and the server session is read-only), \
+                 read-write runs DML after a confirmation and refuses DDL, full runs everything \
+                 and confirms destructive statements. See docs/SAFETY.md.",
+            )
+            .size(FS_SMALL)
+            .color(p.text_faint),
+        );
     }
 
     // -------------------------------------------------------------- import

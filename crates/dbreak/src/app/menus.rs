@@ -624,7 +624,6 @@ impl DBreakApp {
         let p = crate::ui::tokens::pal_ctx(ctx);
         let s = &self.sources[si];
         let ds = &s.ds;
-        let yes_no = |b: bool| if b { "yes" } else { "no" }.to_owned();
         let mut rows: Vec<(&str, String)> = vec![
             ("Name", ds.name.clone()),
             ("Engine", ds.kind.label().to_owned()),
@@ -647,7 +646,7 @@ impl DBreakApp {
             rows.push(("File", crate::workspace::file_label(&ds.path)));
         }
         rows.push(("URL", ds.url()));
-        rows.push(("Read-only", yes_no(ds.guarded())));
+        rows.push(("Access", ds.access().label().to_owned()));
         rows.push((
             "Confirmations",
             if ds.no_confirm && ds.group != Group::Prod {

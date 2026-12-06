@@ -137,8 +137,20 @@ pub struct DataSource {
     pub database: String,
     #[serde(default)]
     pub ssl: SslMode,
+    /// Before X9 the only switch: `true` = refuse writes. Still written (as
+    /// `access == read-only`) so an older DBreak reads the file the same way;
+    /// [`DataSource::access`] is the setting.
     #[serde(default)]
     pub read_only: bool,
+    /// X9: read-only / read-write / full. Missing in workspace.toml (every
+    /// source before X9) = migrated on load from `read_only` and the group
+    /// ([`DataSource::access`]); always written since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<AccessMode>,
+    /// X9: in `full` mode, commit staged grid edits without the statement
+    /// preview dialog. Ignored in the other modes and for prod.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_commit_preview: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<SshTunnel>,
     /// File-based engines (SQLite): the database file, or `:memory:`.
@@ -156,6 +168,103 @@ pub struct DataSource {
     /// keychain (every source before X6b); new sources start as `ask`.
     #[serde(default, skip_serializing_if = "PasswordMode::is_keychain")]
     pub password_mode: PasswordMode,
+}
+
+/// X9: what a data source lets DBreak send (`docs/SAFETY.md`).
+///
+/// * `ReadOnly` — reads only: the session is read-only on the server where
+///   the engine has it (PostgreSQL `default_transaction_read_only`, MySQL
+///   `SET SESSION TRANSACTION READ ONLY`, SQLite opened read-only) and the
+///   app refuses DML, DDL and locking reads before they are sent.
+/// * `ReadWrite` — DML runs after a confirmation; DDL (CREATE / ALTER /
+///   DROP / TRUNCATE / GRANT …) is refused.
+/// * `Full` — everything; destructive statements are confirmed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccessMode {
+    ReadOnly,
+    ReadWrite,
+    Full,
+}
+
+impl AccessMode {
+    pub const ALL: [AccessMode; 3] = [
+        AccessMode::ReadOnly,
+        AccessMode::ReadWrite,
+        AccessMode::Full,
+    ];
+
+    /// "read-only", "read-write", "full" (the TOML spelling too).
+    pub fn label(self) -> &'static str {
+        match self {
+            AccessMode::ReadOnly => "read-only",
+            AccessMode::ReadWrite => "read-write",
+            AccessMode::Full => "full",
+        }
+    }
+
+    /// Short badge text: "RO", "RW", "FULL".
+    pub fn badge(self) -> &'static str {
+        match self {
+            AccessMode::ReadOnly => "RO",
+            AccessMode::ReadWrite => "RW",
+            AccessMode::Full => "FULL",
+        }
+    }
+
+    /// One line for tooltips and the source editor.
+    pub fn help(self) -> &'static str {
+        match self {
+            AccessMode::ReadOnly => {
+                "reads only: the session is read-only on the server and DML / DDL are refused"
+            }
+            AccessMode::ReadWrite => {
+                "DML after a confirmation; DDL (CREATE / ALTER / DROP / TRUNCATE) is refused"
+            }
+            AccessMode::Full => "everything; destructive statements are confirmed",
+        }
+    }
+
+    /// Whether a statement of class `c` may run in this mode.
+    pub fn allows(self, c: dbreak_core::sql::Class) -> bool {
+        use dbreak_core::sql::Effect;
+        match self {
+            AccessMode::ReadOnly => c.effect == Effect::Read,
+            AccessMode::ReadWrite => c.effect <= Effect::Dml,
+            AccessMode::Full => true,
+        }
+    }
+
+    /// Whether a statement of class `c` needs the confirmation dialog in
+    /// this mode (it must be allowed first): DML in read-write, destructive
+    /// statements in full.
+    pub fn confirms(self, c: dbreak_core::sql::Class) -> bool {
+        use dbreak_core::sql::Effect;
+        match self {
+            AccessMode::ReadOnly => false,
+            AccessMode::ReadWrite => c.effect == Effect::Dml,
+            AccessMode::Full => c.destructive,
+        }
+    }
+
+    /// The mode a source had before X9: `read_only = true` or the prod
+    /// group = read-only, anything else = full (it ran everything).
+    pub fn migrated(read_only: bool, group: Group) -> Self {
+        if read_only || group == Group::Prod {
+            AccessMode::ReadOnly
+        } else {
+            AccessMode::Full
+        }
+    }
+
+    /// The mode a new source of `group` starts with: prod is read-only.
+    pub fn default_for(group: Group) -> Self {
+        if group == Group::Prod {
+            AccessMode::ReadOnly
+        } else {
+            AccessMode::Full
+        }
+    }
 }
 
 /// X6b: how a data source's password is kept. The keychain is only read
@@ -259,6 +368,8 @@ impl Default for DataSource {
             database: "postgres".into(),
             ssl: SslMode::Prefer,
             read_only: false,
+            access: None,
+            skip_commit_preview: false,
             ssh: None,
             path: String::new(),
             pre_connect: String::new(),
@@ -269,9 +380,23 @@ impl Default for DataSource {
 }
 
 impl DataSource {
-    /// Writes need a confirmation: `prod` group or the read-only flag.
+    /// X9: the access mode (a file from before X9 has none: derived from
+    /// `read_only` and the group, see [`AccessMode::migrated`]).
+    pub fn access(&self) -> AccessMode {
+        self.access
+            .unwrap_or_else(|| AccessMode::migrated(self.read_only, self.group))
+    }
+
+    /// X9: set the access mode (and the pre-X9 `read_only` flag with it).
+    pub fn set_access(&mut self, mode: AccessMode) {
+        self.access = Some(mode);
+        self.read_only = mode == AccessMode::ReadOnly;
+    }
+
+    /// Writes are refused until allowed for a while: the read-only mode
+    /// (prod sources start in it).
     pub fn guarded(&self) -> bool {
-        self.read_only || self.group == Group::Prod
+        self.access() == AccessMode::ReadOnly
     }
 
     /// `user@host:port/db` (a file name for SQLite), for the status bar and logs.
@@ -409,8 +534,15 @@ impl WorkspaceFile {
         toml::to_string_pretty(self).unwrap_or_default()
     }
 
+    /// Parse `workspace.toml`; X9: sources without `access` get the mode
+    /// they had before (migrated once, written back on the next save).
     pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
-        Ok(toml::from_str(text)?)
+        let mut f: Self = toml::from_str(text)?;
+        for s in &mut f.sources {
+            let mode = s.access();
+            s.set_access(mode);
+        }
+        Ok(f)
     }
 }
 
@@ -748,6 +880,7 @@ mod tests {
                     port: 55439,
                     user: "breakfast".into(),
                     database: "breakfast".into(),
+                    access: Some(AccessMode::Full),
                     ..Default::default()
                 },
                 DataSource {
@@ -756,6 +889,7 @@ mod tests {
                     color: "#123456".into(),
                     group: Group::Prod,
                     read_only: true,
+                    access: Some(AccessMode::ReadOnly),
                     ssl: SslMode::VerifyFull,
                     ssh: Some(SshTunnel {
                         host: "bastion".into(),
@@ -877,6 +1011,87 @@ mod tests {
         d.group = Group::Prod;
         assert!(d.guarded());
         assert_eq!(d.rgb(), [0xF2, 0x6D, 0x6D]);
+    }
+
+    /// X9: a pre-X9 file has `read_only` and groups only; loading it gives
+    /// every source an access mode and saving writes it (plus `read_only`
+    /// for an older DBreak).
+    #[test]
+    fn access_mode_is_migrated_on_load_and_written() {
+        let old = r#"
+[[source]]
+id = "a"
+name = "dev db"
+group = "dev"
+host = "h"
+port = 5432
+user = "u"
+database = "d"
+
+[[source]]
+id = "b"
+name = "locked"
+host = "h"
+port = 5432
+user = "u"
+database = "d"
+read_only = true
+
+[[source]]
+id = "c"
+name = "prod"
+group = "prod"
+host = "h"
+port = 5432
+user = "u"
+database = "d"
+"#;
+        let f = WorkspaceFile::from_toml(old).unwrap();
+        let modes: Vec<AccessMode> = f.sources.iter().map(DataSource::access).collect();
+        assert_eq!(
+            modes,
+            [AccessMode::Full, AccessMode::ReadOnly, AccessMode::ReadOnly]
+        );
+        assert!(f.sources.iter().all(|s| s.access.is_some()));
+        let text = f.to_toml();
+        assert!(text.contains("access = \"full\""), "{text}");
+        assert!(text.contains("access = \"read-only\""), "{text}");
+        // Read back: same modes, and `read_only` mirrors read-only.
+        let back = WorkspaceFile::from_toml(&text).unwrap();
+        assert_eq!(back, f);
+        assert!(back.sources[1].read_only && back.sources[2].read_only);
+        assert!(!back.sources[0].read_only);
+        // A prod source set to read-write by hand stays read-write.
+        let mut p = back.sources[2].clone();
+        p.set_access(AccessMode::ReadWrite);
+        assert!(!p.guarded() && !p.read_only);
+        let one = WorkspaceFile {
+            sources: vec![p],
+            ..Default::default()
+        };
+        let again = WorkspaceFile::from_toml(&one.to_toml()).unwrap();
+        assert_eq!(again.sources[0].access(), AccessMode::ReadWrite);
+        assert_eq!(AccessMode::default_for(Group::Prod), AccessMode::ReadOnly);
+        // What each mode lets through and confirms.
+        use dbreak_core::sql::class_of;
+        let (sel, lock, upd, del_all, ddl, drop) = (
+            class_of("select 1"),
+            class_of("select * from t for update"),
+            class_of("update t set a = 1 where id = 1"),
+            class_of("delete from t"),
+            class_of("create table x (a int)"),
+            class_of("drop table x"),
+        );
+        let ro = AccessMode::ReadOnly;
+        assert!(ro.allows(sel) && !ro.allows(lock) && !ro.allows(upd) && !ro.allows(ddl));
+        let rw = AccessMode::ReadWrite;
+        assert!(rw.allows(lock) && rw.allows(upd) && rw.allows(del_all));
+        assert!(!rw.allows(ddl) && !rw.allows(drop));
+        assert!(rw.confirms(upd) && rw.confirms(del_all) && !rw.confirms(lock));
+        let full = AccessMode::Full;
+        assert!(full.allows(drop) && full.confirms(drop) && full.confirms(del_all));
+        assert!(!full.confirms(upd) && !full.confirms(ddl));
+        assert_eq!(AccessMode::default_for(Group::Dev), AccessMode::Full);
     }
 
     #[test]

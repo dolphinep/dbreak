@@ -32,9 +32,14 @@ pub trait Dialect: Sync {
     fn kind_of(&self, type_name: &str) -> TypeKind;
     /// Words for the completion popup.
     fn keywords(&self) -> &'static [&'static str];
-    /// Does the statement only read (prod guard)?
+    /// X9: what the statement may do (access modes, prod guard); the
+    /// generic rules of [`crate::sql::class_of`] plus this engine's own.
+    fn class_of(&self, sql: &str) -> crate::sql::Class {
+        crate::sql::class_of(sql)
+    }
+    /// Does the statement only read (prod guard)? A locking read is a write.
     fn is_read(&self, sql: &str) -> bool {
-        crate::sql::classify(sql) == crate::sql::Access::Read
+        self.class_of(sql).effect == crate::sql::Effect::Read
     }
     /// The statement wrapped in this engine's EXPLAIN whose output the plan
     /// tab can draw; `None` when there is none.
@@ -162,5 +167,148 @@ mod tests {
         );
         assert_eq!(sql, "select ':x', `:y` from t -- :z\nwhere a = ? and b = ?");
         assert_eq!(names, vec!["a", "a"]);
+    }
+
+    /// X9: the statement classifier across the three engines. `R` read,
+    /// `L` locking read, `D` DML, `X` DDL; a trailing `!` = destructive.
+    #[test]
+    fn classifier_across_engines() {
+        use crate::sql::Effect;
+        let all = [Engine::Postgres, Engine::Mysql, Engine::Sqlite];
+        let pg = [Engine::Postgres];
+        let my = [Engine::Mysql];
+        let lite = [Engine::Sqlite];
+        let cases: &[(&[Engine], &str, &str)] = &[
+            // Plain reads, comments and strings that contain write words.
+            (&all, "select * from orders", "R"),
+            (&all, "  (select 1)", "R"),
+            (&all, "SELECT 'delete from t' AS x", "R"),
+            (&all, "-- drop table orders\nselect 1", "R"),
+            (&all, "/* update t set a = 1 */ select 1", "R"),
+            (&pg, "select $$truncate t$$", "R"),
+            (&all, "select \"update\" from t", "R"),
+            (&all, "values (1), (2)", "R"),
+            (&all, "with a as (select 1) select * from a", "R"),
+            (&all, "begin", "R"),
+            (&all, "commit", "R"),
+            (&all, "", "R"),
+            // Locking reads: writes where only reads are allowed.
+            (&all, "select * from orders where id = 1 for update", "L"),
+            (&pg, "select * from orders for share", "L"),
+            (
+                &pg,
+                "select * from orders for no key update skip locked",
+                "L",
+            ),
+            (&my, "select * from orders lock in share mode", "L"),
+            (
+                &pg,
+                "with o as (select 1) select * from orders for update",
+                "L",
+            ),
+            (&pg, "lock table orders in access exclusive mode", "L"),
+            (&my, "lock tables orders write", "L"),
+            // DML, CTEs with DML.
+            (&all, "insert into t values (1)", "D"),
+            (&all, "update t set a = 1 where id = 2", "D"),
+            (&all, "update t set a = 1", "D!"),
+            (&all, "delete from t where id = 1", "D"),
+            (&all, "DELETE FROM t", "D!"),
+            (
+                &pg,
+                "with d as (delete from t returning *) select * from d",
+                "D!",
+            ),
+            (
+                &pg,
+                "with d as (delete from t where id = 1 returning *) select * from d",
+                "D",
+            ),
+            (
+                &pg,
+                "with s as (select 1 as n) insert into t select n from s",
+                "D",
+            ),
+            (
+                &pg,
+                "WITH x AS (SELECT 1) UPDATE t SET a = 1 WHERE b = 2",
+                "D",
+            ),
+            (
+                &pg,
+                "merge into t using s on t.id = s.id when matched then delete",
+                "D",
+            ),
+            (&my, "replace into t values (1)", "D"),
+            (&lite, "insert or replace into t values (1)", "D"),
+            (&my, "load data infile 'x.csv' into table t", "D"),
+            // COPY / CALL / DO: rows change, or may.
+            (&pg, "copy orders from stdin", "D"),
+            (&pg, "copy orders to '/tmp/x.csv'", "D"),
+            (&pg, "copy (select * from orders) to stdout", "R"),
+            (&pg, "call refresh_totals()", "D"),
+            (&my, "call refresh_totals()", "D"),
+            (&pg, "do $$ begin delete from t; end $$", "D"),
+            // EXPLAIN runs the statement only with ANALYZE.
+            (&all, "explain select 1", "R"),
+            (&pg, "explain (format json) delete from t", "R"),
+            (&pg, "explain (analyze false) delete from t", "R"),
+            (&pg, "explain analyze select 1", "R"),
+            (&pg, "explain analyze delete from t", "D!"),
+            (
+                &pg,
+                "explain (analyze, buffers, format json) insert into t values (1)",
+                "D",
+            ),
+            (&pg, "explain analyze select * from t for update", "L"),
+            (&my, "explain analyze update t set a = 1 where id = 1", "D"),
+            (&my, "explain format=tree select 1", "R"),
+            (&lite, "explain query plan select 1", "R"),
+            // DDL and destructive DDL.
+            (&all, "create table x (id int)", "X"),
+            (&all, "create index i on t (a)", "X"),
+            (&all, "alter table t add column x int", "X"),
+            (&all, "alter table t drop column x", "X!"),
+            (&all, "drop table t", "X!"),
+            (&pg, "truncate t", "X!"),
+            (&my, "truncate table t", "X!"),
+            (&pg, "grant select on t to public", "X"),
+            (&pg, "vacuum t", "X"),
+            (&pg, "select * into backup from t", "X"),
+            (&pg, "prepare p as delete from t", "D!"),
+            (&pg, "prepare p as select 1", "R"),
+            (&pg, "unknown_command now", "X"),
+            // Engine rules.
+            (&my, "show create table t", "R"),
+            (&my, "describe t", "R"),
+            (&my, "use shop", "R"),
+            (&my, "set @a = 1", "R"),
+            (&my, "set session sql_mode = ''", "R"),
+            (&my, "set global max_connections = 10", "X"),
+            (&my, "set @@global.max_connections = 10", "X"),
+            (&my, "select count(*) into @n from t", "R"),
+            (&my, "select * from t into outfile '/tmp/t.csv'", "D"),
+            (&my, "rename table a to b", "X"),
+            (&my, "flush privileges", "X"),
+            (&lite, "pragma table_info(t)", "R"),
+            (&lite, "pragma foreign_keys", "R"),
+            (&lite, "pragma foreign_keys = off", "X"),
+            (&lite, "attach database 'x.db' as x", "X"),
+            (&lite, "vacuum", "X"),
+        ];
+        for (engines, sql, want) in cases {
+            for e in *engines {
+                let c = dialect(*e).class_of(sql);
+                let effect = match c.effect {
+                    Effect::Read => "R",
+                    Effect::Lock => "L",
+                    Effect::Dml => "D",
+                    Effect::Ddl => "X",
+                };
+                let got = format!("{effect}{}", if c.destructive { "!" } else { "" });
+                assert_eq!(&got, want, "{e:?}: {sql}");
+                assert_eq!(dialect(*e).is_read(sql), *want == "R", "{e:?}: {sql}");
+            }
+        }
     }
 }

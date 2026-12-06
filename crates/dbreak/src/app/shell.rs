@@ -1404,19 +1404,28 @@ impl DBreakApp {
                     {
                         open_term = true;
                     }
-                    if st.ds.guarded() {
-                        let ro = st
-                            .writes_until
-                            .is_none_or(|t| t <= std::time::Instant::now());
-                        ui.label(small(
-                            if ro {
-                                format!("{}  READ-ONLY", icon::LOCK_SIMPLE)
-                            } else {
-                                format!("{}  writes open", icon::LOCK_SIMPLE_OPEN)
-                            },
-                            if ro { p.danger } else { p.yolk_text },
-                        ));
-                    }
+                    // X9: the source's access mode, always shown.
+                    let mode = st.ds.access();
+                    let open = st.effective_access() != mode;
+                    let (text, col) = match mode {
+                        _ if open => (
+                            format!("{}  writes open", icon::LOCK_SIMPLE_OPEN),
+                            p.yolk_text,
+                        ),
+                        wsp::AccessMode::ReadOnly => {
+                            (format!("{}  READ-ONLY", icon::LOCK_SIMPLE), p.danger)
+                        }
+                        wsp::AccessMode::ReadWrite => (
+                            format!("{}  READ-WRITE", icon::LOCK_SIMPLE_OPEN),
+                            p.yolk_text,
+                        ),
+                        wsp::AccessMode::Full => ("FULL ACCESS".to_owned(), p.text_faint),
+                    };
+                    ui.label(small(text, col)).on_hover_text(format!(
+                        "access mode {}: {}",
+                        mode.label(),
+                        mode.help()
+                    ));
                 }
                 None => {
                     w::dot(ui, p.text_faint);
@@ -1756,8 +1765,8 @@ impl DBreakApp {
                 Action::EditSource,
             ));
         }
-        if let Some(i) = si.filter(|&i| self.sources[i].ds.guarded()) {
-            if self.sources[i].writes_open() {
+        if let Some(i) = si.filter(|&i| self.sources[i].ds.access() != wsp::AccessMode::Full) {
+            if self.sources[i].effective_access() == wsp::AccessMode::Full {
                 v.push(cmd(
                     icon::LOCK_SIMPLE,
                     "Make read-only again",

@@ -250,19 +250,44 @@ impl Dialect for Mysql {
     fn keywords(&self) -> &'static [&'static str] {
         KEYWORDS
     }
-    fn is_read(&self, sql: &str) -> bool {
-        let lower = sql.trim_start().to_ascii_lowercase();
-        let first = lower.split_whitespace().next().unwrap_or("");
-        if matches!(first, "describe" | "desc" | "use" | "help") {
-            return true;
+    fn class_of(&self, sql: &str) -> crate::sql::Class {
+        use crate::sql::{Class, Effect};
+        let w = crate::sql::words(sql);
+        let first = w.first().map(String::as_str).unwrap_or("");
+        let second = w.get(1).map(String::as_str).unwrap_or("");
+        match first {
+            "describe" | "desc" | "use" | "help" | "checksum" => Class::READ,
+            "check" if second == "table" => Class::READ,
+            // SET GLOBAL / PERSIST change the server for everyone.
+            "set" => {
+                let global = matches!(second, "global" | "persist" | "persist_only" | "password")
+                    || sql.to_ascii_lowercase().contains("@@global");
+                if global {
+                    Class::new(Effect::Ddl, false)
+                } else {
+                    Class::READ
+                }
+            }
+            // `RESET MASTER` / `REPLICA` / `PERSIST` change the server.
+            "reset" => Class::new(Effect::Ddl, matches!(second, "master" | "binary")),
+            "flush" | "optimize" | "repair" | "kill" | "install" | "uninstall" | "purge"
+            | "rename" => Class::new(Effect::Ddl, false),
+            // `SELECT … INTO @var` reads; `INTO OUTFILE / DUMPFILE` writes a
+            // file on the server.
+            "select" if w.iter().any(|x| x == "into") => {
+                let file = w
+                    .windows(2)
+                    .any(|p| p[0] == "into" && matches!(p[1].as_str(), "outfile" | "dumpfile"));
+                if file {
+                    Class::new(Effect::Dml, false)
+                } else {
+                    let mut rest: Vec<String> = w.clone();
+                    rest.retain(|x| x != "into");
+                    crate::sql::class_words(&rest)
+                }
+            }
+            _ => crate::sql::class_words(&w),
         }
-        // SET GLOBAL / PERSIST change the server for everyone.
-        if first == "set" {
-            let second = lower.split_whitespace().nth(1).unwrap_or("");
-            return !matches!(second, "global" | "persist" | "persist_only" | "password")
-                && !lower.contains("@@global");
-        }
-        crate::sql::classify(sql) == crate::sql::Access::Read
     }
     /// FORMAT=JSON for the estimate; ANALYZE (8.0.18+) runs the statement and
     /// returns the indented tree with actual rows and times.

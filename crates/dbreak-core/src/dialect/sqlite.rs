@@ -129,12 +129,21 @@ impl Dialect for Sqlite {
         KEYWORDS
     }
     /// `pragma x` reads, `pragma x = y` sets; `vacuum`, `attach`, `reindex` write.
-    fn is_read(&self, sql: &str) -> bool {
-        let lower = sql.trim_start().to_ascii_lowercase();
-        if lower.starts_with("pragma") {
-            return !lower.contains('=');
+    fn class_of(&self, sql: &str) -> crate::sql::Class {
+        use crate::sql::{Class, Effect};
+        let w = crate::sql::words(sql);
+        match w.first().map(String::as_str) {
+            // `PRAGMA x` / `PRAGMA table_info(t)` read; `PRAGMA x = y` sets.
+            Some("pragma") => {
+                let set = sql.contains('=');
+                if set {
+                    Class::new(Effect::Ddl, false)
+                } else {
+                    Class::READ
+                }
+            }
+            _ => crate::sql::class_words(&w),
         }
-        crate::sql::classify(sql) == crate::sql::Access::Read
     }
     fn explain(&self, sql: &str, _analyze: bool) -> Option<String> {
         Some(format!("explain query plan {sql}"))

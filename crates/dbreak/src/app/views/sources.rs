@@ -70,8 +70,19 @@ impl SourceState {
         }
     }
 
+    /// X9: the access mode in force: the source's own, or `full` while
+    /// "allow writes for 10 minutes" runs.
+    pub fn effective_access(&self) -> wsp::AccessMode {
+        if self.writes_until.is_some_and(|t| t > Instant::now()) {
+            wsp::AccessMode::Full
+        } else {
+            self.ds.access()
+        }
+    }
+
+    /// Row edits (DML) may be staged and submitted.
     pub fn writes_open(&self) -> bool {
-        !self.ds.guarded() || self.writes_until.is_some_and(|t| t > Instant::now())
+        self.effective_access() != wsp::AccessMode::ReadOnly
     }
 }
 
@@ -198,6 +209,9 @@ impl SourceEditor {
     /// The draft with the port / SSH fields folded in.
     fn built(&self) -> Result<DataSource, String> {
         let mut d = self.draft.clone();
+        // X9: the mode is always written once the source is saved.
+        let mode = d.access();
+        d.set_access(mode);
         d.name = d.name.trim().to_owned();
         if d.name.is_empty() {
             return Err("give the data source a name".into());
@@ -974,27 +988,37 @@ impl DBreakApp {
     pub(super) fn guard_check(&self, ci: usize, statements: &[sql::Statement]) -> Option<String> {
         let si = self.csrc(ci)?;
         let s = &self.sources[si];
-        if s.writes_open() {
+        let mode = s.effective_access();
+        if mode == wsp::AccessMode::Full {
             return None;
         }
         let d = db::dialect(s.ds.kind);
-        let writes: Vec<&sql::Statement> = statements
+        // X9: refused = not allowed by the source's access mode.
+        let refused: Vec<(&sql::Statement, sql::Class)> = statements
             .iter()
-            .filter(|st| !d.is_read(&st.text))
+            .map(|st| (st, d.class_of(&st.text)))
+            .filter(|(_, c)| !mode.allows(*c))
             .collect();
-        let first = writes.first()?;
+        let (first, class) = refused.first()?;
         let head: String = first.text.split_whitespace().collect::<Vec<_>>().join(" ");
         let head: String = head.chars().take(60).collect();
-        let why = if s.ds.group == Group::Prod {
-            "is a prod data source"
-        } else {
-            "is read-only"
+        let why = match mode {
+            wsp::AccessMode::ReadOnly if s.ds.group == Group::Prod => {
+                "is a prod data source (read-only)".to_owned()
+            }
+            wsp::AccessMode::ReadOnly => "is read-only".to_owned(),
+            _ => format!("is read-write: {} needs full access", class.label()),
         };
         Some(format!(
-            "Refused: {} {why}. {} statement{} would change data or schema: {head}{}",
+            "Refused: {} {why}. {} statement{} would change {}: {head}{}",
             s.ds.name,
-            writes.len(),
-            if writes.len() == 1 { "" } else { "s" },
+            refused.len(),
+            if refused.len() == 1 { "" } else { "s" },
+            if mode == wsp::AccessMode::ReadOnly {
+                "data or schema"
+            } else {
+                "the schema"
+            },
             if first.text.chars().count() > 60 {
                 "…"
             } else {
@@ -1020,6 +1044,30 @@ impl DBreakApp {
             ToastKind::Info,
             format!("{name}: writes allowed for 10 minutes"),
         );
+    }
+
+    /// X9: change source `si`'s access mode (Settings → Data sources) and
+    /// tell its open sessions whether they are read-only on the server now.
+    pub(super) fn set_source_access(&mut self, si: usize, mode: wsp::AccessMode) {
+        let was = self.sources[si].ds.guarded();
+        self.sources[si].ds.set_access(mode);
+        self.sources[si].writes_until = None;
+        let now = self.sources[si].ds.guarded();
+        if was != now {
+            let id = self.sources[si].ds.id.clone();
+            for c in self
+                .consoles
+                .iter()
+                .filter(|c| c.source == id && c.connected)
+            {
+                c.db.send(Request::SetReadOnly(now));
+            }
+            if self.sources[si].connected.is_some() {
+                self.sources[si].db.send(Request::SetReadOnly(now));
+            }
+        }
+        let name = self.sources[si].ds.name.clone();
+        self.log(format!("{name}: access mode {}", mode.label()), false);
     }
 
     pub(super) fn close_writes(&mut self, si: usize) {
@@ -1478,11 +1526,16 @@ impl DBreakApp {
                         );
                         ui.end_row();
                         label(ui, "Group");
+                        let group_before = e.draft.group;
                         ui.horizontal(|ui| {
                             for g in Group::ALL {
                                 ui.selectable_value(&mut e.draft.group, g, g.label());
                             }
                         });
+                        // X9: a source moved to prod starts read-only.
+                        if e.draft.group != group_before && e.draft.group == Group::Prod {
+                            e.draft.set_access(wsp::AccessMode::ReadOnly);
+                        }
                         ui.end_row();
                         label(ui, "Colour");
                         ui.horizontal(|ui| {
@@ -1778,29 +1831,52 @@ impl DBreakApp {
                             "a command \"Open terminal here\" starts first, in the background (a proxy or ssh -L)",
                         );
                         ui.end_row();
-                        label(ui, "Safety");
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut e.draft.read_only, "read-only");
-                            if e.draft.group != Group::Prod {
-                                let mut ask = !e.draft.no_confirm;
-                                if ui
-                                    .checkbox(&mut ask, "confirm risky writes")
-                                    .on_hover_text(
-                                        "the dialog before deletes, multi-row updates, Truncate / Drop, \
-                                         Commit and linter warnings (UPDATE / DELETE without WHERE always asks)",
-                                    )
-                                    .changed()
-                                {
-                                    e.draft.no_confirm = !ask;
+                        label(ui, "Access");
+                        ui.vertical(|ui| {
+                            // X9: read-only / read-write / full (docs/SAFETY.md).
+                            let mut mode = e.draft.access();
+                            let opts: Vec<(wsp::AccessMode, &str, bool, &str)> =
+                                wsp::AccessMode::ALL
+                                    .iter()
+                                    .map(|m| (*m, m.label(), true, m.help()))
+                                    .collect();
+                            if w::segmented(ui, &mut mode, &opts) {
+                                e.draft.set_access(mode);
+                            }
+                            ui.label(
+                                RichText::new(mode.help())
+                                    .size(FS_SMALL)
+                                    .color(if mode == wsp::AccessMode::ReadOnly {
+                                        p.danger
+                                    } else {
+                                        p.text_dim
+                                    }),
+                            );
+                            ui.horizontal(|ui| {
+                                if e.draft.group != Group::Prod {
+                                    let mut ask = !e.draft.no_confirm;
+                                    if ui
+                                        .checkbox(&mut ask, "confirm risky writes")
+                                        .on_hover_text(
+                                            "the dialog before deletes, multi-row updates, Truncate / Drop, \
+                                             Commit and linter warnings (UPDATE / DELETE without WHERE always asks)",
+                                        )
+                                        .changed()
+                                    {
+                                        e.draft.no_confirm = !ask;
+                                    }
                                 }
-                            }
-                            if e.draft.guarded() {
-                                ui.label(
-                                    RichText::new("writes need a confirmation")
-                                        .size(FS_SMALL)
-                                        .color(p.danger),
-                                );
-                            }
+                                if mode == wsp::AccessMode::Full && e.draft.group != Group::Prod {
+                                    ui.checkbox(
+                                        &mut e.draft.skip_commit_preview,
+                                        "commit grid edits without the preview",
+                                    )
+                                    .on_hover_text(
+                                        "full access only: Submit sends staged edits without listing \
+                                         the statements first (never for prod)",
+                                    );
+                                }
+                            });
                         });
                         ui.end_row();
                         if e.draft.kind.networked() {
@@ -2191,9 +2267,29 @@ impl DBreakApp {
                     w::badge(ui, "env", p.text_faint, p.surface2)
                         .on_hover_text("from environment variables; Edit → Save to keep it");
                 }
-                if s.ds.guarded() {
-                    ui.label(RichText::new(icon::LOCK_SIMPLE).color(p.danger).size(12.0))
-                        .on_hover_text("read-only: writes need a confirmation");
+                // X9: the access mode (full, the old default, shows nothing).
+                match s.effective_access() {
+                    wsp::AccessMode::ReadOnly => {
+                        w::badge(ui, "RO", p.danger, p.danger_bg).on_hover_text(format!(
+                            "read-only: {}",
+                            wsp::AccessMode::ReadOnly.help()
+                        ));
+                    }
+                    wsp::AccessMode::ReadWrite => {
+                        w::badge(ui, "RW", p.yolk_text, p.cell_modified).on_hover_text(format!(
+                            "read-write: {}",
+                            wsp::AccessMode::ReadWrite.help()
+                        ));
+                    }
+                    wsp::AccessMode::Full if s.ds.access() != wsp::AccessMode::Full => {
+                        ui.label(
+                            RichText::new(icon::LOCK_SIMPLE_OPEN)
+                                .color(p.yolk_text)
+                                .size(12.0),
+                        )
+                        .on_hover_text("writes allowed for a while");
+                    }
+                    wsp::AccessMode::Full => {}
                 }
                 if s.connecting {
                     ui.add(egui::Spinner::new().size(11.0));

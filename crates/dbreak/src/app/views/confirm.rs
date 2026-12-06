@@ -117,11 +117,28 @@ impl DBreakApp {
         let staging = ds.group == Group::Staging && writes > 0;
         let skip = ds.no_confirm && ds.group != Group::Prod;
         let hard = findings.iter().any(Finding::always_ask);
-        let ask = hard || check == Check::Always || (!skip && (staging || !findings.is_empty()));
+        // X9: the access mode's own rule (DML in read-write, destructive in
+        // full); "don't ask again" does not silence it in read-write.
+        let mode = self.sources[si].effective_access();
+        let by_mode = statements
+            .iter()
+            .filter(|st| mode.confirms(d.class_of(&st.text)))
+            .count();
+        let mode_hard = by_mode > 0 && mode == wsp::AccessMode::ReadWrite;
+        let ask = hard
+            || mode_hard
+            || check == Check::Always
+            || (!skip && (staging || by_mode > 0 || !findings.is_empty()));
         if !ask {
             return None;
         }
-        let reason = if staging {
+        let reason = if mode_hard && findings.is_empty() {
+            format!(
+                "{} is read-write: {by_mode} statement{} will change rows.",
+                ds.name,
+                if by_mode == 1 { "" } else { "s" }
+            )
+        } else if staging {
             format!(
                 "{} is a staging data source: {writes} statement{} will change data or schema.",
                 ds.name,
@@ -137,7 +154,7 @@ impl DBreakApp {
                 console: self.consoles[ci].uid,
                 statements: statements.to_vec(),
             },
-            title: if findings.is_empty() {
+            title: if findings.is_empty() && staging && !mode_hard {
                 "Run on staging?".into()
             } else {
                 "Run this statement?".into()
@@ -151,7 +168,7 @@ impl DBreakApp {
             rows: None,
             source_id: ds.id.clone(),
             findings,
-            offer_skip: ds.group != Group::Prod && !hard,
+            offer_skip: ds.group != Group::Prod && !hard && !mode_hard,
             skip: false,
         })
     }

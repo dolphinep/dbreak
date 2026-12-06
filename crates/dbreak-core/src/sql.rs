@@ -519,13 +519,9 @@ pub fn to_placeholders(text: &str, ph: impl Fn(usize) -> String) -> (String, Vec
     (out, names)
 }
 
-/// Does a statement only read, or may it change data / schema? Used by the
-/// prod guard. Decided by the first keyword (`select`, `with`, `explain`,
-/// `show`, `values`, `table` read), refined where the first keyword lies:
-/// `select … into` creates a table, a `with` that contains a DML verb writes,
-/// and `explain analyze` runs the statement it explains. Transaction and
-/// session commands (`begin`, `commit`, `set`, …) count as reads: they
-/// change nothing on disk by themselves.
+/// Does a statement only read, or may it change data / schema? The two-way
+/// answer the older callers use; X9: derived from [`class_of`], so a
+/// locking read (`SELECT … FOR UPDATE`) is a write here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
     Read,
@@ -533,80 +529,214 @@ pub enum Access {
 }
 
 pub fn classify(text: &str) -> Access {
-    classify_words(&words(text))
+    if class_of(text).effect == Effect::Read {
+        Access::Read
+    } else {
+        Access::Write
+    }
 }
 
-fn classify_words(w: &[String]) -> Access {
+/// X9: what a statement may do, mildest first. The access modes of a data
+/// source (`docs/SAFETY.md`) allow up to one of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Effect {
+    /// Only reads. Transaction and session commands (`begin`, `commit`,
+    /// `set`, …) count as reads: they change nothing on disk by themselves.
+    Read,
+    /// Reads but takes row or table locks (`SELECT … FOR UPDATE`, `LOCK`):
+    /// refused where only reads are allowed.
+    Lock,
+    /// Changes rows: INSERT / UPDATE / DELETE / MERGE, `COPY … FROM`, and
+    /// `CALL` / `DO` / `EXECUTE`, whose effect cannot be seen from the text.
+    Dml,
+    /// Changes schema, privileges or the server: CREATE / ALTER / DROP /
+    /// TRUNCATE / GRANT / VACUUM, and every statement the classifier does
+    /// not know.
+    Ddl,
+}
+
+/// X9: the class of one statement: its [`Effect`] and whether it destroys
+/// data for good (DROP, TRUNCATE, `ALTER … DROP`, UPDATE / DELETE without
+/// WHERE).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Class {
+    pub effect: Effect,
+    pub destructive: bool,
+}
+
+impl Class {
+    pub const READ: Class = Class::new(Effect::Read, false);
+
+    pub const fn new(effect: Effect, destructive: bool) -> Self {
+        Self {
+            effect,
+            destructive,
+        }
+    }
+
+    /// Anything but a plain read.
+    pub fn writes(self) -> bool {
+        self.effect != Effect::Read
+    }
+
+    /// "read", "locking read", "DML", "DDL", with "destructive " in front
+    /// when it is.
+    pub fn label(self) -> String {
+        let base = match self.effect {
+            Effect::Read => "read",
+            Effect::Lock => "locking read",
+            Effect::Dml => "DML",
+            Effect::Ddl => "DDL",
+        };
+        if self.destructive {
+            format!("destructive {base}")
+        } else {
+            base.to_owned()
+        }
+    }
+}
+
+/// X9: the class of a statement, from its words outside strings, quoted
+/// identifiers and comments. Decided by the first keyword, refined where the
+/// first keyword lies: `select … into` creates a table, `select … for
+/// update` locks rows, a `with` that contains a DML verb writes, `explain
+/// analyze` runs the statement it explains, `copy … to stdout` only reads.
+/// Engine rules on top of this live in `Dialect::class_of`.
+pub fn class_of(text: &str) -> Class {
+    class_words(&words(text))
+}
+
+/// [`class_of`] on the words of a statement (see [`words`]).
+pub fn class_words(w: &[String]) -> Class {
     let Some(first) = w.first() else {
-        return Access::Read;
+        return Class::READ;
     };
-    let has = |k: &[&str]| w.iter().any(|x| k.contains(&x.as_str()));
+    let has = |k: &str| w.iter().any(|x| x == k);
+    let read_or_lock = || {
+        if locks_rows(w) {
+            Class::new(Effect::Lock, false)
+        } else {
+            Class::READ
+        }
+    };
     match first.as_str() {
         "select" => {
-            if has(&["into"]) {
-                Access::Write
+            if has("into") {
+                // PostgreSQL: SELECT … INTO creates a table.
+                Class::new(Effect::Ddl, false)
             } else {
-                Access::Read
+                read_or_lock()
             }
         }
         "with" => {
-            if has(&["insert", "update", "delete", "merge", "into"]) {
-                Access::Write
-            } else {
-                Access::Read
+            // The CTE bodies and the main statement together: any DML verb
+            // makes the whole statement a write.
+            // (`for update` / `for no key update` is a lock, not a verb.)
+            let verb = w.iter().enumerate().find_map(|(i, x)| {
+                let lock = x == "update" && i > 0 && matches!(w[i - 1].as_str(), "for" | "key");
+                (matches!(x.as_str(), "insert" | "update" | "delete" | "merge") && !lock)
+                    .then_some(x.as_str())
+            });
+            match verb {
+                Some(v) => dml_class(v, w),
+                None if has("into") => Class::new(Effect::Ddl, false),
+                None => read_or_lock(),
             }
         }
-        "values" | "table" | "show" => Access::Read,
-        "explain" => {
-            const OPTS: &[&str] = &[
-                "analyze",
-                "analyse",
-                "verbose",
-                "costs",
-                "buffers",
-                "format",
-                "json",
-                "text",
-                "xml",
-                "yaml",
-                "settings",
-                "wal",
-                "timing",
-                "summary",
-                "memory",
-                "serialize",
-                "generic_plan",
-                "true",
-                "false",
-                "on",
-                "off",
-                "1",
-                "0",
-                "none",
-                "binary",
-            ];
-            let mut analyze = false;
-            let mut i = 1;
-            while i < w.len() && OPTS.contains(&w[i].as_str()) {
-                if w[i] == "analyze" || w[i] == "analyse" {
-                    let off = w
-                        .get(i + 1)
-                        .is_some_and(|n| matches!(n.as_str(), "false" | "off" | "0"));
-                    analyze = !off;
-                }
-                i += 1;
-            }
-            if analyze {
-                classify_words(&w[i..])
+        "values" | "table" | "show" => Class::READ,
+        "explain" => match explained(w) {
+            Some(rest) => class_words(rest),
+            None => Class::READ,
+        },
+        "insert" | "update" | "delete" | "merge" | "replace" | "upsert" | "call" | "do"
+        | "execute" | "exec" | "load" => dml_class(first, w),
+        "copy" => {
+            if has("stdout") {
+                // `COPY … TO STDOUT`: the rows come back to the client.
+                Class::READ
             } else {
-                Access::Read
+                // `COPY … FROM` writes rows; `COPY … TO 'file'` writes a
+                // file on the server.
+                Class::new(Effect::Dml, false)
             }
         }
+        "lock" => Class::new(Effect::Lock, false),
+        "drop" | "truncate" => Class::new(Effect::Ddl, true),
+        "alter" => Class::new(Effect::Ddl, has("drop")),
+        "prepare" => match w.iter().position(|x| x == "as") {
+            // PostgreSQL `PREPARE name AS statement`.
+            Some(i) => class_words(&w[i + 1..]),
+            None => Class::new(Effect::Dml, false),
+        },
         "begin" | "start" | "commit" | "end" | "rollback" | "abort" | "savepoint" | "release"
         | "set" | "reset" | "discard" | "fetch" | "move" | "close" | "declare" | "listen"
-        | "unlisten" | "deallocate" => Access::Read,
-        _ => Access::Write,
+        | "unlisten" | "notify" | "deallocate" | "unlock" => Class::READ,
+        _ => Class::new(Effect::Ddl, false),
     }
+}
+
+/// The DML class of verb `verb`: UPDATE / DELETE without any WHERE touch
+/// every row (destructive).
+fn dml_class(verb: &str, w: &[String]) -> Class {
+    let destructive = matches!(verb, "update" | "delete") && !w.iter().any(|x| x == "where");
+    Class::new(Effect::Dml, destructive)
+}
+
+/// `FOR UPDATE` / `FOR SHARE` / `FOR NO KEY UPDATE` / `FOR KEY SHARE`, or
+/// MySQL's `LOCK IN SHARE MODE`, anywhere in the statement.
+fn locks_rows(w: &[String]) -> bool {
+    w.windows(2).any(|p| {
+        (p[0] == "for" && matches!(p[1].as_str(), "update" | "share" | "no" | "key"))
+            || (p[0] == "lock" && p[1] == "in")
+    })
+}
+
+/// The statement an `EXPLAIN` runs (`EXPLAIN ANALYZE x` executes `x`), or
+/// `None` when it only plans.
+fn explained(w: &[String]) -> Option<&[String]> {
+    const OPTS: &[&str] = &[
+        "analyze",
+        "analyse",
+        "verbose",
+        "costs",
+        "buffers",
+        "format",
+        "json",
+        "text",
+        "xml",
+        "yaml",
+        "tree",
+        "traditional",
+        "settings",
+        "wal",
+        "timing",
+        "summary",
+        "memory",
+        "serialize",
+        "generic_plan",
+        "true",
+        "false",
+        "on",
+        "off",
+        "1",
+        "0",
+        "none",
+        "binary",
+        "query",
+        "plan",
+    ];
+    let mut analyze = false;
+    let mut i = 1;
+    while i < w.len() && OPTS.contains(&w[i].as_str()) {
+        if w[i] == "analyze" || w[i] == "analyse" {
+            let off = w
+                .get(i + 1)
+                .is_some_and(|n| matches!(n.as_str(), "false" | "off" | "0"));
+            analyze = !off;
+        }
+        i += 1;
+    }
+    analyze.then(|| &w[i..])
 }
 
 /// Lower-cased words of a statement outside strings, quoted identifiers and
