@@ -39,6 +39,10 @@ pub(super) struct McpState {
     /// X6b: sources whose password was not in memory when the server
     /// started (it never reads the keychain); a connect restarts it.
     pub missing_pw: HashSet<String>,
+    /// Review #2: the source settings the running server was started with;
+    /// a change (AI privacy, access mode, a new source) restarts it so the
+    /// server never answers with an old policy.
+    pub served: Vec<DataSource>,
 }
 
 impl McpState {
@@ -52,6 +56,7 @@ impl McpState {
             log_rx,
             calls: 0,
             missing_pw: Default::default(),
+            served: Vec::new(),
         }
     }
 }
@@ -64,6 +69,19 @@ impl DBreakApp {
             self.mcp.calls += 1;
             let err = line.contains("refused") || line.contains(" · error");
             self.log(line, err);
+        }
+        if self.mcp.http.is_some()
+            && !self
+                .sources
+                .iter()
+                .map(|s| &s.ds)
+                .eq(self.mcp.served.iter())
+        {
+            self.log(
+                "mcp: data sources changed, restarting the HTTP server",
+                false,
+            );
+            self.restart_mcp();
         }
         // Demo and screenshot runs never listen on a port.
         let want = self.mcp.settings.http && self.demo.is_none() && self.screenshot_path.is_none();
@@ -82,6 +100,7 @@ impl DBreakApp {
     fn start_mcp(&mut self) {
         let mut sources = Vec::new();
         self.mcp.missing_pw.clear();
+        self.mcp.served = self.sources.iter().map(|s| s.ds.clone()).collect();
         for s in &self.sources {
             // X6b: memory only — the server may start with the app, and the
             // keychain is never read at start. Sources connected later make

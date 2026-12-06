@@ -149,7 +149,8 @@ impl Dialect for Duckdb {
         let w = crate::sql::words(sql);
         match w.first().map(String::as_str) {
             Some("describe" | "desc" | "summarize" | "from" | "pivot" | "unpivot") => Class::READ,
-            Some("pragma") if !sql.contains('=') => Class::READ,
+            // Review #14: `pragma x(v)` sets too.
+            Some("pragma") if !crate::sql::pragma_sets(sql) => Class::READ,
             Some("pragma") => Class::new(Effect::Ddl, false),
             Some(
                 "install" | "load" | "attach" | "detach" | "export" | "import" | "checkpoint"

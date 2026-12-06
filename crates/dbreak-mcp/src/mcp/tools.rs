@@ -198,6 +198,56 @@ const FORBIDDEN: &[&str] = &[
     "notify",
 ];
 
+/// Functions that read files (DuckDB on this machine; MySQL / PostgreSQL on
+/// the server), matched in the lowercased statement, quotes included.
+const FILE_READERS: &[&str] = &[
+    "read_text",
+    "read_blob",
+    "read_csv",
+    "read_parquet",
+    "parquet_scan",
+    "read_json",
+    "read_ndjson",
+    "read_xlsx",
+    "sniff_csv",
+    "glob(",
+    "load_file",
+    "pg_read_file",
+    "pg_read_binary_file",
+    "pg_ls_dir",
+    "pg_stat_file",
+    "lo_import",
+    "lo_export",
+];
+
+/// DuckDB reads a file for `FROM 'data.csv'` (and a quoted name that looks
+/// like a path): a quote after FROM / JOIN whose text has `.`, `/`, `\` or `~`.
+fn duckdb_file_scan(lower: &str) -> bool {
+    let b = lower.as_bytes();
+    for kw in ["from", "join"] {
+        let mut at = 0;
+        while let Some(i) = lower[at..].find(kw) {
+            let start = at + i;
+            at = start + kw.len();
+            let before_ok =
+                start == 0 || !(b[start - 1].is_ascii_alphanumeric() || b[start - 1] == b'_');
+            if !before_ok {
+                continue;
+            }
+            let rest = lower[at..].trim_start();
+            let Some(q) = rest.chars().next().filter(|c| *c == '\'' || *c == '"') else {
+                continue;
+            };
+            let body = &rest[1..];
+            let name = body.split(q).next().unwrap_or(body);
+            if name.contains(['.', '/', '\\', '~']) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// The statement to run when `sql` is exactly one read-only statement.
 pub fn check_read_only(d: &dyn Dialect, sql: &str) -> Result<String, String> {
     let statements = crate::sql::split(sql);
@@ -221,6 +271,32 @@ pub fn check_read_only(d: &dyn Dialect, sql: &str) -> Result<String, String> {
         return Err(format!(
             "refused: `{w}` may write or change the session; DBreak MCP is read-only"
         ));
+    }
+    // Review #3: `set_config()` changes the session (e.g. turns the
+    // read-only default off) from inside a SELECT, and MySQL runs the text
+    // of `/*! … */` comments, which the word scan skips.
+    let lower = st.to_ascii_lowercase();
+    if lower.contains("set_config") {
+        return Err("refused: `set_config` changes the session; DBreak MCP is read-only".into());
+    }
+    // Review #6: functions that read files on the client (DuckDB) or the
+    // database server; with rows allowed the content would reach the model.
+    if let Some(f) = FILE_READERS.iter().find(|f| lower.contains(*f)) {
+        return Err(format!(
+            "refused: `{}` reads files; DBreak MCP only reads tables",
+            f.trim_end_matches('(')
+        ));
+    }
+    if d.name() == "DuckDB" && duckdb_file_scan(&lower) {
+        return Err(
+            "refused: a quoted file path in FROM reads a file; DBreak MCP only reads tables".into(),
+        );
+    }
+    if st.contains("/*!") {
+        return Err(
+            "refused: `/*! … */` comments are executed by MySQL; DBreak MCP does not run them"
+                .into(),
+        );
     }
     if !d.is_read(&st) {
         return Err("refused: not a read-only statement".into());
@@ -446,16 +522,43 @@ pub fn privacy_filter(privacy: Option<AiPrivacy>, tool: &str, mut out: ToolOut) 
     out
 }
 
+/// The privacy of the source `name` resolves to, with the same matching as
+/// the backend (exact name first, then ignoring ASCII case), so a client
+/// cannot reach a source under another spelling without its policy.
+fn source_privacy(list: &[SourceInfo], name: &str) -> Option<AiPrivacy> {
+    list.iter()
+        .find(|i| i.name == name)
+        .or_else(|| list.iter().find(|i| i.name.eq_ignore_ascii_case(name)))
+        .map(|i| i.privacy)
+}
+
+/// The `schema://<source>` resource text, behind the same privacy gate as
+/// the tools (review #4: resources skipped it).
+pub fn schema_resource(db: &dyn Db, source: &str) -> Result<String, String> {
+    privacy_gate(source_privacy(&db.sources(), source))?;
+    let tables = db.tables(source)?;
+    Ok(schema_text(source, &tables))
+}
+
 /// [`call`] with the summary and rows for a tool card. The source's AI
 /// privacy is applied here, so every caller (MCP server, Assistant) gets it.
 pub fn call_full(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<ToolOut, String> {
     let privacy = args
         .get("source")
         .and_then(Value::as_str)
-        .and_then(|s| db.sources().into_iter().find(|i| i.name == s))
-        .map(|i| i.privacy);
+        .and_then(|s| source_privacy(&db.sources(), s));
     privacy_gate(privacy)?;
-    call_inner(db, name, args).map(|o| privacy_filter(privacy, name, o))
+    call_inner(db, name, args)
+        .map(|o| privacy_filter(privacy, name, o))
+        // Review #5: errors echo row values (`invalid input syntax …:
+        // "<value>"`); without rows allowed, the quoted values are hidden.
+        .map_err(|e| {
+            if privacy.is_some_and(|p| !p.rows()) {
+                crate::sql::redact_values(&e)
+            } else {
+                e
+            }
+        })
 }
 
 fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<ToolOut, String> {
@@ -749,7 +852,11 @@ mod tests {
             Some(&self.store)
         }
         fn dialect(&self, source: &str) -> Result<&'static dyn Dialect, String> {
-            if matches!(source, "shop" | "prod" | "secret") {
+            // Like the backend: names match ignoring ASCII case.
+            if matches!(
+                source.to_ascii_lowercase().as_str(),
+                "shop" | "prod" | "secret"
+            ) {
                 Ok(crate::driver::dialect(crate::workspace::Kind::Postgres))
             } else {
                 Err(format!("no data source `{source}`"))
@@ -760,6 +867,9 @@ mod tests {
         }
         fn query(&self, _source: &str, sql: &str, limit: usize) -> Result<Page, String> {
             self.ran.lock().unwrap().push(sql.to_owned());
+            if sql.contains("cast(") {
+                return Err("invalid input syntax for type integer: \"123-45-6789\"".into());
+            }
             let d = crate::driver::dialect(crate::workspace::Kind::Postgres);
             let rows: Vec<Vec<Option<String>>> = (0..limit + 1)
                 .map(|i| {
@@ -841,6 +951,44 @@ mod tests {
             assert!(e.contains("privacy"), "{tool}: {e}");
         }
         assert_eq!(db.ran.lock().unwrap().len(), ran);
+        // Review #1: another spelling of the name still gets the policy
+        // (the backend resolves names ignoring case).
+        for spelling in ["SECRET", "Secret"] {
+            let e = call(
+                &db,
+                "run_query",
+                &args(json!({"source": spelling, "sql": "select 1"})),
+            )
+            .unwrap_err();
+            assert!(e.contains("privacy"), "{spelling}: {e}");
+        }
+        let only = q("PROD").unwrap();
+        assert!(only.withheld, "{}", only.text);
+        assert!(!only.text.contains("\"x\""), "{}", only.text);
+        assert_eq!(db.ran.lock().unwrap().len(), ran + 1);
+        // Review #5: an error echoing a value keeps it under schema_only.
+        let cast = |source: &str| {
+            call(
+                &db,
+                "run_query",
+                &args(json!({"source": source, "sql": "select cast(name as int) from menu"})),
+            )
+            .unwrap_err()
+        };
+        assert!(!cast("prod").contains("123-45"), "{}", cast("prod"));
+        assert!(cast("shop").contains("123-45"));
+        // Review #4: the schema resource has the same gate.
+        assert!(
+            schema_resource(&db, "secret")
+                .unwrap_err()
+                .contains("privacy")
+        );
+        assert!(
+            schema_resource(&db, "Secret")
+                .unwrap_err()
+                .contains("privacy")
+        );
+        assert!(schema_resource(&db, "prod").unwrap().contains("menu"));
         // list_sources says which policy each source has.
         let list: Value =
             serde_json::from_str(&call(&db, "list_sources", &Map::new()).unwrap()).unwrap();
@@ -912,6 +1060,15 @@ mod tests {
             "explain analyze select 1",
             "/* select */ truncate orders",
             "set default_transaction_read_only = off",
+            // Review #3: session changes hidden inside a SELECT.
+            "select set_config('default_transaction_read_only', 'off', false)",
+            "select \"set_config\"('default_transaction_read_only', 'off', false)",
+            "select pg_catalog.SET_CONFIG('transaction_read_only', 'off', true)",
+            "select 1 /*!50000 into outfile '/tmp/x' */",
+            // Review #6: file readers.
+            "select * from read_text('/home/u/.ssh/id_rsa')",
+            "select load_file('/etc/passwd')",
+            "select pg_read_file('pg_hba.conf')",
             "begin",
             "",
             "  ;  ",
@@ -920,6 +1077,29 @@ mod tests {
                 check_read_only(d, bad).is_err(),
                 "{bad:?} should be refused"
             );
+        }
+    }
+
+    #[test]
+    fn duckdb_file_scans_are_refused() {
+        let d = crate::driver::dialect(crate::workspace::Kind::Duckdb);
+        for bad in [
+            "select * from '/Users/u/.aws/credentials'",
+            "select * from \"~/secrets.csv\"",
+            "from 'data.parquet'",
+            "select * from t join 'x.csv' using (id)",
+        ] {
+            assert!(
+                check_read_only(d, bad).is_err(),
+                "{bad:?} should be refused"
+            );
+        }
+        for ok in [
+            "select * from cafe_sales",
+            "select * from \"main\".\"Cafe Sales\"",
+            "select 'from a.csv' as note",
+        ] {
+            assert!(check_read_only(d, ok).is_ok(), "{ok:?}");
         }
     }
 

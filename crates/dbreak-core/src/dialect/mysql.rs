@@ -190,6 +190,95 @@ const RESERVED: &[&str] = &[
     "write",
 ];
 
+impl Mysql {
+    /// [`Dialect::class_of`] of the text as the word scan reads it.
+    fn class_plain(&self, sql: &str) -> crate::sql::Class {
+        use crate::sql::{Class, Effect};
+        let w = crate::sql::words(sql);
+        if crate::sql::turns_writes_on(&w) {
+            return Class::new(Effect::Dml, false);
+        }
+        let first = w.first().map(String::as_str).unwrap_or("");
+        let second = w.get(1).map(String::as_str).unwrap_or("");
+        match first {
+            "describe" | "desc" | "use" | "help" | "checksum" => Class::READ,
+            "check" if second == "table" => Class::READ,
+            // SET GLOBAL / PERSIST change the server for everyone.
+            "set" => {
+                let global = matches!(second, "global" | "persist" | "persist_only" | "password")
+                    || sql.to_ascii_lowercase().contains("@@global");
+                if global {
+                    Class::new(Effect::Ddl, false)
+                } else {
+                    Class::READ
+                }
+            }
+            // `RESET MASTER` / `REPLICA` / `PERSIST` change the server.
+            "reset" => Class::new(Effect::Ddl, matches!(second, "master" | "binary")),
+            "flush" | "optimize" | "repair" | "kill" | "install" | "uninstall" | "purge"
+            | "rename" => Class::new(Effect::Ddl, false),
+            // `SELECT … INTO @var` reads; `INTO OUTFILE / DUMPFILE` writes a
+            // file on the server.
+            "select" if w.iter().any(|x| x == "into") => {
+                let file = w
+                    .windows(2)
+                    .any(|p| p[0] == "into" && matches!(p[1].as_str(), "outfile" | "dumpfile"));
+                if file {
+                    Class::new(Effect::Dml, false)
+                } else {
+                    let mut rest: Vec<String> = w.clone();
+                    rest.retain(|x| x != "into");
+                    crate::sql::class_words(&rest)
+                }
+            }
+            _ => crate::sql::class_words(&w),
+        }
+    }
+}
+
+/// Other readings of `sql` as MySQL runs it: with `/*!NNNNN` / `*/` markers
+/// removed (the comment body is code), and with backslash escapes inside
+/// strings removed (`'\''` is one string to MySQL).
+fn mysql_readings(sql: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if sql.contains("/*!") {
+        let mut t = String::with_capacity(sql.len());
+        let mut rest = sql;
+        while let Some(i) = rest.find("/*!") {
+            t.push_str(&rest[..i]);
+            let after = rest[i + 3..].trim_start_matches(|c: char| c.is_ascii_digit());
+            match after.find("*/") {
+                Some(j) => {
+                    t.push(' ');
+                    t.push_str(&after[..j]);
+                    t.push(' ');
+                    rest = &after[j + 2..];
+                }
+                None => {
+                    t.push_str(after);
+                    rest = "";
+                }
+            }
+        }
+        t.push_str(rest);
+        out.push(t);
+    }
+    if sql.contains('\\') {
+        let base = out.last().cloned().unwrap_or_else(|| sql.to_owned());
+        let mut t = String::with_capacity(base.len());
+        let mut it = base.chars();
+        while let Some(c) = it.next() {
+            if c == '\\' {
+                it.next();
+            } else {
+                t.push(c);
+            }
+        }
+        out.push(t);
+    }
+    out
+}
+
 impl Dialect for Mysql {
     fn engine(&self) -> Engine {
         Engine::Mysql
@@ -251,43 +340,17 @@ impl Dialect for Mysql {
         KEYWORDS
     }
     fn class_of(&self, sql: &str) -> crate::sql::Class {
-        use crate::sql::{Class, Effect};
-        let w = crate::sql::words(sql);
-        let first = w.first().map(String::as_str).unwrap_or("");
-        let second = w.get(1).map(String::as_str).unwrap_or("");
-        match first {
-            "describe" | "desc" | "use" | "help" | "checksum" => Class::READ,
-            "check" if second == "table" => Class::READ,
-            // SET GLOBAL / PERSIST change the server for everyone.
-            "set" => {
-                let global = matches!(second, "global" | "persist" | "persist_only" | "password")
-                    || sql.to_ascii_lowercase().contains("@@global");
-                if global {
-                    Class::new(Effect::Ddl, false)
-                } else {
-                    Class::READ
-                }
+        // Review #13: MySQL runs the text of `/*! … */` comments and reads
+        // `\'` inside a string as a quote, both of which the word scan
+        // misses; classify those readings too and keep the strictest.
+        let mut c = self.class_plain(sql);
+        for alt in mysql_readings(sql) {
+            let a = self.class_plain(&alt);
+            if a.effect > c.effect || (a.effect == c.effect && a.destructive) {
+                c = a;
             }
-            // `RESET MASTER` / `REPLICA` / `PERSIST` change the server.
-            "reset" => Class::new(Effect::Ddl, matches!(second, "master" | "binary")),
-            "flush" | "optimize" | "repair" | "kill" | "install" | "uninstall" | "purge"
-            | "rename" => Class::new(Effect::Ddl, false),
-            // `SELECT … INTO @var` reads; `INTO OUTFILE / DUMPFILE` writes a
-            // file on the server.
-            "select" if w.iter().any(|x| x == "into") => {
-                let file = w
-                    .windows(2)
-                    .any(|p| p[0] == "into" && matches!(p[1].as_str(), "outfile" | "dumpfile"));
-                if file {
-                    Class::new(Effect::Dml, false)
-                } else {
-                    let mut rest: Vec<String> = w.clone();
-                    rest.retain(|x| x != "into");
-                    crate::sql::class_words(&rest)
-                }
-            }
-            _ => crate::sql::class_words(&w),
         }
+        c
     }
     /// FORMAT=JSON for the estimate; ANALYZE (8.0.18+) runs the statement and
     /// returns the indented tree with actual rows and times.
@@ -370,5 +433,22 @@ mod tests {
         assert_eq!(names, vec!["a", "a"]);
         assert!(!d.comparable("json"));
         assert!(d.comparable("varchar(10)"));
+    }
+
+    #[test]
+    fn executable_comments_and_backslash_quotes_are_classified() {
+        use crate::sql::Effect;
+        let d: &dyn crate::dialect::Dialect = &super::MYSQL;
+        for (q, want) in [
+            ("/*!50000 drop table orders */", Effect::Ddl),
+            ("select 1 /*!50000 into outfile '/tmp/x' */", Effect::Dml),
+            ("with a as (select '\\'' x) delete from orders", Effect::Dml),
+            ("set session transaction read write", Effect::Dml),
+            ("select 'it\\'s fine' from t", Effect::Read),
+            ("select 1 /* plain comment */", Effect::Read),
+        ] {
+            assert_eq!(d.class_of(q).effect, want, "{q}");
+        }
+        assert!(d.class_of("/*!40000 drop table t */").destructive);
     }
 }

@@ -165,7 +165,27 @@ impl Db for DbBackend {
 
     fn query(&self, source: &str, sql: &str, limit: usize) -> Result<Page, String> {
         let id = self.id();
+        let reassert = self.source(source)?.ds.kind == crate::workspace::Kind::Postgres;
         self.with_session(source, |s| {
+            if reassert {
+                // Review #3: a statement can switch the session default off
+                // (`select set_config('default_transaction_read_only', …)`,
+                // also spelled as a quoted or U& identifier the text check
+                // cannot see); set it again before every query, so the
+                // transaction this query starts is read-only whatever ran
+                // before it.
+                s.db.send(Request::SetReadOnly(true));
+                loop {
+                    match s.db.recv_timeout(QUERY_TIMEOUT) {
+                        Some(Response::Tx { .. }) => break,
+                        Some(Response::Error { message, .. }) => {
+                            return Err(format!("cannot keep the session read-only: {message}"));
+                        }
+                        Some(_) => continue,
+                        None => return Err("read-only reset timed out".into()),
+                    }
+                }
+            }
             s.db.send(Request::Run {
                 id,
                 sql: sql.to_owned(),

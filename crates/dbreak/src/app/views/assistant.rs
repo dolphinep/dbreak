@@ -87,8 +87,10 @@ pub(super) struct Assistant {
     pub models: Vec<String>,
     pub models_rx: Option<Receiver<Result<Vec<String>, String>>>,
     pub models_note: Option<String>,
-    /// X9 (4): read-only sessions the agent's tools use, for one source id.
-    pub ro_dbs: HashMap<String, Arc<dyn crate::mcp::tools::Db>>,
+    /// X9 (4): read-only sessions the agent's tools use, for one source id,
+    /// with the source settings they were built from (review #2: a change
+    /// of AI privacy / access / connection builds a new one).
+    pub ro_dbs: HashMap<String, (DataSource, Arc<dyn crate::mcp::tools::Db>)>,
 }
 
 /// Quick questions from elsewhere in the app.
@@ -216,8 +218,20 @@ impl DBreakApp {
             .clone()
             .filter(|r| r.start < r.end && r.end <= c.editor.len())
             .map(|r| c.editor[r].to_owned());
-        let err = self.last_error().map(|(e, _)| e);
         let privacy = self.ai_privacy();
+        // Review #5: a database error can quote row values (and names):
+        // none under `nothing`, values hidden under `schema_only`.
+        let err = self
+            .last_error()
+            .map(|(e, _)| e)
+            .filter(|_| privacy.schema())
+            .map(|e| {
+                if privacy.rows() {
+                    e.to_string()
+                } else {
+                    sql::redact_values(&e)
+                }
+            });
         let descriptions = self.ai_descriptions();
         let (cols, rows): (Vec<String>, Vec<Vec<Option<String>>>) =
             if self.ai.share_sample_rows && privacy.rows() {
@@ -288,7 +302,9 @@ impl DBreakApp {
     pub(super) fn ro_db(&mut self, si: usize) -> Arc<dyn crate::mcp::tools::Db> {
         let s = &self.sources[si];
         let id = s.ds.id.clone();
-        if let Some(db) = self.assistant.ro_dbs.get(&id) {
+        if let Some((ds, db)) = self.assistant.ro_dbs.get(&id)
+            && *ds == s.ds
+        {
             return db.clone();
         }
         // Memory only: the source is connected, so its password (if any) is
@@ -311,7 +327,9 @@ impl DBreakApp {
             }])
             .with_proposals(self.proposals.clone()),
         );
-        self.assistant.ro_dbs.insert(id, db.clone());
+        self.assistant
+            .ro_dbs
+            .insert(id, (self.sources[si].ds.clone(), db.clone()));
         db
     }
 

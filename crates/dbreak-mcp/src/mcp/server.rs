@@ -150,6 +150,9 @@ impl ServerHandler for Server {
             self.db
                 .sources()
                 .into_iter()
+                // Review #4: no resource for a source whose AI privacy is
+                // `nothing` (the read below refuses it too).
+                .filter(|s| s.privacy != crate::workspace::AiPrivacy::Nothing)
                 .map(|s| {
                     Resource::new(format!("schema://{}", s.name), format!("{} schema", s.name))
                         .with_description(format!(
@@ -176,16 +179,12 @@ impl ServerHandler for Server {
         };
         let db = self.db.clone();
         let s = source.clone();
-        let tables = tokio::task::spawn_blocking(move || db.tables(&s))
+        let text = tokio::task::spawn_blocking(move || tools::schema_resource(db.as_ref(), &s))
             .await
             .unwrap_or_else(|e| Err(e.to_string()))
             .map_err(|e| ErrorData::internal_error(e, None))?;
-        (self.log)(format!("mcp: read {uri} · {} tables", tables.len()));
-        Ok(ReadResourceResult::new(vec![ResourceContents::text(
-            tools::schema_text(&source, &tables),
-            uri,
-        )])
-        .into())
+        (self.log)(format!("mcp: read {uri}"));
+        Ok(ReadResourceResult::new(vec![ResourceContents::text(text, uri)]).into())
     }
 }
 

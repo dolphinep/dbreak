@@ -602,6 +602,56 @@ impl Class {
 /// update` locks rows, a `with` that contains a DML verb writes, `explain
 /// analyze` runs the statement it explains, `copy … to stdout` only reads.
 /// Engine rules on top of this live in `Dialect::class_of`.
+/// Review #12: a session / transaction command that switches the server's
+/// read-only guard off (`set default_transaction_read_only = off`, `begin
+/// read write`, MySQL `set session transaction read write`,
+/// `set_config('transaction_read_only', …)`). The server-side read-only
+/// session is the second guard of a read-only source; these would remove it
+/// while the classifier called them reads.
+pub fn turns_writes_on(w: &[String]) -> bool {
+    w.iter().any(|x| {
+        matches!(
+            x.as_str(),
+            "set_config"
+                | "default_transaction_read_only"
+                | "transaction_read_only"
+                | "tx_read_only"
+                | "query_only"
+        )
+    }) || w.windows(2).any(|p| p[0] == "read" && p[1] == "write")
+}
+
+/// Review #14: whether a `PRAGMA` sets something: `pragma x = v`, or the
+/// call form `pragma x(v)` unless `x` is one of the pragmas whose argument
+/// only names what to read (`table_info(t)`, `index_list(t)`, …).
+pub fn pragma_sets(sql: &str) -> bool {
+    const READ_CALLS: &[&str] = &[
+        "table_info",
+        "table_xinfo",
+        "table_list",
+        "index_list",
+        "index_info",
+        "index_xinfo",
+        "foreign_key_list",
+        "foreign_key_check",
+        "integrity_check",
+        "quick_check",
+        "storage_info",
+        "show",
+    ];
+    if sql.contains('=') {
+        return true;
+    }
+    // words: ["pragma", (schema,)? name, args…]; the name is the word
+    // right before the first `(`.
+    let Some(paren) = sql.find('(') else {
+        return false;
+    };
+    let before = words(&sql[..paren]);
+    let name = before.last().map(String::as_str).unwrap_or("");
+    !READ_CALLS.contains(&name)
+}
+
 pub fn class_of(text: &str) -> Class {
     class_words(&words(text))
 }
@@ -611,6 +661,10 @@ pub fn class_words(w: &[String]) -> Class {
     let Some(first) = w.first() else {
         return Class::READ;
     };
+    if turns_writes_on(w) {
+        // Review #12: counted as a write, so a read-only source refuses it.
+        return Class::new(Effect::Dml, false);
+    }
     let has = |k: &str| w.iter().any(|x| x == k);
     let read_or_lock = || {
         if locks_rows(w) {
@@ -806,6 +860,49 @@ pub fn words(text: &str) -> Vec<String> {
     out
 }
 
+/// A database error message with the values it quotes hidden: the text
+/// between `'…'` / `"…"` quotes and in `=(…)` (PostgreSQL's `Key (x)=(v)`)
+/// becomes `…`. For AI privacy `schema_only` (review #5): errors such as
+/// `invalid input syntax for type integer: "123-45-6789"` echo row values.
+/// Quoted identifiers are hidden too; the error class stays readable.
+pub fn redact_values(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len());
+    let mut it = msg.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\'' | '"' => {
+                out.push(c);
+                out.push('…');
+                for d in it.by_ref() {
+                    if d == c {
+                        out.push(c);
+                        break;
+                    }
+                }
+            }
+            '=' if it.peek() == Some(&'(') => {
+                out.push_str("=(…)");
+                it.next();
+                let mut depth = 1;
+                for d in it.by_ref() {
+                    match d {
+                        '(' => depth += 1,
+                        ')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -950,5 +1047,56 @@ mod tests {
             bind_parameters(t, &v),
             "select 'it''s', ':b', x::int -- :c\nfrom t where y = 'it''s' and z = '7'"
         );
+    }
+
+    #[test]
+    fn redact_values_hides_quoted_values() {
+        assert_eq!(
+            redact_values("invalid input syntax for type integer: \"123-45-6789\""),
+            "invalid input syntax for type integer: \"…\""
+        );
+        assert_eq!(
+            redact_values("Key (email)=(a@b.c) already exists."),
+            "Key (email)=(…) already exists."
+        );
+        assert_eq!(
+            redact_values("Truncated incorrect DOUBLE value: 'abc'"),
+            "Truncated incorrect DOUBLE value: '…'"
+        );
+        assert_eq!(redact_values("division by zero"), "division by zero");
+        // An unterminated quote hides the rest.
+        assert_eq!(redact_values("bad 'x y"), "bad '…");
+    }
+
+    #[test]
+    fn switching_the_read_only_guard_off_is_a_write() {
+        for q in [
+            "set default_transaction_read_only = off",
+            "SET transaction_read_only TO off",
+            "begin read write",
+            "start transaction read write",
+            "select set_config('default_transaction_read_only', 'off', false)",
+        ] {
+            assert_eq!(class_of(q).effect, Effect::Dml, "{q}");
+        }
+        for q in [
+            "set search_path = shop",
+            "begin",
+            "begin read only",
+            "select 'read write'",
+        ] {
+            assert_eq!(class_of(q).effect, Effect::Read, "{q}");
+        }
+    }
+
+    #[test]
+    fn pragma_call_form_setters() {
+        let set = pragma_sets;
+        assert!(set("pragma query_only(0)"));
+        assert!(set("PRAGMA main.foreign_keys(0)"));
+        assert!(set("pragma journal_mode = off"));
+        assert!(!set("pragma table_info(orders)"));
+        assert!(!set("pragma main.index_list('orders')"));
+        assert!(!set("pragma foreign_keys"));
     }
 }

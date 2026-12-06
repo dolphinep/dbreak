@@ -135,7 +135,8 @@ impl Dialect for Sqlite {
         match w.first().map(String::as_str) {
             // `PRAGMA x` / `PRAGMA table_info(t)` read; `PRAGMA x = y` sets.
             Some("pragma") => {
-                let set = sql.contains('=');
+                // Review #14: `pragma x(v)` sets too.
+                let set = crate::sql::pragma_sets(sql);
                 if set {
                     Class::new(Effect::Ddl, false)
                 } else {
