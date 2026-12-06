@@ -271,7 +271,7 @@ impl ImportDialog {
                 self.cols[c.file_col].file_name
             ));
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         if let Some(c) = columns.iter().find(|c| !seen.insert(c.name.to_lowercase())) {
             return Err(format!("{} is mapped twice", c.name));
         }

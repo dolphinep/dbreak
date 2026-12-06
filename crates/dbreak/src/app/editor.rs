@@ -114,6 +114,64 @@ impl DBreakApp {
         }
     }
 
+    /// Put `text` into console `ci` and select the first placeholder group
+    /// of `stops` (relative to `base`); repeated placeholders get extra
+    /// carets (W4a), later groups wait for Tab.
+    pub(super) fn enter_stops(
+        &mut self,
+        ctx: &egui::Context,
+        ci: usize,
+        text: String,
+        base: usize,
+        stops: Vec<Vec<Range<usize>>>,
+    ) {
+        let mut groups: Vec<Vec<Range<usize>>> = stops
+            .into_iter()
+            .map(|g| {
+                g.into_iter()
+                    .map(|r| base + r.start..base + r.end)
+                    .collect()
+            })
+            .collect();
+        if groups.is_empty() {
+            let end = text.len();
+            groups.push(std::iter::once(end..end).collect());
+        }
+        let first = groups.remove(0);
+        let primary = first[0].clone();
+        self.set_editor(ctx, ci, text, Sel::new(primary.start, primary.end));
+        let c = &mut self.consoles[ci];
+        c.carets = first[1..]
+            .iter()
+            .map(|r| Sel::new(r.start, r.end))
+            .collect();
+        c.stop_len = c.editor.len();
+        c.stop_active = first;
+        c.stops = groups;
+    }
+
+    /// Tab inside a snippet: move to the next placeholder group.
+    pub(super) fn next_stop(&mut self, ctx: &egui::Context) {
+        let ci = self.active;
+        let c = &mut self.consoles[ci];
+        let delta = c.editor.len() as isize - c.stop_len as isize;
+        let active = std::mem::take(&mut c.stop_active);
+        complete::shift_stops(&mut c.stops, &active, delta);
+        let mut rest = std::mem::take(&mut c.stops);
+        if rest.is_empty() {
+            c.carets.clear();
+            return;
+        }
+        let len = c.editor.len();
+        for g in &mut rest {
+            for r in g.iter_mut() {
+                *r = r.start.min(len)..r.end.min(len);
+            }
+        }
+        let text = c.editor.clone();
+        self.enter_stops(ctx, ci, text, 0, rest);
+    }
+
     /// Replace console `ci`'s text and put the caret / selection back.
     pub(super) fn set_editor(&mut self, ctx: &egui::Context, ci: usize, text: String, sel: Sel) {
         let c = &mut self.consoles[ci];

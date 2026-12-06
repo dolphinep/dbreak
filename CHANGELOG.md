@@ -9,6 +9,20 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X1 — one suggestion popup
+- `ui/suggest_popup.rs`: one popup (max 10 rows visible, kind icons, hint
+  line, ↑↓ / Tab / Enter / Esc, ⌃Space forces) used by the console editor
+  and the WHERE bar (the fragment is read as
+  `select * from <schema.table> where …` and offsets mapped back).
+- Snippet and completion placeholders: `${1:table}`, `$1`, `$0`; Tab walks
+  the groups, a repeated number edits all its places at once with the W4a
+  multi-caret. New default snippets `selw`, `ins`, `upd`, `jo`.
+- Common values for value suggestions come from a quiet side query
+  (top 5 of a 10 000-row sample), skipped while the console is busy or in
+  a transaction, cached per column.
+- Demos `suggest-join` → `x1-suggest-join.png`, `suggest-where` →
+  `x1-suggest-where.png`.
+
 ### X1 — suggestion engine
 - New pure `suggest.rs`: clause detection by walking tokens back from the
   caret at the same paren depth; scope from tables, aliases, CTEs and

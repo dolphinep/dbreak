@@ -23,6 +23,10 @@ pub(super) enum Aux {
     StatsTop {
         uid: u64,
     },
+    /// X1: the most common values of a column, for value suggestions.
+    TopValues {
+        key: (String, String, String, String),
+    },
 }
 
 /// One referencing table in the Related rows popover.
@@ -261,6 +265,21 @@ impl DBreakApp {
 
     /// A response to an `Aux` request of console `ci`.
     pub(super) fn aux_response(&mut self, ci: usize, aux: Aux, r: Response) {
+        if let Aux::TopValues { key } = aux {
+            // Best effort and quiet: a failure just leaves no values.
+            let values = match r {
+                Response::Rows { page, .. } => page
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.first().cloned().flatten())
+                    .collect(),
+                _ => Vec::new(),
+            };
+            self.value_pending.remove(&key);
+            self.value_cache.insert(key, values);
+            self.value_gen += 1;
+            return;
+        }
         let (page, err) = match r {
             Response::Rows { page, .. } => (Some(page), None),
             Response::Error { message, .. } => (None, Some(message)),
@@ -324,7 +343,39 @@ impl DBreakApp {
                     self.send_aux(ci, sql, Aux::StatsTop { uid });
                 }
             }
+            // Answered before the match above.
+            Aux::TopValues { .. } => {}
         }
+    }
+
+    /// X1: fetch the common values of `(schema, table, column)` for value
+    /// suggestions, unless cached, already asked, or the console is busy or
+    /// inside a transaction (a failing side query must never abort it).
+    pub(super) fn want_values(&mut self, target: Option<(String, String, String)>) {
+        let Some((schema, table, col)) = target else {
+            return;
+        };
+        let ci = self.active;
+        let source = self.consoles[ci].source.clone();
+        let key = (source, schema, table, col);
+        if self.value_cache.contains_key(&key) || self.value_pending.contains(&key) {
+            return;
+        }
+        let c = &self.consoles[ci];
+        if c.in_tx || self.tx_mode == TxMode::Manual || !c.pending.is_empty() {
+            return;
+        }
+        let d = self.dialect();
+        let q = |s: &str| d.quote_ident(s);
+        let sql = format!(
+            "select v, count(*) as n from (select {c} as v from {s}.{t} limit 10000) x \
+             where v is not null group by v order by n desc limit 5",
+            c = q(&key.3),
+            s = q(&key.1),
+            t = q(&key.2),
+        );
+        self.value_pending.insert(key.clone());
+        self.send_aux(ci, sql, Aux::TopValues { key });
     }
 
     /// "Compute" in the statistics pane: whole-table statistics of page

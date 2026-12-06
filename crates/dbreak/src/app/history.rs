@@ -147,7 +147,7 @@ pub(super) fn matches(
 /// Newest-first distinct statements run from console `name`, filtered.
 pub(super) fn recent_for(history: &[HistoryEntry], console: &str, filter: &str) -> Vec<String> {
     let f = filter.to_lowercase();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     history
         .iter()
         .rev()
@@ -301,7 +301,7 @@ impl DBreakApp {
         let now = chrono::Local::now().naive_local();
         let re = re.ok().flatten();
         let mut acts: Vec<Act> = Vec::new();
-        let starred: std::collections::HashSet<String> = self
+        let starred: HashSet<String> = self
             .favorites
             .iter()
             .map(|f| f.sql.trim().to_owned())

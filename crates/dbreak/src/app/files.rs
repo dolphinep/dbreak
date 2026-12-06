@@ -476,7 +476,7 @@ impl DBreakApp {
 
     /// Tab in the editor: expand a snippet abbreviation before the caret.
     /// Returns true when it did (the key is consumed).
-    pub(super) fn try_expand_snippet(&mut self, ctx: &egui::Context, editor_id: egui::Id) -> bool {
+    pub(super) fn try_expand_snippet(&mut self, ctx: &egui::Context) -> bool {
         let c = &self.consoles[self.active];
         let caret = c
             .cursor
@@ -491,19 +491,11 @@ impl DBreakApp {
         if !ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
             return false;
         }
-        let c = &mut self.consoles[self.active];
-        c.editor.replace_range(range.clone(), &text);
-        let new_caret = range.start + text.len();
-        c.cursor = Some(new_caret..new_caret);
-        c.completion = None;
-        let mut state = egui::text_edit::TextEditState::load(ctx, editor_id).unwrap_or_default();
-        let chars = c.editor[..new_caret].chars().count();
-        state
-            .cursor
-            .set_char_range(Some(egui::text::CCursorRange::one(
-                egui::text::CCursor::new(chars),
-            )));
-        state.store(ctx, editor_id);
+        let e = complete::expand_placeholders(&text);
+        let mut full = self.consoles[self.active].editor.clone();
+        full.replace_range(range.clone(), &e.text);
+        let ci = self.active;
+        self.enter_stops(ctx, ci, full, range.start, e.stops);
         true
     }
 

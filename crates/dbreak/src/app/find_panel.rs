@@ -147,7 +147,7 @@ impl DBreakApp {
     /// Everything Find in files looks at.
     pub(super) fn find_docs(&self) -> Vec<Doc> {
         let mut docs = Vec::new();
-        let mut open_files = std::collections::HashSet::new();
+        let mut open_files = HashSet::new();
         for c in &self.consoles {
             if let Some(f) = &c.file {
                 open_files.insert(f.clone());

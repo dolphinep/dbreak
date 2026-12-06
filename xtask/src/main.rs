@@ -183,6 +183,9 @@ const SHOTS: &[Shot] = &[
     s("pinned", "w4-pinned", PG),
     s("chart", "w4-chart", PG),
     s("ask-result", "w4-ask-result", PG),
+    // X1
+    s("suggest-where", "x1-suggest-where", PG),
+    s("suggest-join", "x1-suggest-join", PG),
 ];
 
 /// The demo PostgreSQL from `demo/up.sh` (local Docker only), used when the

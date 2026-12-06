@@ -4,6 +4,7 @@
 pub mod dialog;
 pub mod fonts;
 pub mod palette;
+pub mod suggest_popup;
 pub mod toast;
 pub mod tokens;
 pub mod widgets;

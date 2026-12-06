@@ -82,6 +82,8 @@ pub(super) struct FilterOut {
     pub where_resp: Option<egui::Response>,
     /// X1: Enter went to the suggestion popup, not to "apply".
     pub where_enter_eaten: bool,
+    /// X1: a column whose common values the WHERE popup would like.
+    pub value_target: Option<(String, String, String)>,
 }
 
 /// Free SQL WHERE (explorer tables) + chips `column · operator · value`.
@@ -94,6 +96,8 @@ pub(super) fn filter_bar(
     t: &mut ResultTab,
     server: bool,
     d: &dyn db::Dialect,
+    cat: Option<&crate::suggest::Catalog>,
+    refresh: bool,
 ) -> FilterOut {
     let mut out = FilterOut::default();
     let p = pal(ui);
@@ -113,6 +117,8 @@ pub(super) fn filter_bar(
         return out;
     }
     let placeholder = where_placeholder(&names, t.pk.as_deref(), hidden);
+    let target = t.table().map(|(s, n, _)| (s.to_owned(), n.to_owned()));
+    let mut sug = t.where_suggest.take();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(S1 + 2.0, S1);
         let n_active = t.chips.len() + usize::from(where_set);
@@ -146,13 +152,66 @@ pub(super) fn filter_bar(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = S1;
                         ui.label(RichText::new("where").monospace().color(p.text_faint));
-                        let r = ui.add(
-                            w::bare_input(filter, &placeholder, 260.0)
-                                .id(where_input_id(t.uid))
-                                .font(TextStyle::Monospace)
-                                .align(egui::Align2::LEFT_CENTER)
-                                .min_size(egui::vec2(0.0, 22.0)),
-                        );
+                        let id = where_input_id(t.uid);
+                        let ctx = ui.ctx().clone();
+                        let focused = ctx.memory(|m| m.has_focus(id));
+                        // X1: the shared suggestion popup takes its keys first.
+                        let accept = if focused {
+                            crate::ui::suggest_popup::keys(&ctx, &mut sug)
+                        } else {
+                            None
+                        };
+                        let forced = focused
+                            && ctx.input_mut(|i| {
+                                crate::keymap::consume(i, crate::keymap::Cmd::Complete)
+                            });
+                        if let Some(item) = &accept {
+                            out.where_enter_eaten = true;
+                            accept_into(&ctx, id, filter, item);
+                        }
+                        let output = w::bare_input(filter, &placeholder, 260.0)
+                            .id(id)
+                            .font(TextStyle::Monospace)
+                            .align(egui::Align2::LEFT_CENTER)
+                            .min_size(egui::vec2(0.0, 22.0))
+                            .show(ui);
+                        let r = output.response.response.clone();
+                        let caret = output
+                            .cursor_range
+                            .map(|c| byte_at(filter, c.primary.index.0))
+                            .unwrap_or(filter.len());
+                        // Memory focus, not `Response::has_focus` (that one is
+                        // also false while the OS window is in the background).
+                        let has_focus = ctx.memory(|m| m.has_focus(id));
+                        let rebuild = r.changed() || forced || (refresh && sug.is_some());
+                        if rebuild && has_focus {
+                            sug = match (cat, &target) {
+                                (Some(cat), Some((s, n))) => {
+                                    crate::suggest::suggest_where(s, n, filter, caret, cat, forced)
+                                        .map(|s| {
+                                            out.value_target = s.value_target.clone();
+                                            crate::ui::suggest_popup::State::new(s)
+                                        })
+                                }
+                                _ => None,
+                            };
+                        }
+                        if !has_focus && accept.is_none() {
+                            sug = None;
+                        }
+                        if let Some(st) = sug.as_mut() {
+                            let cc = egui::text::CCursor::new(filter[..caret].chars().count());
+                            let at = output.galley_pos
+                                + output.galley.pos_from_cursor(cc).left_bottom().to_vec2()
+                                + egui::vec2(0.0, 4.0);
+                            if let Some(item) =
+                                crate::ui::suggest_popup::show(&ctx, id.with("suggest"), at, st)
+                            {
+                                sug = None;
+                                accept_into(&ctx, id, filter, &item);
+                                ctx.memory_mut(|m| m.request_focus(id));
+                            }
+                        }
                         out.where_resp = Some(r.clone());
                         if r.lost_focus()
                             && ui.input(|i| i.key_pressed(Key::Enter))
@@ -329,10 +388,47 @@ pub(super) fn filter_bar(
             .on_hover_text("console results are filtered on the loaded page, not on the server");
         }
     });
+    t.where_suggest = sug;
     out
 }
 
 /// Id of a table tab's WHERE input (the suggestion popup anchors to it).
+/// Byte offset of char index `chars` in `s`.
+fn byte_at(s: &str, chars: usize) -> usize {
+    s.char_indices().nth(chars).map_or(s.len(), |(i, _)| i)
+}
+
+/// Write an accepted suggestion into a single-line input (`id`) at its
+/// caret and select the first placeholder (or put the caret after it).
+pub(super) fn accept_into(
+    ctx: &egui::Context,
+    id: egui::Id,
+    text: &mut String,
+    item: &crate::suggest::Item,
+) {
+    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    let caret = state
+        .cursor
+        .char_range()
+        .map_or(text.len(), |r| byte_at(text, r.primary.index.0));
+    let (start, e) = complete::apply(text, caret, item);
+    let first = e
+        .stops
+        .first()
+        .and_then(|g| g.first())
+        .cloned()
+        .unwrap_or(0..0);
+    let (a, b) = (start + first.start, start + first.end);
+    let ch = |x: usize| text[..x.min(text.len())].chars().count();
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(ch(a)),
+            egui::text::CCursor::new(ch(b)),
+        )));
+    state.store(ctx, id);
+}
+
 pub(super) fn where_input_id(uid: u64) -> egui::Id {
     egui::Id::unique(("where_input", uid))
 }

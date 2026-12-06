@@ -127,6 +127,14 @@ spec, series builder, the Assistant's fenced `{"chart": …}` parser) + `crates/
 demos `chart` / `ask-result`, offline FakeProvider only) + ERD `erd_open_sample`. Demo data: `demo/seed-w4b.sql`
 (schema `cafe`: enum `dish_kind`, `cafe.specials` with Thai titles, boolean, timestamptz, date, jsonb, bytea), loaded
 by `demo/up.sh`. `serde_json` has `preserve_order` (JSON edits keep key order). All W4b demos are read-only.
+X1 (daily use 2): `crates/dbreak/src/ui/dialog.rs` (one modal standard: scrim, primary right, Esc cancels, Enter / ⌘Enter
+confirms, no fade-in) · `crates/dbreak/src/suggest.rs` (pure suggestion engine: clause at the caret, scope with CTEs / derived
+tables, FK join conditions, operators, typed values, SET / INSERT / VALUES hints, fuzzy ranking; `suggest_where` wraps a
+WHERE fragment) · `crates/dbreak/src/complete.rs` (editor glue: `apply`, `${1:x}` / `$0` placeholders, `shift_stops`) ·
+`crates/dbreak/src/ui/suggest_popup.rs` (the one popup for console, WHERE bar and filter-row cells; `keys` before the text widget,
+`show` after). Common values come from a quiet side query (`App::want_values`, `Aux::TopValues`, skipped while busy or in a
+transaction) into `value_cache`. Demos `suggest-join` (FK condition after ON → `x1-suggest-join.png`) and `suggest-where`
+(shop.orders, `status = ` in the WHERE bar → `x1-suggest-where.png`), both read-only.
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no

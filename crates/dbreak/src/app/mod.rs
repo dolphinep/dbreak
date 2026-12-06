@@ -1,7 +1,7 @@
 //! The window: an IDE shell (see `shell.rs`) around the screens drawn here —
 //! schema explorer, SQL consoles, result grids, history and output.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
 use egui::{Color32, CornerRadius, Key, Margin, Modifiers, RichText, Sense, TextStyle};
@@ -121,6 +121,8 @@ impl Pending {
 #[derive(Default)]
 struct ResultOut {
     nav: Option<Nav>,
+    /// X1: the WHERE popup wants this column's common values.
+    value_target: Option<(String, String, String)>,
     submit: bool,
     want_preview: bool,
     blocked: Option<String>,
@@ -213,6 +215,10 @@ struct ResultTab {
     /// X1: the chips each filter-row cell produced (they live in `chips`
     /// too; this says which ones the cell owns).
     row_chips: BTreeMap<String, Vec<view::Chip>>,
+    /// X1: the suggestion popup of the WHERE input, and the value-cache
+    /// generation it was built with.
+    where_suggest: Option<crate::ui::suggest_popup::State>,
+    where_gen: u64,
 
     find: Option<table::Find>,
     /// W1b: the whole page transposed (columns as rows, rows as columns).
@@ -460,8 +466,12 @@ struct Console {
     guard_block: Option<GuardBlock>,
     editor: String,
     cursor: Option<Range<usize>>,
-    completion: Option<complete::Completion>,
-    completion_sel: usize,
+    completion: Option<crate::ui::suggest_popup::State>,
+    /// Snippet / completion placeholders still ahead (Tab jumps), the group
+    /// being edited, and the text length when it was entered.
+    stops: Vec<Vec<Range<usize>>>,
+    stop_active: Vec<Range<usize>>,
+    stop_len: usize,
     /// Editor text / caret of the previous frame, to notice typing.
     editor_prev: (usize, usize),
     /// W1a: the statement Cmd+Enter would run (byte range), cached by
@@ -515,7 +525,9 @@ impl Console {
             editor: text,
             cursor: None,
             completion: None,
-            completion_sel: 0,
+            stops: Vec::new(),
+            stop_active: Vec::new(),
+            stop_len: 0,
             editor_prev: (0, 0),
             run_hint: RunHint::default(),
             tx_writes: Vec::new(),
@@ -622,6 +634,13 @@ pub struct DBreakApp {
     demo_force_complete: bool,
     /// Completion labels chosen recently, most recent first (ranking bonus).
     recent_completions: Vec<String>,
+    /// X1: common values per (source, schema, table, column) for value
+    /// suggestions, the ones being fetched, and a counter bumped on arrival.
+    value_cache: HashMap<(String, String, String, String), Vec<String>>,
+    value_pending: HashSet<(String, String, String, String)>,
+    value_gen: u64,
+    /// `value_gen` the open popups were built with.
+    value_gen_seen: u64,
     /// W2b: when the current demo step started (seconds, egui time).
     demo_t0: f64,
 
@@ -988,6 +1007,10 @@ impl DBreakApp {
             demo_t0: 0.0,
             demo_force_complete: false,
             recent_completions: Vec::new(),
+            value_cache: HashMap::new(),
+            value_pending: HashSet::new(),
+            value_gen: 0,
+            value_gen_seen: 0,
             theme,
             dock: Some(dock),
             side: settings.side,
@@ -1425,6 +1448,110 @@ impl DBreakApp {
             } else if self.demo_state == 1 {
                 self.demo_state = 3;
             }
+            return;
+        }
+        // X1 "suggest-join": the FK join condition offered right after ON.
+        if mode == "suggest-join" {
+            if self.demo_state == 0 && !self.tables().is_empty() {
+                let text =
+                    "select o.id, c.name, o.status\nfrom shop.orders o\njoin shop.customers c on ";
+                self.consoles[self.active].editor = text.into();
+                self.consoles[self.active].cursor = Some(text.len()..text.len());
+                self.demo_force_complete = true;
+                self.demo_state = 1;
+            } else if self.demo_state == 1 && self.consoles[self.active].completion.is_some() {
+                self.demo_state = 3;
+            }
+            ctx.request_repaint();
+            return;
+        }
+        // X1 "suggest-where": shop.orders open, `status = ` typed in the WHERE
+        // bar, the popup listing the column's real values.
+        if mode == "suggest-where" {
+            let now = ctx.input(|i| i.time);
+            let key = |s: &Self| {
+                (
+                    s.consoles[s.active].source.clone(),
+                    "shop".to_owned(),
+                    "orders".to_owned(),
+                    "status".to_owned(),
+                )
+            };
+            if self.demo_state == 0 && !self.tables().is_empty() {
+                self.open_table("shop".into(), "orders".into());
+                self.demo_state = 1;
+                self.demo_t0 = now;
+            } else if self.demo_state == 1 {
+                let ci = self.active;
+                if let Some(t) = self.consoles[ci].tabs.iter_mut().find(|t| t.page.is_some()) {
+                    t.filter_open = true;
+                    if let Source::Table { filter, .. } = &mut t.source {
+                        *filter = "status = ".into();
+                    }
+                    let id = table::where_input_id(t.uid);
+                    let mut st = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                        egui::text::CCursor::new(9),
+                    )));
+                    st.store(ctx, id);
+                    ctx.memory_mut(|m| m.request_focus(id));
+                    self.want_values(Some(("shop".into(), "orders".into(), "status".into())));
+                    self.demo_state = 2;
+                    self.demo_t0 = now;
+                }
+            } else if self.demo_state == 2
+                && (self.value_cache.contains_key(&key(self)) || now - self.demo_t0 > 3.0)
+            {
+                let ci = self.active;
+                let si = self.csrc(ci);
+                let flavor = self.flavor(ci);
+                let cache = &self.value_cache;
+                let source = self.consoles[ci].source.clone();
+                let values = |s: &str, t: &str, c: &str| {
+                    cache
+                        .get(&(source.clone(), s.to_owned(), t.to_owned(), c.to_owned()))
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                if let Some(si) = si {
+                    let src = &self.sources[si];
+                    let cat = crate::suggest::Catalog {
+                        tables: &src.tables,
+                        enums: &src.enums,
+                        keywords: self.dialect().keywords(),
+                        flavor,
+                        values: &values,
+                        recent: &[],
+                    };
+                    let sug = crate::suggest::suggest_where(
+                        "shop",
+                        "orders",
+                        "status = ",
+                        9,
+                        &cat,
+                        false,
+                    )
+                    .map(crate::ui::suggest_popup::State::new);
+                    if let Some(t) = self.consoles[ci].tabs.iter_mut().find(|t| t.page.is_some()) {
+                        t.where_suggest = sug;
+                        ctx.memory_mut(|m| m.request_focus(table::where_input_id(t.uid)));
+                    }
+                }
+                self.demo_state = 4;
+                self.demo_t0 = now;
+            } else if self.demo_state == 4 {
+                if let Some(t) = self.consoles[self.active]
+                    .tabs
+                    .iter()
+                    .find(|t| t.page.is_some())
+                {
+                    ctx.memory_mut(|m| m.request_focus(table::where_input_id(t.uid)));
+                }
+                if now - self.demo_t0 > 0.5 {
+                    self.demo_state = 3;
+                }
+            }
+            ctx.request_repaint();
             return;
         }
         // "complete": type `select m. from menu m` and open the popup after `m.`.
@@ -2927,37 +3054,37 @@ impl DBreakApp {
         }
         let editor_id = editor::editor_id(uid);
         // Snippets win over the completion popup when the word is an abbreviation.
-        if ui.memory(|m| m.has_focus(editor_id)) && self.try_expand_snippet(ui.ctx(), editor_id) {
+        if ui.memory(|m| m.has_focus(editor_id)) && self.try_expand_snippet(ui.ctx()) {
             ui.ctx().request_repaint();
         }
 
         // Keys for the completion popup are consumed before the editor sees them.
-        let mut accept: Option<usize> = None;
         let mut forced = false;
-        if self.consoles[self.active].completion.is_some() {
-            let n = self.consoles[self.active]
-                .completion
-                .as_ref()
-                .map(|c| c.items.len())
-                .unwrap_or(0);
-            ui.input_mut(|i| {
-                if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
-                    self.consoles[self.active].completion_sel =
-                        (self.consoles[self.active].completion_sel + 1) % n.max(1);
-                }
-                if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
-                    self.consoles[self.active].completion_sel =
-                        (self.consoles[self.active].completion_sel + n.max(1) - 1) % n.max(1);
-                }
-                if i.consume_key(Modifiers::NONE, Key::Tab)
-                    || i.consume_key(Modifiers::NONE, Key::Enter)
-                {
-                    accept = Some(self.consoles[self.active].completion_sel);
-                }
-                if i.consume_key(Modifiers::NONE, Key::Escape) {
-                    self.consoles[self.active].completion = None;
-                }
+        let accept = if ui.memory(|m| m.has_focus(editor_id)) {
+            crate::ui::suggest_popup::keys(ui.ctx(), &mut self.consoles[self.active].completion)
+        } else {
+            None
+        };
+        // Tab walks snippet placeholders while no popup is open; Esc leaves them.
+        if accept.is_none()
+            && self.consoles[self.active].completion.is_none()
+            && !self.consoles[self.active].stops.is_empty()
+            && ui.memory(|m| m.has_focus(editor_id))
+        {
+            let (tab, esc) = ui.input_mut(|i| {
+                (
+                    i.consume_key(Modifiers::NONE, Key::Tab),
+                    i.consume_key(Modifiers::NONE, Key::Escape),
+                )
             });
+            if tab {
+                let ctx = ui.ctx().clone();
+                self.next_stop(&ctx);
+            } else if esc {
+                let c = &mut self.consoles[self.active];
+                c.stops.clear();
+                c.carets.clear();
+            }
         }
         let focused_now = ui.memory(|m| m.has_focus(editor_id));
         if focused_now && ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::Complete))
@@ -2985,11 +3112,10 @@ impl DBreakApp {
             ctx.memory_mut(|m| m.request_focus(editor_id));
             forced = true;
         }
-        if let Some(sel) = accept
-            && let Some(c) = self.consoles[self.active].completion.take()
-            && let Some(item) = c.items.get(sel)
-        {
-            self.accept_completion(ui.ctx(), editor_id, &item.clone());
+        let accepted = accept.is_some();
+        if let Some(item) = accept {
+            let ctx = ui.ctx().clone();
+            self.accept_completion(&ctx, &item);
         }
         // W4a: editor commands and extra carets take their keys before the
         // TextEdit sees them; ⌘-click adds a caret, a plain click drops them.
@@ -3014,6 +3140,7 @@ impl DBreakApp {
         let click_old = cmd_click.then(|| self.editor_sel(ui.ctx(), self.active));
         if plain_click {
             self.consoles[self.active].carets.clear();
+            self.consoles[self.active].stops.clear();
         }
 
         // Editor height: all of the tab, minus the chain prompt; a third of it
@@ -3231,9 +3358,14 @@ impl DBreakApp {
             .unwrap_or(self.consoles[self.active].editor.len());
         let now = (self.consoles[self.active].editor.len(), caret);
         let typed = output.response.changed();
+        // Common values arrived for an open popup: rebuild it.
+        let refresh = self.value_gen != self.value_gen_seen
+            && self.consoles[self.active].completion.is_some();
+        self.value_gen_seen = self.value_gen;
+        let mut value_target = None;
         // A focus request lands next frame; the demo's forced popup counts as focused.
         if (has_focus || demo_forced)
-            && (typed || forced)
+            && (typed || forced || refresh)
             && self.consoles[self.active].carets.is_empty()
         {
             let bytes = self.consoles[self.active].editor.as_bytes();
@@ -3247,7 +3379,14 @@ impl DBreakApp {
                     .csrc(self.active)
                     .map(|si| &self.sources[si].enums)
                     .unwrap_or(&empty);
-                let values = |_: &str, _: &str, _: &str| Vec::new();
+                let source = &self.consoles[self.active].source;
+                let cache = &self.value_cache;
+                let values = |s: &str, t: &str, c: &str| {
+                    cache
+                        .get(&(source.clone(), s.to_owned(), t.to_owned(), c.to_owned()))
+                        .cloned()
+                        .unwrap_or_default()
+                };
                 let cat = crate::suggest::Catalog {
                     tables: self.tables(),
                     enums,
@@ -3256,93 +3395,39 @@ impl DBreakApp {
                     values: &values,
                     recent: &self.recent_completions,
                 };
-                complete::complete(&self.consoles[self.active].editor, caret, &cat, forced)
+                crate::suggest::suggest(&self.consoles[self.active].editor, caret, &cat, forced)
+                    .map(|s| {
+                        value_target = s.value_target.clone();
+                        crate::ui::suggest_popup::State::new(s)
+                    })
             } else {
                 None
             };
             self.consoles[self.active].completion = completion;
-            self.consoles[self.active].completion_sel = 0;
+            self.want_values(value_target.take());
         } else if now != self.consoles[self.active].editor_prev && !typed {
             // Caret moved without typing (click / arrows): close the popup.
             if self.consoles[self.active].editor_prev.0 == now.0 {
                 self.consoles[self.active].completion = None;
             }
         }
-        if !has_focus && !demo_forced && accept.is_none() {
+        if !has_focus && !demo_forced && !accepted {
             self.consoles[self.active].completion = None;
         }
         self.consoles[self.active].editor_prev = now;
 
         // The popup itself.
-        let mut click_accept: Option<usize> = None;
-        if let (Some(c), Some(rect)) = (&self.consoles[self.active].completion, caret_rect) {
+        if let Some(rect) = caret_rect
+            && let Some(st) = self.consoles[self.active].completion.as_mut()
+        {
             let pos = egui::pos2(rect.left(), rect.bottom() + 2.0);
-            egui::Area::new(editor_id.with("completion"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(pos)
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style())
-                        .inner_margin(Margin::same(S1 as i8))
-                        .show(ui, |ui| {
-                            ui.set_width(340.0);
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            if let Some(h) = &c.hint {
-                                ui.label(RichText::new(h).size(FS_SMALL).color(p.text_dim));
-                            }
-                            for (i, item) in c.items.iter().enumerate() {
-                                let (g, col) = match item.kind {
-                                    complete::Kind::Column => (icon::COLUMNS, p.accent_text),
-                                    complete::Kind::Table => (icon::TABLE, p.yolk_text),
-                                    complete::Kind::Schema => (icon::FOLDER_SIMPLE, p.text_dim),
-                                    complete::Kind::Keyword => (icon::TEXT_AA, p.syn_keyword),
-                                    _ => (icon::TEXT_AA, p.text_dim),
-                                };
-                                let sel = i == self.consoles[self.active].completion_sel;
-                                let r = egui::Frame::new()
-                                    .fill(if sel {
-                                        p.row_selected
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    })
-                                    .corner_radius(CornerRadius::same(4))
-                                    .inner_margin(Margin::symmetric(S1 as i8 + 2, 2))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.label(RichText::new(g).color(col));
-                                            ui.label(RichText::new(&item.label).monospace());
-                                            if !item.detail.is_empty() {
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        ui.label(
-                                                            RichText::new(&item.detail)
-                                                                .size(FS_SMALL)
-                                                                .color(p.text_faint),
-                                                        );
-                                                    },
-                                                );
-                                            }
-                                        });
-                                    })
-                                    .response
-                                    .interact(Sense::click());
-                                if r.clicked() {
-                                    click_accept = Some(i);
-                                }
-                            }
-                        });
-                });
-        }
-        if let Some(i) = click_accept {
-            self.consoles[self.active].completion_sel = i;
-            if let Some(c) = self.consoles[self.active].completion.take()
-                && let Some(item) = c.items.get(i)
+            let ctx = ui.ctx().clone();
+            if let Some(item) =
+                crate::ui::suggest_popup::show(&ctx, editor_id.with("completion"), pos, st)
             {
-                self.accept_completion(ui.ctx(), editor_id, &item.clone());
-                ui.ctx().memory_mut(|m| m.request_focus(editor_id));
+                self.consoles[self.active].completion = None;
+                self.accept_completion(&ctx, &item);
+                ctx.memory_mut(|m| m.request_focus(editor_id));
             }
         }
         if let Some(at) = self.consoles[self.active].caret_rect {
@@ -3361,34 +3446,23 @@ impl DBreakApp {
         has_focus
     }
 
-    /// Write the accepted item over the word being typed and move the caret.
-    fn accept_completion(
-        &mut self,
-        ctx: &egui::Context,
-        editor_id: egui::Id,
-        item: &complete::Candidate,
-    ) {
+    /// Write the accepted item over the word being typed; its placeholders
+    /// (if any) become Tab stops.
+    fn accept_completion(&mut self, ctx: &egui::Context, item: &complete::Candidate) {
         self.recent_completions.retain(|l| *l != item.label);
         self.recent_completions.insert(0, item.label.clone());
         self.recent_completions.truncate(20);
-        let c = &mut self.consoles[self.active];
+        let ci = self.active;
+        let c = &mut self.consoles[ci];
         let caret = c
             .cursor
             .as_ref()
             .map(|r| r.end)
             .unwrap_or(c.editor.len())
             .min(c.editor.len());
-        let new_caret = complete::apply(&mut c.editor, caret, item);
-        c.cursor = Some(new_caret..new_caret);
-        if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, editor_id) {
-            let chars = c.editor[..new_caret].chars().count();
-            state
-                .cursor
-                .set_char_range(Some(egui::text::CCursorRange::one(
-                    egui::text::CCursor::new(chars),
-                )));
-            state.store(ctx, editor_id);
-        }
+        let mut text = c.editor.clone();
+        let (start, e) = complete::apply(&mut text, caret, item);
+        self.enter_stops(ctx, ci, text, start, e.stops);
     }
 
     /// Inline prompt when a statement in a chain failed and more are queued.
@@ -3727,6 +3801,8 @@ impl DBreakApp {
         let mut show_record = self.show_record;
         let page_size = self.page_size;
         let mut o = ResultOut::default();
+        let csrc = self.csrc(self.active);
+        let flavor = self.flavor(self.active);
         {
             let t = &mut self.consoles[self.active].tabs[active];
             let table_name = t
@@ -4092,9 +4168,32 @@ impl DBreakApp {
                         t.transpose = false;
                     }
                 }
-                if table::filter_bar(ui, t, server, dialect).apply {
+                let cache = &self.value_cache;
+                let source = csrc
+                    .map(|i| self.sources[i].ds.id.clone())
+                    .unwrap_or_default();
+                let cat_values = |s: &str, tb: &str, c: &str| {
+                    cache
+                        .get(&(source.clone(), s.to_owned(), tb.to_owned(), c.to_owned()))
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                let src = csrc.map(|i| &self.sources[i]);
+                let cat = src.map(|src| crate::suggest::Catalog {
+                    tables: &src.tables,
+                    enums: &src.enums,
+                    keywords: dialect.keywords(),
+                    flavor,
+                    values: &cat_values,
+                    recent: &self.recent_completions,
+                });
+                let refresh = t.where_gen != self.value_gen;
+                t.where_gen = self.value_gen;
+                let fo = table::filter_bar(ui, t, server, dialect, cat.as_ref(), refresh);
+                if fo.apply {
                     o.nav = Some(Nav::Offset(0));
                 }
+                o.value_target = fo.value_target;
                 ui.add_space(S1);
                 // Find (Cmd+F).
                 if o.find
@@ -4402,6 +4501,7 @@ impl DBreakApp {
                 }
             }
         }
+        self.want_values(o.value_target.take());
         match o.nav {
             Some(Nav::Offset(off)) => self.reload_page(active, off),
             Some(Nav::Last) => self.load(active, None),
@@ -4697,6 +4797,8 @@ impl DBreakApp {
                         "find",
                         "goto",
                         "goto-col",
+                        "suggest-where",
+                        "suggest-join",
                         "design",
                         "design-alter",
                         "compare",

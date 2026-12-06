@@ -140,6 +140,9 @@ pub struct Item {
 
 #[derive(Clone, Debug)]
 pub struct Suggestions {
+    /// The real column whose values the items are (schema, table, column),
+    /// so the caller can fetch its common values when it has none yet.
+    pub value_target: Option<(String, String, String)>,
     /// A one-line hint for the popup header (`VALUES` position, …).
     pub hint: Option<String>,
     pub items: Vec<Item>,
@@ -1261,10 +1264,12 @@ pub fn suggest(text: &str, caret: usize, cat: &Catalog, forced: bool) -> Option<
         seen: Default::default(),
     };
     let mut hint = None;
+    let mut value_target = None;
 
     if let Some((q, qstart)) = &qual {
         qualified_items(&mut b, cat, &refs, &before, q, *qstart, slot.clone());
     } else {
+        value_target = value_target_of(cat, &refs, &slot, insert_column_list(&toks));
         slot_items(
             &mut b,
             cat,
@@ -1282,9 +1287,50 @@ pub fn suggest(text: &str, caret: usize, cat: &Catalog, forced: bool) -> Option<
     b.items.sort_by_key(|i| std::cmp::Reverse(i.score));
     b.items.truncate(MAX_ITEMS);
     Some(Suggestions {
+        value_target,
         hint,
         items: b.items,
     })
+}
+
+/// `name` as an identifier for `flavor`: bare when it is plain lower case.
+fn ident(name: &str, flavor: Flavor) -> String {
+    let plain = name
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && name.bytes().next().is_some_and(|b| !b.is_ascii_digit());
+    if plain {
+        name.to_owned()
+    } else if flavor == Flavor::Postgres {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    } else {
+        format!("`{}`", name.replace('`', "``"))
+    }
+}
+
+/// Suggestions for a WHERE fragment typed for one table (the filter bar):
+/// the text is read as `select * from <schema.table> where <text>` and the
+/// item offsets are mapped back into `text`.
+pub fn suggest_where(
+    schema: &str,
+    table: &str,
+    text: &str,
+    caret: usize,
+    cat: &Catalog,
+    forced: bool,
+) -> Option<Suggestions> {
+    let prefix = format!(
+        "select * from {}.{} where ",
+        ident(schema, cat.flavor),
+        ident(table, cat.flavor)
+    );
+    let wrapped = format!("{prefix}{text}");
+    let mut s = suggest(&wrapped, prefix.len() + caret.min(text.len()), cat, forced)?;
+    s.items.retain(|i| i.start >= prefix.len());
+    for i in &mut s.items {
+        i.start -= prefix.len();
+    }
+    (!s.items.is_empty()).then_some(s)
 }
 
 fn column_items(b: &mut Builder, refs: &[Ref], set_style: bool) {
@@ -1500,6 +1546,26 @@ fn value_items(
             1,
         );
     }
+}
+
+/// The catalog column a value slot is about.
+fn value_target_of(
+    cat: &Catalog,
+    refs: &[Ref],
+    slot: &Slot,
+    insert_cols: Option<Vec<String>>,
+) -> Option<(String, String, String)> {
+    let (r, col) = match slot {
+        Slot::Value(c) => resolve_col(refs, c).map(|(r, n, _)| (r, n))?,
+        Slot::Values(idx) => {
+            let t = target(refs, Via::Into)?;
+            let cols = insert_cols.unwrap_or_else(|| t.cols.iter().map(|c| c.0.clone()).collect());
+            (t, cols.get(*idx)?.clone())
+        }
+        _ => return None,
+    };
+    let t = &cat.tables[r.table?];
+    Some((t.schema.clone(), t.name.clone(), col))
 }
 
 fn function_items(b: &mut Builder) {
@@ -2260,6 +2326,33 @@ mod tests {
         assert!(run_with("select |", false, &[], KEYWORDS).is_none());
         assert!(run_with("select * from |", false, &[], KEYWORDS).is_some());
         assert!(run_with("select s|", false, &[], KEYWORDS).is_some());
+    }
+
+    #[test]
+    fn where_fragment_maps_offsets_back() {
+        let tables = fixture();
+        let enums = enums();
+        let cat = Catalog {
+            tables: &tables,
+            enums: &enums,
+            keywords: KEYWORDS,
+            flavor: Flavor::Postgres,
+            values: &values,
+            recent: &[],
+        };
+        let s = suggest_where("public", "orders", "status = ", 9, &cat, false).expect("values");
+        assert_eq!(s.items[0].label, "'new'");
+        assert_eq!(s.items[0].start, 9);
+        let s = suggest_where("public", "orders", "paid = true and cu", 18, &cat, false)
+            .expect("columns");
+        assert_eq!(s.items[0].label, "customer_id");
+        assert_eq!(s.items[0].start, 16);
+        // Upper-case names are quoted in the wrapper and still resolve.
+        let mut t2 = fixture();
+        t2[1].name = "Orders".into();
+        let cat2 = Catalog { tables: &t2, ..cat };
+        let s = suggest_where("public", "Orders", "tot", 3, &cat2, false).expect("columns");
+        assert_eq!(s.items[0].label, "total");
     }
 
     /// `cargo test --release -p dbreak suggest_bench -- --ignored --nocapture`

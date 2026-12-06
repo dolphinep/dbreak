@@ -590,8 +590,28 @@ pub fn default_snippets() -> Vec<Snippet> {
         description: description.into(),
     };
     vec![
-        s("sel", "select * from ", "select all columns"),
-        s("cnt", "select count(*) from ", "count rows"),
+        s("sel", "select * from ${1:table}$0", "select all columns"),
+        s("cnt", "select count(*) from ${1:table}$0", "count rows"),
+        s(
+            "selw",
+            "select * from ${1:table} where ${2:condition}$0",
+            "select with a condition",
+        ),
+        s(
+            "ins",
+            "insert into ${1:table} (${2:columns}) values (${3:values})$0",
+            "insert a row",
+        ),
+        s(
+            "upd",
+            "update ${1:table} set ${2:column} = ${3:value} where ${4:condition}$0",
+            "update rows",
+        ),
+        s(
+            "jo",
+            "join ${1:table} ${2:t} on ${2:t}.${3:id} = $0",
+            "join (alias typed once, used twice)",
+        ),
         s("lim", "limit 100", "limit"),
         s(
             "exa",
@@ -768,10 +788,10 @@ mod tests {
     fn snippet_expansion() {
         let sn = default_snippets();
         let (r, t) = expand_at("sel", 3, &sn).unwrap();
-        assert_eq!((r, t), (0..3, "select * from "));
+        assert_eq!((r, t), (0..3, "select * from ${1:table}$0"));
         let text = "x;\ncnt";
         let (r, t) = expand_at(text, text.len(), &sn).unwrap();
-        assert_eq!((r, t), (3..6, "select count(*) from "));
+        assert_eq!((r, t), (3..6, "select count(*) from ${1:table}$0"));
         assert!(expand_at("select", 6, &sn).is_none());
         assert!(expand_at("t.sel", 5, &sn).is_none());
         assert!(expand_at("sel ", 4, &sn).is_none());
