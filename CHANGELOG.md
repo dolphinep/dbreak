@@ -9,6 +9,15 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X6b — owner's hands-on fixes (6 Dec 2026)
+- Table tabs: the `Data | Structure` switch no longer takes a row of its
+  own. It is a compact icon + label toggle at the left of the toolbar row
+  (before Reload); the Structure side draws the same toggle at the same
+  spot in its own toolbar row. The labels of the Grid / Record /
+  Transposed / Chart switch now drop to icons only when the labelled group
+  does not fit beside the left group (was: by toolbar width, which pushed
+  the More menu out at 1280 px).
+
 ### Fixed
 - Paste from other apps into the console (and anywhere else) now works: eframe was built without its `clipboard` feature, so egui only saw text copied inside DBreak. `links` is enabled too, so links in the UI open in the browser.
 

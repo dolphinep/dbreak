@@ -4210,10 +4210,14 @@ impl DBreakApp {
             }
             return;
         }
-        // X6: Data | Structure over a real table.
+        // X6: Data | Structure over a real table (X6b: the toggle lives in
+        // the toolbar row of either side, no row of its own).
         if self.structure_switch(ui, active) {
             return;
         }
+        let mut tview = self
+            .structure_target(active)
+            .map(|_| self.consoles[self.active].tabs[active].view);
         if self.consoles[self.active].tabs[active].plan.is_some() {
             self.plan_tab(ui, active);
             return;
@@ -4301,6 +4305,12 @@ impl DBreakApp {
                     });
                 }
                 if t.page.is_none() {
+                    if let Some(v) = tview.as_mut() {
+                        ui.horizontal(|ui| {
+                            ui.set_height(structure::TOOLBAR_ROW_H);
+                            structure::view_toggle(ui, v);
+                        });
+                    }
                     if t.running {
                         ui.horizontal(|ui| {
                             ui.spinner();
@@ -4333,9 +4343,14 @@ impl DBreakApp {
                 // Submit only with staged edits · view switch, columns,
                 // export and the rest under ⋯.
                 ui.horizontal(|ui| {
-                    ui.set_height(28.0);
+                    ui.set_height(structure::TOOLBAR_ROW_H);
                     ui.spacing_mut().item_spacing.x = 2.0;
                     use crate::keymap::{Cmd, hint};
+                    // X6b: Data | Structure at the left of this row.
+                    if let Some(v) = tview.as_mut() {
+                        structure::view_toggle(ui, v);
+                        w::vsep(ui);
+                    }
                     if w::icon_button(ui, icon::ARROWS_CLOCKWISE, &hint("Reload page", Cmd::ReloadPage))
                         .clicked()
                     {
@@ -4441,9 +4456,18 @@ impl DBreakApp {
                         }
                     }
                     // Right group: measured last frame, pushed to the right edge.
+                    // X6b: the labels of the view switch show only when the
+                    // labelled group (measured when last drawn labelled) fits
+                    // what the left group leaves, so nothing is pushed out.
                     let right_id = egui::Id::unique(("results_toolbar_right", t.uid));
-                    let right_w: f32 = ui.ctx().data(|d| d.get_temp(right_id)).unwrap_or(560.0);
-                    let toolbar_w = ui.max_rect().width();
+                    let wide_id = right_id.with("wide");
+                    let wide_w: f32 = ui.ctx().data(|d| d.get_temp(wide_id)).unwrap_or(560.0);
+                    let wide = ui.available_width() >= wide_w + S2;
+                    let right_w: f32 = if wide {
+                        wide_w
+                    } else {
+                        ui.ctx().data(|d| d.get_temp(right_id)).unwrap_or(360.0)
+                    };
                     ui.add_space((ui.available_width() - right_w).max(S2));
                     let right_start = ui.cursor().left();
                         ui.label(
@@ -4473,7 +4497,6 @@ impl DBreakApp {
                             .on_hover_text("double-click a cell to edit; Submit appears with staged changes");
                         }
                         ui.add_space(S2);
-                        let wide = toolbar_w >= 900.0;
                         let lab = |glyph: &'static str, name: &'static str| -> String {
                             if wide {
                                 format!("{glyph} {name}")
@@ -4575,7 +4598,9 @@ impl DBreakApp {
                         .response
                         .on_hover_text("More: record panel, statistics, density, assistant");
                     let used = ui.cursor().left() - right_start;
-                    ui.ctx().data_mut(|d| d.insert_temp(right_id, used));
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(if wide { wide_id } else { right_id }, used)
+                    });
                 });
                 ui.add_space(S1);
                 table::banner(ui, t);
@@ -4954,6 +4979,9 @@ impl DBreakApp {
                     bottom: 0,
                 })
                 .show(ui, |ui| body(ui));
+        }
+        if let Some(v) = tview {
+            self.consoles[self.active].tabs[active].view = v;
         }
         self.grid_prefs.tables.insert(prefs_key, prefs);
         self.grid_prefs.compact = compact;

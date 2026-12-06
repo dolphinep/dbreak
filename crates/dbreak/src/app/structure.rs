@@ -39,6 +39,30 @@ struct Out {
     trigger: Option<String>,
 }
 
+/// X6b: height of a table tab's toolbar row (the grid toolbar and the
+/// Structure side share it, so the toggle does not jump).
+pub(super) const TOOLBAR_ROW_H: f32 = 28.0;
+
+/// X6b: the compact `Data | Structure` toggle at the left of a table tab's
+/// toolbar row. True when it changed.
+pub(super) fn view_toggle(ui: &mut egui::Ui, view: &mut View) -> bool {
+    let data = format!("{} Data", icon::ROWS);
+    let structure = format!("{} Structure", icon::BLUEPRINT);
+    w::segmented(
+        ui,
+        view,
+        &[
+            (View::Data, data.as_str(), true, "Data: rows of the table"),
+            (
+                View::Structure,
+                structure.as_str(),
+                true,
+                "Structure: columns, indexes, keys, checks, triggers",
+            ),
+        ],
+    )
+}
+
 fn header_row(ui: &mut egui::Ui, p: &Palette, cols: &[(&str, f32)]) {
     ui.horizontal(|ui| {
         for (h, w) in cols {
@@ -61,43 +85,55 @@ fn section(ui: &mut egui::Ui, p: &Palette, title: &str, n: usize) {
 }
 
 impl DBreakApp {
-    /// The `Data | Structure` switch above a real table. Returns true when
+    /// X6b: the source index, schema and name when the active tab is a
+    /// real table opened from the explorer (the tabs that get the
+    /// `Data | Structure` toggle); None for views and console results.
+    pub(super) fn structure_target(&self, active: usize) -> Option<(usize, String, String)> {
+        let ci = self.active;
+        let (schema, name, from_console) = self.consoles[ci].tabs[active]
+            .table()
+            .map(|(s, n, c)| (s.to_owned(), n.to_owned(), c))?;
+        if from_console {
+            return None;
+        }
+        let si = self.csrc(ci)?;
+        self.sources[si]
+            .tables
+            .iter()
+            .any(|t| t.schema == schema && t.name == name && t.view_def.is_none())
+            .then_some((si, schema, name))
+    }
+
+    /// X6b: the Structure side with its toolbar row (the toggle sits where
+    /// it sits on the Data side, at the left of the row). Returns true when
     /// the Structure side was drawn (the caller stops there).
     pub(super) fn structure_switch(&mut self, ui: &mut egui::Ui, active: usize) -> bool {
         let ci = self.active;
-        let Some((schema, name, false)) = self.consoles[ci].tabs[active]
-            .table()
-            .map(|(s, n, c)| (s.to_owned(), n.to_owned(), c))
-        else {
-            return false;
-        };
-        let Some(si) = self.csrc(ci) else {
-            return false;
-        };
-        let is_table = self.sources[si]
-            .tables
-            .iter()
-            .any(|t| t.schema == schema && t.name == name && t.view_def.is_none());
-        if !is_table {
+        if self.consoles[ci].tabs[active].view != View::Structure {
             return false;
         }
-        let mut view = self.consoles[ci].tabs[active].view;
+        let Some((si, schema, name)) = self.structure_target(active) else {
+            self.consoles[ci].tabs[active].view = View::Data;
+            return false;
+        };
+        let p = pal(ui);
+        let mut view = View::Structure;
         egui::Frame::new()
-            .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
+            .inner_margin(Margin {
+                left: S2 as i8,
+                right: S2 as i8,
+                top: S2 as i8,
+                bottom: S1 as i8,
+            })
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    w::segmented(
-                        ui,
-                        &mut view,
-                        &[
-                            (View::Data, "Data", true, "rows of the table"),
-                            (
-                                View::Structure,
-                                "Structure",
-                                true,
-                                "columns, indexes, keys, checks, triggers",
-                            ),
-                        ],
+                    ui.set_height(TOOLBAR_ROW_H);
+                    view_toggle(ui, &mut view);
+                    ui.add_space(S2);
+                    ui.label(
+                        RichText::new("edits only grow the Pending DDL; nothing runs until Apply")
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
                     );
                 });
             });
