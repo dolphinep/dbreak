@@ -179,7 +179,8 @@ mod tests {
     /// sits on a private-use codepoint a UI face maps itself.
     #[test]
     fn no_icon_in_use_collides_with_a_ui_face() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // Every crate of the workspace: the app and the UI crate both use icons.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut stack = vec![root];
         let mut bad = Vec::new();
         while let Some(dir) = stack.pop() {
