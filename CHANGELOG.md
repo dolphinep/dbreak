@@ -9,6 +9,28 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X3 — relation model and crow's feet
+- Diagram lines map to design FKs by a stable `fk_id`, no longer by name:
+  two FKs with the same (or an empty) name each select their own line.
+- Design FKs carry `cardinality` (1:1 = unique FK columns, 1:N),
+  `parent_required` (NOT NULL FK columns) and `child_required` (doc only:
+  every parent has a child). The first two follow the columns (re-derived
+  on load, after table edits and undo); `.design.json` files without them
+  still open.
+- 1:N → 1:1 adds a UNIQUE constraint (a unique index for composite keys),
+  1:1 → 1:N drops it, the required toggle sets / drops NOT NULL (SQLite:
+  table-rebuild note).
+- N:M builds a junction table `a_b` (two FKs on delete cascade, composite
+  primary key) in one edit; existing junction tables are detected and can
+  be drawn as one N:M line.
+- Crow's feet fixed: the child end is zero-or-many (circle + foot) unless
+  "every parent has a child" is set (bar + foot); 1:1 child = circle +
+  bar; the parent end is bar + bar for a NOT NULL FK, circle + bar when
+  nullable. SVG export uses the same marks.
+- Pure helpers for what comes next: add relation / flip / re-attach an end
+  / inline refs (`customer_id > customers.id`, `<`, `-`, `<>`), shortest
+  FK path between two tables + JOIN text.
+
 ### X1 — grid extras
 - Selection aggregates in the status bar: COUNT, plus SUM / AVG / MIN /
   MAX / MEDIAN over number columns; click one to copy it. Off for a

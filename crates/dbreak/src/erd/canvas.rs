@@ -159,7 +159,14 @@ impl Canvas {
         }
         self.last_rect = rect;
         let world_bounds = match mode {
-            Mode::Diagram => geom::bounds(rects.iter().copied(), 24.0),
+            Mode::Diagram => geom::bounds(
+                rects
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !m.tables[*i].hidden)
+                    .map(|(_, r)| *r),
+                24.0,
+            ),
             Mode::Graph => geom::bounds(
                 m.tables.iter().zip(centers.iter()).map(|(t, c)| {
                     Rect::from_center_size(*c, Vec2::splat(graph::radius(t.rows) * 2.0 + 40.0))
@@ -222,6 +229,9 @@ impl Canvas {
         let shift = ui.input(|i| i.modifiers.shift);
         let mut clicked_item = false;
         for i in 0..n {
+            if m.tables[i].hidden {
+                continue;
+            }
             let item = match mode {
                 Mode::Diagram => self.rect_to_screen(rects[i]),
                 Mode::Graph => Rect::from_center_size(
@@ -287,7 +297,7 @@ impl Canvas {
         if self.design && mode == Mode::Diagram && self.zoom >= 0.28 {
             for i in 0..n {
                 let card = self.rect_to_screen(rects[i]);
-                if !card.intersects(rect) {
+                if m.tables[i].hidden || !card.intersects(rect) {
                     continue;
                 }
                 for (k, &ci) in geom::visible(&m.tables[i], shown).iter().enumerate() {
@@ -449,6 +459,9 @@ impl Canvas {
         let mut hover_edge: Option<(f32, usize)> = None;
         let pw = pointer.map(|q| self.to_world(q));
         for (k, r) in m.relations.iter().enumerate() {
+            if r.hidden {
+                continue;
+            }
             let e = geom::edge(m, r, rects, shown);
             if !self
                 .rect_to_screen(e.bounds().expand(20.0))
@@ -509,7 +522,7 @@ impl Canvas {
 
         for (i, t) in m.tables.iter().enumerate() {
             let sr = self.rect_to_screen(rects[i]);
-            if !sr.intersects(view) {
+            if t.hidden || !sr.intersects(view) {
                 continue;
             }
             let bright = lit(i);
@@ -645,7 +658,7 @@ impl Canvas {
     ) {
         let p = pal(ui);
         let z = self.zoom;
-        for r in &m.relations {
+        for r in m.relations.iter().filter(|r| !r.hidden) {
             let on = focus.contains(&r.from) || focus.contains(&r.to);
             let col = if on {
                 p.accent_text
@@ -760,7 +773,7 @@ impl Canvas {
             StrokeKind::Inside,
         );
         let mp = painter.with_clip_rect(mm.shrink(2.0));
-        for (i, t) in m.tables.iter().enumerate() {
+        for (i, t) in m.tables.iter().enumerate().filter(|(_, t)| !t.hidden) {
             let r = match mode {
                 Mode::Diagram => rects[i],
                 Mode::Graph => {
@@ -796,7 +809,9 @@ impl Canvas {
 
 /// (table, column) whose row is under world point `q`.
 fn row_at(m: &Model, rects: &[Rect], shown: Shown, q: Pos2) -> Option<(usize, usize)> {
-    let i = (0..m.tables.len()).rev().find(|&i| rects[i].contains(q))?;
+    let i = (0..m.tables.len())
+        .rev()
+        .find(|&i| !m.tables[i].hidden && rects[i].contains(q))?;
     let vis = geom::visible(&m.tables[i], shown);
     let y = q.y - rects[i].top() - geom::HEADER_H - 4.0;
     if y < 0.0 {

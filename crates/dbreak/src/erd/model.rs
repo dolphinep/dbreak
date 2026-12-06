@@ -2,6 +2,14 @@
 //! foreign keys between them as relations with a cardinality. Built from the
 //! introspection model (`db::TableInfo`), pure and cheap (no queries).
 
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "X3: the relation UI uses these from the next commit"
+    )
+)]
+
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use crate::driver::TableInfo;
@@ -23,6 +31,9 @@ pub struct Table {
     pub rows: Option<i64>,
     pub indexes: Vec<Index>,
     pub constraints: Vec<Constraint>,
+    /// X3: a junction table drawn collapsed as an N:M line (not drawn, not
+    /// hit-tested; its two relations are hidden too).
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -54,11 +65,26 @@ pub struct Constraint {
     pub definition: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Cardinality {
     /// The FK columns are unique on the referencing side.
     OneToOne,
+    #[default]
     OneToMany,
+    /// X3: a junction table drawn as one line (never stored on an FK).
+    ManyToMany,
+}
+
+impl Cardinality {
+    /// The chip text on the line: `1:1`, `1:N`, `N:M`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Cardinality::OneToOne => "1:1",
+            Cardinality::OneToMany => "1:N",
+            Cardinality::ManyToMany => "N:M",
+        }
+    }
 }
 
 /// One foreign key: `from` (the referencing, "many" side) → `to` (the
@@ -71,11 +97,23 @@ pub struct Relation {
     pub to: usize,
     pub to_cols: Vec<String>,
     pub cardinality: Cardinality,
-    /// Every FK column accepts NULL (zero-or-one on the referenced side).
+    /// Some FK column accepts NULL, so a row may have no parent
+    /// (zero-or-one on the referenced side). `false` = NOT NULL FK.
     pub optional: bool,
     /// SQL words: `cascade`, `set null`, … (`no action` by default).
     pub on_delete: String,
     pub on_update: String,
+    /// X3: id of the design FK this line draws (`None` for the live
+    /// schema). Lines map to FKs by this id, never by name.
+    pub fk_id: Option<u32>,
+    /// X3: documentation only: every parent row has at least one child
+    /// (SQL cannot enforce it; changes the child-end mark).
+    pub child_required: bool,
+    /// X3: drawn as part of a collapsed N:M line instead.
+    pub hidden: bool,
+    /// X3: a collapsed N:M line: the junction table (index into
+    /// [`Model::tables`]).
+    pub junction: Option<usize>,
 }
 
 impl Table {
@@ -93,6 +131,9 @@ impl Relation {
     /// `orders.menu_id → menu.id (on delete cascade)`
     pub fn label(&self, m: &Model) -> String {
         let (a, b) = (&m.tables[self.from], &m.tables[self.to]);
+        if let Some(j) = self.junction {
+            return format!("{} ⇄ {} (N:M via {})", a.name, b.name, m.tables[j].name);
+        }
         let action = if self.on_delete == "no action" {
             String::new()
         } else {
@@ -153,11 +194,12 @@ impl Model {
                             .collect::<BTreeSet<_>>()
                             == own
                 });
-                let optional = k.columns.iter().all(|c| {
+                // MATCH SIMPLE: one NULL column and the key is not checked.
+                let optional = k.columns.iter().any(|c| {
                     t.columns
                         .iter()
                         .find(|x| &x.name == c)
-                        .is_some_and(|x| x.nullable)
+                        .is_none_or(|x| x.nullable)
                 });
                 m.relations.push(Relation {
                     name: k.name.clone(),
@@ -173,6 +215,10 @@ impl Model {
                     optional,
                     on_delete: crate::driver::fk_action(&k.on_delete).to_owned(),
                     on_update: crate::driver::fk_action(&k.on_update).to_owned(),
+                    fk_id: None,
+                    child_required: false,
+                    hidden: false,
+                    junction: None,
                 });
                 let target_name = format!("{}.{}", target.0, target.1);
                 for (c, rc) in k.columns.iter().zip(k.ref_columns.iter()) {
@@ -195,6 +241,7 @@ impl Model {
     pub fn neighbours(&self, i: usize) -> BTreeSet<usize> {
         self.relations
             .iter()
+            .filter(|r| !r.hidden)
             .filter_map(|r| {
                 if r.from == i {
                     Some(r.to)
@@ -234,6 +281,7 @@ impl Model {
             relations: self
                 .relations
                 .iter()
+                .filter(|r| r.junction.is_none())
                 .filter_map(|r| {
                     let (from, to) = (*remap.get(&r.from)?, *remap.get(&r.to)?);
                     Some(Relation {
@@ -248,9 +296,173 @@ impl Model {
 
     /// Relations leaving (`out`) or entering (`in`) table `i`.
     pub fn relations_of(&self, i: usize) -> (Vec<&Relation>, Vec<&Relation>) {
-        let out = self.relations.iter().filter(|r| r.from == i).collect();
-        let inbound = self.relations.iter().filter(|r| r.to == i).collect();
+        let out = self
+            .relations
+            .iter()
+            .filter(|r| r.from == i && r.junction.is_none())
+            .collect();
+        let inbound = self
+            .relations
+            .iter()
+            .filter(|r| r.to == i && r.junction.is_none())
+            .collect();
         (out, inbound)
+    }
+
+    /// X3: junction tables: exactly two outgoing FKs, nothing pointing at
+    /// them, a primary key made of exactly the FK columns, and no other
+    /// columns but timestamps. Returns (table, relation a, relation b).
+    pub fn junctions(&self) -> Vec<(usize, usize, usize)> {
+        let mut out = Vec::new();
+        for (i, t) in self.tables.iter().enumerate() {
+            let own: Vec<usize> = (0..self.relations.len())
+                .filter(|&k| {
+                    let r = &self.relations[k];
+                    r.from == i && r.junction.is_none()
+                })
+                .collect();
+            if own.len() != 2 {
+                continue;
+            }
+            let referenced = self
+                .relations
+                .iter()
+                .any(|r| r.to == i && r.from != i && r.junction.is_none());
+            if referenced || own.iter().any(|&k| self.relations[k].to == i) {
+                continue;
+            }
+            let fk_cols: BTreeSet<&str> = own
+                .iter()
+                .flat_map(|&k| self.relations[k].from_cols.iter().map(String::as_str))
+                .collect();
+            let pk: BTreeSet<&str> = t
+                .columns
+                .iter()
+                .filter(|c| c.pk)
+                .map(|c| c.name.as_str())
+                .collect();
+            if pk != fk_cols {
+                continue;
+            }
+            let extra_ok = t.columns.iter().all(|c| {
+                fk_cols.contains(c.name.as_str()) || {
+                    let ty = c.data_type.to_ascii_lowercase();
+                    ty.contains("timestamp") || ty.contains("date") || ty.contains("time")
+                }
+            });
+            if extra_ok {
+                out.push((i, own[0], own[1]));
+            }
+        }
+        out
+    }
+
+    /// X3: draw every junction table as one N:M line between the two tables
+    /// it links. Indices stay valid: the junction table and its two
+    /// relations are only flagged `hidden`; the N:M lines are appended.
+    pub fn collapse_junctions(&mut self) {
+        for (j, a, b) in self.junctions() {
+            let (ra, rb) = (self.relations[a].clone(), self.relations[b].clone());
+            self.tables[j].hidden = true;
+            self.relations[a].hidden = true;
+            self.relations[b].hidden = true;
+            self.relations.push(Relation {
+                name: self.tables[j].name.clone(),
+                from: ra.to,
+                from_cols: ra.to_cols.clone(),
+                to: rb.to,
+                to_cols: rb.to_cols.clone(),
+                cardinality: Cardinality::ManyToMany,
+                optional: true,
+                on_delete: ra.on_delete.clone(),
+                on_update: ra.on_update.clone(),
+                fk_id: None,
+                child_required: false,
+                hidden: false,
+                junction: Some(j),
+            });
+        }
+    }
+
+    /// X3 find path: the shortest chain of relations from table `a` to `b`
+    /// (breadth first over FKs in both directions, hidden lines skipped).
+    /// Each step is (relation index, walked from child to parent).
+    pub fn path(&self, a: usize, b: usize) -> Option<Vec<(usize, bool)>> {
+        if a == b || a >= self.tables.len() || b >= self.tables.len() {
+            return None;
+        }
+        let mut prev: HashMap<usize, (usize, usize, bool)> = HashMap::new();
+        let mut queue = VecDeque::from([a]);
+        let mut seen = BTreeSet::from([a]);
+        while let Some(i) = queue.pop_front() {
+            if i == b {
+                break;
+            }
+            for (k, r) in self.relations.iter().enumerate() {
+                if r.hidden || r.junction.is_some() {
+                    continue;
+                }
+                let (next, forward) = if r.from == i {
+                    (r.to, true)
+                } else if r.to == i {
+                    (r.from, false)
+                } else {
+                    continue;
+                };
+                if seen.insert(next) {
+                    prev.insert(next, (i, k, forward));
+                    queue.push_back(next);
+                }
+            }
+        }
+        let mut steps = Vec::new();
+        let mut at = b;
+        while at != a {
+            let (p, k, fwd) = *prev.get(&at)?;
+            steps.push((k, fwd));
+            at = p;
+        }
+        steps.reverse();
+        Some(steps)
+    }
+
+    /// X3 "Copy JOIN": `from a join b on …` along `path` from table `a`.
+    /// `quote` quotes one identifier for the target dialect.
+    pub fn join_sql(
+        &self,
+        a: usize,
+        path: &[(usize, bool)],
+        quote: &dyn Fn(&str) -> String,
+    ) -> String {
+        let name = |i: usize| {
+            let t = &self.tables[i];
+            format!("{}.{}", quote(&t.schema), quote(&t.name))
+        };
+        let alias = |i: usize| quote(&self.tables[i].name);
+        let mut sql = format!("select *\nfrom {}", name(a));
+        let mut at = a;
+        for &(k, forward) in path {
+            let r = &self.relations[k];
+            let next = if forward { r.to } else { r.from };
+            let conds: Vec<String> = r
+                .from_cols
+                .iter()
+                .zip(&r.to_cols)
+                .map(|(c, p)| {
+                    format!(
+                        "{}.{} = {}.{}",
+                        alias(r.from),
+                        quote(c),
+                        alias(r.to),
+                        quote(p)
+                    )
+                })
+                .collect();
+            sql.push_str(&format!("\njoin {} on {}", name(next), conds.join(" and ")));
+            at = next;
+        }
+        let _ = at;
+        sql
     }
 }
 
@@ -308,6 +520,7 @@ fn table_of(t: &TableInfo) -> Table {
                 definition: k.definition.clone(),
             })
             .collect(),
+        hidden: false,
     }
 }
 

@@ -307,6 +307,7 @@ pub fn erd_json(tables: &[TableInfo], schema: Option<&str>) -> Value {
             "cardinality": match r.cardinality {
                 crate::erd::model::Cardinality::OneToOne => "one-to-one",
                 crate::erd::model::Cardinality::OneToMany => "many-to-one",
+                crate::erd::model::Cardinality::ManyToMany => "many-to-many",
             },
             "optional": r.optional,
             "on_delete": r.on_delete,

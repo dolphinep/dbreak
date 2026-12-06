@@ -1155,10 +1155,7 @@ fn side_pane(ui: &mut egui::Ui, v: &mut ErdView, si: usize, acts: &mut Vec<ErdAc
                                 format!("{} ← {}", r.to_cols.join(", "), r.from_cols.join(", ")),
                             )
                         };
-                        let card = match r.cardinality {
-                            crate::erd::model::Cardinality::OneToOne => "1:1",
-                            crate::erd::model::Cardinality::OneToMany => "1:N",
-                        };
+                        let card = r.cardinality.label();
                         let resp = ui
                             .horizontal(|ui| {
                                 ui.label(RichText::new(arrow).color(p.accent_text));

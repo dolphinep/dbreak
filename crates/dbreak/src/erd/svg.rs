@@ -69,7 +69,14 @@ fn open(out: &mut String, view: Rect, bg: Color32) {
 
 /// The ER diagram: `rects[i]` is the card of `m.tables[i]`.
 pub fn diagram(m: &Model, rects: &[Rect], shown: Shown, p: &Palette) -> String {
-    let view = geom::bounds(rects.iter().copied(), 48.0);
+    let view = geom::bounds(
+        rects
+            .iter()
+            .zip(&m.tables)
+            .filter(|(_, t)| !t.hidden)
+            .map(|(r, _)| *r),
+        48.0,
+    );
     let mut s = String::new();
     open(&mut s, view, p.bg);
     let _ = writeln!(s, "<title>{}</title>", escape(&title(m)));
@@ -81,7 +88,7 @@ pub fn diagram(m: &Model, rects: &[Rect], shown: Shown, p: &Palette) -> String {
         "<g fill=\"none\" stroke-width=\"1.4\" {}>",
         paint("stroke", line)
     );
-    for r in &m.relations {
+    for r in m.relations.iter().filter(|r| !r.hidden) {
         let e = geom::edge(m, r, rects, shown);
         let _ = writeln!(
             s,
@@ -116,7 +123,7 @@ pub fn diagram(m: &Model, rects: &[Rect], shown: Shown, p: &Palette) -> String {
     }
     let _ = writeln!(s, "</g>");
 
-    for (i, t) in m.tables.iter().enumerate() {
+    for (i, t) in m.tables.iter().enumerate().filter(|(_, t)| !t.hidden) {
         let r = rects[i];
         let _ = writeln!(
             s,

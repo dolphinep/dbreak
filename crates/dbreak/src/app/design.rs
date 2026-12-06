@@ -462,14 +462,10 @@ impl DBreakApp {
             })
             .collect();
         v.canvas.design = true;
-        v.canvas.edge_selected = ds.sel_fk.and_then(|(t, f)| {
-            let ti = ds.doc.index_of(t)?;
-            let name = &ds.doc.tables[ti].fks.iter().find(|x| x.id == f)?.name;
-            ds.model
-                .relations
-                .iter()
-                .position(|r| r.from == ti && &r.name == name)
-        });
+        // X3: lines map to FKs by id (two FKs may share a name).
+        v.canvas.edge_selected = ds
+            .sel_fk
+            .and_then(|(_, f)| ds.model.relations.iter().position(|r| r.fk_id == Some(f)));
         let canvas_rect = ui.available_rect_before_wrap();
         let mut no_centers: Vec<Pos2> = Vec::new();
         let out = v.canvas.show(
@@ -502,10 +498,10 @@ impl DBreakApp {
             v.side = true;
         } else if let Some(k) = out.edge_clicked {
             let r = &ds.model.relations[k];
-            if let Some(t) = ds.doc.tables.get(r.from)
-                && let Some(f) = t.fks.iter().find(|f| f.name == r.name)
+            if let Some(f) = r.fk_id
+                && let Some(t) = ds.doc.fk_owner(f)
             {
-                ds.sel_fk = Some((t.id, f.id));
+                ds.sel_fk = Some((t, f));
                 v.canvas.selected.clear();
                 v.side = true;
             }
@@ -555,6 +551,8 @@ impl DBreakApp {
         fk_popup(ui, ds);
 
         // ---- record the change (one undo step per field / drag)
+        // FK flags follow the columns (null / unique edited in the table).
+        ds.doc.sync_fks();
         if !history_moved && ds.doc != before {
             ds.changed(before, edit_key, now);
         }

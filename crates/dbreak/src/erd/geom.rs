@@ -2,6 +2,14 @@
 //! card sizes, column row positions, edge curves and the crow's-foot marks.
 //! Everything is in world units (1 unit = 1 px at 100 %).
 
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "X3: the relation UI uses these from the next commit"
+    )
+)]
+
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 
 use super::model::{Cardinality, Model, Relation, Table};
@@ -191,13 +199,25 @@ fn seg_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 }
 
 /// Line and circle marks at both ends of a relation (information-engineering
-/// notation): the referenced end is "one" (‖, or ○| when the FK is
-/// nullable); the referencing end is a crow's foot for many, a bar for 1:1.
+/// notation). Each end has two marks: the maximum next to the card (bar =
+/// one, crow's foot = many) and the minimum further out (circle = zero,
+/// bar = one).
+///
+/// | end | min | max |
+/// |---|---|---|
+/// | parent (referenced) | circle when the FK is nullable, else bar | bar |
+/// | child 1:N | circle, bar when `child_required` | crow's foot |
+/// | child 1:1 | circle, bar when `child_required` | bar |
+/// | collapsed N:M, both ends | circle | crow's foot |
 #[derive(Default, Debug)]
 pub struct Marks {
     pub lines: Vec<[Pos2; 2]>,
     pub circles: Vec<(Pos2, f32)>,
 }
+
+/// Distance from the card edge of the max mark and of the min mark.
+const MAX_AT: f32 = 8.0;
+const MIN_AT: f32 = 17.0;
 
 pub fn marks(r: &Relation, e: &Edge) -> Marks {
     let mut m = Marks::default();
@@ -205,29 +225,51 @@ pub fn marks(r: &Relation, e: &Edge) -> Marks {
         let x = at.x + dir * d;
         m.lines.push([pos2(x, at.y - 6.0), pos2(x, at.y + 6.0)]);
     };
+    let circle = |m: &mut Marks, at: Pos2, dir: f32| {
+        m.circles.push((pos2(at.x + dir * MIN_AT, at.y), 4.0));
+    };
+    let foot = |m: &mut Marks, at: Pos2, dir: f32| {
+        let apex = pos2(at.x + dir * 12.0, at.y);
+        for dy in [-7.0, 0.0, 7.0] {
+            m.lines.push([apex, pos2(at.x, at.y + dy)]);
+        }
+    };
+    if r.cardinality == Cardinality::ManyToMany {
+        for (at, dir) in [(e.from, e.from_dir), (e.to, e.to_dir)] {
+            foot(&mut m, at, dir);
+            circle(&mut m, at, dir);
+        }
+        return m;
+    }
     // Referenced ("one") end.
-    bar(&mut m, e.to, e.to_dir, 8.0);
+    bar(&mut m, e.to, e.to_dir, MAX_AT);
     if r.optional {
-        m.circles
-            .push((pos2(e.to.x + e.to_dir * 17.0, e.to.y), 4.0));
+        circle(&mut m, e.to, e.to_dir);
     } else {
-        bar(&mut m, e.to, e.to_dir, 13.0);
+        bar(&mut m, e.to, e.to_dir, MIN_AT - 3.0);
     }
     // Referencing end.
     match r.cardinality {
-        Cardinality::OneToMany => {
-            let apex = pos2(e.from.x + e.from_dir * 14.0, e.from.y);
-            for dy in [-7.0, 0.0, 7.0] {
-                m.lines.push([apex, pos2(e.from.x, e.from.y + dy)]);
-            }
-            bar(&mut m, e.from, e.from_dir, 18.0);
-        }
-        Cardinality::OneToOne => {
-            bar(&mut m, e.from, e.from_dir, 8.0);
-            bar(&mut m, e.from, e.from_dir, 13.0);
-        }
+        Cardinality::OneToOne => bar(&mut m, e.from, e.from_dir, MAX_AT),
+        _ => foot(&mut m, e.from, e.from_dir),
+    }
+    if r.child_required {
+        bar(&mut m, e.from, e.from_dir, MIN_AT);
+    } else {
+        circle(&mut m, e.from, e.from_dir);
     }
     m
+}
+
+/// X3: the relation chip's centre (world units): the curve's midpoint.
+pub fn chip_center(e: &Edge) -> Pos2 {
+    e.at(0.5)
+}
+
+/// X3: the chip's size in screen pixels at zoom `z`; never below 18 × 14 so
+/// it stays a target when the diagram is fitted small.
+pub fn chip_size(z: f32) -> Vec2 {
+    vec2((30.0 * z).max(22.0), (17.0 * z).max(15.0))
 }
 
 /// Smallest rect holding every card (and a margin).
@@ -276,8 +318,102 @@ mod tests {
         assert_eq!(e.to.x, 200.0);
         assert!(e.distance(e.at(0.5)) < 0.5);
         let mk = marks(r, &e);
-        assert_eq!(mk.circles.len(), 1, "nullable FK: zero-or-one");
-        assert_eq!(mk.lines.len(), 1 + 3 + 1);
+        assert_eq!(mk.circles.len(), 2, "nullable FK + zero-or-many child");
+        assert_eq!(mk.lines.len(), 1 + 3);
+    }
+
+    /// (bars, crow's-foot lines, circles) at the parent and child ends.
+    fn ends(r: &Relation) -> ((usize, usize), (usize, usize, usize)) {
+        let e = bezier(pos2(0.0, 0.0), 1.0, pos2(300.0, 0.0), -1.0);
+        let mk = marks(r, &e);
+        let near_child = |p: Pos2| p.x < 150.0;
+        let bars = |child: bool| {
+            mk.lines
+                .iter()
+                .filter(|[a, b]| a.x == b.x && near_child(*a) == child)
+                .count()
+        };
+        let feet = mk
+            .lines
+            .iter()
+            .filter(|[a, b]| a.x != b.x && near_child(*a))
+            .count();
+        let circles = |child: bool| {
+            mk.circles
+                .iter()
+                .filter(|(c, _)| near_child(*c) == child)
+                .count()
+        };
+        (
+            (bars(false), circles(false)),
+            (bars(true), feet, circles(true)),
+        )
+    }
+
+    fn rel(cardinality: Cardinality, optional: bool, child_required: bool) -> Relation {
+        Relation {
+            name: "r".into(),
+            from: 0,
+            from_cols: vec!["a".into()],
+            to: 1,
+            to_cols: vec!["id".into()],
+            cardinality,
+            optional,
+            on_delete: "no action".into(),
+            on_update: "no action".into(),
+            fk_id: None,
+            child_required,
+            hidden: false,
+            junction: None,
+        }
+    }
+
+    #[test]
+    fn marks_one_to_many_required_fk_parent_bar_bar_child_circle_foot() {
+        let (parent, child) = ends(&rel(Cardinality::OneToMany, false, false));
+        assert_eq!(parent, (2, 0), "parent: bar + bar");
+        assert_eq!(child, (0, 3, 1), "child: circle + crow's foot");
+    }
+
+    #[test]
+    fn marks_nullable_fk_parent_circle_bar() {
+        let (parent, _) = ends(&rel(Cardinality::OneToMany, true, false));
+        assert_eq!(parent, (1, 1), "parent: circle + bar");
+    }
+
+    #[test]
+    fn marks_child_required_is_bar_and_crows_foot() {
+        let (_, child) = ends(&rel(Cardinality::OneToMany, false, true));
+        assert_eq!(child, (1, 3, 0), "child: bar + crow's foot");
+    }
+
+    #[test]
+    fn marks_one_to_one_child_bar_with_circle_or_bar() {
+        let (parent, child) = ends(&rel(Cardinality::OneToOne, false, false));
+        assert_eq!(parent, (2, 0));
+        assert_eq!(child, (1, 0, 1), "1:1 child: circle + bar");
+        let (_, child) = ends(&rel(Cardinality::OneToOne, true, true));
+        assert_eq!(child, (2, 0, 0), "1:1 required child: bar + bar");
+    }
+
+    #[test]
+    fn marks_collapsed_many_to_many_feet_both_ends() {
+        let mk = marks(
+            &rel(Cardinality::ManyToMany, true, false),
+            &bezier(pos2(0.0, 0.0), 1.0, pos2(300.0, 0.0), -1.0),
+        );
+        assert_eq!(mk.lines.len(), 6, "two crow's feet");
+        assert_eq!(mk.circles.len(), 2);
+    }
+
+    #[test]
+    fn chip_stays_a_target_at_any_zoom() {
+        let e = bezier(pos2(0.0, 0.0), 1.0, pos2(200.0, 40.0), -1.0);
+        assert_eq!(chip_center(&e), pos2(100.0, 20.0));
+        for z in [0.25, 0.3, 0.5, 1.0, 4.0] {
+            let s = chip_size(z);
+            assert!(s.x >= 18.0 && s.y >= 14.0, "zoom {z}: {s:?}");
+        }
     }
 
     #[test]

@@ -12,6 +12,14 @@
 //! Saved as `<workspace>/erd/<name>.design.json`: versioned, plain structs
 //! in declaration order (stable keys), vectors in user order.
 
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "X3: the relation UI uses these from the next commit"
+    )
+)]
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -352,6 +360,84 @@ pub struct DFk {
     pub on_delete: FkAction,
     #[serde(default)]
     pub on_update: FkAction,
+    /// X3: 1:1 = the FK columns are unique (column flag, unique index or
+    /// the primary key); 1:N otherwise. Kept equal to the columns by
+    /// [`Design::sync_fks`]; change it with [`Design::set_cardinality`].
+    #[serde(default)]
+    pub cardinality: Cardinality,
+    /// X3: every child row must have a parent = the FK columns are NOT
+    /// NULL. Kept equal to the columns; change it with
+    /// [`Design::set_parent_required`].
+    #[serde(default)]
+    pub parent_required: bool,
+    /// X3: documentation only: every parent has at least one child (SQL
+    /// cannot enforce it; it changes the child-end mark, emits no DDL).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub child_required: bool,
+}
+
+/// X3: which end of a relation line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    /// The referencing table (FK columns).
+    Child,
+    /// The referenced table (key columns).
+    Parent,
+}
+
+/// X3: `customer_id > customers.id` (DBML inline-ref operators).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineRef {
+    pub column: String,
+    /// `>` many-to-one, `<` one-to-many, `-` one-to-one, `<>` many-to-many.
+    pub op: String,
+    pub table: String,
+    pub target: String,
+}
+
+impl InlineRef {
+    /// `col > table.col`; the table may be `schema.table`. `None` when
+    /// the text is not one.
+    pub fn parse(text: &str) -> Option<InlineRef> {
+        let t = text.trim();
+        let (at, op) = ["<>", ">", "<", "-"]
+            .iter()
+            .filter_map(|op| t.find(op).map(|i| (i, *op)))
+            .min_by_key(|(i, op)| (*i, std::cmp::Reverse(op.len())))?;
+        let column = t[..at].trim();
+        let rest = t[at + op.len()..].trim();
+        let (table, target) = rest.rsplit_once('.')?;
+        let ident = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+        };
+        if !ident(column) || column.contains('.') || !ident(table) || !ident(target) {
+            return None;
+        }
+        Some(InlineRef {
+            column: column.to_owned(),
+            op: op.to_owned(),
+            table: table.to_owned(),
+            target: target.trim().to_owned(),
+        })
+    }
+}
+
+/// `customers` → `customer`, `categories` → `category` (FK column names).
+pub fn singular(name: &str) -> String {
+    if let Some(stem) = name.strip_suffix("ies") {
+        format!("{stem}y")
+    } else if ["sses", "xes", "ches", "shes"]
+        .iter()
+        .any(|e| name.ends_with(e))
+    {
+        name[..name.len() - 2].to_owned()
+    } else if name.ends_with("ss") || !name.ends_with('s') {
+        name.to_owned()
+    } else {
+        name[..name.len() - 1].to_owned()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -445,7 +531,9 @@ impl Design {
     }
 
     pub fn from_json(text: &str) -> Result<Self, String> {
-        let d: Design = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let mut d: Design = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        // Files from before X3 have no FK flags: derive them from the columns.
+        d.sync_fks();
         if d.version > VERSION {
             return Err(format!(
                 "design file version {} is newer than this build ({VERSION})",
@@ -595,10 +683,12 @@ impl Design {
                     ref_columns: refs,
                     on_delete: FkAction::from_code(&k.on_delete),
                     on_update: FkAction::from_code(&k.on_update),
+                    ..Default::default()
                 });
             }
         }
         d.tracked = d.tables.iter().map(DTable::qualified).collect();
+        d.sync_fks();
         d
     }
 
@@ -727,7 +817,379 @@ impl Design {
             ref_columns: vec![to.1],
             ..Default::default()
         });
+        self.sync_fks();
         Some(id)
+    }
+
+    pub fn fk(&self, tid: u32, fid: u32) -> Option<&DFk> {
+        self.table(tid)?.fks.iter().find(|f| f.id == fid)
+    }
+
+    pub fn fk_mut(&mut self, tid: u32, fid: u32) -> Option<&mut DFk> {
+        self.table_mut(tid)?.fks.iter_mut().find(|f| f.id == fid)
+    }
+
+    /// The table owning FK `fid`.
+    pub fn fk_owner(&self, fid: u32) -> Option<u32> {
+        self.tables
+            .iter()
+            .find(|t| t.fks.iter().any(|f| f.id == fid))
+            .map(|t| t.id)
+    }
+
+    /// Are FK `f`'s columns unique in `t` (flag, unique index or the PK)?
+    pub fn fk_unique(t: &DTable, f: &DFk) -> bool {
+        let own: BTreeSet<u32> = f.columns.iter().copied().collect();
+        if own.is_empty() {
+            return false;
+        }
+        let pk: BTreeSet<u32> = t.columns.iter().filter(|c| c.pk).map(|c| c.id).collect();
+        (own.len() == 1 && t.col(f.columns[0]).is_some_and(|c| c.unique))
+            || pk == own
+            || t.indexes
+                .iter()
+                .any(|i| i.unique && i.columns.iter().copied().collect::<BTreeSet<_>>() == own)
+    }
+
+    /// X3: re-derive every FK's `cardinality` and `parent_required` from
+    /// its columns (the columns are what the DDL is made of). Call after
+    /// edits that may touch columns (table editor, undo, load).
+    pub fn sync_fks(&mut self) {
+        for t in &mut self.tables {
+            let flags: Vec<(Cardinality, bool)> = t
+                .fks
+                .iter()
+                .map(|f| {
+                    let card = if Design::fk_unique(t, f) {
+                        Cardinality::OneToOne
+                    } else {
+                        Cardinality::OneToMany
+                    };
+                    let required = !f.columns.is_empty()
+                        && f.columns
+                            .iter()
+                            .all(|c| t.col(*c).is_some_and(|c| !c.nullable));
+                    (card, required)
+                })
+                .collect();
+            for (f, (card, required)) in t.fks.iter_mut().zip(flags) {
+                f.cardinality = card;
+                f.parent_required = required;
+            }
+        }
+    }
+
+    /// X3: 1:1 makes the FK columns unique (the column flag for one column,
+    /// a unique index for several); 1:N removes that again. N:M is
+    /// [`Design::make_many_to_many`].
+    pub fn set_cardinality(&mut self, tid: u32, fid: u32, card: Cardinality) -> Result<(), String> {
+        let idx_id = self.next_id;
+        let t = self.table_mut(tid).ok_or("no such table")?;
+        let f = t
+            .fks
+            .iter()
+            .find(|f| f.id == fid)
+            .ok_or("no such FK")?
+            .clone();
+        let own: BTreeSet<u32> = f.columns.iter().copied().collect();
+        let mut used_id = false;
+        match card {
+            Cardinality::ManyToMany => return Err("N:M needs a junction table".into()),
+            Cardinality::OneToOne => {
+                if !Design::fk_unique(t, &f) {
+                    if f.columns.len() == 1 {
+                        if let Some(c) = t.col_mut(f.columns[0]) {
+                            c.unique = true;
+                        }
+                    } else {
+                        let names = t.col_names(&f.columns).join("_");
+                        let name = format!("{}_{names}_key", t.name);
+                        t.indexes.push(DIndex {
+                            id: idx_id,
+                            name,
+                            columns: f.columns.clone(),
+                            unique: true,
+                            constraint: false,
+                        });
+                        used_id = true;
+                    }
+                }
+            }
+            Cardinality::OneToMany => {
+                let pk: BTreeSet<u32> = t.columns.iter().filter(|c| c.pk).map(|c| c.id).collect();
+                if pk == own {
+                    return Err(
+                        "the FK columns are the primary key, so the relation stays 1:1".into(),
+                    );
+                }
+                if f.columns.len() == 1
+                    && let Some(c) = t.col_mut(f.columns[0])
+                {
+                    c.unique = false;
+                }
+                t.indexes.retain(|i| {
+                    !(i.unique && i.columns.iter().copied().collect::<BTreeSet<_>>() == own)
+                });
+            }
+        }
+        if used_id {
+            self.next_id += 1;
+        }
+        self.sync_fks();
+        Ok(())
+    }
+
+    /// X3: "every child must have a parent" = NOT NULL FK columns.
+    pub fn set_parent_required(
+        &mut self,
+        tid: u32,
+        fid: u32,
+        required: bool,
+    ) -> Result<(), String> {
+        let t = self.table_mut(tid).ok_or("no such table")?;
+        let cols = t
+            .fks
+            .iter()
+            .find(|f| f.id == fid)
+            .ok_or("no such FK")?
+            .columns
+            .clone();
+        if !required && cols.iter().any(|c| t.col(*c).is_some_and(|c| c.pk)) {
+            return Err("a primary key column cannot be NULL".into());
+        }
+        for c in cols {
+            if let Some(c) = t.col_mut(c) {
+                c.nullable = !required;
+            }
+        }
+        self.sync_fks();
+        Ok(())
+    }
+
+    pub fn remove_fk(&mut self, tid: u32, fid: u32) {
+        if let Some(t) = self.table_mut(tid) {
+            t.fks.retain(|f| f.id != fid);
+        }
+    }
+
+    /// The single primary-key column of table `tid`: (id, type as an FK
+    /// column wants it: `serial` → `integer`).
+    fn pk_for_ref(&self, tid: u32) -> Option<(u32, PType, String)> {
+        let t = self.table(tid)?;
+        let pks: Vec<&DColumn> = t.columns.iter().filter(|c| c.pk).collect();
+        let [pk] = pks.as_slice() else {
+            return None;
+        };
+        let (ty, raw) = match (pk.ty, pk.raw.trim()) {
+            (PType::Serial, "") => (PType::Integer, String::new()),
+            (PType::BigSerial, "") => (PType::BigInt, String::new()),
+            (_, raw) if !raw.is_empty() => {
+                let base = match norm_type(raw).as_str() {
+                    "serial" => "integer".to_owned(),
+                    "bigserial" => "bigint".to_owned(),
+                    other => other.to_owned(),
+                };
+                (PType::parse(&base), base)
+            }
+            (ty, _) => (ty, String::new()),
+        };
+        Some((pk.id, ty, raw))
+    }
+
+    /// A column `name` in table `tid` (made when missing, nullable, typed
+    /// like `like`'s primary key). Returns its id.
+    fn ensure_fk_column(&mut self, tid: u32, name: &str, like: u32) -> Option<u32> {
+        if let Some(c) = self.table(tid)?.columns.iter().find(|c| c.name == name) {
+            return Some(c.id);
+        }
+        let (_, ty, raw) = self.pk_for_ref(like)?;
+        let id = self.fresh_id();
+        self.table_mut(tid)?.columns.push(DColumn {
+            id,
+            name: name.to_owned(),
+            ty,
+            raw,
+            nullable: true,
+            ..Default::default()
+        });
+        Some(id)
+    }
+
+    /// X3 `R` / drop on a card header: `child` references `parent`'s
+    /// primary key through `<parent singular>_<pk>` (made if missing).
+    pub fn add_relation(&mut self, child: u32, parent: u32) -> Option<u32> {
+        let (pk, _, _) = self.pk_for_ref(parent)?;
+        let p = self.table(parent)?;
+        let col = format!("{}_{}", singular(&p.name), p.col(pk)?.name);
+        let c = self.ensure_fk_column(child, &col, parent)?;
+        self.add_fk((child, c), (parent, pk))
+    }
+
+    /// X3 N:M: a junction table `a_b` with `<a>_id` + `<b>_id` (typed like
+    /// the primary keys, NOT NULL, together the primary key), two FKs with
+    /// on delete cascade, placed between the cards. Returns its id.
+    pub fn add_junction(&mut self, a: u32, b: u32, name: Option<&str>) -> Option<u32> {
+        let (ta, tb) = (self.table(a)?.clone(), self.table(b)?.clone());
+        let (pa, tya, rawa) = self.pk_for_ref(a)?;
+        let (pb, tyb, rawb) = self.pk_for_ref(b)?;
+        let base = name
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{}_{}", ta.name, tb.name));
+        let jname = self.unique_table_name(&base);
+        let mut ca = format!("{}_{}", singular(&ta.name), ta.col(pa)?.name);
+        let mut cb = format!("{}_{}", singular(&tb.name), tb.col(pb)?.name);
+        if ca == cb {
+            ca = format!("{ca}_a");
+            cb = format!("{cb}_b");
+        }
+        let (jid, ida, idb) = (self.fresh_id(), self.fresh_id(), self.fresh_id());
+        let col = |id, name: String, ty, raw| DColumn {
+            id,
+            name,
+            ty,
+            raw,
+            nullable: false,
+            pk: true,
+            ..Default::default()
+        };
+        let pos = [
+            ((ta.pos[0] + tb.pos[0]) / 2.0).round(),
+            ((ta.pos[1] + tb.pos[1]) / 2.0 + 140.0).round(),
+        ];
+        self.tables.push(DTable {
+            id: jid,
+            schema: self.schema.clone(),
+            name: jname,
+            columns: vec![col(ida, ca, tya, rawa), col(idb, cb, tyb, rawb)],
+            pos,
+            ..Default::default()
+        });
+        for (c, t, p) in [(ida, a, pa), (idb, b, pb)] {
+            let f = self.add_fk((jid, c), (t, p))?;
+            if let Some(f) = self.fk_mut(jid, f) {
+                f.on_delete = FkAction::Cascade;
+            }
+        }
+        self.sync_fks();
+        Some(jid)
+    }
+
+    /// X3: turn the FK `child → parent` into N:M: a junction table between
+    /// the two, and the FK itself goes (its column stays, data is never
+    /// dropped by this). One document edit, so one undo step.
+    pub fn make_many_to_many(&mut self, tid: u32, fid: u32, name: Option<&str>) -> Option<u32> {
+        let parent = self.fk(tid, fid)?.ref_table;
+        let j = self.add_junction(tid, parent, name)?;
+        self.remove_fk(tid, fid);
+        Some(j)
+    }
+
+    /// X3 Flip direction: `child.x → parent.pk` becomes `parent.<child>_id
+    /// → child.pk` (the column is made when missing); the old FK goes, its
+    /// column stays. Needs a single-column primary key on the child.
+    pub fn flip_fk(&mut self, tid: u32, fid: u32) -> Option<u32> {
+        let parent = self.fk(tid, fid)?.ref_table;
+        let f = self.add_relation(parent, tid)?;
+        self.remove_fk(tid, fid);
+        Some(f)
+    }
+
+    /// The column [`Design::flip_fk`] would add, if any (to ask first).
+    pub fn flip_adds_column(&self, tid: u32, fid: u32) -> Option<String> {
+        let parent = self.table(self.fk(tid, fid)?.ref_table)?;
+        let child = self.table(tid)?;
+        let (pk, _, _) = self.pk_for_ref(tid)?;
+        let col = format!("{}_{}", singular(&child.name), child.col(pk)?.name);
+        (!parent.columns.iter().any(|c| c.name == col)).then(|| format!("{}.{col}", parent.name))
+    }
+
+    /// X3: drag an end of a line onto another column. The child end moves
+    /// within the child table; the parent end may move to any table.
+    /// Single-column FKs only.
+    pub fn retarget_fk(
+        &mut self,
+        tid: u32,
+        fid: u32,
+        end: End,
+        to: (u32, u32),
+    ) -> Result<(), String> {
+        let f = self.fk(tid, fid).ok_or("no such FK")?.clone();
+        if f.columns.len() != 1 {
+            return Err("only single-column keys can be re-attached".into());
+        }
+        self.table(to.0)
+            .and_then(|t| t.col(to.1))
+            .ok_or("no such column")?;
+        match end {
+            End::Child => {
+                if to.0 != tid {
+                    return Err("the FK column must stay in its table".into());
+                }
+                let fk = self.fk_mut(tid, fid).ok_or("no such FK")?;
+                fk.columns = vec![to.1];
+            }
+            End::Parent => {
+                let fk = self.fk_mut(tid, fid).ok_or("no such FK")?;
+                fk.ref_table = to.0;
+                fk.ref_columns = vec![to.1];
+            }
+        }
+        self.sync_fks();
+        Ok(())
+    }
+
+    /// X3 "Add relation" box of table `tid`: `customer_id > customers.id`
+    /// (`>` this column references that one, `-` the same and unique, `<`
+    /// that column references this one, `<>` a junction table). Missing FK
+    /// columns are made. Returns the new FK's (table, fk) or the junction
+    /// table's id as (junction, 0).
+    pub fn apply_inline_ref(&mut self, tid: u32, text: &str) -> Result<(u32, u32), String> {
+        let r = InlineRef::parse(text)
+            .ok_or("write it like  customer_id > customers.id  (> < - <>)")?;
+        let other = self
+            .tables
+            .iter()
+            .find(|t| t.name == r.table || t.qualified() == r.table)
+            .map(|t| t.id)
+            .ok_or_else(|| format!("no table {}", r.table))?;
+        let col_of = |d: &Design, t: u32, name: &str| {
+            d.table(t)
+                .and_then(|t| t.columns.iter().find(|c| c.name == name))
+                .map(|c| c.id)
+        };
+        match r.op.as_str() {
+            "<>" => self
+                .add_junction(tid, other, None)
+                .map(|j| (j, 0))
+                .ok_or_else(|| "both tables need a one-column primary key".into()),
+            "<" => {
+                let mine = col_of(self, tid, &r.column)
+                    .ok_or_else(|| format!("no column {}", r.column))?;
+                let theirs = self
+                    .ensure_fk_column(other, &r.target, tid)
+                    .ok_or("cannot make the column")?;
+                let f = self
+                    .add_fk((other, theirs), (tid, mine))
+                    .ok_or("not added")?;
+                Ok((other, f))
+            }
+            op => {
+                let target = col_of(self, other, &r.target)
+                    .ok_or_else(|| format!("no column {}.{}", r.table, r.target))?;
+                let mine = self
+                    .ensure_fk_column(tid, &r.column, other)
+                    .ok_or("cannot make the column")?;
+                let f = self
+                    .add_fk((tid, mine), (other, target))
+                    .ok_or("not added")?;
+                if op == "-" {
+                    self.set_cardinality(tid, f, Cardinality::OneToOne)?;
+                }
+                Ok((tid, f))
+            }
+        }
     }
 
     /// The design as the ERD model the canvas draws (indexed like `tables`).
@@ -779,26 +1241,30 @@ impl Design {
                 let Some(to) = self.index_of(f.ref_table) else {
                     continue;
                 };
-                let cols: Vec<&DColumn> = f.columns.iter().filter_map(|c| t.col(*c)).collect();
-                let single_unique = cols.len() == 1
-                    && (cols[0].unique || {
-                        let pk = t.pk();
-                        pk.len() == 1 && pk[0] == cols[0].name
-                    });
+                // Derived here too, so an unsynced document still draws right.
+                let unique = Design::fk_unique(t, f);
+                let optional = f
+                    .columns
+                    .iter()
+                    .any(|c| t.col(*c).is_none_or(|c| c.nullable));
                 m.relations.push(Relation {
                     name: f.name.clone(),
                     from,
                     from_cols: t.col_names(&f.columns),
                     to,
                     to_cols: self.tables[to].col_names(&f.ref_columns),
-                    cardinality: if single_unique {
+                    cardinality: if unique {
                         Cardinality::OneToOne
                     } else {
                         Cardinality::OneToMany
                     },
-                    optional: cols.iter().all(|c| c.nullable),
+                    optional,
                     on_delete: f.on_delete.sql().to_owned(),
                     on_update: f.on_update.sql().to_owned(),
+                    fk_id: Some(f.id),
+                    child_required: f.child_required,
+                    hidden: false,
+                    junction: None,
                 });
             }
         }
@@ -1728,6 +2194,317 @@ pub(crate) mod tests {
             "CURRENT_TIMESTAMP"
         );
         assert_eq!(default_expr(Engine::Postgres, "'x'::text"), "'x'::text");
+    }
+
+    fn pg(ch: &[Change]) -> Vec<String> {
+        super::super::ddl_gen::ddl_for(ch, crate::driver::dialect(Engine::Postgres))
+            .into_iter()
+            .map(|s| s.sql)
+            .collect()
+    }
+
+    fn orders_fk(d: &Design) -> (u32, u32) {
+        let o = tid(d, "orders");
+        (o, d.table(o).unwrap().fks[0].id)
+    }
+
+    #[test]
+    fn seeded_fk_flags_come_from_the_columns() {
+        let (d, _) = seeded();
+        let (o, f) = orders_fk(&d);
+        let fk = d.fk(o, f).unwrap();
+        assert_eq!(fk.cardinality, Cardinality::OneToMany);
+        assert!(fk.parent_required, "customer_id is NOT NULL");
+        // A file from before X3 (no flags) gets them on load.
+        let text = d
+            .to_json()
+            .replace("\"parent_required\": true", "\"parent_required\": false");
+        let back = Design::from_json(&text).unwrap();
+        assert!(back.fk(o, f).unwrap().parent_required);
+    }
+
+    #[test]
+    fn one_to_many_to_one_to_one_is_one_add_unique() {
+        let (cur, mut d) = seeded();
+        let (o, f) = orders_fk(&d);
+        d.set_cardinality(o, f, Cardinality::OneToOne).unwrap();
+        assert_eq!(d.fk(o, f).unwrap().cardinality, Cardinality::OneToOne);
+        let ch = diff(&cur, &d);
+        assert_eq!(ch.len(), 1, "{ch:#?}");
+        assert!(
+            matches!(&ch[0], Change::AlterColumn { old, new, .. } if !old.unique && new.unique)
+        );
+        let sql = pg(&ch);
+        assert_eq!(
+            sql,
+            vec![
+                "alter table shop.orders add constraint orders_customer_id_key unique (customer_id)"
+            ]
+        );
+        assert_eq!(d.to_model().relations[0].cardinality, Cardinality::OneToOne);
+    }
+
+    #[test]
+    fn one_to_one_to_one_to_many_is_one_drop_unique() {
+        let mut tables = shop();
+        tables[1].constraints.push(ConstraintInfo {
+            name: "orders_customer_id_key".into(),
+            kind: "u".into(),
+            columns: vec!["customer_id".into()],
+            ..Default::default()
+        });
+        let cur = Design::from_schema("shop", Engine::Postgres, "shop", &tables);
+        let mut d = cur.clone();
+        let (o, f) = orders_fk(&d);
+        assert_eq!(d.fk(o, f).unwrap().cardinality, Cardinality::OneToOne);
+        d.set_cardinality(o, f, Cardinality::OneToMany).unwrap();
+        let ch = diff(&cur, &d);
+        assert_eq!(ch.len(), 1, "{ch:#?}");
+        assert_eq!(
+            pg(&ch),
+            vec!["alter table shop.orders drop constraint orders_customer_id_key"]
+        );
+    }
+
+    #[test]
+    fn composite_fk_one_to_one_is_a_unique_index() {
+        let mut d = Design::new("x", Engine::Postgres, "app");
+        let a = d.add_table([0.0, 0.0]);
+        let b = d.add_table([0.0, 0.0]);
+        let (x, y) = (d.add_column(b).unwrap(), d.add_column(b).unwrap());
+        let (ax, ay) = (d.table(a).unwrap().columns[0].id, d.add_column(a).unwrap());
+        d.table_mut(a).unwrap().col_mut(ay).unwrap().pk = true;
+        let f = d.add_fk((b, x), (a, ax)).unwrap();
+        let fk = d.fk_mut(b, f).unwrap();
+        fk.columns.push(y);
+        fk.ref_columns.push(ay);
+        let before = d.clone();
+        d.set_cardinality(b, f, Cardinality::OneToOne).unwrap();
+        let ch = diff(&before, &d);
+        assert!(
+            matches!(&ch[..], [Change::AddIndex { index, .. }] if index.unique),
+            "{ch:#?}"
+        );
+        d.set_cardinality(b, f, Cardinality::OneToMany).unwrap();
+        assert!(diff(&before, &d).is_empty());
+        // FK columns that are the primary key cannot be 1:N.
+        let j = d.add_junction(a, b, None);
+        assert!(j.is_none(), "b has no one-column primary key");
+    }
+
+    #[test]
+    fn parent_required_toggles_not_null_per_dialect() {
+        let (cur, mut d) = seeded();
+        let (o, f) = orders_fk(&d);
+        d.set_parent_required(o, f, false).unwrap();
+        assert!(!d.fk(o, f).unwrap().parent_required);
+        let ch = diff(&cur, &d);
+        assert!(matches!(&ch[..], [Change::AlterColumn { new, .. }] if new.nullable));
+        assert_eq!(
+            pg(&ch),
+            vec!["alter table shop.orders\n    alter column customer_id drop not null"]
+        );
+        let my = super::super::ddl_gen::ddl_for(&ch, crate::driver::dialect(Engine::Mysql));
+        assert!(
+            my[0].sql.contains("modify column customer_id integer"),
+            "{my:?}"
+        );
+        let lite = super::super::ddl_gen::ddl_for(&ch, crate::driver::dialect(Engine::Sqlite));
+        assert!(
+            !lite[0].runnable && lite[0].sql.contains("rebuild"),
+            "{lite:?}"
+        );
+        // And back on: SET NOT NULL.
+        let cur2 = d.clone();
+        d.set_parent_required(o, f, true).unwrap();
+        assert!(pg(&diff(&cur2, &d))[0].ends_with("set not null"));
+    }
+
+    #[test]
+    fn many_to_many_builds_a_junction_in_one_edit() {
+        let (cur, mut d) = seeded();
+        let (o, f) = orders_fk(&d);
+        let j = d.make_many_to_many(o, f, None).unwrap();
+        let jt = d.table(j).unwrap();
+        assert_eq!(jt.name, "orders_customers");
+        assert_eq!(jt.pk(), vec!["order_id", "customer_id"]);
+        assert!(jt.fks.iter().all(|f| f.on_delete == FkAction::Cascade));
+        let ch = diff(&cur, &d);
+        let creates: Vec<&NewTable> = ch
+            .iter()
+            .filter_map(|c| match c {
+                Change::CreateTable(n) => Some(n),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(creates.len(), 1);
+        assert_eq!(creates[0].fks.len(), 2, "both FKs inline: parents exist");
+        assert_eq!(
+            ch.iter()
+                .filter(|c| matches!(c, Change::DropFk { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(ch.len(), 2, "{ch:#?}");
+        // Drawn collapsed, the junction is one N:M line.
+        let mut m = d.to_model();
+        assert_eq!(m.junctions().len(), 1);
+        m.collapse_junctions();
+        let nm: Vec<&Relation> = m.relations.iter().filter(|r| !r.hidden).collect();
+        assert_eq!(nm.len(), 1);
+        assert_eq!(nm[0].cardinality, Cardinality::ManyToMany);
+        assert!(
+            m.tables
+                .iter()
+                .any(|t| t.hidden && t.name == "orders_customers")
+        );
+    }
+
+    #[test]
+    fn junction_detection_needs_pk_of_both_fks_and_no_extra_columns() {
+        let mut d = chain();
+        let (a, b) = (tid(&d, "a"), tid(&d, "b"));
+        let j = d.add_junction(a, b, Some("a_b")).unwrap();
+        assert_eq!(d.to_model().junctions().len(), 1);
+        let at = d.add_column(j).unwrap();
+        d.table_mut(j).unwrap().col_mut(at).unwrap().ty = PType::TimestampTz;
+        assert_eq!(d.to_model().junctions().len(), 1, "a timestamp is fine");
+        d.table_mut(j).unwrap().col_mut(at).unwrap().ty = PType::Text;
+        assert!(
+            d.to_model().junctions().is_empty(),
+            "a payload column is not"
+        );
+    }
+
+    #[test]
+    fn two_fks_with_the_same_name_map_to_their_own_lines() {
+        let (_, mut d) = seeded();
+        let (o, f1) = orders_fk(&d);
+        let c = d.add_column(o).unwrap();
+        let cu = tid(&d, "customers");
+        let pk = cid(&d, "customers", "id");
+        let f2 = d.add_fk((o, c), (cu, pk)).unwrap();
+        d.fk_mut(o, f2).unwrap().name = d.fk(o, f1).unwrap().name.clone();
+        let m = d.to_model();
+        let ids: Vec<Option<u32>> = m.relations.iter().map(|r| r.fk_id).collect();
+        assert_eq!(ids, vec![Some(f1), Some(f2)]);
+        assert_eq!(m.relations[1].from_cols, vec!["column"]);
+        assert_eq!(d.fk_owner(f2), Some(o));
+    }
+
+    #[test]
+    fn dragging_the_child_end_to_another_column_drops_and_adds() {
+        let (cur, mut d) = seeded();
+        let (o, f) = orders_fk(&d);
+        let billing = d.add_column(o).unwrap();
+        d.table_mut(o).unwrap().col_mut(billing).unwrap().name = "billing_id".into();
+        let cur = {
+            let mut c = cur;
+            let t = c.tables.iter_mut().find(|t| t.name == "orders").unwrap();
+            let col = d.table(o).unwrap().col(billing).unwrap().clone();
+            t.columns.push(DColumn {
+                origin: Some("billing_id".into()),
+                ..col
+            });
+            c
+        };
+        d.retarget_fk(o, f, End::Child, (o, billing)).unwrap();
+        let labels: Vec<String> = diff(&cur, &d).iter().map(Change::label).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "− fk orders_customer_id_fkey",
+                "+ fk orders_customer_id_fkey"
+            ]
+        );
+        let cu = tid(&d, "customers");
+        assert!(
+            d.retarget_fk(o, f, End::Child, (cu, cid(&d, "customers", "email")))
+                .is_err()
+        );
+        d.retarget_fk(o, f, End::Parent, (cu, cid(&d, "customers", "email")))
+            .unwrap();
+        assert_eq!(
+            d.fk(o, f).unwrap().ref_columns,
+            vec![cid(&d, "customers", "email")]
+        );
+    }
+
+    #[test]
+    fn inline_refs_parse_and_create_fks() {
+        let r = InlineRef::parse(" customer_id > shop.customers.id ").unwrap();
+        assert_eq!(
+            (
+                r.column.as_str(),
+                r.op.as_str(),
+                r.table.as_str(),
+                r.target.as_str()
+            ),
+            ("customer_id", ">", "shop.customers", "id")
+        );
+        assert_eq!(InlineRef::parse("a <> b.id").unwrap().op, "<>");
+        assert!(InlineRef::parse("nonsense").is_none());
+        assert!(InlineRef::parse("a > b").is_none());
+
+        let mut d = chain();
+        let (a, c) = (tid(&d, "a"), tid(&d, "c"));
+        let (t, f) = d.apply_inline_ref(c, "a_id > a.id").unwrap();
+        assert_eq!(t, c);
+        let fk = d.fk(c, f).unwrap().clone();
+        assert_eq!(fk.ref_table, a);
+        let col = d.table(c).unwrap().col(fk.columns[0]).unwrap();
+        assert_eq!((col.name.as_str(), col.ty), ("a_id", PType::Integer));
+        let (_, f) = d.apply_inline_ref(c, "solo_id - a.id").unwrap();
+        assert_eq!(d.fk(c, f).unwrap().cardinality, Cardinality::OneToOne);
+        let (t, _) = d.apply_inline_ref(a, "id < c.parent_a").unwrap();
+        assert_eq!(t, c);
+        assert!(d.apply_inline_ref(a, "x > nope.id").is_err());
+        let (j, _) = d.apply_inline_ref(a, "id <> c.id").unwrap();
+        assert_eq!(d.table(j).unwrap().name, "a_c");
+    }
+
+    #[test]
+    fn add_relation_and_flip_make_the_fk_column() {
+        let mut d = chain();
+        let (a, c) = (tid(&d, "a"), tid(&d, "c"));
+        d.table_mut(a).unwrap().name = "customers".into();
+        let f = d.add_relation(c, a).unwrap();
+        let col = d
+            .table(c)
+            .unwrap()
+            .col(d.fk(c, f).unwrap().columns[0])
+            .unwrap();
+        assert_eq!(col.name, "customer_id");
+        assert_eq!(d.flip_adds_column(c, f).as_deref(), Some("customers.c_id"));
+        let g = d.flip_fk(c, f).unwrap();
+        assert!(d.fk(c, f).is_none());
+        assert_eq!(d.fk(a, g).unwrap().ref_table, c);
+        assert_eq!(singular("categories"), "category");
+        assert_eq!(singular("addresses"), "address");
+        assert_eq!(singular("glass"), "glass");
+    }
+
+    #[test]
+    fn find_path_and_copy_join() {
+        let d = chain();
+        let m = d.to_model();
+        let (a, c) = (
+            m.tables.iter().position(|t| t.name == "a").unwrap(),
+            m.tables.iter().position(|t| t.name == "c").unwrap(),
+        );
+        let path = m.path(c, a).unwrap();
+        assert_eq!(path.len(), 2);
+        assert!(
+            path.iter().all(|(_, fwd)| *fwd),
+            "c → b → a walks child to parent"
+        );
+        let sql = m.join_sql(c, &path, &|s| s.to_owned());
+        assert_eq!(
+            sql,
+            "select *\nfrom app.c\njoin app.b on c.column = b.id\njoin app.a on b.column = a.id"
+        );
+        assert_eq!(m.path(a, c).unwrap().len(), 2);
+        assert!(m.path(a, a).is_none());
     }
 
     #[test]
