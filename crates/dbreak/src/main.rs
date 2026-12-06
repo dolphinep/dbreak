@@ -4,18 +4,18 @@
 //! a SQL console with completion, an editable paged grid and DDL views,
 //! talking to PostgreSQL.
 
+use dbreak_ai as ai;
 use dbreak_config::{env, secrets, snippets, workspace};
 use dbreak_core::{
     celledit, chartspec, complete, datanav, ddl, editing, export, find, format, import, lint,
-    logging, model, parsecheck, plan, plangraph, sql, suggest, view,
+    logging, parsecheck, plan, plangraph, sql, suggest, view,
 };
 use dbreak_driver as driver;
 use dbreak_erd::{datagen, erd};
+use dbreak_mcp as mcp;
 
-mod ai;
 mod app;
 mod keymap;
-mod mcp;
 mod theme;
 mod ui;
 

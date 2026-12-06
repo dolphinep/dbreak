@@ -962,10 +962,12 @@ dependencies = [
  "anyhow",
  "bytes",
  "chrono",
+ "dbreak-ai",
  "dbreak-config",
  "dbreak-core",
  "dbreak-driver",
  "dbreak-erd",
+ "dbreak-mcp",
  "dbreak-term",
  "ecolor",
  "eframe",
@@ -1000,6 +1002,18 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "dbreak-ai"
+version = "0.1.0"
+dependencies = [
+ "dbreak-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1065,6 +1079,25 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlparser",
+]
+
+[[package]]
+name = "dbreak-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dbreak-ai",
+ "dbreak-config",
+ "dbreak-core",
+ "dbreak-driver",
+ "dbreak-erd",
+ "hyper",
+ "hyper-util",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
