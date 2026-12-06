@@ -451,7 +451,7 @@ impl DBreakApp {
                 if let Some((ci, ti)) = self.find_result(result) {
                     let prev = self.active;
                     self.active = ci;
-                    self.submit_checked(ti, true);
+                    self.submit_checked(ti, true, None);
                     self.active = if prev < self.consoles.len() { prev } else { ci };
                 }
             }

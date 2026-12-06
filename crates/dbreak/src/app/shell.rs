@@ -1468,6 +1468,31 @@ impl DBreakApp {
             if c.in_tx {
                 ui.label(small("· transaction open".into(), p.yolk_text));
             }
+            // X9: exports in flight, from any console, with Cancel.
+            for t in self.consoles.iter().flat_map(|c| &c.tabs) {
+                if let Some(job) = &t.export {
+                    w::vsep(ui);
+                    ui.spinner();
+                    ui.label(small(
+                        format!("{}  export {}: {}", icon::EXPORT, job.label, job.progress()),
+                        p.accent_text,
+                    ))
+                    .on_hover_text(format!(
+                        "{}\nwritten to a .partial file, renamed when complete",
+                        t.title
+                    ));
+                    if ui
+                        .add(
+                            egui::Button::new(small(icon::STOP.into(), p.text_dim))
+                                .frame_when_inactive(false),
+                        )
+                        .on_hover_text("Cancel the export (nothing is saved)")
+                        .clicked()
+                    {
+                        job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
             if let Some(t) = c.tabs.get(c.active_tab) {
                 w::vsep(ui);
                 let what = if t.running {

@@ -33,6 +33,8 @@ mod appearance;
 mod assistant;
 #[path = "views/chart.rs"]
 mod chart;
+#[path = "views/commit_preview.rs"]
+mod commit_preview;
 #[path = "views/compare.rs"]
 mod compare;
 #[path = "views/confirm.rs"]
@@ -116,6 +118,7 @@ mod results_ui;
 mod screenshot;
 use action::{ChainAction, ConsoleAction};
 use assistant::{Ask, Assistant};
+use commit_preview::CommitPreview;
 use confirm::{Check, Confirm};
 use console_state::*;
 use edits::*;
@@ -224,6 +227,8 @@ pub struct DBreakApp {
     pw_prompt: Option<sources::PwPrompt>,
     /// W1a: the confirmation dialog in front of a risky write.
     confirm: Option<Confirm>,
+    /// X9: the commit preview in front of a grid Submit.
+    commit_preview: Option<CommitPreview>,
     /// W1a: the Export window.
     export_dlg: Option<export_dialog::ExportDialog>,
     /// Last folder chosen in a save dialog (settings.json; "" = Downloads).
@@ -646,6 +651,7 @@ impl DBreakApp {
             about_open: false,
             pw_prompt: None,
             confirm: None,
+            commit_preview: None,
             export_dlg: None,
             export_dir: settings_export_dir,
             persist,
@@ -928,6 +934,7 @@ impl eframe::App for DBreakApp {
         self.migrations_window(&ctx);
         self.export_migration_window(&ctx);
         self.confirm_window(&ctx);
+        self.commit_preview_window(&ctx);
         self.related_window(&ctx);
         self.viewer_io();
         self.cheat_sheet_window(&ctx);
@@ -1353,5 +1360,86 @@ mod tests {
         assert_eq!(find_table_tab(all, "dev", "public", "menu"), None);
         assert_eq!(find_table_tab(all, "qa", "shop", "menu"), None);
         assert_eq!(find_table_tab(all, "dev", "shop", "orders"), None);
+    }
+
+    /// X9: three-column table with a primary key `a`, or none.
+    fn edit_tab(pk: &[&str], cols: &[&str]) -> ResultTab {
+        let mut t = table_tab("dev", "public", "menu", false);
+        let col = |n: &str| db::Column {
+            name: n.into(),
+            type_name: "text".into(),
+            kind: TypeKind::Text,
+        };
+        let row = |v: &str| cols.iter().map(|c| Some(format!("{v}{c}"))).collect();
+        t.page = Some(Page {
+            columns: cols.iter().map(|c| col(c)).collect(),
+            rows: vec![row("1"), row("2"), row("3"), row("4")],
+            offset: 0,
+            page_size: 500,
+            total: 4,
+            precise: true,
+        });
+        t.pk = Some(pk.iter().map(|s| (*s).to_owned()).collect());
+        t
+    }
+
+    #[test]
+    fn tables_without_a_primary_key_refuse_grid_edits() {
+        let d: &'static dyn db::Dialect = &dbreak_core::dialect::mysql::MYSQL;
+        // No PK and no row id: not editable, and Submit says why.
+        let mut t = edit_tab(&[], &["a", "b"]);
+        t.pending.cells.insert((0, 1), Some("x".into()));
+        assert!(!t.editable());
+        let why = t.no_row_identity().unwrap();
+        assert!(why.contains("no primary key"), "{why}");
+        assert_eq!(build_dml(&t, d).unwrap_err(), why);
+        // A PostgreSQL table without a PK opened from the explorer carries
+        // ctid: rows can be told apart, edits are allowed.
+        let t = edit_tab(&[], &["a", "b", "ctid"]);
+        assert!(t.no_row_identity().is_none() && t.editable());
+        // With a PK: editable.
+        let t = edit_tab(&["a"], &["a", "b"]);
+        assert!(t.no_row_identity().is_none() && t.editable());
+    }
+
+    #[test]
+    fn partial_submit_keeps_unchecked_edits_staged() {
+        let d: &'static dyn db::Dialect = &dbreak_core::dialect::postgres::PG;
+        let s = |v: &str| Some(v.to_owned());
+        let mut t = edit_tab(&["a"], &["a", "b"]);
+        t.pending.deleted.insert(0);
+        t.pending.cells.insert((1, 1), s("one"));
+        t.pending.cells.insert((3, 1), s("three"));
+        t.pending.inserted.push(vec![s("9a"), s("9b")]);
+        t.pending.inserted_after.push(Some(2));
+        let tagged = build_dml_tagged(&t, d).unwrap();
+        let origins: Vec<Origin> = tagged.iter().map(|(o, _)| *o).collect();
+        assert_eq!(
+            origins,
+            [
+                Origin::Delete(0),
+                Origin::Update(1),
+                Origin::Update(3),
+                Origin::Insert(0)
+            ]
+        );
+        assert!(tagged.iter().all(|(_, d)| d.expected == 1));
+        // Send the delete and the first update; keep the rest staged.
+        let sent: BTreeSet<Origin> = [Origin::Delete(0), Origin::Update(1)].into();
+        apply_submitted(&mut t, &sent);
+        let page = t.page.as_ref().unwrap();
+        assert_eq!(page.rows.len(), 3, "deleted row left the page");
+        assert_eq!(page.rows[0][1], s("one"), "update written, row shifted up");
+        assert_eq!(page.total, 3);
+        // The kept update moved from row 3 to row 2; the insert stays.
+        assert_eq!(t.pending.cells.len(), 1);
+        assert_eq!(t.pending.cells.get(&(2, 1)), Some(&s("three")));
+        assert!(t.pending.deleted.is_empty());
+        assert_eq!(t.pending.inserted.len(), 1);
+        assert_eq!(t.pending.inserted_after, vec![Some(1)]);
+        // What is left still builds to the right statements.
+        let rest = build_dml(&t, d).unwrap();
+        assert_eq!(rest.len(), 2);
+        assert!(rest[0].preview.contains("'three'") && rest[0].preview.contains("'4a'"));
     }
 }

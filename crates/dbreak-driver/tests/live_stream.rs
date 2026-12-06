@@ -324,3 +324,59 @@ fn sqlite_stream_cut_steps_on_and_closes() {
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// X9: an export writes `<file>.partial` and renames it when complete; a
+/// cancelled export leaves neither file behind.
+#[test]
+fn sqlite_export_renames_when_complete_and_cleans_up_on_cancel() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    let dir = std::env::temp_dir().join(format!("dbreak-x9-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("e.sqlite");
+    sqlite::create_file(&db.to_string_lossy()).unwrap();
+    let h = spawn(ConnectionInfo {
+        engine: Engine::Sqlite,
+        path: db.to_string_lossy().into_owned(),
+        ..Default::default()
+    });
+    let sql = "with recursive n(i) as (select 1 union all select i + 1 from n where i < 5000) \
+               select i, 'row ' || i as label from n";
+    let export = |id: u64, path: &std::path::Path, cancel: Arc<AtomicBool>| {
+        h.send(Request::Export {
+            id,
+            sql: sql.into(),
+            format: dbreak_core::export::Format::Csv,
+            opts: dbreak_core::export::Options::default(),
+            path: path.to_path_buf(),
+            fetch: 100,
+            cancel,
+        });
+        loop {
+            match next(&h) {
+                Response::Exported {
+                    id: i,
+                    rows,
+                    cancelled,
+                    ..
+                } if i == id => return (rows, cancelled),
+                Response::Error { message, .. } => panic!("export: {message}"),
+                _ => {}
+            }
+        }
+    };
+    let out = dir.join("all.csv");
+    let (rows, cancelled) = export(1, &out, Arc::new(AtomicBool::new(false)));
+    assert_eq!((rows, cancelled), (5000, false));
+    assert!(out.exists(), "renamed into place");
+    assert!(!partial_path(&out).exists(), "no .partial left");
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(text.lines().count(), 5001, "header + every row");
+    // Cancelled before it starts: nothing is left, not even the partial.
+    let gone = dir.join("cancelled.csv");
+    let (_, cancelled) = export(2, &gone, Arc::new(AtomicBool::new(true)));
+    assert!(cancelled);
+    assert!(!gone.exists() && !partial_path(&gone).exists());
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}

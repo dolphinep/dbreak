@@ -314,15 +314,41 @@ impl StmtBuilder {
     }
 }
 
+/// X9: which staged change a statement comes from (commit preview).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Origin {
+    /// Data row deleted.
+    Delete(usize),
+    /// Data row with changed cells.
+    Update(usize),
+    /// Index into `Pending::inserted`.
+    Insert(usize),
+}
+
 /// Staged edits → DELETE, UPDATE, INSERT statements (in that order).
 pub(super) fn build_dml(t: &ResultTab, d: &'static dyn db::Dialect) -> Result<Vec<Dml>, String> {
+    Ok(build_dml_tagged(t, d)?
+        .into_iter()
+        .map(|(_, s)| s)
+        .collect())
+}
+
+/// [`build_dml`] with the staged change behind each statement.
+pub(super) fn build_dml_tagged(
+    t: &ResultTab,
+    d: &'static dyn db::Dialect,
+) -> Result<Vec<(Origin, Dml)>, String> {
+    if let Some(m) = t.no_row_identity() {
+        return Err(m);
+    }
     let page = t.page.as_ref().ok_or("no page")?;
     let (schema, name, _) = t.table().ok_or("not a table result")?;
     let table = format!("{}.{}", d.quote_ident(schema), d.quote_ident(name));
     let pk = t.pk.as_ref().ok_or("primary key not known yet")?;
     let hidden = t.hidden_col();
 
-    // Columns that identify a row: PK, else ctid, else every comparable column.
+    // Columns that identify a row: PK, else ctid / rowid. Matching on every
+    // column is not offered (X9): duplicates would make it touch other rows.
     let key_cols: Vec<usize> = if !pk.is_empty() {
         let idx: Vec<usize> = page
             .columns
@@ -338,13 +364,8 @@ pub(super) fn build_dml(t: &ResultTab, d: &'static dyn db::Dialect) -> Result<Ve
     } else if let Some(h) = hidden {
         vec![h]
     } else {
-        (0..page.columns.len())
-            .filter(|&i| d.comparable(&page.columns[i].type_name))
-            .collect()
+        return Err("cannot identify rows: no primary key".into());
     };
-    if key_cols.is_empty() {
-        return Err("cannot identify rows: no primary key and no comparable columns".into());
-    }
 
     let where_clause = |b: &mut StmtBuilder, row: usize| {
         b.push(" where ");
@@ -368,7 +389,7 @@ pub(super) fn build_dml(t: &ResultTab, d: &'static dyn db::Dialect) -> Result<Ve
     for &row in &t.pending.deleted {
         let mut b = StmtBuilder::new(d, &format!("delete from {table}"));
         where_clause(&mut b, row);
-        out.push(b.finish(1));
+        out.push((Origin::Delete(row), b.finish(1)));
     }
     let mut by_row: BTreeMap<usize, Vec<(usize, Option<&str>)>> = BTreeMap::new();
     for ((r, c), v) in &t.pending.cells {
@@ -394,9 +415,9 @@ pub(super) fn build_dml(t: &ResultTab, d: &'static dyn db::Dialect) -> Result<Ve
             }
         }
         where_clause(&mut b, row);
-        out.push(b.finish(1));
+        out.push((Origin::Update(row), b.finish(1)));
     }
-    for cells in &t.pending.inserted {
+    for (ii, cells) in t.pending.inserted.iter().enumerate() {
         let mut b = StmtBuilder::new(d, &format!("insert into {table} ("));
         // Without a DEFAULT keyword (SQLite) a defaulted column is left out.
         let cols: Vec<usize> = (0..page.columns.len())
@@ -404,7 +425,10 @@ pub(super) fn build_dml(t: &ResultTab, d: &'static dyn db::Dialect) -> Result<Ve
             .filter(|&i| d.default_keyword() || cells[i].as_deref() != Some(DEFAULT_TEXT))
             .collect();
         if cols.is_empty() {
-            out.push(StmtBuilder::new(d, &format!("insert into {table} default values")).finish(1));
+            out.push((
+                Origin::Insert(ii),
+                StmtBuilder::new(d, &format!("insert into {table} default values")).finish(1),
+            ));
             continue;
         }
         for (i, &c) in cols.iter().enumerate() {
@@ -425,9 +449,86 @@ pub(super) fn build_dml(t: &ResultTab, d: &'static dyn db::Dialect) -> Result<Ve
             }
         }
         b.push(")");
-        out.push(b.finish(1));
+        out.push((Origin::Insert(ii), b.finish(1)));
     }
     Ok(out)
+}
+
+/// X9: a partial submit landed. Write what was sent into the loaded page
+/// and drop it from the staged edits; everything unchecked stays staged
+/// (row indices shift past deleted rows). Inserted rows show the values
+/// typed; values the database filled in appear on the next reload.
+pub(super) fn apply_submitted(t: &mut ResultTab, sent: &BTreeSet<Origin>) {
+    let Some(page) = t.page.as_mut() else {
+        return;
+    };
+    let pending = &mut t.pending;
+    // Updates: the new values into the page.
+    let cells: Vec<(usize, usize)> = pending
+        .cells
+        .keys()
+        .copied()
+        .filter(|(r, _)| sent.contains(&Origin::Update(*r)))
+        .collect();
+    for (r, c) in cells {
+        if let Some(v) = pending.cells.remove(&(r, c))
+            && v.as_deref() != Some(DEFAULT_TEXT)
+            && let Some(cell) = page.rows.get_mut(r).and_then(|row| row.get_mut(c))
+        {
+            *cell = v;
+        }
+    }
+    // Inserts: appended to the page, removed from the staged list.
+    let mut added = 0;
+    for i in (0..pending.inserted.len()).rev() {
+        if sent.contains(&Origin::Insert(i)) {
+            let row = pending.inserted.remove(i);
+            if i < pending.inserted_after.len() {
+                pending.inserted_after.remove(i);
+            }
+            let row = row
+                .into_iter()
+                .map(|v| v.filter(|v| v != DEFAULT_TEXT))
+                .collect();
+            page.rows.insert(page.rows.len(), row);
+            added += 1;
+        }
+    }
+    // Deletes: rows leave the page; later indices shift down.
+    let gone: BTreeSet<usize> = pending
+        .deleted
+        .iter()
+        .copied()
+        .filter(|r| sent.contains(&Origin::Delete(*r)))
+        .collect();
+    for &r in gone.iter().rev() {
+        if r < page.rows.len() {
+            page.rows.remove(r);
+        }
+    }
+    let shift = |r: usize| r - gone.range(..r).count();
+    pending.deleted = pending
+        .deleted
+        .iter()
+        .filter(|r| !gone.contains(r))
+        .map(|&r| shift(r))
+        .collect();
+    pending.cells = std::mem::take(&mut pending.cells)
+        .into_iter()
+        .filter(|((r, _), _)| !gone.contains(r))
+        .map(|((r, c), v)| ((shift(r), c), v))
+        .collect();
+    for after in &mut pending.inserted_after {
+        if let Some(r) = *after {
+            // Below a deleted row: below the row above it now.
+            *after = if gone.contains(&r) {
+                shift(r).checked_sub(1)
+            } else {
+                Some(shift(r))
+            };
+        }
+    }
+    page.total = (page.total + added).saturating_sub(gone.len());
 }
 
 // ------------------------------------------------------------------ grid

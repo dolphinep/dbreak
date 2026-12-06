@@ -538,6 +538,32 @@ pub fn strip_explain(sql: &str) -> &str {
         .unwrap_or(sql)
 }
 
+impl Plan {
+    /// X9: the engine's estimate of the rows the statement returns, for the
+    /// "export N rows?" question. PostgreSQL: the root's Plan Rows. MySQL
+    /// JSON: a nested loop multiplies its tables' rows per scan. `None` when
+    /// the engine gives no estimate (SQLite).
+    pub fn estimated_rows(&self) -> Option<u64> {
+        fn est(n: &PlanNode) -> Option<f64> {
+            if n.plan_rows > 0.0 {
+                return Some(n.plan_rows);
+            }
+            let kids: Vec<f64> = n.children.iter().filter_map(est).collect();
+            if kids.is_empty() {
+                None
+            } else if n.node_type.starts_with("Nested loop") {
+                Some(kids.iter().product())
+            } else {
+                kids.into_iter().reduce(f64::max)
+            }
+        }
+        if !self.costs {
+            return None;
+        }
+        est(&self.root).map(|r| r.round() as u64)
+    }
+}
+
 impl PlanNode {
     /// `Seq Scan on menu m` / `Hash Join (Inner join)` — one-line label.
     pub fn label(&self) -> String {
@@ -591,6 +617,7 @@ mod tests {
         assert_eq!(p.root.flatten().len(), 4);
         assert_eq!(p.execution_ms, Some(5.1));
         assert!((p.root.own_cost() - 160.0).abs() < 1e-9);
+        assert_eq!(p.estimated_rows(), Some(12000));
     }
 
     #[test]
@@ -610,6 +637,7 @@ mod tests {
         assert!(p.root.children[0].full_scan);
         assert!(!p.root.children[1].full_scan);
         assert!(!p.costs);
+        assert_eq!(p.estimated_rows(), None, "SQLite gives no estimate");
         // Nested: a correlated subquery under its parent step.
         let rows = vec![
             (2, 0, "SCAN t".into()),
@@ -649,6 +677,8 @@ mod tests {
             "Unique key lookup on c · using PRIMARY"
         );
         assert!(!lp.children[1].full_scan);
+        // 400 rows of o, one c per o.
+        assert_eq!(p.estimated_rows(), Some(400));
     }
 
     #[test]

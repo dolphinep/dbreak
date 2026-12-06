@@ -70,7 +70,24 @@ pub(super) struct ExportJob {
     pub id: u64,
     pub label: &'static str,
     pub rows: usize,
+    /// X9: the engine's row estimate asked before the export (progress).
+    pub estimate: Option<u64>,
     pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ExportJob {
+    /// `12,000 rows` or `12,000 of ~1,204,000 rows (1%)`.
+    pub fn progress(&self) -> String {
+        match self.estimate.filter(|&e| e > 0) {
+            Some(e) => format!(
+                "{} of ~{} rows ({}%)",
+                with_commas(self.rows),
+                with_commas(e as usize),
+                (self.rows as u64 * 100 / e).min(99)
+            ),
+            None => format!("{} rows", with_commas(self.rows)),
+        }
+    }
 }
 
 // ------------------------------------------------------------ filter bar
@@ -637,9 +654,9 @@ pub(super) fn export_strip(ui: &mut egui::Ui, t: &mut ResultTab) {
                 ui.spinner();
                 ui.label(
                     RichText::new(format!(
-                        "Exporting the whole result as {} — {} rows written",
+                        "Exporting the whole result as {} — {} written (to a .partial file until done)",
                         job.label,
-                        with_commas(job.rows)
+                        job.progress()
                     ))
                     .color(p.text),
                 );

@@ -27,6 +27,10 @@ pub(super) enum Aux {
     ValuePick {
         uid: u64,
     },
+    /// X9: the engine's row estimate (EXPLAIN) for the export of result `uid`.
+    ExportEstimate {
+        uid: u64,
+    },
     /// X1: the most common values of a column, for value suggestions.
     TopValues {
         key: (String, String, String, String),
@@ -269,6 +273,23 @@ impl DBreakApp {
 
     /// A response to an `Aux` request of console `ci`.
     pub(super) fn aux_response(&mut self, ci: usize, aux: Aux, r: Response) {
+        if let Aux::ExportEstimate { uid } = aux {
+            let est = match r {
+                Response::Rows { page, .. } => {
+                    plan::from_page(&page).and_then(|p| p.estimated_rows())
+                }
+                _ => None,
+            };
+            if let Some(a) = self
+                .export_dlg
+                .as_mut()
+                .filter(|d| d.result == uid)
+                .and_then(|d| d.ask.as_mut())
+            {
+                a.estimate = Some(est);
+            }
+            return;
+        }
         if let Aux::ValuePick { uid } = aux {
             let Some(vp) = self.consoles[ci]
                 .tabs
@@ -384,7 +405,7 @@ impl DBreakApp {
                 }
             }
             // Answered before the match above.
-            Aux::TopValues { .. } | Aux::ValuePick { .. } => {}
+            Aux::TopValues { .. } | Aux::ValuePick { .. } | Aux::ExportEstimate { .. } => {}
         }
     }
 

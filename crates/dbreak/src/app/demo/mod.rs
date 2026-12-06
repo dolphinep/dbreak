@@ -1182,7 +1182,7 @@ impl DBreakApp {
         self.consoles[self.active].tabs[tab].preview = Some(preview);
         self.demo_state = 1;
         if mode == "submit" {
-            self.submit_checked(tab, true);
+            self.submit_checked(tab, true, None);
             self.demo_state = 2;
         }
     }
@@ -1357,7 +1357,7 @@ impl DBreakApp {
                         d.opts.null_as = "NULL".into();
                     }
                 }
-                "fk" => self.submit_checked(tab, true),
+                "fk" => self.submit_checked(tab, true, None),
                 _ => {}
             }
             self.demo_state = state;

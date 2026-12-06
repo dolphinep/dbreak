@@ -160,6 +160,13 @@ pub struct ExportJob {
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// X9: where an export writes until it is complete: `<file>.partial`.
+pub fn partial_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".partial");
+    std::path::PathBuf::from(p)
+}
+
 /// Open a session for `info` on its engine.
 async fn connect(info: &ConnectionInfo) -> anyhow::Result<Box<dyn Driver>> {
     match info.engine {
@@ -455,7 +462,8 @@ pub enum Response {
         transactional: bool,
         elapsed_ms: u128,
     },
-    /// The export finished (or was cancelled; the file keeps what was written).
+    /// The export finished and `path` is complete, or it was cancelled and
+    /// nothing was left behind (X9: the `.partial` file is removed).
     Exported {
         id: u64,
         rows: usize,
@@ -754,16 +762,32 @@ fn worker(
                         let _ = tx.send(Response::ExportProgress { id, rows });
                         repaint();
                     };
+                    // X9: write `<name>.partial`, rename when complete; a
+                    // cancel or an error removes it, never leaving a file
+                    // that looks whole but is not.
+                    let partial = partial_path(&path);
                     let job = ExportJob {
                         sql,
                         format,
                         opts,
-                        path: path.clone(),
+                        path: partial.clone(),
                         fetch,
                         cancel,
                     };
                     let in_tx = s.in_tx;
-                    let result = rt.block_on(s.driver.export(job, in_tx, &progress));
+                    let result = rt
+                        .block_on(s.driver.export(job, in_tx, &progress))
+                        .and_then(|(rows, cancelled)| {
+                            if cancelled {
+                                let _ = std::fs::remove_file(&partial);
+                            } else {
+                                std::fs::rename(&partial, &path)?;
+                            }
+                            Ok((rows, cancelled))
+                        });
+                    if result.is_err() {
+                        let _ = std::fs::remove_file(&partial);
+                    }
                     match result {
                         Ok((rows, cancelled)) => Response::Exported {
                             id,

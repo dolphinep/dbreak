@@ -37,6 +37,39 @@ pub(super) struct ExportDialog {
     pub opts: Options,
     /// The delimiter as typed (one character; `\t` accepted).
     pub delimiter: String,
+    /// X9: "export N rows ≈ size?" asked before a whole-result export when
+    /// more rows exist than are loaded.
+    pub ask: Option<ExportAsk>,
+}
+
+pub(super) struct ExportAsk {
+    /// `None` while the engine is asked; `Some(None)`: it gives no estimate.
+    pub estimate: Option<Option<u64>>,
+    pub loaded: usize,
+    /// Size of one loaded row in the chosen format.
+    pub bytes_per_row: f64,
+    /// Asked from "Save to Downloads" (else the save dialog follows).
+    pub downloads: bool,
+}
+
+/// The question in front of a big export: `Export about 1,204,000 rows
+/// (≈ 310 MB)?`.
+pub(super) fn ask_text(a: &ExportAsk) -> String {
+    match a.estimate {
+        None => "Asking the database how many rows there are…".to_owned(),
+        Some(Some(n)) => format!(
+            "Export about {} rows (≈ {})? Only {} are loaded now.",
+            with_commas(n as usize),
+            dbreak_core::datanav::human_bytes((n as f64 * a.bytes_per_row) as i64),
+            with_commas(a.loaded)
+        ),
+        Some(None) => format!(
+            "Export every row? The database gives no estimate; {} are loaded now \
+             (≈ {} per 1,000 rows).",
+            with_commas(a.loaded),
+            dbreak_core::datanav::human_bytes((a.bytes_per_row * 1000.0) as i64)
+        ),
+    }
 }
 
 impl ExportDialog {
@@ -48,6 +81,7 @@ impl ExportDialog {
             dest: Dest::File,
             opts: Options::default(),
             delimiter: ",".into(),
+            ask: None,
         }
     }
 }
@@ -58,6 +92,10 @@ enum Go {
     Export,
     /// Straight to the Downloads folder (today's one-click behaviour).
     Downloads,
+    /// X9: answered yes to the "export N rows?" question.
+    Confirmed,
+    /// X9: back from the question to the options.
+    Back,
     Close,
 }
 
@@ -338,6 +376,45 @@ impl DBreakApp {
                     Some(n) => format!("{n} rows"),
                     None => "all rows".to_owned(),
                 };
+                if let Some(a) = &dlg.ask {
+                    ui.add_space(S2);
+                    w::callout(ui, p.yolk_text, p.surface2, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            if a.estimate.is_none() {
+                                ui.spinner();
+                            } else {
+                                ui.label(RichText::new(icon::WARNING).color(p.yolk_text));
+                            }
+                            ui.label(RichText::new(ask_text(a)).color(p.text));
+                        });
+                        ui.label(
+                            RichText::new(
+                                "Written to a .partial file and renamed when complete; \
+                                 Cancel removes it.",
+                            )
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
+                        );
+                    });
+                    let ready = a.estimate.is_some();
+                    let label = if a.downloads {
+                        "Export all rows to Downloads"
+                    } else {
+                        "Export all rows…"
+                    };
+                    crate::ui::dialog::footer(ui, |ui| {
+                        if crate::ui::dialog::primary(ui, label, ready, false).clicked()
+                            || (ready && crate::ui::dialog::confirm_key(ui, false))
+                        {
+                            go = Some(Go::Confirmed);
+                        }
+                        if crate::ui::dialog::secondary(ui, "Back").clicked() {
+                            go = Some(Go::Back);
+                        }
+                    });
+                    return;
+                }
                 crate::ui::dialog::footer(ui, |ui| {
                     let label = match dlg.dest {
                         Dest::File => format!("Export {rows_txt}…"),
@@ -373,14 +450,54 @@ impl DBreakApp {
         let Some(go) = go else {
             return;
         };
-        let Some(dlg) = self.export_dlg.take() else {
+        let Some(mut dlg) = self.export_dlg.take() else {
             return;
         };
-        if let Go::Close = go {
+        let downloads = match go {
+            Go::Close => return,
+            Go::Back => {
+                dlg.ask = None;
+                self.export_dlg = Some(dlg);
+                return;
+            }
+            Go::Confirmed => dlg.ask.as_ref().is_some_and(|a| a.downloads),
+            Go::Downloads => true,
+            Go::Export => false,
+        };
+        let format = fmts[dlg.format].clone();
+        // X9: more rows exist than are loaded: ask first, with the engine's
+        // estimate and the size it means in this format.
+        let to_file = downloads || dlg.dest == Dest::File;
+        let t = &self.consoles[ci].tabs[ti];
+        let more = t.page.as_ref().is_some_and(|pg| !pg.precise);
+        if dlg.scope == Scope::Whole && to_file && more && !matches!(go, Go::Confirmed) {
+            let (columns, rows) = scope_rows(t, Scope::Page);
+            let size = export::render(&format, &dlg.opts, &columns, &rows)
+                .map(|b| b.len())
+                .unwrap_or(0);
+            let loaded = rows.len();
+            let explain = self
+                .dialect()
+                .explain(&t.base_select(self.dialect()), false);
+            // PostgreSQL aborts a transaction on any error: no EXPLAIN there.
+            let in_tx = self.consoles[ci].in_tx && self.dialect().error_aborts_tx();
+            let asked = match explain {
+                Some(sql) if !in_tx => {
+                    self.send_aux(ci, sql, navigate::Aux::ExportEstimate { uid });
+                    None
+                }
+                _ => Some(None),
+            };
+            dlg.ask = Some(ExportAsk {
+                estimate: asked,
+                loaded,
+                bytes_per_row: size as f64 / loaded.max(1) as f64,
+                downloads,
+            });
+            self.export_dlg = Some(dlg);
             return;
         }
-        let format = fmts[dlg.format].clone();
-        let downloads = matches!(go, Go::Downloads);
+        let estimate = dlg.ask.as_ref().and_then(|a| a.estimate.flatten());
         let dest = if downloads { Dest::File } else { dlg.dest };
         let path = if dest == Dest::File {
             if downloads {
@@ -407,7 +524,7 @@ impl DBreakApp {
             if let Some(path) = path {
                 let prev = self.active;
                 self.active = ci;
-                self.start_export_to(ti, format, dlg.opts.clone(), path);
+                self.start_export_to(ti, format, dlg.opts.clone(), path, estimate);
                 self.active = prev;
             }
             return;
@@ -499,5 +616,23 @@ mod tests {
         assert_eq!(cols.len(), 2);
         assert_eq!(rows, vec![row("2"), row("3")]);
         assert_eq!(scope_rows(&t, Scope::Page).1.len(), 4);
+    }
+
+    #[test]
+    fn big_export_question_names_rows_and_size() {
+        let mut a = ExportAsk {
+            estimate: None,
+            loaded: 500,
+            bytes_per_row: 270.0,
+            downloads: false,
+        };
+        assert!(ask_text(&a).starts_with("Asking the database"));
+        a.estimate = Some(Some(1_204_000));
+        assert_eq!(
+            ask_text(&a),
+            "Export about 1,204,000 rows (≈ 310 MB)? Only 500 are loaded now."
+        );
+        a.estimate = Some(None);
+        assert!(ask_text(&a).contains("no estimate"), "{}", ask_text(&a));
     }
 }

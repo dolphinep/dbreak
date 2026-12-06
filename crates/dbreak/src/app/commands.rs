@@ -466,12 +466,19 @@ impl DBreakApp {
     }
 
     pub(super) fn submit(&mut self, tab: usize) {
-        self.submit_checked(tab, false);
+        self.submit_checked(tab, false, None);
     }
 
-    /// Submit staged edits; unless `confirmed`, deletes or multi-row updates
-    /// go through the W1a confirmation dialog first.
-    pub(super) fn submit_checked(&mut self, tab: usize, confirmed: bool) {
+    /// Submit staged edits. Unless `confirmed`, the X9 commit preview opens
+    /// first (or, when the source skips it, the W1a confirmation for deletes
+    /// and multi-row updates). `only`: the statements checked in the preview;
+    /// `None` = all.
+    pub(super) fn submit_checked(
+        &mut self,
+        tab: usize,
+        confirmed: bool,
+        only: Option<BTreeSet<Origin>>,
+    ) {
         let Some(t) = self.consoles[self.active].tabs.get(tab) else {
             return;
         };
@@ -492,23 +499,52 @@ impl DBreakApp {
             }
             return;
         }
-        match build_dml(t, self.dialect()) {
-            Ok(statements) => {
-                if !confirmed
-                    && let Some(c) = self.confirm_for_submit(self.active, tab, &statements)
-                {
-                    self.confirm = Some(c);
+        match build_dml_tagged(t, self.dialect()) {
+            Ok(tagged) => {
+                let commit = self.tx_mode == TxMode::Auto;
+                if !confirmed {
+                    let skip = self.csrc(self.active).is_some_and(|si| {
+                        let ds = &self.sources[si].ds;
+                        ds.skip_commit_preview
+                            && ds.access() == wsp::AccessMode::Full
+                            && ds.group != Group::Prod
+                    });
+                    if !skip {
+                        let source_id = self
+                            .csrc(self.active)
+                            .map(|si| self.sources[si].ds.id.clone())
+                            .unwrap_or_default();
+                        self.commit_preview =
+                            Some(CommitPreview::new(t.uid, source_id, commit, &tagged));
+                        return;
+                    }
+                    let all: Vec<Dml> = tagged.iter().map(|(_, d)| d.clone()).collect();
+                    if let Some(c) = self.confirm_for_submit(self.active, tab, &all) {
+                        self.confirm = Some(c);
+                        return;
+                    }
+                }
+                let total = tagged.len();
+                let statements: Vec<Dml> = tagged
+                    .into_iter()
+                    .filter(|(o, _)| only.as_ref().is_none_or(|s| s.contains(o)))
+                    .map(|(_, d)| d)
+                    .collect();
+                if statements.is_empty() {
+                    self.log("nothing checked to submit", true);
                     return;
                 }
-                let commit = self.tx_mode == TxMode::Auto;
                 if !commit {
                     let previews = statements.iter().map(|d| d.preview.clone());
                     self.consoles[self.active].tx_writes.extend(previews);
                 }
+                // Partial submit: the unchecked edits stay staged (X9).
+                self.consoles[self.active].tabs[tab].submitting =
+                    only.filter(|_| statements.len() < total);
                 let id = self.new_request(tab);
                 self.log(
                     format!(
-                        "> submit {} statements ({})",
+                        "> submit {} of {total} statements ({})",
                         statements.len(),
                         if commit { "auto-commit" } else { "manual tx" }
                     ),

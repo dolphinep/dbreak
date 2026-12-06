@@ -566,7 +566,10 @@ impl DBreakApp {
                         );
                         ui.add_space(S2);
                         if !editable {
-                            let why = if t.table().is_some() && t.pk.is_none() {
+                            let no_id = t.no_row_identity();
+                            let why = if let Some(m) = no_id.as_deref() {
+                                m
+                            } else if t.table().is_some() && t.pk.is_none() {
                                 "table not in the explorer model (reload schema)"
                             } else {
                                 "not a plain table select"
@@ -1084,6 +1087,7 @@ impl DBreakApp {
         format: export::Format,
         opts: export::Options,
         path: std::path::PathBuf,
+        estimate: Option<u64>,
     ) {
         let Some(t) = self.consoles[self.active].tabs.get(tab) else {
             return;
@@ -1099,6 +1103,7 @@ impl DBreakApp {
             id,
             label,
             rows: 0,
+            estimate,
             cancel: cancel.clone(),
         });
         self.consoles[self.active].db.send(Request::Export {

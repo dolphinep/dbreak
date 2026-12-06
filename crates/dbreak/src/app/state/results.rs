@@ -151,6 +151,9 @@ pub(super) struct ResultTab {
     pub(super) preview: Option<String>,
     /// Clear staged edits when the next page arrives (after a good submit).
     pub(super) clear_on_load: bool,
+    /// X9: a partial submit is in flight with these staged changes; the rest
+    /// stay staged when it lands.
+    pub(super) submitting: Option<BTreeSet<Origin>>,
     /// A DDL tab instead of a result (generated from the catalog model).
     pub(super) ddl: Option<String>,
     /// Hint under the DDL tab's toolbar (where the text came from).
@@ -341,6 +344,23 @@ impl ResultTab {
             && self.pk.is_some()
             && self.page.is_some()
             && !self.running
+            && self.no_row_identity().is_none()
+    }
+
+    /// X9: why rows of this table cannot be told apart, so grid edits are
+    /// refused: no primary key and no hidden row id (`ctid` / `rowid`).
+    /// Matching rows on every column could hit duplicates.
+    pub(super) fn no_row_identity(&self) -> Option<String> {
+        let (_, name, _) = self.table()?;
+        let pk = self.pk.as_ref()?;
+        if !pk.is_empty() || self.hidden_col().is_some() {
+            return None;
+        }
+        Some(format!(
+            "{name} has no primary key, so DBreak cannot tell its rows apart and \
+             refuses grid edits. Add a primary key, or write the UPDATE yourself \
+             in the console."
+        ))
     }
 
     /// Server-side ORDER BY of a table opened from the explorer; `None` for

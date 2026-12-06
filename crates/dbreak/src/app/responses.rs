@@ -195,8 +195,22 @@ impl DBreakApp {
                         ToastKind::Success,
                         format!("{statements} statements, {rows} rows {committed}"),
                     );
-                    // Reload the page; staged edits are cleared when it lands.
-                    if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
+                    // X9: a partial submit keeps the unchecked edits staged:
+                    // the page is patched instead of reloaded.
+                    if let Some(t) = self.consoles[ci].tabs.get_mut(tab)
+                        && let Some(sent) = t.submitting.take()
+                    {
+                        apply_submitted(t, &sent);
+                        t.preview = None;
+                        t.error = None;
+                        t.banner = None;
+                        let left = t.pending.count();
+                        self.log(
+                            format!("{left} changes still staged; reload after them to see database defaults"),
+                            false,
+                        );
+                    } else if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
+                        // Reload the page; staged edits are cleared when it lands.
                         t.clear_on_load = true;
                         t.preview = None;
                         t.error = None;
@@ -254,6 +268,7 @@ impl DBreakApp {
                 {
                     t.elapsed_ms = elapsed_ms;
                     t.running = false;
+                    t.submitting = None;
                     if t.export.as_ref().is_some_and(|e| Some(e.id) == id) {
                         t.export = None;
                     } else if t.page.is_some() {
@@ -303,7 +318,10 @@ impl DBreakApp {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let msg = if cancelled {
-                    format!("Export cancelled after {} rows — {name}", with_commas(rows))
+                    format!(
+                        "Export cancelled after {} rows — nothing saved ({name} not written)",
+                        with_commas(rows)
+                    )
                 } else {
                     format!("Saved {name} · {} rows", with_commas(rows))
                 };
