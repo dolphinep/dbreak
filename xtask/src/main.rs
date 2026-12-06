@@ -250,6 +250,8 @@ const SHOTS: &[Shot] = &[
     s("access-modes", "x9-access-modes", PG),
     s("export-ask", "x9-export-ask", PG),
     s("more-available", "x9-more-available", PG),
+    // X9 (4): ⌘I inline edit in the console (Fake provider; nothing runs)
+    s("assistant-inline", "x9-assistant-inline", PG),
     // X9 (4): per-source AI privacy in Settings → AI (in memory only)
     env(
         s("settings-privacy", "x9-settings-privacy", PG),

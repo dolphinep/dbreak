@@ -116,7 +116,7 @@ impl DBreakApp {
         self.demo.is_some() || self.screenshot_path.is_some()
     }
 
-    fn ai_provider(&mut self) -> Result<Box<dyn AiProvider>, String> {
+    pub(super) fn ai_provider(&mut self) -> Result<Box<dyn AiProvider>, String> {
         if self.ai_offline_demo() {
             return Ok(Box::new(ai::fake::FakeProvider::default()));
         }
@@ -194,7 +194,7 @@ impl DBreakApp {
     }
 
     /// System prompt + context for the next turn.
-    fn ai_context(&self) -> (String, ai::context::Built) {
+    pub(super) fn ai_context(&self) -> (String, ai::context::Built) {
         let dialect = self.dialect().name();
         let c = &self.consoles[self.active];
         let selection = c
@@ -678,6 +678,43 @@ impl DBreakApp {
                 self.demo_state = 1;
             }
             ("assistant-tools", 1) if reply_done(&self.assistant) => self.demo_state = 3,
+            ("assistant-inline", 0) => {
+                let text = "-- orders dashboard\n\
+                            -- (⌘I on the statement below: edit with AI, nothing runs)\n\
+                            \n\
+                            select count(*) from shop.orders;\n\
+                            \n\
+                            \n\
+                            \n\
+                            \n\
+                            \n\
+                            \n\
+                            \n\
+                            \n\
+                            select * from shop.orders\n\
+                            where status = 'new';\n";
+                let at = text.find("select * from").unwrap_or(0);
+                let ctx = self.ctx.clone();
+                let ci = self.active;
+                self.tool_collapse = Some(Some(true));
+                self.set_editor(&ctx, ci, text.into(), crate::editing::Sel::caret(at + 7));
+                ctx.memory_mut(|m| m.request_focus(editor::editor_id(self.consoles[ci].uid)));
+                self.inline_open(&ctx, crate::editing::Sel::caret(at + 7));
+                if let Some(st) = self.inline.as_mut() {
+                    st.prompt = "only the last 7 days, newest first, and name the columns".into();
+                    st.focus = false;
+                }
+                self.demo_state = 1;
+            }
+            ("assistant-inline", 1) => {
+                self.inline_demo_ask();
+                self.demo_state = 2;
+            }
+            ("assistant-inline", 2)
+                if self.inline.as_ref().is_some_and(|s| s.proposed.is_some()) =>
+            {
+                self.demo_state = 3;
+            }
             ("settings-privacy", 0) => {
                 // In memory only: demo runs never save the workspace.
                 if let Some(si) = self.csrc(self.active) {
@@ -763,7 +800,7 @@ impl DBreakApp {
                                 icon::SPARKLE,
                                 "Ask about this database",
                                 "It sees the schema, the console and the last error — never your passwords. Nothing runs until you click.",
-                                &[("⌘I", "write a query"), ("⌘↵", "send")],
+                                &[("⌘⇧I", "write a query"), ("⌘I", "edit in console"), ("⌘↵", "send")],
                             );
                         }
                         for (i, m) in self.assistant.messages.iter().enumerate() {

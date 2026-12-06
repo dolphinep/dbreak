@@ -588,6 +588,7 @@ impl DBreakApp {
             let ctx = ui.ctx().clone();
             self.rename_popup(&ctx, at);
             self.recent_popup(&ctx, at);
+            self.inline_popup(&ctx, at);
         }
         if let Some(t) = tint {
             let r = ui.max_rect();

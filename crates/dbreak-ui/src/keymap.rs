@@ -87,6 +87,8 @@ pub enum Cmd {
     NextOccurrence,
     SingleCaret,
     RecentStatements,
+    /// X9 (4): rewrite the selection / statement with the assistant.
+    InlineAi,
     // Grid
     FindInResult,
     ReloadPage,
@@ -321,6 +323,13 @@ pub static DEFS: &[Def] = &[
         "Add selection for next occurrence",
         A::Console,
         &["cmd+G"],
+    ),
+    d(
+        Cmd::InlineAi,
+        "console.inline_ai",
+        "Edit with AI (selection or statement)",
+        A::Console,
+        &["cmd+I"],
     ),
     fixed(
         Cmd::SingleCaret,
@@ -664,7 +673,7 @@ pub static DEFS: &[Def] = &[
         "window.assistant",
         "Write query… (assistant)",
         A::Window,
-        &["cmd+I"],
+        &["cmd+shift+I"],
     ),
     d(Cmd::Keymap, "window.keymap", "Keymap", A::Window, &[]),
     d(

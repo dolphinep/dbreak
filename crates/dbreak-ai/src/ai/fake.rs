@@ -157,6 +157,10 @@ where calories > 300\n\
 order by price desc;\n\
 ```";
 
+/// The canned inline (⌘I) rewrite: the demo asks for last week's new
+/// orders, newest first.
+const INLINE_REPLY: &str = "```sql\nselect id, customer_id, status, placed_at\nfrom shop.orders\nwhere status = 'new'\n  and placed_at >= now() - interval '7 days'\norder by placed_at desc;\n```";
+
 const PLAN_REPLY: &str = "The planner reads all of `orders` with a sequential scan, then hashes `menu` \
 to join. With a few thousand rows that is fine; on a large table filter first and index the join key:\n\n\
 ```sql\n\
@@ -188,7 +192,9 @@ fn reply_for(req: &ChatRequest) -> &'static str {
         .last()
         .map(|t| t.text.to_ascii_lowercase())
         .unwrap_or_default();
-    if last.contains("analyse this result") {
+    if last.contains(&super::inline::MARK.to_ascii_lowercase()) {
+        INLINE_REPLY
+    } else if last.contains("analyse this result") {
         RESULT_REPLY
     } else if last.contains("test-data generator") {
         GENERATOR_REPLY

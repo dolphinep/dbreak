@@ -12,6 +12,7 @@ pub(super) const MODES: &[&str] = &[
     "ai-error",
     "ask-result",
     "assistant",
+    "assistant-inline",
     "assistant-tools",
     "chain",
     "chart",
@@ -410,7 +411,12 @@ impl DBreakApp {
         // replies (FakeProvider: no network, no key).
         if matches!(
             mode.as_str(),
-            "assistant" | "assistant-tools" | "ai-error" | "settings-ai" | "settings-privacy"
+            "assistant"
+                | "assistant-tools"
+                | "assistant-inline"
+                | "ai-error"
+                | "settings-ai"
+                | "settings-privacy"
         ) {
             self.assistant_demo(&mode);
             return;

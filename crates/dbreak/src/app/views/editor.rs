@@ -67,6 +67,7 @@ pub(super) const EDITOR_KEYS: &[Cmd] = &[
     Cmd::ShrinkSelection,
     Cmd::Rename,
     Cmd::NextOccurrence,
+    Cmd::InlineAi,
 ];
 
 /// ⇧F6 in progress: the occurrences and the new name being typed.
@@ -280,6 +281,10 @@ impl DBreakApp {
                     _ => editing::add_next_occurrence(&text, &all),
                 };
                 self.set_carets(ctx, ci, text, all);
+                None
+            }
+            Cmd::InlineAi => {
+                self.inline_open(ctx, sel);
                 None
             }
             Cmd::RecentStatements => {

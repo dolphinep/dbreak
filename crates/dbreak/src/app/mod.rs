@@ -65,6 +65,8 @@ mod grid;
 mod history;
 #[path = "views/import_dialog.rs"]
 mod import_dialog;
+#[path = "views/inline_ai.rs"]
+mod inline_ai;
 #[path = "views/keymap_page.rs"]
 mod keymap_page;
 mod mcp;
@@ -354,6 +356,8 @@ pub struct DBreakApp {
     /// server; only a click here applies one.
     proposals: std::sync::Arc<crate::mcp::proposals::ProposalStore>,
     proposals_ui: proposals::ProposalsUi,
+    /// X9 (4): the inline ⌘I edit in the console, when open.
+    inline: Option<inline_ai::InlineAi>,
 
     // ---- V6 MCP server
     mcp: mcp::McpState,
@@ -740,6 +744,7 @@ impl DBreakApp {
             ai: settings_ai,
             proposals: proposals_store,
             proposals_ui: Default::default(),
+            inline: None,
             mcp: mcp::McpState::new(settings_mcp),
             related: None,
         };

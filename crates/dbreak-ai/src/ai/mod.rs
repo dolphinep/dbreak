@@ -20,6 +20,7 @@ pub mod agent;
 pub mod claude;
 pub mod context;
 pub mod fake;
+pub mod inline;
 pub mod ollama;
 
 /// Keychain account of the Anthropic API key (service `dbreak`).
