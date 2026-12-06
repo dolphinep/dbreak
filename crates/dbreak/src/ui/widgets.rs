@@ -272,3 +272,52 @@ pub fn bare_input<'t>(text: &'t mut String, hint: &str, width: f32) -> egui::Tex
         .margin(Margin::symmetric(S1 as i8, 2))
         .desired_width(width)
 }
+
+/// X1 segmented control (uxui §2.9): one choice of a few. The chosen one
+/// has a raised fill and a strong outline; the others are plain text.
+/// `options`: (value, label, enabled, tooltip). Returns true on a change.
+pub fn segmented<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    value: &mut T,
+    options: &[(T, &str, bool, &str)],
+) -> bool {
+    let p = pal(ui);
+    let mut changed = false;
+    Frame::new()
+        .fill(p.bg)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(RADIUS))
+        .inner_margin(Margin::same(2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (v, label, enabled, tip) in options {
+                    let on = *value == *v;
+                    let text = RichText::new(*label).color(if on { p.text } else { p.text_dim });
+                    let b = egui::Button::new(text)
+                        .fill(if on { p.surface2 } else { Color32::TRANSPARENT })
+                        .stroke(if on {
+                            Stroke::new(1.0, p.border_strong)
+                        } else {
+                            Stroke::NONE
+                        })
+                        .frame_when_inactive(on)
+                        .corner_radius(CornerRadius::same(RADIUS - 1))
+                        .min_size(vec2(0.0, 22.0));
+                    let mut r = ui.add_enabled(*enabled, b);
+                    if !tip.is_empty() {
+                        r = if *enabled {
+                            r.on_hover_text(*tip)
+                        } else {
+                            r.on_disabled_hover_text(*tip)
+                        };
+                    }
+                    if r.clicked() && !on {
+                        *value = *v;
+                        changed = true;
+                    }
+                }
+            });
+        });
+    changed
+}

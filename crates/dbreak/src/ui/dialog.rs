@@ -1,0 +1,172 @@
+//! X1 dialog standard (uxui §2.9): every dialog is an `egui::Modal` with a
+//! scrim, a 44 px header (icon, title, ×), a padded body and a footer whose
+//! buttons sit on the right, primary last. Esc always cancels; Enter
+//! confirms unless the action is destructive (then ⌘↵, or a click).
+
+use egui::{Color32, CornerRadius, Frame, Key, Margin, Modifiers, Response, RichText, Stroke, Ui};
+
+use super::tokens::{FS_HEADING, RADIUS, S2, S3, pal_ctx, semibold};
+use super::widgets::icon;
+
+/// Dialog widths (px).
+pub const W_S: f32 = 420.0;
+pub const W_M: f32 = 560.0;
+pub const W_L: f32 = 760.0;
+
+/// Scrim behind every dialog (both themes).
+pub const SCRIM: Color32 = Color32::from_black_alpha(110);
+
+/// What one frame of a dialog came to.
+pub struct Shown {
+    /// Esc, the × or (when allowed) a click on the scrim: cancel.
+    pub cancel: bool,
+}
+
+/// A modal dialog. `dismissable`: a click on the scrim cancels too (only
+/// for dialogs that hold no typed input).
+pub fn modal(
+    ctx: &egui::Context,
+    id: &str,
+    glyph: &str,
+    title: &str,
+    width: f32,
+    dismissable: bool,
+    body: impl FnOnce(&mut Ui),
+) -> Shown {
+    let p = pal_ctx(ctx);
+    let mut close_x = false;
+    let frame = Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(RADIUS + 4))
+        .shadow(egui::Shadow {
+            offset: [0, 12],
+            blur: 32,
+            spread: 0,
+            color: Color32::from_black_alpha(120),
+        });
+    let modal_id = egui::Id::unique(("dbreak_dialog", id));
+    // No fade-in: dialogs appear at full opacity on the first frame.
+    let r = egui::Modal::new(modal_id)
+        .area(egui::Modal::default_area(modal_id).fade_in(false))
+        .backdrop_color(SCRIM)
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            // Header: icon + title left, × right, 44 px.
+            Frame::new()
+                .inner_margin(Margin {
+                    left: 20,
+                    right: 10,
+                    top: 0,
+                    bottom: 0,
+                })
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_height(44.0);
+                        if !glyph.is_empty() {
+                            ui.label(RichText::new(glyph).size(16.0).color(p.text_dim));
+                        }
+                        ui.label(
+                            RichText::new(title)
+                                .family(semibold())
+                                .size(FS_HEADING)
+                                .color(p.text),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(icon::X).size(14.0))
+                                        .frame_when_inactive(false)
+                                        .min_size(egui::vec2(26.0, 24.0)),
+                                )
+                                .on_hover_text("Cancel (Esc)")
+                                .clicked()
+                            {
+                                close_x = true;
+                            }
+                        });
+                    });
+                });
+            let line = ui.cursor().top();
+            ui.painter()
+                .hline(ui.max_rect().x_range(), line, Stroke::new(1.0, p.border));
+            Frame::new()
+                .inner_margin(Margin {
+                    left: 20,
+                    right: 20,
+                    top: 16,
+                    bottom: 16,
+                })
+                .show(ui, |ui| {
+                    ui.set_width(width - 40.0);
+                    body(ui);
+                });
+        });
+    let esc = r.is_top_modal
+        && !r.any_popup_open
+        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    let cancel = close_x || esc || (dismissable && r.backdrop_response.clicked());
+    Shown { cancel }
+}
+
+/// The footer row: a divider, then whatever `add` puts there laid out right
+/// to left (add the primary button first so it ends up rightmost).
+pub fn footer<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let p = pal_ctx(ui.ctx());
+    ui.add_space(S3);
+    let y = ui.cursor().top();
+    let full = ui.max_rect().x_range();
+    ui.painter().hline(
+        (full.min - 20.0)..=(full.max + 20.0),
+        y,
+        Stroke::new(1.0, p.border),
+    );
+    ui.add_space(S3);
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = S2;
+        add(ui)
+    })
+    .inner
+}
+
+/// The primary action (verb + object: "Export 500 rows"). `danger` fills it
+/// red; the hint names the key that confirms it.
+pub fn primary(ui: &mut Ui, label: &str, enabled: bool, danger: bool) -> Response {
+    let p = pal_ctx(ui.ctx());
+    let (fill, fg) = if danger {
+        (p.danger, Color32::WHITE)
+    } else {
+        (p.accent, p.on_accent)
+    };
+    let b = egui::Button::new(RichText::new(label).family(semibold()).color(fg))
+        .fill(fill)
+        .corner_radius(CornerRadius::same(RADIUS))
+        .min_size(egui::vec2(88.0, 28.0));
+    let r = ui.add_enabled(enabled, b);
+    r.on_hover_text(if danger { "⌘↵" } else { "↵" })
+}
+
+/// A secondary button ("Cancel", "Done", "Downloads").
+pub fn secondary(ui: &mut Ui, label: &str) -> Response {
+    ui.add(egui::Button::new(label).min_size(egui::vec2(72.0, 28.0)))
+}
+
+/// Enter confirms (plain Enter, or ⌘↵ for a destructive action). Call only
+/// when no multi-line text field of the dialog has focus.
+pub fn confirm_key(ui: &Ui, danger: bool) -> bool {
+    ui.input(|i| {
+        i.key_pressed(Key::Enter)
+            && if danger {
+                i.modifiers.command && !i.modifiers.shift
+            } else {
+                !i.modifiers.command && !i.modifiers.shift && !i.modifiers.alt
+            }
+    })
+}
+
+/// ⌘↵ only (dialogs whose body has a multi-line editor).
+pub fn command_enter(ui: &Ui) -> bool {
+    ui.input(|i| i.key_pressed(Key::Enter) && i.modifiers.command)
+}

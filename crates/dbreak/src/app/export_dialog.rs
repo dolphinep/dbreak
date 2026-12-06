@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use egui::{Key, RichText};
+use egui::RichText;
 
 use super::*;
 use crate::export::{Format, Options};
@@ -175,14 +175,14 @@ impl DBreakApp {
         let has_selection = t.selected.is_some();
         let title = t.title.clone();
         let mut go: Option<Go> = None;
-        egui::Window::new(format!("{}  Export", icon::EXPORT))
-            .id(egui::Id::unique("export_dialog"))
-            .fade_in(false)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_width(560.0);
+        let shown = crate::ui::dialog::modal(
+            ctx,
+            "export",
+            icon::EXPORT,
+            "Export",
+            crate::ui::dialog::W_M,
+            false,
+            |ui| {
                 ui.label(RichText::new(&title).size(FS_SMALL).color(p.text_dim));
                 ui.add_space(S2);
                 egui::Grid::new("export_grid")
@@ -201,20 +201,29 @@ impl DBreakApp {
                         ui.end_row();
 
                         ui.label("Rows");
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(&mut dlg.scope, Scope::Page, "Current page");
-                            ui.selectable_value(&mut dlg.scope, Scope::Whole, "Whole result")
-                                .on_hover_text(
+                        w::segmented(
+                            ui,
+                            &mut dlg.scope,
+                            &[
+                                (Scope::Page, "Current page", true, ""),
+                                (
+                                    Scope::Whole,
+                                    "Whole result",
+                                    true,
                                     "every row, streamed through a server-side cursor to a file",
-                                );
-                            ui.add_enabled_ui(has_selection, |ui| {
-                                ui.selectable_value(
-                                    &mut dlg.scope,
+                                ),
+                                (
                                     Scope::Selected,
                                     "Selected rows",
-                                )
-                            });
-                        });
+                                    has_selection,
+                                    if has_selection {
+                                        ""
+                                    } else {
+                                        "select cells in the grid first"
+                                    },
+                                ),
+                            ],
+                        );
                         ui.end_row();
 
                         let f = &fmts[dlg.format];
@@ -262,18 +271,15 @@ impl DBreakApp {
                         ui.end_row();
 
                         ui.label("To");
-                        ui.horizontal(|ui| {
-                            for (d, label) in [
-                                (Dest::File, "File…"),
-                                (Dest::Clipboard, "Clipboard"),
-                                (Dest::Console, "New console"),
-                            ] {
-                                let ok = dest_allowed(f, dlg.scope, d);
-                                ui.add_enabled_ui(ok, |ui| {
-                                    ui.selectable_value(&mut dlg.dest, d, label)
-                                });
-                            }
-                        });
+                        let opts: Vec<(Dest, &str, bool, &str)> = [
+                            (Dest::File, "File…"),
+                            (Dest::Clipboard, "Clipboard"),
+                            (Dest::Console, "New console"),
+                        ]
+                        .into_iter()
+                        .map(|(d, label)| (d, label, dest_allowed(f, dlg.scope, d), ""))
+                        .collect();
+                        w::segmented(ui, &mut dlg.dest, &opts);
                         ui.end_row();
                     });
                 // Keep the destination valid for the format / scope.
@@ -323,29 +329,42 @@ impl DBreakApp {
                             );
                         });
                     });
-                ui.add_space(S3);
-                ui.horizontal(|ui| {
+                let n_rows = match dlg.scope {
+                    Scope::Whole => None,
+                    _ => Some(scope_rows(t, dlg.scope).1.len()),
+                };
+                let rows_txt = match n_rows {
+                    Some(1) => "1 row".to_owned(),
+                    Some(n) => format!("{n} rows"),
+                    None => "all rows".to_owned(),
+                };
+                crate::ui::dialog::footer(ui, |ui| {
                     let label = match dlg.dest {
-                        Dest::File => "Export…",
-                        Dest::Clipboard => "Copy",
-                        Dest::Console => "Open in console",
+                        Dest::File => format!("Export {rows_txt}…"),
+                        Dest::Clipboard => format!("Copy {rows_txt}"),
+                        Dest::Console => "Open in console".to_owned(),
                     };
-                    if w::primary_button(ui, true, icon::EXPORT, label).clicked() {
+                    if crate::ui::dialog::primary(ui, &label, true, false).clicked()
+                        || crate::ui::dialog::confirm_key(ui, false)
+                    {
                         go = Some(Go::Export);
                     }
-                    if ui
-                        .button(format!("{}  Downloads", icon::DOWNLOAD_SIMPLE))
-                        .on_hover_text(format!("save straight to {}", export::save_dir_label()))
-                        .clicked()
-                    {
-                        go = Some(Go::Downloads);
-                    }
-                    if ui.button("Cancel").clicked() {
+                    if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
                         go = Some(Go::Close);
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if ui
+                            .button(format!("{}  Save to Downloads", icon::DOWNLOAD_SIMPLE))
+                            .on_hover_text(format!("save straight to {}", export::save_dir_label()))
+                            .clicked()
+                        {
+                            go = Some(Go::Downloads);
+                        }
+                    });
                 });
-            });
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            },
+        );
+        if shown.cancel {
             go = Some(Go::Close);
         }
         let Some(go) = go else {

@@ -701,36 +701,51 @@ impl DBreakApp {
         let mut allow = false;
         let mut dismiss = false;
         ui.add_space(S1);
-        w::callout(ui, p.danger, p.danger_bg, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(icon::SHIELD_WARNING)
-                        .color(p.danger)
-                        .size(15.0),
-                );
-                ui.label(RichText::new(&msg).color(p.text));
+        // X1 feedback rule: the refusal is one line, at most 28 px; the full
+        // message is the tooltip.
+        let first = msg.lines().next().unwrap_or("").to_owned();
+        egui::Frame::new()
+            .fill(p.danger_bg)
+            .corner_radius(CornerRadius::same(crate::ui::tokens::RADIUS))
+            .inner_margin(Margin::symmetric(S2 as i8, 0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.set_height(26.0);
+                    ui.label(
+                        RichText::new(icon::SHIELD_WARNING)
+                            .color(p.danger)
+                            .size(14.0),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if w::icon_button(ui, icon::X, "Dismiss").clicked() {
+                            dismiss = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(format!(
+                                        "{}  Allow writes for 10 min…",
+                                        icon::LOCK_SIMPLE_OPEN
+                                    ))
+                                    .size(FS_SMALL + 1.0),
+                                )
+                                .min_size(egui::vec2(0.0, 20.0)),
+                            )
+                            .on_hover_text("asks first; nothing was sent to the server")
+                            .clicked()
+                        {
+                            allow = true;
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(&first).color(p.text)).truncate(),
+                            )
+                            .on_hover_text(format!("{msg}\nnothing was sent to the server"));
+                        });
+                    });
+                });
             });
-            ui.add_space(S1);
-            ui.horizontal(|ui| {
-                if ui
-                    .button(format!(
-                        "{}  Allow writes for 10 minutes…",
-                        icon::LOCK_SIMPLE_OPEN
-                    ))
-                    .clicked()
-                {
-                    allow = true;
-                }
-                if ui.button("Dismiss").clicked() {
-                    dismiss = true;
-                }
-                ui.label(
-                    RichText::new("nothing was sent to the server")
-                        .size(FS_SMALL)
-                        .color(p.text_faint),
-                );
-            });
-        });
         if allow && let Some(si) = self.csrc(ci) {
             self.guard_confirm = Some((si, Some(self.consoles[ci].uid)));
         }
@@ -752,14 +767,14 @@ impl DBreakApp {
         let name = s.ds.name.clone();
         let label = s.ds.label();
         let mut answer: Option<bool> = None;
-        egui::Window::new(format!("{}  Allow writes?", icon::SHIELD_WARNING))
-            .id(egui::Id::unique("guard_confirm"))
-            .fade_in(false)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_max_width(420.0);
+        let shown = crate::ui::dialog::modal(
+            ctx,
+            "guard_confirm",
+            icon::SHIELD_WARNING,
+            &format!("Allow writes to {name}?"),
+            crate::ui::dialog::W_S,
+            true,
+            |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(icon::DATABASE).color(p.danger));
                     ui.label(RichText::new(&name).strong().color(p.danger));
@@ -771,25 +786,20 @@ impl DBreakApp {
                      console bound to this data source will run, and its tables can be \
                      edited in the grid. Then it is read-only again.",
                 );
-                ui.add_space(S3);
-                ui.horizontal(|ui| {
-                    let b = egui::Button::new(
-                        RichText::new(format!(
-                            "{}  Allow writes for 10 minutes",
-                            icon::LOCK_SIMPLE_OPEN
-                        ))
-                        .color(Color32::WHITE),
-                    )
-                    .fill(p.danger);
-                    if ui.add(b).clicked() {
+                crate::ui::dialog::footer(ui, |ui| {
+                    if crate::ui::dialog::primary(ui, "Allow writes for 10 min  ⌘↵", true, true)
+                        .clicked()
+                        || crate::ui::dialog::confirm_key(ui, true)
+                    {
                         answer = Some(true);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
                         answer = Some(false);
                     }
                 });
-            });
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            },
+        );
+        if shown.cancel {
             answer = Some(false);
         }
         let Some(yes) = answer else {
@@ -979,15 +989,14 @@ impl DBreakApp {
         } else {
             "New data source"
         };
-        egui::Window::new(format!("{}  {title}", icon::DATABASE))
-            .id(egui::Id::unique("source_editor"))
-            .fade_in(false)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_width(460.0);
+        let shown = crate::ui::dialog::modal(
+            ctx,
+            "source_editor",
+            icon::DATABASE,
+            title,
+            crate::ui::dialog::W_M,
+            false,
+            |ui| {
                 let label = |ui: &mut egui::Ui, t: &str| {
                     ui.label(RichText::new(t).color(p.text_dim));
                 };
@@ -1009,11 +1018,11 @@ impl DBreakApp {
                     }
                 });
                 if let Some((ok, n)) = &e.note {
-                    ui.label(
-                        RichText::new(n)
-                            .size(FS_SMALL)
-                            .color(if *ok { p.text_faint } else { p.danger }),
-                    );
+                    ui.label(RichText::new(n).size(FS_SMALL).color(if *ok {
+                        p.text_faint
+                    } else {
+                        p.danger
+                    }));
                 }
                 ui.add_space(S2);
                 egui::Grid::new("source_grid")
@@ -1323,31 +1332,40 @@ impl DBreakApp {
                         });
                     }
                 }
-                ui.add_space(S2);
-                ui.horizontal(|ui| {
+                crate::ui::dialog::footer(ui, |ui| {
                     let testing = matches!(e.test, TestState::Running(_));
-                    if ui
-                        .add_enabled(
-                            !testing,
-                            egui::Button::new(format!("{}  Test connection", icon::PLUGS_CONNECTED)),
-                        )
-                        .clicked()
+                    if crate::ui::dialog::primary(ui, "Save & connect", true, false).clicked()
+                        || crate::ui::dialog::confirm_key(ui, false)
                     {
-                        do_test = true;
+                        do_save = true;
+                        do_connect = true;
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if w::primary_button(ui, true, icon::PLUGS_CONNECTED, "Save & connect")
+                    if crate::ui::dialog::secondary(ui, "Save").clicked() {
+                        do_save = true;
+                    }
+                    if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
+                        open = false;
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(
+                                !testing,
+                                egui::Button::new(format!(
+                                    "{}  Test connection",
+                                    icon::PLUGS_CONNECTED
+                                )),
+                            )
                             .clicked()
                         {
-                            do_save = true;
-                            do_connect = true;
-                        }
-                        if ui.button(format!("{}  Save", icon::FLOPPY_DISK)).clicked() {
-                            do_save = true;
+                            do_test = true;
                         }
                     });
                 });
-            });
+            },
+        );
+        if shown.cancel {
+            open = false;
+        }
         if do_test {
             self.start_test();
         }

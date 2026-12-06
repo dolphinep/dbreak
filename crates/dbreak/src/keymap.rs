@@ -96,6 +96,9 @@ pub enum Cmd {
     GridOpenCell,
     GoToReferenced,
     RelatedRows,
+    ToggleFilterRow,
+    PasteCells,
+    PasteNewRows,
     // ERD
     ErdFit,
     ErdZoomIn,
@@ -374,6 +377,27 @@ pub static DEFS: &[Def] = &[
         "Related rows (tables that point at this row)",
         A::Grid,
         &["cmd+shift+ArrowDown"],
+    ),
+    d(
+        Cmd::ToggleFilterRow,
+        "grid.filter_row",
+        "Show / hide the filter row under the column headers",
+        A::Grid,
+        &["cmd+alt+F"],
+    ),
+    fixed(
+        Cmd::PasteCells,
+        "grid.paste",
+        "Paste spreadsheet cells into the selection (staged)",
+        A::Grid,
+        &["cmd+V"],
+    ),
+    fixed(
+        Cmd::PasteNewRows,
+        "grid.paste_new_rows",
+        "Paste spreadsheet rows as new rows (staged)",
+        A::Grid,
+        &["cmd+shift+V"],
     ),
     d(Cmd::ErdFit, "erd.fit", "Fit diagram", A::Erd, &["F"]),
     d(

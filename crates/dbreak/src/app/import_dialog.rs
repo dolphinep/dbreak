@@ -553,14 +553,14 @@ impl DBreakApp {
         let mut go: Option<Go> = None;
         let mut changed = false;
         let running = dlg.run.is_some();
-        egui::Window::new(format!("{}  Import from CSV", icon::UPLOAD_SIMPLE))
-            .id(egui::Id::unique("import_dialog"))
-            .fade_in(false)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_TOP, [0.0, 44.0])
-            .show(ctx, |ui| {
-                ui.set_width(640.0);
+        let shown = crate::ui::dialog::modal(
+            ctx,
+            "import",
+            icon::UPLOAD_SIMPLE,
+            "Import from CSV",
+            crate::ui::dialog::W_L,
+            false,
+            |ui| {
                 ui.add_enabled_ui(!running, |ui| {
                     egui::Grid::new("import_grid")
                         .num_columns(2)
@@ -743,11 +743,13 @@ impl DBreakApp {
                     )));
                     ui.add_space(S1);
                 }
-                ui.horizontal(|ui| {
+                crate::ui::dialog::footer(ui, |ui| {
                     if running {
-                        if ui
-                            .button(format!("{}  Cancel import", icon::STOP_CIRCLE))
-                            .clicked()
+                        if crate::ui::dialog::secondary(
+                            ui,
+                            &format!("{}  Cancel import", icon::STOP_CIRCLE),
+                        )
+                        .clicked()
                         {
                             go = Some(Go::Cancel);
                         }
@@ -758,26 +760,31 @@ impl DBreakApp {
                         None => "Import".into(),
                     };
                     let ok = dlg.path.is_some() && dlg.cols.iter().any(|c| c.include);
-                    if w::primary_button(ui, ok, icon::UPLOAD_SIMPLE, &n).clicked() {
+                    if crate::ui::dialog::primary(ui, &n, ok, false).clicked()
+                        || (ok && crate::ui::dialog::confirm_key(ui, false))
+                    {
                         go = Some(Go::Import);
                     }
-                    if ui.button("Close").clicked() {
+                    if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
                         go = Some(Go::Close);
                     }
-                    ui.label(
-                        RichText::new(match engine {
-                            Kind::Postgres => "one transaction · COPY FROM STDIN",
-                            Kind::Mysql => {
-                                "one transaction (CREATE commits on MySQL) · INSERT × 500"
-                            }
-                            Kind::Sqlite => "one transaction · INSERT × 500",
-                        })
-                        .size(FS_SMALL)
-                        .color(p.text_faint),
-                    );
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(match engine {
+                                Kind::Postgres => "one transaction · COPY FROM STDIN",
+                                Kind::Mysql => {
+                                    "one transaction (CREATE commits on MySQL) · INSERT × 500"
+                                }
+                                Kind::Sqlite => "one transaction · INSERT × 500",
+                            })
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
+                        );
+                    });
                 });
-            });
-        if !running && ctx.input(|i| i.key_pressed(Key::Escape)) && self.confirm.is_none() {
+            },
+        );
+        if !running && shown.cancel && self.confirm.is_none() {
             go = Some(Go::Close);
         }
         match go {

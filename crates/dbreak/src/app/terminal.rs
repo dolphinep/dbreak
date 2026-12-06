@@ -300,6 +300,7 @@ impl DBreakApp {
             type_in,
             shell: None,
             args: None,
+            prod: ds.group == Group::Prod,
         });
         self.terminal_menu = None;
     }

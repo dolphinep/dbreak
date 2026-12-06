@@ -623,11 +623,22 @@ impl DBreakApp {
         // Bring a console's newly active result to the front once: a table
         // tab in the editor area, or the Results tab for console results.
         let active = self.active;
+        let mut collapse_empty_results = false;
         for (ci, c) in self.consoles.iter_mut().enumerate() {
             let cur = c
                 .tabs
                 .get(c.active_tab)
                 .map(|t| (t.uid, t.in_editor_area()));
+            // X1: a table opened as an editor tab while this console's
+            // Results is empty folds the tool window away (it comes back
+            // with the next result).
+            if let Some((uid, true)) = cur
+                && ci == active
+                && Some(uid) != c.shown_uid
+                && c.tabs.iter().all(|t| t.in_editor_area())
+            {
+                collapse_empty_results = true;
+            }
             if let Some((uid, editor)) = cur {
                 if !editor {
                     c.results_uid = Some(uid);
@@ -654,6 +665,13 @@ impl DBreakApp {
             && let Some(at) = tree.find_tab(&Tab::Table(uid))
         {
             let _ = tree.set_active_tab(at.0, at.1);
+        }
+        if collapse_empty_results
+            && let Some(n) = tool_leaf(tree)
+            && let egui_dock::Node::Leaf(leaf) = &tree[n]
+            && leaf.tabs.get(leaf.active.0) == Some(&Tab::Results)
+        {
+            set_leaf_collapsed(tree, n, true);
         }
         self.dock = Some(dock);
     }

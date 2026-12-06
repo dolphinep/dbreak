@@ -9,6 +9,24 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X1 — UX quick wins
+- Contrast tokens raised to WCAG AA (4.5:1 for text in both themes) plus a
+  `border_strong` token for input outlines; a unit test checks every pair.
+- One dialog standard (`ui/dialog.rs`): modal with scrim, primary button on
+  the right, Esc / × cancels, Enter (⌘Enter when dangerous) confirms,
+  "Cancel" everywhere. Used by Confirm, Export, Import, About, Edit source,
+  cell / JSON viewer, Keymap and the guard confirmation.
+- Results toolbar on one row: segmented Grid / Record / Transposed / Chart,
+  Submit only when edits are staged, a `⋯` menu for the rarer toggles,
+  tooltips with shortcuts.
+- Filter bar hidden until a filter exists; new filters come from a
+  `+ Filter` popover; the WHERE placeholder uses the table's real columns.
+- The tool window collapses when a table opens as an editor tab and
+  Results has nothing to show.
+- Feedback: query errors are shown inline only (no duplicate toast), the
+  read-only refusal is a one-line 26 px banner, and prod terminals carry a
+  red strip ("psql bypasses DBreak's read-only guard") and a left bar.
+
 ### X0 — tooling and workspace shell
 - Pinned toolchain (`rust-toolchain.toml`), `rustfmt.toml`, `clippy.toml`,
   `[workspace.lints]` (no `unsafe`, no `dbg!` / `todo!`, no stray stdout),

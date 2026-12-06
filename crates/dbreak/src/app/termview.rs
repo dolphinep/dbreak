@@ -41,6 +41,8 @@ pub(super) struct TermTab {
     scroll_acc: f32,
     /// When the bell last rang (a short flash of the frame).
     bell_at: f64,
+    /// X1: bound to a prod data source (red strip: psql is not guarded).
+    pub prod: bool,
 }
 
 /// Everything a new terminal needs besides the PTY size.
@@ -53,6 +55,8 @@ pub(super) struct TermSpec {
     /// Program override (demo runs use `/bin/sh` with a plain prompt).
     pub shell: Option<String>,
     pub args: Option<Vec<String>>,
+    /// X1: the data source is prod (the tab gets the warning strip).
+    pub prod: bool,
 }
 
 /// Arguments that make the shell a login shell (PATH from the profile, as
@@ -64,6 +68,32 @@ fn login_args(shell: &str) -> Vec<String> {
     } else {
         Vec::new()
     }
+}
+
+/// X1: the one-line warning over a terminal bound to a prod data source.
+pub(super) const PROD_STRIP_TEXT: &str = "prod · psql bypasses DBreak's read-only guard";
+
+fn prod_strip(ui: &mut egui::Ui) {
+    let p = pal(ui);
+    egui::Frame::new()
+        .fill(p.danger_bg)
+        .inner_margin(Margin::symmetric(S2 as i8, 0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.set_height(24.0);
+                ui.label(RichText::new(icon::WARNING).color(p.danger));
+                ui.label(
+                    RichText::new(PROD_STRIP_TEXT)
+                        .color(p.text)
+                        .size(FS_SMALL + 1.0),
+                )
+                .on_hover_text(
+                    "statements typed here go straight to the server: no prod guard, \
+                         no confirmation, no linter",
+                );
+            });
+        });
 }
 
 /// Folder name for the header (never the full path: no home dir on screen).
@@ -192,6 +222,7 @@ impl DBreakApp {
                     last_esc: f64::NEG_INFINITY,
                     scroll_acc: 0.0,
                     bell_at: f64::NEG_INFINITY,
+                    prod: spec.prod,
                 });
                 self.term_active = self.terms.len() - 1;
                 self.term_focus_req = true;
@@ -214,6 +245,7 @@ impl DBreakApp {
             type_in: Vec::new(),
             shell: None,
             args: None,
+            prod: false,
         });
     }
 
@@ -243,16 +275,24 @@ impl DBreakApp {
                 ui.horizontal(|ui| {
                     for (i, t) in self.terms.iter().enumerate() {
                         let on = i == self.term_active;
-                        let mut text = format!("{}  {}", icon::TERMINAL, t.label);
+                        let mut text = if t.prod {
+                            format!("{}  {}  ●", icon::TERMINAL, t.label)
+                        } else {
+                            format!("{}  {}", icon::TERMINAL, t.label)
+                        };
                         if t.term.exited() {
                             text.push_str("  (exited)");
                         }
                         let r = ui.add(
-                            egui::Button::new(RichText::new(text).size(FS_SMALL).color(if on {
-                                p.text
-                            } else {
-                                p.text_dim
-                            }))
+                            egui::Button::new(RichText::new(text).size(FS_SMALL).color(
+                                if t.prod {
+                                    p.danger
+                                } else if on {
+                                    p.text
+                                } else {
+                                    p.text_dim
+                                },
+                            ))
                             .frame_when_inactive(on)
                             .fill(if on {
                                 p.bg
@@ -313,10 +353,24 @@ impl DBreakApp {
         }
         let focus_req = std::mem::take(&mut self.term_focus_req);
         let ai = self.term_active;
+        // X1: a prod terminal says, on one red line, that the read-only
+        // guard does not cover it, and keeps a red bar down its left edge.
+        if self.terms[ai].prod {
+            prod_strip(ui);
+        }
+        let grid_top = ui.cursor().top();
         let tab = &mut self.terms[ai];
         let (size, copied) = ui
             .push_id(tab.uid, |ui| term_grid(ui, tab, focus_req))
             .inner;
+        if self.terms[ai].prod {
+            let r = ui.max_rect();
+            ui.painter().rect_filled(
+                Rect::from_min_max(pos2(r.left(), grid_top), pos2(r.left() + 3.0, r.bottom())),
+                0.0,
+                p.danger,
+            );
+        }
         if let Some(s) = size {
             self.term_last_size = Some(s);
         }
@@ -457,6 +511,7 @@ impl DBreakApp {
             type_in: Vec::new(),
             shell: Some("/bin/sh".into()),
             args: Some(Vec::new()),
+            prod: false,
         })
     }
 
@@ -505,9 +560,12 @@ impl DBreakApp {
                 } else {
                     ("sh".to_owned(), Vec::new())
                 };
-                let Some(spec) = self.demo_term_spec(&env.0, env.1) else {
+                let Some(mut spec) = self.demo_term_spec(&env.0, env.1) else {
                     return;
                 };
+                // X1: the `terminal` shot shows the prod strip (the demo
+                // source stands in for a prod one; psql only runs `\dt`).
+                spec.prod = mode == "terminal";
                 if mode == "terminal-colors" {
                     std::fs::write(spec.cwd.join("colors.sh"), COLOR_TEST)
                         .log_warn("write the demo colors.sh");

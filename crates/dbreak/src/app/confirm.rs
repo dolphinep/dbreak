@@ -8,7 +8,7 @@
 //! (`no_confirm`), never offered for prod, and never silences an UPDATE /
 //! DELETE without WHERE.
 
-use egui::{Color32, Key, RichText};
+use egui::{Color32, RichText};
 
 use super::*;
 use crate::lint::{self, Finding};
@@ -289,14 +289,15 @@ impl DBreakApp {
         };
         let danger = !c.findings.is_empty() || prod;
         let mut answer: Option<bool> = None;
-        egui::Window::new(format!("{}  {}", icon::WARNING, c.title))
-            .id(egui::Id::unique("confirm_dialog"))
-            .fade_in(false)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_max_width(520.0);
+        let title = c.title.clone();
+        let shown = crate::ui::dialog::modal(
+            ctx,
+            "confirm",
+            icon::WARNING,
+            &title,
+            crate::ui::dialog::W_M,
+            true,
+            |ui| {
                 ui.horizontal(|ui| {
                     let col = Color32::from_rgb(src_rgb[0], src_rgb[1], src_rgb[2]);
                     ui.label(RichText::new(icon::DATABASE).color(col));
@@ -361,28 +362,29 @@ impl DBreakApp {
                             .color(p.text_faint),
                     );
                 }
-                ui.add_space(S2);
-                ui.horizontal(|ui| {
-                    let label = match c.what {
-                        ConfirmWhat::DeleteSource { .. } => {
-                            RichText::new(format!("{}  Delete", icon::TRASH))
-                        }
-                        _ => RichText::new(format!("{}  Run", icon::PLAY)),
-                    };
-                    let b = if danger {
-                        egui::Button::new(label.color(Color32::WHITE)).fill(p.danger)
-                    } else {
-                        egui::Button::new(label.color(p.on_accent)).fill(p.accent)
-                    };
-                    if ui.add(b).clicked() {
+                let label = match c.what {
+                    ConfirmWhat::DeleteSource { .. } => "Delete data source".to_owned(),
+                    ConfirmWhat::Submit { .. } => "Submit changes".to_owned(),
+                    ConfirmWhat::Commit { .. } => "Commit".to_owned(),
+                    ConfirmWhat::Import => "Import".to_owned(),
+                    ConfirmWhat::ApplyDesign { .. } => "Apply DDL".to_owned(),
+                    ConfirmWhat::Run { .. } => "Run".to_owned(),
+                };
+                crate::ui::dialog::footer(ui, |ui| {
+                    let hint = if danger { "  ⌘↵" } else { "  ↵" };
+                    if crate::ui::dialog::primary(ui, &format!("{label}{hint}"), true, danger)
+                        .clicked()
+                        || crate::ui::dialog::confirm_key(ui, danger)
+                    {
                         answer = Some(true);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
                         answer = Some(false);
                     }
                 });
-            });
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            },
+        );
+        if shown.cancel {
             answer = Some(false);
         }
         let Some(yes) = answer else {

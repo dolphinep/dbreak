@@ -153,15 +153,15 @@ impl DBreakApp {
         let mut new_k: Option<Keymap> = None;
         let capture = self.keymap_page.capture;
         let mut start_capture: Option<(Cmd, Option<usize>)> = None;
-        egui::Window::new(format!("{}  Keymap", icon::KEYBOARD))
-            .id(egui::Id::unique("keymap_page"))
-            .fade_in(false)
-            .collapsible(false)
-            .resizable(true)
-            .default_size([720.0, 560.0])
-            .open(&mut open)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
+        let list_h = (ctx.content_rect().height() - 260.0).clamp(200.0, 520.0);
+        let shown = crate::ui::dialog::modal(
+            ctx,
+            "keymap",
+            icon::KEYBOARD,
+            "Keymap",
+            crate::ui::dialog::W_L,
+            false,
+            |ui| {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
@@ -205,6 +205,7 @@ impl DBreakApp {
                 ui.add_space(S1);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
+                    .max_height(list_h)
                     .show(ui, |ui| {
                         for area in Area::ALL {
                             let rows: Vec<&km::Def> = DEFS
@@ -343,7 +344,16 @@ impl DBreakApp {
                                 });
                         }
                     });
-            });
+                crate::ui::dialog::footer(ui, |ui| {
+                    if crate::ui::dialog::primary(ui, "Done", true, false).clicked() {
+                        open = false;
+                    }
+                });
+            },
+        );
+        if shown.cancel && capture.is_none() {
+            open = false;
+        }
         if let Some(c) = start_capture {
             self.keymap_page.capture = Some(c);
         }

@@ -13,6 +13,15 @@ pub(super) enum Nav {
     Last,
 }
 
+/// X1: what the result area shows (the toolbar's segmented control).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ViewMode {
+    Grid,
+    Record,
+    Transposed,
+    Chart,
+}
+
 /// A filter chip being composed in the filter bar.
 pub(super) struct ChipDraft {
     pub col: usize,
@@ -21,6 +30,8 @@ pub(super) struct ChipDraft {
     /// W2b "Filter by this column": put the draft on this column and focus
     /// its value once the page (and its columns) are in.
     pub focus_col: Option<String>,
+    /// X1: column search of the `+ Filter` popover.
+    pub search: String,
 }
 
 impl Default for ChipDraft {
@@ -30,6 +41,7 @@ impl Default for ChipDraft {
             op: Op::Eq,
             value: String::new(),
             focus_col: None,
+            search: String::new(),
         }
     }
 }
@@ -66,10 +78,17 @@ pub(super) struct ExportJob {
 pub(super) struct FilterOut {
     /// Re-run the query (server-side filter changed).
     pub apply: bool,
+    /// X1: the WHERE input this frame (the suggestion popup follows it).
+    pub where_resp: Option<egui::Response>,
+    /// X1: Enter went to the suggestion popup, not to "apply".
+    pub where_enter_eaten: bool,
 }
 
 /// Free SQL WHERE (explorer tables) + chips `column · operator · value`.
 /// Server-side for explorer tables, client-side on the page otherwise.
+/// X1: hidden while no filter is active (the toolbar funnel opens it); the
+/// draft chip lives in a `+ Filter` popover; the WHERE placeholder names a
+/// real column of the table.
 pub(super) fn filter_bar(
     ui: &mut egui::Ui,
     t: &mut ResultTab,
@@ -83,22 +102,43 @@ pub(super) fn filter_bar(
     };
     let names: Vec<String> = page.columns.iter().map(|c| c.name.clone()).collect();
     let hidden = t.hidden_col();
+    let where_set = matches!(&t.source, Source::Table { filter, .. } if !filter.trim().is_empty());
+    // Chips typed in the filter row show there, not twice.
+    let bar_chips: Vec<usize> = (0..t.chips.len())
+        .filter(|&i| !t.filter_row || !t.row_chip(i))
+        .collect();
+    let focus_draft = t.chip_draft.focus_col.is_some();
+    let active = !bar_chips.is_empty() || where_set;
+    if !(active || t.filter_open || focus_draft) {
+        return out;
+    }
+    let placeholder = where_placeholder(&names, t.pk.as_deref(), hidden);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(S1 + 2.0, S1);
-        let active = !t.chips.is_empty()
-            || matches!(&t.source, Source::Table { filter, .. } if !filter.trim().is_empty());
-        ui.label(RichText::new(icon::FUNNEL).color(if active {
-            p.accent_text
-        } else {
-            p.text_faint
-        }));
+        let n_active = t.chips.len() + usize::from(where_set);
+        ui.label(
+            RichText::new(if n_active > 0 {
+                format!("{} {n_active}", icon::FUNNEL)
+            } else {
+                icon::FUNNEL.to_owned()
+            })
+            .color(if n_active > 0 {
+                p.accent_text
+            } else {
+                p.text_faint
+            }),
+        )
+        .on_hover_text(match view::where_clause_in(d, t.where_text(), &t.chips) {
+            w if w.is_empty() => "no filter".to_owned(),
+            w => format!("where {w}"),
+        });
         if server && let Source::Table { filter, .. } = &mut t.source {
             let has = !filter.trim().is_empty();
             egui::Frame::new()
                 .fill(p.bg)
                 .stroke(egui::Stroke::new(
                     1.0,
-                    if has { p.accent_text } else { p.border },
+                    if has { p.accent_text } else { p.border_strong },
                 ))
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::symmetric(S2 as i8, 0))
@@ -107,23 +147,31 @@ pub(super) fn filter_bar(
                         ui.spacing_mut().item_spacing.x = S1;
                         ui.label(RichText::new("where").monospace().color(p.text_faint));
                         let r = ui.add(
-                            w::bare_input(filter, "price > 50 and calories is null", 240.0)
+                            w::bare_input(filter, &placeholder, 260.0)
+                                .id(where_input_id(t.uid))
                                 .font(TextStyle::Monospace)
                                 .align(egui::Align2::LEFT_CENTER)
                                 .min_size(egui::vec2(0.0, 22.0)),
                         );
-                        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        out.where_resp = Some(r.clone());
+                        if r.lost_focus()
+                            && ui.input(|i| i.key_pressed(Key::Enter))
+                            && !out.where_enter_eaten
+                        {
                             out.apply = true;
                         }
                     });
                 })
                 .response
-                .on_hover_text("free SQL WHERE, runs on the server — Enter applies");
+                .on_hover_text(
+                    "free SQL WHERE, runs on the server — Enter applies · ⌃Space suggests",
+                );
         }
         // Chips (horizontal_wrapped cannot measure a frame first: break the
         // line ourselves when one would not fit).
         let mut remove: Option<usize> = None;
-        for (i, chip) in t.chips.iter().enumerate() {
+        for &i in &bar_chips {
+            let chip = &t.chips[i];
             let est = chip.label().chars().count() as f32 * 8.0 + 44.0;
             if room(ui) < est {
                 ui.end_row();
@@ -155,81 +203,116 @@ pub(super) fn filter_bar(
                 .on_hover_text(chip.sql_in(d));
         }
         if let Some(i) = remove {
-            t.chips.remove(i);
+            t.remove_chip(i);
             out.apply = server;
         }
-        // Draft chip: column · operator · value · add.
-        let d = &mut t.chip_draft;
+        // `+ Filter`: column (searchable) · operator · value, in a popover.
+        let choices: Vec<usize> = (0..names.len()).filter(|&i| Some(i) != hidden).collect();
+        let add_btn = ui
+            .add(
+                egui::Button::new(
+                    RichText::new(format!("{}  Filter", icon::PLUS))
+                        .size(FS_SMALL + 1.0)
+                        .color(p.text_dim),
+                )
+                .frame_when_inactive(false),
+            )
+            .on_hover_text("add a filter: column · operator · value");
+        let popup_id = egui::Popup::default_response_id(&add_btn);
+        let draft = &mut t.chip_draft;
         let mut focus_value = false;
-        if let Some(col) = d.focus_col.take()
+        if let Some(col) = draft.focus_col.take()
             && let Some(i) = names.iter().position(|n| *n == col)
         {
-            d.col = i;
-            if d.op.unary() {
-                d.op = Op::Eq;
+            draft.col = i;
+            if draft.op.unary() {
+                draft.op = Op::Eq;
             }
-            d.value.clear();
+            draft.value.clear();
             focus_value = true;
+            egui::Popup::open_id(ui.ctx(), popup_id);
         }
-        let choices: Vec<usize> = (0..names.len()).filter(|&i| Some(i) != hidden).collect();
-        if !choices.contains(&d.col) {
-            d.col = choices.first().copied().unwrap_or(0);
+        if !choices.contains(&draft.col) {
+            draft.col = choices.first().copied().unwrap_or(0);
         }
-        if room(ui) < 400.0 {
-            ui.end_row();
-        }
-        w::toolbar_group(ui, |ui| {
-            egui::ComboBox::from_id_salt(("chip_col", t.uid))
-                .selected_text(
-                    RichText::new(names.get(d.col).cloned().unwrap_or_default()).monospace(),
-                )
-                .width(110.0)
-                .show_ui(ui, |ui| {
-                    for &i in &choices {
-                        ui.selectable_value(&mut d.col, i, RichText::new(&names[i]).monospace());
-                    }
-                });
-            egui::ComboBox::from_id_salt(("chip_op", t.uid))
-                .selected_text(d.op.label())
-                .width(84.0)
-                .show_ui(ui, |ui| {
-                    for op in Op::ALL {
-                        ui.selectable_value(&mut d.op, op, op.label());
-                    }
-                });
-            let mut add = false;
-            if !d.op.unary() {
-                let hint = if d.op == Op::In { "a, b, c" } else { "value" };
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut d.value)
-                        .hint_text(hint)
-                        .desired_width(110.0)
-                        .font(TextStyle::Monospace),
+        let mut add = false;
+        egui::Popup::from_toggle_button_response(&add_btn)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .width(300.0)
+            .show(|ui| {
+                ui.label(RichText::new("column").size(FS_SMALL).color(p.text_faint));
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.search)
+                        .hint_text("search columns")
+                        .desired_width(f32::INFINITY),
                 );
-                if focus_value {
-                    r.request_focus();
-                }
-                add |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            }
-            add |= w::icon_button(ui, icon::PLUS, "add this filter").clicked();
-            if add && let Some(col) = names.get(d.col) {
-                t.chips.push(Chip {
-                    col: col.clone(),
-                    op: d.op,
-                    value: std::mem::take(&mut d.value),
+                let needle = draft.search.to_lowercase();
+                egui::ScrollArea::vertical()
+                    .max_height(150.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for &i in &choices {
+                            if !needle.is_empty() && !names[i].to_lowercase().contains(&needle) {
+                                continue;
+                            }
+                            ui.selectable_value(
+                                &mut draft.col,
+                                i,
+                                RichText::new(&names[i]).monospace(),
+                            );
+                        }
+                    });
+                ui.add_space(S1);
+                ui.label(RichText::new("operator").size(FS_SMALL).color(p.text_faint));
+                ui.horizontal_wrapped(|ui| {
+                    for op in Op::ALL {
+                        ui.selectable_value(&mut draft.op, op, op.label());
+                    }
                 });
-                out.apply = server;
-            }
-        });
-        if (!t.chips.is_empty() || (server && active))
+                if !draft.op.unary() {
+                    ui.add_space(S1);
+                    let hint = if draft.op == Op::In {
+                        "a, b, c"
+                    } else {
+                        "value"
+                    };
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut draft.value)
+                            .hint_text(hint)
+                            .desired_width(f32::INFINITY)
+                            .font(TextStyle::Monospace),
+                    );
+                    if focus_value {
+                        r.request_focus();
+                    }
+                    add |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                }
+                ui.add_space(S1);
+                ui.horizontal(|ui| {
+                    let col = names.get(draft.col).cloned().unwrap_or_default();
+                    add |= w::primary_button(ui, true, icon::PLUS, &format!("Add filter on {col}"))
+                        .clicked();
+                });
+            });
+        if add && let Some(col) = names.get(draft.col) {
+            t.chips.push(Chip {
+                col: col.clone(),
+                op: draft.op,
+                value: std::mem::take(&mut draft.value),
+            });
+            egui::Popup::close_id(ui.ctx(), popup_id);
+            out.apply = server;
+        }
+        if (!t.chips.is_empty() || where_set)
             && ui
                 .add(
-                    egui::Button::new(RichText::new("clear").size(FS_SMALL).color(p.text_dim))
+                    egui::Button::new(RichText::new("Clear all").size(FS_SMALL).color(p.text_dim))
                         .frame(false),
                 )
                 .clicked()
         {
             t.chips.clear();
+            t.row_text.clear();
             if let Source::Table { filter, .. } = &mut t.source {
                 filter.clear();
             }
@@ -239,7 +322,7 @@ pub(super) fn filter_bar(
             w::chip(
                 ui,
                 Some(icon::INFO),
-                "page only",
+                "filtering this page",
                 p.yolk_text,
                 p.cell_modified,
             )
@@ -247,6 +330,35 @@ pub(super) fn filter_bar(
         }
     });
     out
+}
+
+/// Id of a table tab's WHERE input (the suggestion popup anchors to it).
+pub(super) fn where_input_id(uid: u64) -> egui::Id {
+    egui::Id::unique(("where_input", uid))
+}
+
+/// Placeholder of the WHERE input from the table's real columns: the
+/// primary key (or the first column) `= …`.
+pub(super) fn where_placeholder(
+    names: &[String],
+    pk: Option<&[String]>,
+    hidden: Option<usize>,
+) -> String {
+    let first = pk
+        .and_then(|k| k.first())
+        .filter(|k| names.contains(k))
+        .cloned()
+        .or_else(|| {
+            names
+                .iter()
+                .enumerate()
+                .find(|(i, _)| Some(*i) != hidden)
+                .map(|(_, n)| n.clone())
+        });
+    match first {
+        Some(c) => format!("{c} = …"),
+        None => "…".to_owned(),
+    }
 }
 
 /// Width left on the current line of a wrapping layout.
@@ -775,8 +887,7 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
     };
     let editable = editable && !t.pending.deleted.contains(&v.row);
     let title = format!(
-        "{}  {} · row {}",
-        icon::ARROWS_OUT,
+        "{} · row {}",
         col.name,
         if v.row < page.rows.len() {
             with_commas(page.offset + v.row + 1)
@@ -784,21 +895,22 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
             "new".into()
         }
     );
-    let mut open = true;
+    let open = true;
     let mut save: Option<Option<String>> = None;
     let mut close = false;
-    egui::Window::new(title)
-        .id(egui::Id::unique(("cell_viewer", t.uid)))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(true)
-        .fade_in(false)
-        .fade_out(false)
-        .default_size([560.0, 420.0])
-        .default_pos(ctx.content_rect().center() - egui::vec2(280.0, 230.0))
-        .show(ctx, |ui| {
+    let body_max = (ctx.content_rect().height() - 220.0).clamp(220.0, 460.0);
+    let shown = crate::ui::dialog::modal(
+        ctx,
+        &format!("cell_viewer_{}", t.uid),
+        icon::ARROWS_OUT,
+        &title,
+        crate::ui::dialog::W_L,
+        false,
+        |ui| {
+            ui.set_max_height(body_max + 60.0);
             ui.horizontal(|ui| {
-                let is_json = v.kind == TypeKind::Json || v.json.trim_start().starts_with(['{', '[']);
+                let is_json =
+                    v.kind == TypeKind::Json || v.json.trim_start().starts_with(['{', '[']);
                 let tabs = [
                     (VTab::Text, "Text", true),
                     (VTab::Tree, "Tree", is_json),
@@ -844,7 +956,7 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
                 });
             });
             ui.separator();
-            let body_h = (ui.available_height() - 40.0).max(120.0);
+            let body_h = body_max;
             match v.tab {
                 VTab::Text => {
                     if v.was_null && v.text.is_empty() {
@@ -963,25 +1075,39 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
                                 .color(p.text_dim),
                             );
                             if v.uploaded {
-                                w::chip(ui, None, "uploaded, not staged", p.yolk_text, p.cell_modified);
+                                w::chip(
+                                    ui,
+                                    None,
+                                    "uploaded, not staged",
+                                    p.yolk_text,
+                                    p.cell_modified,
+                                );
                             }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui
-                                    .button(format!("{}  Download…", icon::DOWNLOAD_SIMPLE))
-                                    .on_hover_text("save the bytes to a file")
-                                    .clicked()
-                                {
-                                    v.want_download = true;
-                                }
-                                if editable
-                                    && ui
-                                        .button(format!("{}  Upload file…", icon::UPLOAD_SIMPLE))
-                                        .on_hover_text("replace the value with a file's bytes (staged)")
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .button(format!("{}  Download…", icon::DOWNLOAD_SIMPLE))
+                                        .on_hover_text("save the bytes to a file")
                                         .clicked()
-                                {
-                                    v.want_upload = true;
-                                }
-                            });
+                                    {
+                                        v.want_download = true;
+                                    }
+                                    if editable
+                                        && ui
+                                            .button(format!(
+                                                "{}  Upload file…",
+                                                icon::UPLOAD_SIMPLE
+                                            ))
+                                            .on_hover_text(
+                                                "replace the value with a file's bytes (staged)",
+                                            )
+                                            .clicked()
+                                    {
+                                        v.want_upload = true;
+                                    }
+                                },
+                            );
                         });
                     }
                     let dump = hex_dump(&v.bytes, 64 * 1024);
@@ -1037,21 +1163,22 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
                 }
             }
             ui.separator();
-            ui.horizontal(|ui| {
+            crate::ui::dialog::footer(ui, |ui| {
                 if editable {
                     let from_json = v.tab == VTab::Json;
                     let from_tree = v.tab == VTab::Tree;
                     // W4b: a JSON column only takes valid JSON.
                     let bad_json = v.kind == TypeKind::Json
-                        && ((from_json && serde_json::from_str::<serde_json::Value>(&v.json).is_err())
+                        && ((from_json
+                            && serde_json::from_str::<serde_json::Value>(&v.json).is_err())
                             || (from_tree && v.tree.is_none()));
-                    let r = w::primary_button(ui, !bad_json, icon::CHECK, "Stage change");
+                    let r = crate::ui::dialog::primary(ui, "Stage change  ⌘↵", !bad_json, false);
                     let r = if bad_json {
                         r.on_disabled_hover_text("not valid JSON")
                     } else {
-                        r.on_hover_text("stage the edit; Submit sends it")
+                        r.on_hover_text("stage the edit; Submit sends it (⌘↵)")
                     };
-                    if r.clicked() && !bad_json {
+                    if (r.clicked() || crate::ui::dialog::command_enter(ui)) && !bad_json {
                         save = Some(Some(if from_tree {
                             v.tree.as_ref().map(|t| t.to_string()).unwrap_or_default()
                         } else if from_json {
@@ -1060,32 +1187,39 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
                             v.text.clone()
                         }));
                     }
-                    if ui.button(format!("{}  Set NULL", icon::PROHIBIT)).clicked() {
-                        save = Some(None);
+                    if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
+                        close = true;
                     }
-                } else {
-                    ui.label(
-                        RichText::new(format!("{}  read-only", icon::LOCK_SIMPLE))
-                            .size(FS_SMALL)
-                            .color(p.text_faint),
-                    );
-                }
-                if ui.button(format!("{}  Copy", icon::COPY)).clicked() {
-                    let text = if v.tab == VTab::Tree {
-                        v.tree.as_ref().map(|t| t.to_string()).unwrap_or_default()
-                    } else if v.tab == VTab::Json {
-                        v.json.clone()
-                    } else {
-                        v.text.clone()
-                    };
-                    ui.ctx().copy_text(text);
-                }
-                if ui.button("Close").clicked() {
+                } else if crate::ui::dialog::primary(ui, "Done", true, false).clicked() {
                     close = true;
                 }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if ui.button(format!("{}  Copy", icon::COPY)).clicked() {
+                        let text = if v.tab == VTab::Tree {
+                            v.tree.as_ref().map(|t| t.to_string()).unwrap_or_default()
+                        } else if v.tab == VTab::Json {
+                            v.json.clone()
+                        } else {
+                            v.text.clone()
+                        };
+                        ui.ctx().copy_text(text);
+                    }
+                    if editable {
+                        if ui.button(format!("{}  Set NULL", icon::PROHIBIT)).clicked() {
+                            save = Some(None);
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new(format!("{}  read-only", icon::LOCK_SIMPLE))
+                                .size(FS_SMALL)
+                                .color(p.text_faint),
+                        );
+                    }
+                });
             });
-        });
-    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        },
+    );
+    if shown.cancel {
         close = true;
     }
     if let Some(value) = save {
@@ -1497,5 +1631,23 @@ mod tests {
             "00000000  50 4e 47 00                                       |PNG.|\n"
         );
         assert!(hex_dump(&[0u8; 40], 16).ends_with("… 24 more bytes\n"));
+    }
+
+    #[test]
+    fn where_placeholder_uses_a_real_column() {
+        let names: Vec<String> = ["review_id", "stars", "body"].map(String::from).to_vec();
+        assert_eq!(where_placeholder(&names, None, None), "review_id = …");
+        let pk = vec!["stars".to_owned()];
+        assert_eq!(where_placeholder(&names, Some(&pk), None), "stars = …");
+        // A primary key the page does not have falls back to the first column.
+        let gone = vec!["id".to_owned()];
+        assert_eq!(
+            where_placeholder(&names, Some(&gone), None),
+            "review_id = …"
+        );
+        // The hidden row-id column is never suggested.
+        let ctid: Vec<String> = ["ctid", "a"].map(String::from).to_vec();
+        assert_eq!(where_placeholder(&ctid, None, Some(0)), "a = …");
+        assert_eq!(where_placeholder(&[], None, None), "…");
     }
 }

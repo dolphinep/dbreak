@@ -1,7 +1,7 @@
 //! W1a: About DBreak (logo, version, what the name means). Opened from the
 //! top-bar logo or the palette.
 
-use egui::{Key, RichText, vec2};
+use egui::{RichText, vec2};
 
 use super::*;
 use crate::ui::tokens::{FS_HEADING, S4};
@@ -12,16 +12,15 @@ impl DBreakApp {
             return;
         }
         let p = crate::ui::tokens::pal_ctx(ctx);
-        let mut open = true;
-        egui::Window::new("About DBreak")
-            .id(egui::Id::unique("about_dbreak"))
-            .fade_in(false)
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_width(360.0);
+        let mut done = false;
+        let shown = crate::ui::dialog::modal(
+            ctx,
+            "about",
+            "",
+            "About DBreak",
+            crate::ui::dialog::W_S,
+            true,
+            |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(S2);
                     if let Some(tex) = &self.logo {
@@ -63,8 +62,16 @@ impl DBreakApp {
                     );
                     ui.add_space(S4);
                 });
-            });
-        if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+                crate::ui::dialog::footer(ui, |ui| {
+                    if crate::ui::dialog::primary(ui, "Done", true, false).clicked()
+                        || crate::ui::dialog::confirm_key(ui, false)
+                    {
+                        done = true;
+                    }
+                });
+            },
+        );
+        if done || shown.cancel {
             self.about_open = false;
         }
     }

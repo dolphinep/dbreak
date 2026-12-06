@@ -204,6 +204,16 @@ struct ResultTab {
     /// Filter chips (server-side for explorer tables, else on the page).
     chips: Vec<view::Chip>,
     chip_draft: table::ChipDraft,
+    /// X1: the filter bar is shown although no filter is active.
+    filter_open: bool,
+    /// X1: the filter row under the column headers is shown.
+    filter_row: bool,
+    /// X1: text typed in the filter row, per column name.
+    row_text: BTreeMap<String, String>,
+    /// X1: the chips each filter-row cell produced (they live in `chips`
+    /// too; this says which ones the cell owns).
+    row_chips: BTreeMap<String, Vec<view::Chip>>,
+
     find: Option<table::Find>,
     /// W1b: the whole page transposed (columns as rows, rows as columns).
     transpose: bool,
@@ -247,6 +257,57 @@ struct ResultTab {
 }
 
 impl ResultTab {
+    /// X1: chip `i` was typed in the filter row (shown in its cell, not in
+    /// the filter bar).
+    fn row_chip(&self, i: usize) -> bool {
+        self.chips.get(i).is_some_and(|c| {
+            self.row_chips
+                .get(&c.col)
+                .is_some_and(|owned| owned.contains(c))
+        })
+    }
+
+    /// X1: remove chip `i`; a chip owned by a filter-row cell clears the cell.
+    fn remove_chip(&mut self, i: usize) {
+        if i >= self.chips.len() {
+            return;
+        }
+        let owned = self.row_chip(i);
+        let c = self.chips.remove(i);
+        if owned {
+            self.set_row_filter(&c.col, String::new(), Vec::new());
+        }
+    }
+
+    /// X1: replace what the filter-row cell of `col` contributes: its text
+    /// and the chips parsed from it.
+    fn set_row_filter(&mut self, col: &str, text: String, chips: Vec<view::Chip>) {
+        if let Some(old) = self.row_chips.remove(col) {
+            for c in old {
+                if let Some(pos) = self.chips.iter().position(|x| *x == c) {
+                    self.chips.remove(pos);
+                }
+            }
+        }
+        if text.trim().is_empty() {
+            self.row_text.remove(col);
+        } else {
+            self.row_text.insert(col.to_owned(), text);
+        }
+        if !chips.is_empty() {
+            self.chips.extend(chips.iter().cloned());
+            self.row_chips.insert(col.to_owned(), chips);
+        }
+    }
+
+    /// The free SQL WHERE of an explorer table ("" otherwise).
+    fn where_text(&self) -> &str {
+        match &self.source {
+            Source::Table { filter, .. } => filter,
+            Source::Console => "",
+        }
+    }
+
     /// W1b: shown as a tab of the editor area (tables opened from the
     /// explorer, DDL) rather than in the console's Results.
     fn in_editor_area(&self) -> bool {
@@ -1846,9 +1907,14 @@ impl DBreakApp {
     }
 
     fn log(&mut self, text: impl Into<String>, is_error: bool) {
+        self.log_entry(text, is_error, is_error);
+    }
+
+    /// An Output line; `toast`: also say it bottom-right (errors only).
+    fn log_entry(&mut self, text: impl Into<String>, is_error: bool, toast: bool) {
         let when = chrono::Local::now().format("%H:%M:%S").to_string();
         let text = text.into();
-        if is_error {
+        if is_error && toast {
             self.toasts.push(ToastKind::Error, clip_error(&text));
         }
         self.log.push(LogLine {
@@ -2071,7 +2137,13 @@ impl DBreakApp {
                 elapsed_ms,
                 statement,
             } => {
-                self.log(message.clone(), true);
+                // X1 feedback rule: an error shown in the results area (or
+                // the chain prompt) gets no toast; only orphans do.
+                let inline = id.is_some_and(|id| {
+                    self.consoles[ci].pending.contains_key(&id)
+                        || self.consoles[ci].chain_id == Some(id)
+                });
+                self.log_entry(message.clone(), true, !inline);
                 if let Some(tab) = id.and_then(|id| self.consoles[ci].counts.remove(&id)) {
                     if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
                         t.counting = false;
@@ -2215,8 +2287,8 @@ impl DBreakApp {
     fn run_checked(&mut self, statements: Vec<sql::Statement>, check: Check) {
         // Prod guard: refuse DML / DDL before anything reaches the server.
         if let Some(message) = self.guard_check(self.active, &statements) {
+            // The one-line banner over the console says it; no toast.
             self.log(message.clone(), false);
-            self.notify(ToastKind::Error, "refused: read-only data source");
             self.consoles[self.active].guard_block = Some(GuardBlock {
                 statements,
                 message,
@@ -2948,7 +3020,7 @@ impl DBreakApp {
         } else {
             0.0
         } + if self.consoles[self.active].guard_block.is_some() {
-            90.0
+            36.0
         } else {
             0.0
         };
@@ -3708,138 +3780,184 @@ impl DBreakApp {
                 let elapsed = t.elapsed_ms;
                 let cur_offset = t.page.as_ref().map(|pg| pg.offset).unwrap_or(0);
                 let mut stats_open = t.show_stats;
-                let mut chart_on = t.chart.is_some();
-                let mut transpose = t.transpose;
-                let mut record_view = t.record_view;
+                let mut mode = if t.chart.is_some() {
+                    table::ViewMode::Chart
+                } else if t.record_view {
+                    table::ViewMode::Record
+                } else if t.transpose {
+                    table::ViewMode::Transposed
+                } else {
+                    table::ViewMode::Grid
+                };
                 let page_for_export = t.page.clone().expect("checked");
                 let view_rows = grid::display_rows(t, !server);
+                let filters_active = !t.chips.is_empty()
+                    || matches!(&t.source, Source::Table { filter, .. } if !filter.trim().is_empty());
+                let share_rows = self.ai.share_sample_rows;
+                // X1: one 32 px toolbar row (uxui §2.4, §7.1): data · edit ·
+                // Submit only with staged edits · view switch, columns,
+                // export and the rest under ⋯.
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = S2 - 2.0;
-                    // Data.
-                    w::toolbar_group(ui, |ui| {
-                        if w::icon_button(ui, icon::ARROWS_CLOCKWISE, "reload page (F5)").clicked()
-                        {
-                            o.nav = Some(Nav::Offset(cur_offset));
-                        }
-                        if w::icon_button(ui, icon::MAGNIFYING_GLASS, &crate::keymap::hint("find in page", crate::keymap::Cmd::FindInResult)).clicked()
-                        {
-                            o.find = true;
-                        }
-                    });
-                    // Edit.
+                    ui.set_height(28.0);
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    use crate::keymap::{Cmd, hint};
+                    if w::icon_button(ui, icon::ARROWS_CLOCKWISE, &hint("Reload page", Cmd::ReloadPage))
+                        .clicked()
+                    {
+                        o.nav = Some(Nav::Offset(cur_offset));
+                    }
+                    if w::icon_button(
+                        ui,
+                        icon::MAGNIFYING_GLASS,
+                        &hint("Find in page", Cmd::FindInResult),
+                    )
+                    .clicked()
+                    {
+                        o.find = true;
+                    }
+                    let mut bar = t.filter_open || filters_active;
+                    if w::icon_toggle(
+                        ui,
+                        &mut bar,
+                        icon::FUNNEL,
+                        if server {
+                            "Filter bar: SQL WHERE and filter chips (run on the server)"
+                        } else {
+                            "Filter bar: filter chips on this page"
+                        },
+                    )
+                    .clicked()
+                    {
+                        t.filter_open = bar;
+                    }
                     if editable {
                         w::vsep(ui);
-                        w::toolbar_group(ui, |ui| {
-                            if w::icon_button(
-                                ui,
-                                icon::PLUS,
-                                &crate::keymap::hint("add a row at the top, or below the selected row", crate::keymap::Cmd::NewRow),
-                            )
-                            .clicked()
-                            {
-                                o.add_row = true;
-                            }
-                            if w::icon_button_enabled(
-                                ui,
-                                t.selected.is_some(),
-                                icon::MINUS,
-                                "delete the selected row(s) (⌘⌫)",
-                            )
-                            .clicked()
-                            {
-                                o.delete_rows = true;
-                            }
-                            if w::icon_button_enabled(
-                                ui,
-                                has_pending,
-                                icon::ARROW_COUNTER_CLOCKWISE,
-                                "revert all staged changes",
-                            )
-                            .clicked()
-                            {
-                                t.pending.clear();
-                                t.editing = None;
-                                t.record_edit = None;
-                                t.preview = None;
-                                t.error = None;
-                                t.banner = None;
-                            }
-                            if w::icon_button_enabled(
-                                ui,
-                                has_pending,
-                                icon::EYE,
-                                "preview the DML that Submit will send",
-                            )
-                            .clicked()
+                        if w::icon_button(
+                            ui,
+                            icon::PLUS,
+                            &hint("Add a row (at the top, or below the selected row)", Cmd::NewRow),
+                        )
+                        .clicked()
+                        {
+                            o.add_row = true;
+                        }
+                        if w::icon_button_enabled(
+                            ui,
+                            t.selected.is_some(),
+                            icon::MINUS,
+                            &hint("Delete the selected rows", Cmd::DeleteRows),
+                        )
+                        .clicked()
+                        {
+                            o.delete_rows = true;
+                        }
+                        if w::icon_button_enabled(
+                            ui,
+                            has_pending,
+                            icon::ARROW_COUNTER_CLOCKWISE,
+                            "Revert all staged changes",
+                        )
+                        .clicked()
+                        {
+                            t.pending.clear();
+                            t.editing = None;
+                            t.record_edit = None;
+                            t.preview = None;
+                            t.error = None;
+                            t.banner = None;
+                        }
+                        if has_pending {
+                            w::vsep(ui);
+                            if w::icon_button(ui, icon::EYE, "Preview the DML that Submit will send")
+                                .clicked()
                             {
                                 o.want_preview = true;
                             }
-                        });
-                        if w::primary_button(ui, has_pending, icon::CHECK, "Submit")
-                            .on_hover_text(if has_pending {
-                                crate::keymap::hint("send the staged changes in one transaction", crate::keymap::Cmd::SubmitGrid)
-                            } else {
-                                "nothing staged yet — double-click a cell to edit".to_owned()
-                            })
-                            .clicked()
-                            && has_pending
-                        {
-                            o.submit = true;
-                        }
-                        if has_pending {
                             let n = t.pending.count();
-                            w::badge(
-                                ui,
-                                &format!("{n} change{}", if n == 1 { "" } else { "s" }),
-                                p.yolk_text,
-                                p.cell_modified,
-                            );
+                            if w::primary_button(ui, true, icon::CHECK, &format!("Submit {n}"))
+                                .on_hover_text(hint(
+                                    "Send the staged changes in one transaction",
+                                    Cmd::SubmitGrid,
+                                ))
+                                .clicked()
+                            {
+                                o.submit = true;
+                            }
                         }
                     }
-                    // View.
-                    w::vsep(ui);
-                    w::toolbar_group(ui, |ui| {
-                        w::icon_toggle(
-                            ui,
-                            &mut transpose,
-                            icon::ARROWS_LEFT_RIGHT,
-                            "transpose: columns as rows, rows as columns (edit, sort and filter as usual)",
+                    // Right group: measured last frame, pushed to the right edge.
+                    let right_id = egui::Id::unique(("results_toolbar_right", t.uid));
+                    let right_w: f32 = ui.ctx().data(|d| d.get_temp(right_id)).unwrap_or(560.0);
+                    let toolbar_w = ui.max_rect().width();
+                    ui.add_space((ui.available_width() - right_w).max(S2));
+                    let right_start = ui.cursor().left();
+                        ui.label(
+                            RichText::new(format!("{} {elapsed} ms", icon::TIMER))
+                                .size(FS_SMALL)
+                                .color(p.text_faint),
                         );
-                        w::icon_toggle(
-                            ui,
-                            &mut record_view,
-                            icon::IDENTIFICATION_CARD,
-                            "Record view: the selected row as column | value, in place of the grid",
-                        );
-                        w::icon_toggle(
-                            ui,
-                            &mut show_record,
-                            icon::SIDEBAR_SIMPLE,
-                            "Record panel: the selected row in a dock tab beside the results",
-                        );
-                        w::icon_toggle(
-                            ui,
-                            &mut stats_open,
-                            icon::CHART_BAR,
-                            "column statistics of the selected column: this page, and the whole table on demand",
-                        );
-                        w::icon_toggle(
-                            ui,
-                            &mut chart_on,
-                            icon::CHART_LINE,
-                            "Chart: bar / line / scatter of this page, in place of the grid",
-                        );
-                        if ui
-                            .button(w::icon_text(icon::SPARKLE))
-                            .on_hover_text(if self.ai.share_sample_rows {
-                                "Ask about this result: columns, types, the statement and up to 20 sample rows go to the Assistant"
+                        ui.add_space(S2);
+                        if !editable {
+                            let why = if t.table().is_some() && t.pk.is_none() {
+                                "table not in the explorer model (reload schema)"
                             } else {
-                                "Ask about this result: columns, types and the statement go to the Assistant (sample rows off in Settings)"
-                            })
-                            .clicked()
-                        {
-                            o.ask_result = true;
+                                "not a plain table select"
+                            };
+                            ui.label(
+                                RichText::new(format!("{} read-only", icon::LOCK_SIMPLE))
+                                    .size(FS_SMALL)
+                                    .color(p.text_faint),
+                            )
+                            .on_hover_text(why);
+                        } else if !has_pending {
+                            ui.label(
+                                RichText::new("no changes")
+                                    .size(FS_SMALL)
+                                    .color(p.text_faint),
+                            )
+                            .on_hover_text("double-click a cell to edit; Submit appears with staged changes");
                         }
+                        ui.add_space(S2);
+                        let wide = toolbar_w >= 900.0;
+                        let lab = |glyph: &'static str, name: &'static str| -> String {
+                            if wide {
+                                format!("{glyph} {name}")
+                            } else {
+                                glyph.to_owned()
+                            }
+                        };
+                        let (g, r, tr, c) = (
+                            lab(icon::TABLE, "Grid"),
+                            lab(icon::IDENTIFICATION_CARD, "Record"),
+                            lab(icon::ARROWS_LEFT_RIGHT, "Transposed"),
+                            lab(icon::CHART_LINE, "Chart"),
+                        );
+                            w::segmented(
+                                ui,
+                                &mut mode,
+                                &[
+                                    (table::ViewMode::Grid, g.as_str(), true, "Grid"),
+                                    (
+                                        table::ViewMode::Record,
+                                        r.as_str(),
+                                        true,
+                                        "Record view: the selected row as column | value",
+                                    ),
+                                    (
+                                        table::ViewMode::Transposed,
+                                        tr.as_str(),
+                                        true,
+                                        "Transposed: columns as rows, rows as columns (edit, sort and filter as usual)",
+                                    ),
+                                    (
+                                        table::ViewMode::Chart,
+                                        c.as_str(),
+                                        true,
+                                        "Chart: bar / line / scatter of this page",
+                                    ),
+                                ],
+                            );
+                        w::vsep(ui);
                         ui.menu_button(w::icon_text(icon::COLUMNS), |ui| {
                             ui.label(RichText::new("columns").size(FS_SMALL).color(p.text_faint));
                             let hidden = t.hidden_col();
@@ -3856,52 +3974,53 @@ impl DBreakApp {
                                     }
                                 }
                             }
-                            ui.separator();
-                            let mut f = freeze;
-                            if ui.checkbox(&mut f, "Freeze first column").changed() {
-                                o.toggle_freeze = true;
-                            }
-                            ui.checkbox(&mut compact, "Compact rows");
-                            if ui.button("Reset column widths").clicked() {
-                                prefs.widths.clear();
-                                ui.close();
-                            }
                         })
                         .response
-                        .on_hover_text("columns: show / hide, freeze, row density");
+                        .on_hover_text("Columns: show / hide");
                         if ui
                             .add_enabled(
                                 t.export.is_none(),
-                                egui::Button::new(w::icon_text(icon::EXPORT)),
+                                egui::Button::new(w::icon_text(icon::EXPORT))
+                                    .frame_when_inactive(false)
+                                    .min_size(egui::vec2(26.0, 24.0)),
                             )
                             .on_hover_text("Export… (CSV, TSV, JSON, SQL, Markdown, Excel)")
                             .clicked()
                         {
                             o.open_export = true;
                         }
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("{} {elapsed} ms", icon::TIMER))
-                                .size(FS_SMALL)
-                                .color(p.text_faint),
-                        );
-                        if !editable {
-                            let why = if t.table().is_some() && t.pk.is_none() {
-                                "table not in the explorer model (reload schema)"
-                            } else {
-                                "not a plain table select"
-                            };
-                            w::chip(
-                                ui,
-                                Some(icon::LOCK_SIMPLE),
-                                "read-only",
-                                p.text_dim,
-                                p.surface2,
-                            )
-                            .on_hover_text(why);
-                        }
-                    });
+                        ui.menu_button(w::icon_text(icon::DOTS_THREE), |ui| {
+                            ui.checkbox(&mut show_record, "Record panel beside the results")
+                                .on_hover_text("the selected row in a dock tab");
+                            ui.checkbox(&mut stats_open, "Column statistics")
+                                .on_hover_text("of the selected column: this page, and the whole table on demand");
+                            ui.checkbox(&mut compact, "Compact rows");
+                            let mut f = freeze;
+                            if ui.checkbox(&mut f, "Freeze first column").changed() {
+                                o.toggle_freeze = true;
+                            }
+                            ui.separator();
+                            if ui
+                                .button(format!("{}  Ask about this result", icon::SPARKLE))
+                                .on_hover_text(if share_rows {
+                                    "columns, types, the statement and up to 20 sample rows go to the Assistant"
+                                } else {
+                                    "columns, types and the statement go to the Assistant (sample rows off in Settings)"
+                                })
+                                .clicked()
+                            {
+                                o.ask_result = true;
+                                ui.close();
+                            }
+                            if ui.button("Reset column widths").clicked() {
+                                prefs.widths.clear();
+                                ui.close();
+                            }
+                        })
+                        .response
+                        .on_hover_text("More: record panel, statistics, density, assistant");
+                    let used = ui.cursor().left() - right_start;
+                    ui.ctx().data_mut(|d| d.insert_temp(right_id, used));
                 });
                 ui.add_space(S1);
                 table::banner(ui, t);
@@ -3933,23 +4052,30 @@ impl DBreakApp {
                     ui.add_space(S1);
                 }
                 t.show_stats = stats_open;
-                if chart_on && t.chart.is_none() {
-                    t.chart = Some(chart::ChartView::guess(&page_for_export));
-                    t.record_view = false;
-                    record_view = false;
-                } else if !chart_on {
-                    t.chart = None;
+                match mode {
+                    table::ViewMode::Chart => {
+                        if t.chart.is_none() {
+                            t.chart = Some(chart::ChartView::guess(&page_for_export));
+                        }
+                        t.record_view = false;
+                        t.transpose = false;
+                    }
+                    table::ViewMode::Record => {
+                        t.chart = None;
+                        t.record_view = true;
+                        t.transpose = false;
+                    }
+                    table::ViewMode::Transposed => {
+                        t.chart = None;
+                        t.record_view = false;
+                        t.transpose = true;
+                    }
+                    table::ViewMode::Grid => {
+                        t.chart = None;
+                        t.record_view = false;
+                        t.transpose = false;
+                    }
                 }
-                if record_view && !t.record_view {
-                    t.chart = None;
-                }
-                if transpose && !t.transpose {
-                    record_view = false;
-                } else if record_view && !t.record_view {
-                    transpose = false;
-                }
-                t.transpose = transpose;
-                t.record_view = record_view;
                 if table::filter_bar(ui, t, server, dialect).apply {
                     o.nav = Some(Nav::Offset(0));
                 }

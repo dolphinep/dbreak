@@ -61,6 +61,9 @@ pub struct Palette {
     /// Raised: toolbar groups, inputs, popups, table header.
     pub surface2: Color32,
     pub border: Color32,
+    /// X1: outline of inputs and unselected toggles (≥ 3:1 on `bg`, WCAG
+    /// non-text contrast); `border` stays for dividers.
+    pub border_strong: Color32,
     pub text: Color32,
     pub text_dim: Color32,
     pub text_faint: Color32,
@@ -103,9 +106,10 @@ pub const DARK: Palette = Palette {
     surface: hex(0x161922),
     surface2: hex(0x1E2230),
     border: hex(0x2A2F3E),
+    border_strong: hex(0x5C6478),
     text: hex(0xE6E8EF),
     text_dim: hex(0x9AA1B2),
-    text_faint: hex(0x626A7D),
+    text_faint: hex(0x7A8296),
     accent: hex(0xA6E6D9),
     on_accent: hex(0x0F1117),
     accent_text: hex(0xA6E6D9),
@@ -122,7 +126,7 @@ pub const DARK: Palette = Palette {
     syn_keyword: hex(0xC792EA),
     syn_string: hex(0xA6E6A0),
     syn_number: hex(0xF5B97A),
-    syn_comment: hex(0x6A7286),
+    syn_comment: hex(0x7A8296),
 };
 
 pub const LIGHT: Palette = Palette {
@@ -130,15 +134,16 @@ pub const LIGHT: Palette = Palette {
     surface: hex(0xF1F2F5),
     surface2: hex(0xE7E9EE),
     border: hex(0xD6D9E0),
+    border_strong: hex(0x878E9C),
     text: hex(0x1B1E27),
     text_dim: hex(0x585F6E),
-    text_faint: hex(0x949AA7),
+    text_faint: hex(0x646A77),
     accent: hex(0xA6E6D9),
     on_accent: hex(0x0F1117),
-    accent_text: hex(0x14806F),
+    accent_text: hex(0x0F7A69),
     yolk: hex(0xFFC800),
     yolk_text: hex(0x9A6B00),
-    danger: hex(0xD64545),
+    danger: hex(0xC23B3B),
     success: hex(0x1E9E5E),
     stripe: tint(0x0F1117, 7),
     row_selected: tint(0x14806F, 22),
@@ -148,8 +153,8 @@ pub const LIGHT: Palette = Palette {
     danger_bg: tint(0xD64545, 26),
     syn_keyword: hex(0x8A2BB0),
     syn_string: hex(0x23803A),
-    syn_number: hex(0xB0601A),
-    syn_comment: hex(0x8A909C),
+    syn_number: hex(0xA0560F),
+    syn_comment: hex(0x6B7280),
 };
 
 impl Palette {
@@ -287,6 +292,9 @@ fn style_for(style: &mut egui::Style, p: &Palette, dark: bool) {
         Color32::TRANSPARENT,
         p.text,
     );
+    // X1: inputs, checkboxes and framed buttons get a visible outline.
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border_strong);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.border_strong);
     v.widgets.active = widget(p.border, p.accent_text, p.text);
     v.widgets.open = widget(p.surface2, p.border, p.text);
 
@@ -298,4 +306,71 @@ fn style_for(style: &mut egui::Style, p: &Palette, dark: bool) {
     v.table.row_stroke = Stroke::NONE;
     v.table.column_stroke = Stroke::new(1.0, p.border.gamma_multiply(0.6));
     v.table.resize_stroke = Some(Stroke::new(1.0, p.border));
+}
+
+/// WCAG 2.x relative luminance of an opaque colour.
+#[cfg(test)]
+pub fn luminance(c: Color32) -> f64 {
+    let ch = |v: u8| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.039_28 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+}
+
+/// WCAG contrast ratio of two opaque colours (1.0 ..= 21.0).
+#[cfg(test)]
+pub fn contrast(a: Color32, b: Color32) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contrast_matches_known_pairs() {
+        assert!((contrast(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 0.01);
+        assert!((contrast(Color32::WHITE, Color32::WHITE) - 1.0).abs() < 1e-9);
+    }
+
+    /// Every text role that carries information (not placeholders) reads at
+    /// WCAG AA (4.5:1) on the backgrounds it is drawn on, in both themes.
+    #[test]
+    fn text_roles_pass_wcag_aa_in_both_themes() {
+        for (name, p) in [("dark", &DARK), ("light", &LIGHT)] {
+            let text = [
+                ("text", p.text),
+                ("text_dim", p.text_dim),
+                ("text_faint", p.text_faint),
+                ("accent_text", p.accent_text),
+                ("yolk_text", p.yolk_text),
+                ("danger", p.danger),
+                ("syn_keyword", p.syn_keyword),
+                ("syn_string", p.syn_string),
+                ("syn_number", p.syn_number),
+                ("syn_comment", p.syn_comment),
+            ];
+            for (role, fg) in text {
+                let r = contrast(fg, p.bg);
+                assert!(r >= 4.5, "{name}: {role} on bg is {r:.2}:1");
+            }
+            for (role, fg) in [
+                ("text", p.text),
+                ("text_dim", p.text_dim),
+                ("text_faint", p.text_faint),
+            ] {
+                let r = contrast(fg, p.surface);
+                assert!(r >= 4.5, "{name}: {role} on surface is {r:.2}:1");
+            }
+            let r = contrast(p.border_strong, p.bg);
+            assert!(r >= 3.0, "{name}: border_strong on bg is {r:.2}:1");
+        }
+    }
 }
