@@ -1,0 +1,698 @@
+//! The console view: toolbar, editor, completion, parameters and the
+//! statement-chain error panel.
+
+use super::*;
+
+impl DBreakApp {
+    pub(super) fn param_window(&mut self, ctx: &egui::Context) {
+        let Some(statements) = self.param_prompt.clone() else {
+            return;
+        };
+        let mut names: Vec<String> = Vec::new();
+        for st in &statements {
+            for n in sql::parameters(&st.text) {
+                if !names.contains(&n) {
+                    names.push(n);
+                }
+            }
+        }
+        let p = crate::ui::tokens::pal_ctx(ctx);
+        let mut run = false;
+        let mut cancel = false;
+        egui::Window::new(format!("{}  Parameters", icon::BRACKETS_CURLY))
+            .fade_in(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("Values are inserted as quoted literals.").color(p.text_dim),
+                );
+                ui.add_space(S2);
+                egui::Grid::new("params")
+                    .num_columns(2)
+                    .spacing([S3, S2])
+                    .show(ui, |ui| {
+                        for (i, n) in names.iter().enumerate() {
+                            ui.label(
+                                RichText::new(format!(":{n}"))
+                                    .monospace()
+                                    .color(p.accent_text),
+                            );
+                            let v = self.param_values.entry(n.clone()).or_default();
+                            let r = ui.add(egui::TextEdit::singleline(v).desired_width(260.0));
+                            if i == 0 && !r.has_focus() && ui.memory(|m| m.focused().is_none()) {
+                                r.request_focus();
+                            }
+                            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                                run = true;
+                            }
+                            ui.end_row();
+                        }
+                    });
+                ui.add_space(S2);
+                ui.horizontal(|ui| {
+                    if w::primary_button(ui, true, icon::PLAY, "Run").clicked() {
+                        run = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if cancel {
+            self.param_prompt = None;
+        }
+        if run {
+            self.param_prompt = None;
+            let bound: Vec<sql::Statement> = statements
+                .into_iter()
+                .map(|st| sql::Statement {
+                    // Engines with bind parameters keep `:name` until sent.
+                    text: if self.dialect().binds_parameters() {
+                        st.text
+                    } else {
+                        sql::bind_parameters(&st.text, &self.param_values)
+                    },
+                    range: st.range,
+                })
+                .collect();
+            self.run_bound(bound);
+        }
+    }
+
+    /// One console tab: small toolbar, the editor (with line numbers and the
+    /// completion popup), the chain error prompt and results-in-editor.
+    /// Returns true while its editor has keyboard focus.
+    pub(super) fn console_view(&mut self, ui: &mut egui::Ui) -> bool {
+        let p = pal(ui);
+        let uid = self.consoles[self.active].uid;
+        // W4a: a console on a guarded source is tinted (and gets a border).
+        let tint = self.readonly_tint(self.active);
+        if let Some(t) = tint {
+            ui.painter().rect_filled(
+                ui.max_rect(),
+                0.0,
+                t.gamma_multiply(if ui.visuals().dark_mode { 0.07 } else { 0.06 }),
+            );
+        }
+        let mut add = false;
+        let mut switch_to: Option<String> = None;
+        egui::Frame::new()
+            .fill(p.bg)
+            .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_width(ui.available_width());
+                    // X2 slim top bar: Run / Explain / Auto-Manual live here.
+                    let slim = self.top_bar == appearance::TopBar::Slim;
+                    if slim {
+                        self.run_controls(ui);
+                        w::vsep(ui);
+                    }
+                    if w::icon_button(
+                        ui,
+                        icon::PLUS,
+                        &crate::keymap::hint(ui.ctx(), "New console: its own connection and transaction", crate::keymap::Cmd::NewConsole),
+                    )
+                    .clicked()
+                    {
+                        add = true;
+                    }
+                    w::icon_toggle(
+                        ui,
+                        &mut self.results_in_editor,
+                        icon::NOTEBOOK,
+                        "Results in editor: each statement's result under the text, 8 rows each",
+                    );
+                    self.edit_menu(ui);
+                    w::vsep(ui);
+                    let current = self.consoles[self.active].source.clone();
+                    if let Some(id) = self.source_combo(ui, ("console_src", uid), &current) {
+                        switch_to = Some(id);
+                    }
+                    let c = &self.consoles[self.active];
+                    let (fg, bg, text) = if c.connected {
+                        (p.success, p.row_inserted, "session")
+                    } else if c.connecting {
+                        (p.yolk_text, p.cell_modified, "connecting")
+                    } else {
+                        (p.text_faint, p.surface2, "no session")
+                    };
+                    w::chip(ui, Some(icon::PLUG), text, fg, bg)
+                        .on_hover_text("each console has its own connection; switching the data source reconnects it");
+                    if let Some(si) = self.csrc(self.active) {
+                        self.guard_chip(ui, si);
+                    }
+                    if c.in_tx && !slim {
+                        w::chip(
+                            ui,
+                            Some(icon::CIRCLE_HALF),
+                            "in transaction",
+                            p.yolk_text,
+                            p.cell_modified,
+                        );
+                    }
+                    // Key hints on the right, only when they fit next to the
+                    // source picker and chips; otherwise one `?` with a tooltip.
+                    // Their width is measured when drawn and kept for the next frame.
+                    let width_id = egui::Id::unique("console_hint_width");
+                    let need: f32 = ui
+                        .ctx()
+                        .data(|d| d.get_temp(width_id))
+                        .unwrap_or(260.0);
+                    let room = ui.available_width();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if room >= need + S2 {
+                            let start = ui.cursor().right();
+                            let hint = |ui: &mut egui::Ui, k: &str, what: &str| {
+                                ui.label(RichText::new(what).size(FS_SMALL).color(p.text_faint));
+                                w::key_hint(ui, k);
+                                ui.add_space(S1);
+                            };
+                            hint(ui, ":name", "parameter");
+                            hint(ui, &crate::keymap::label(ui.ctx(), crate::keymap::Cmd::Complete), "complete");
+                            hint(ui, &crate::keymap::label(ui.ctx(), crate::keymap::Cmd::Run), "run");
+                            let used = start - ui.cursor().right();
+                            ui.ctx().data_mut(|d| d.insert_temp(width_id, used));
+                        } else if room >= 24.0 {
+                            w::icon_button(
+                                ui,
+                                icon::QUESTION,
+                                &format!(
+                                    "{} run · {} complete · :name parameter",
+                                    crate::keymap::label(ui.ctx(), crate::keymap::Cmd::Run),
+                                    crate::keymap::label(ui.ctx(), crate::keymap::Cmd::Complete)
+                                ),
+                            );
+                        }
+                    });
+                });
+            });
+        let line_y = ui.min_rect().bottom();
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            line_y,
+            egui::Stroke::new(1.0, p.border),
+        );
+        if add {
+            let ctx = ui.ctx().clone();
+            self.new_console(&ctx);
+        }
+        if let Some(id) = switch_to {
+            self.bind_console(self.active, &id);
+        }
+        let editor_id = editor::editor_id(uid);
+        // Snippets win over the completion popup when the word is an abbreviation.
+        if ui.memory(|m| m.has_focus(editor_id)) && self.try_expand_snippet(ui.ctx()) {
+            ui.ctx().request_repaint();
+        }
+
+        // Keys for the completion popup are consumed before the editor sees them.
+        let mut forced = false;
+        let accept = if ui.memory(|m| m.has_focus(editor_id)) {
+            crate::ui::suggest_popup::keys(ui.ctx(), &mut self.consoles[self.active].completion)
+        } else {
+            None
+        };
+        // Tab walks snippet placeholders while no popup is open; Esc leaves them.
+        if accept.is_none()
+            && self.consoles[self.active].completion.is_none()
+            && !self.consoles[self.active].stops.is_empty()
+            && ui.memory(|m| m.has_focus(editor_id))
+        {
+            let (tab, esc) = ui.input_mut(|i| {
+                (
+                    i.consume_key(Modifiers::NONE, Key::Tab),
+                    i.consume_key(Modifiers::NONE, Key::Escape),
+                )
+            });
+            if tab {
+                let ctx = ui.ctx().clone();
+                self.next_stop(&ctx);
+            } else if esc {
+                let c = &mut self.consoles[self.active];
+                c.stops.clear();
+                c.carets.clear();
+            }
+        }
+        let focused_now = ui.memory(|m| m.has_focus(editor_id));
+        if focused_now && crate::keymap::take(ui.ctx(), crate::keymap::Cmd::Complete) {
+            forced = true;
+        }
+        // Stays on for the whole "complete" demo, so the popup is still open on
+        // the frame the screenshot is taken.
+        let demo_forced = self.demo_force_complete;
+        if demo_forced {
+            let ctx = ui.ctx().clone();
+            let mut state =
+                egui::text_edit::TextEditState::load(&ctx, editor_id).unwrap_or_default();
+            let chars = self.consoles[self.active]
+                .cursor
+                .as_ref()
+                .map(|r| self.consoles[self.active].editor[..r.end].chars().count())
+                .unwrap_or(0);
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(
+                    egui::text::CCursor::new(chars),
+                )));
+            state.store(&ctx, editor_id);
+            ctx.memory_mut(|m| m.request_focus(editor_id));
+            forced = true;
+        }
+        let accepted = accept.is_some();
+        if let Some(item) = accept {
+            let ctx = ui.ctx().clone();
+            self.accept_completion(&ctx, &item);
+        }
+        // W4a: editor commands and extra carets take their keys before the
+        // TextEdit sees them; ⌘-click adds a caret, a plain click drops them.
+        if focused_now {
+            let ctx = ui.ctx().clone();
+            self.editor_keys(&ctx);
+            self.multi_caret_input(&ctx);
+        }
+        let (cmd_click, plain_click) = {
+            let rect = self.consoles[self.active].editor_rect;
+            ui.input(|i| {
+                let inside = rect
+                    .zip(i.pointer.interact_pos())
+                    .is_some_and(|(r, at)| r.contains(at));
+                let pressed = i.pointer.primary_pressed() && inside;
+                (
+                    pressed && i.modifiers.command,
+                    pressed && !i.modifiers.command,
+                )
+            })
+        };
+        let click_old = cmd_click.then(|| self.editor_sel(ui.ctx(), self.active));
+        if plain_click {
+            self.consoles[self.active].carets.clear();
+            self.consoles[self.active].stops.clear();
+        }
+
+        // Editor height: all of the tab, minus the chain prompt; a third of it
+        // when results are shown underneath.
+        let reserve = if self.consoles[self.active].chain_error.is_some() {
+            110.0
+        } else {
+            0.0
+        } + if self.consoles[self.active].guard_block.is_some() {
+            36.0
+        } else {
+            0.0
+        };
+        let avail = ui.available_height();
+        // W1b "inline" placement: the Results panel under the editor.
+        let inline_panel = !self.results_in_editor
+            && self.results_placement == ResultsPlacement::Inline
+            && self.consoles[self.active]
+                .tabs
+                .iter()
+                .any(|t| !t.in_editor_area());
+        let editor_h = if inline_panel {
+            ((avail - reserve) * 0.4).max(80.0)
+        } else if self.results_in_editor {
+            // Fit the text (plus a spare line), at most a third of the pane.
+            let lines = self.consoles[self.active].editor.lines().count().max(1) + 1;
+            let line_h = ui.fonts_mut(|f| f.row_height(&crate::ui::tokens::editor_font())) + 1.0;
+            (lines as f32 * line_h + 2.0 * S2).clamp(70.0, (avail * 0.34).max(70.0))
+        } else {
+            (avail - reserve).max(80.0)
+        };
+        // W2c: Find in files put the caret on a match: select it, focus.
+        let goto = self.consoles[self.active].goto.take();
+        if let Some(g) = &goto {
+            let ctx = ui.ctx().clone();
+            let mut state =
+                egui::text_edit::TextEditState::load(&ctx, editor_id).unwrap_or_default();
+            let text = &self.consoles[self.active].editor;
+            let a = text[..g.start.min(text.len())].chars().count();
+            let b = text[..g.end.min(text.len())].chars().count();
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(a),
+                    egui::text::CCursor::new(b),
+                )));
+            state.store(&ctx, editor_id);
+            ctx.memory_mut(|m| m.request_focus(editor_id));
+        }
+        let font = crate::ui::tokens::editor_font();
+        let gutter = 44.0;
+        let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+            let mut job = highlight(text.as_str(), font.clone(), pal(ui));
+            job.wrap.max_width = wrap_width;
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
+        let output = egui::ScrollArea::vertical()
+            .id_salt(("editor_scroll", uid))
+            .max_height(editor_h)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                // W1a: a slot under the text for the run-statement tint.
+                let hint_slot = ui.painter().add(egui::Shape::Noop);
+                // The gutter is space beside the editor (a TextEdit without a
+                // frame ignores its left margin), numbers painted into it.
+                let out = ui
+                    .horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(gutter);
+                        egui::TextEdit::multiline(&mut self.consoles[self.active].editor)
+                            .id(editor_id)
+                            .code_editor()
+                            .frame(egui::Frame::NONE)
+                            .margin(Margin::symmetric(S1 as i8, S2 as i8))
+                            .desired_width(f32::INFINITY)
+                            .min_size(egui::vec2(0.0, editor_h))
+                            .lock_focus(true)
+                            .layouter(&mut layouter)
+                            .show(ui)
+                    })
+                    .inner;
+                if let Some(g) = &goto {
+                    let text = &self.consoles[self.active].editor;
+                    let a = text[..g.start.min(text.len())].chars().count();
+                    let r = out.galley.pos_from_cursor(egui::text::CCursor::new(a));
+                    let r = r
+                        .translate(out.galley_pos.to_vec2())
+                        .expand2(egui::vec2(0.0, 40.0));
+                    ui.scroll_to_rect(r, Some(egui::Align::Center));
+                }
+                // W1a: tint the statement Cmd+Enter would run + a mint bar in
+                // the gutter (caret from this frame, else the last known one).
+                let c = &mut self.consoles[self.active];
+                let cursor = match out.cursor_range {
+                    Some(r) => {
+                        let chars = r.as_sorted_char_range();
+                        char_to_byte(&c.editor, chars.start.0)..char_to_byte(&c.editor, chars.end.0)
+                    }
+                    None => c.cursor.clone().unwrap_or(c.editor.len()..c.editor.len()),
+                };
+                if let Some(range) = c.run_hint.get(&c.editor, cursor) {
+                    let a = c.editor[..range.start.min(c.editor.len())].chars().count();
+                    let b = c.editor[..range.end.min(c.editor.len())].chars().count();
+                    let ra = out.galley.pos_from_cursor(egui::text::CCursor::new(a));
+                    let rb = out.galley.pos_from_cursor(egui::text::CCursor::new(b));
+                    let top = out.galley_pos.y + ra.top() - 1.0;
+                    let bottom = out.galley_pos.y + rb.bottom() + 1.0;
+                    let full = ui.clip_rect();
+                    let tint = egui::Rect::from_x_y_ranges(
+                        (out.galley_pos.x - S1)..=full.right(),
+                        top..=bottom,
+                    );
+                    ui.painter().set(
+                        hint_slot,
+                        egui::Shape::rect_filled(tint, 2.0, p.accent.gamma_multiply(0.08)),
+                    );
+                    let bar = egui::Rect::from_x_y_ranges(
+                        (out.galley_pos.x - S1 - 2.0)..=(out.galley_pos.x - S1),
+                        top..=bottom,
+                    );
+                    ui.painter().rect_filled(bar, 0.0, p.accent);
+                }
+                // Line numbers in the gutter (one per logical line).
+                let painter = ui.painter();
+                let mut line = 1usize;
+                let mut start_of_line = true;
+                let num_font = egui::FontId::monospace(FS_SMALL);
+                for row in &out.galley.rows {
+                    if start_of_line {
+                        let y = out.galley_pos.y + row.pos.y + row.rect().height() * 0.5;
+                        painter.text(
+                            egui::pos2(out.galley_pos.x - S2 - S1, y),
+                            egui::Align2::RIGHT_CENTER,
+                            line.to_string(),
+                            num_font.clone(),
+                            p.text_faint,
+                        );
+                    }
+                    start_of_line = row.ends_with_newline;
+                    if row.ends_with_newline {
+                        line += 1;
+                    }
+                }
+                // X6: parse-check squiggles + gutter dots.
+                let c = &self.consoles[self.active];
+                parse_check::paint(ui, &out, &c.editor, &c.parse.issues, p);
+                // W4a: extra carets and the rename marks.
+                let marks: Vec<Range<usize>> = self
+                    .rename
+                    .as_ref()
+                    .filter(|r| r.uid == c.uid)
+                    .map(|r| r.ranges.clone())
+                    .unwrap_or_default();
+                // With extra carets the primary one is painted too (the
+                // widget's own blinks and hides while a popup has focus).
+                let mut carets = c.carets.clone();
+                if !carets.is_empty()
+                    && let Some(r) = &c.cursor
+                {
+                    carets.push(crate::editing::Sel::caret(r.end));
+                }
+                editor::paint_extras(ui, &out, &c.editor, &carets, &marks, p);
+                out
+            })
+            .inner;
+        let mut caret_rect: Option<egui::Rect> = None;
+        if let Some(range) = output.cursor_range {
+            let chars = range.as_sorted_char_range();
+            let a = char_to_byte(&self.consoles[self.active].editor, chars.start.0);
+            let b = char_to_byte(&self.consoles[self.active].editor, chars.end.0);
+            self.consoles[self.active].cursor = Some(a..b);
+            let r = output
+                .galley
+                .pos_from_cursor(egui::text::CCursor::new(chars.end.0));
+            caret_rect = Some(r.translate(output.galley_pos.to_vec2()));
+        }
+        self.consoles[self.active].editor_rect = Some(output.response.rect);
+        if caret_rect.is_some() {
+            self.consoles[self.active].caret_rect = caret_rect;
+        }
+        if let Some(old) = click_old {
+            let new = self.editor_sel(ui.ctx(), self.active);
+            if new != old {
+                let c = &mut self.consoles[self.active];
+                c.carets.push(old);
+                crate::editing::normalize(&mut c.carets);
+                c.carets.retain(|s| *s != new);
+            }
+        }
+        let has_focus = output.response.has_focus();
+        let wants_run = has_focus && crate::keymap::take(ui.ctx(), crate::keymap::Cmd::Run);
+        if wants_run {
+            self.consoles[self.active].completion = None;
+            self.execute_at_caret();
+        }
+
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(S2 as i8, 0))
+            .show(ui, |ui| {
+                self.guard_block_panel(ui);
+                self.chain_error_panel(ui);
+                if self.results_in_editor {
+                    self.inline_results(ui);
+                }
+            });
+        if inline_panel {
+            ui.separator();
+            self.results_panel(ui);
+        }
+
+        // Recompute candidates when the user typed (text or caret changed).
+        let caret = self.consoles[self.active]
+            .cursor
+            .as_ref()
+            .map(|r| r.end)
+            .unwrap_or(self.consoles[self.active].editor.len());
+        let now = (self.consoles[self.active].editor.len(), caret);
+        let typed = output.response.changed();
+        // Common values arrived for an open popup: rebuild it.
+        let refresh = self.value_gen != self.value_gen_seen
+            && self.consoles[self.active].completion.is_some();
+        self.value_gen_seen = self.value_gen;
+        let mut value_target = None;
+        // A focus request lands next frame; the demo's forced popup counts as focused.
+        if (has_focus || demo_forced)
+            && (typed || forced || refresh)
+            && self.consoles[self.active].carets.is_empty()
+        {
+            let bytes = self.consoles[self.active].editor.as_bytes();
+            let in_word = caret > 0
+                && (bytes[caret - 1].is_ascii_alphanumeric()
+                    || matches!(bytes[caret - 1], b'_' | b'.'));
+            let after_space = caret > 0 && matches!(bytes[caret - 1], b' ' | b'(' | b',');
+            let completion = if in_word || forced || after_space {
+                let empty = HashMap::new();
+                let enums = self
+                    .csrc(self.active)
+                    .map(|si| &self.sources[si].enums)
+                    .unwrap_or(&empty);
+                let source = &self.consoles[self.active].source;
+                let cache = &self.value_cache;
+                let values = |s: &str, t: &str, c: &str| {
+                    cache
+                        .get(&(source.clone(), s.to_owned(), t.to_owned(), c.to_owned()))
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                let cat = crate::suggest::Catalog {
+                    tables: self.tables(),
+                    enums,
+                    keywords: self.dialect().keywords(),
+                    flavor: self.flavor(self.active),
+                    values: &values,
+                    recent: &self.recent_completions,
+                };
+                let text = &self.consoles[self.active].editor;
+                let snips = crate::snippets::items(
+                    text,
+                    caret,
+                    crate::snippets::Scope::Sql,
+                    &self.snippets,
+                );
+                crate::snippets::merge_into(
+                    crate::suggest::suggest(text, caret, &cat, forced),
+                    snips,
+                )
+                .map(|s| {
+                    value_target = s.value_target.clone();
+                    crate::ui::suggest_popup::State::new(s)
+                })
+            } else {
+                None
+            };
+            self.consoles[self.active].completion = completion;
+            self.want_values(value_target.take());
+        } else if now != self.consoles[self.active].editor_prev && !typed {
+            // Caret moved without typing (click / arrows): close the popup.
+            if self.consoles[self.active].editor_prev.0 == now.0 {
+                self.consoles[self.active].completion = None;
+            }
+        }
+        if !has_focus && !demo_forced && !accepted {
+            self.consoles[self.active].completion = None;
+        }
+        self.consoles[self.active].editor_prev = now;
+
+        // The popup itself.
+        if let Some(rect) = caret_rect
+            && let Some(st) = self.consoles[self.active].completion.as_mut()
+        {
+            let pos = egui::pos2(rect.left(), rect.bottom() + 2.0);
+            let ctx = ui.ctx().clone();
+            if let Some(item) =
+                crate::ui::suggest_popup::show(&ctx, editor_id.with("completion"), pos, st)
+            {
+                self.consoles[self.active].completion = None;
+                self.accept_completion(&ctx, &item);
+                ctx.memory_mut(|m| m.request_focus(editor_id));
+            }
+        }
+        if let Some(at) = self.consoles[self.active].caret_rect {
+            let ctx = ui.ctx().clone();
+            self.rename_popup(&ctx, at);
+            self.recent_popup(&ctx, at);
+        }
+        if let Some(t) = tint {
+            let r = ui.max_rect();
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(r.left_top(), egui::pos2(r.left() + 3.0, r.bottom())),
+                0.0,
+                t,
+            );
+        }
+        has_focus
+    }
+
+    /// Write the accepted item over the word being typed; its placeholders
+    /// (if any) become Tab stops.
+    pub(super) fn accept_completion(&mut self, ctx: &egui::Context, item: &complete::Candidate) {
+        self.recent_completions.retain(|l| *l != item.label);
+        self.recent_completions.insert(0, item.label.clone());
+        self.recent_completions.truncate(20);
+        let ci = self.active;
+        let c = &mut self.consoles[ci];
+        let caret = c
+            .cursor
+            .as_ref()
+            .map(|r| r.end)
+            .unwrap_or(c.editor.len())
+            .min(c.editor.len());
+        let mut text = c.editor.clone();
+        let (start, e) = complete::apply(&mut text, caret, item);
+        self.enter_stops(ctx, ci, text, start, e.stops);
+    }
+
+    /// Inline prompt when a statement in a chain failed and more are queued.
+    pub(super) fn chain_error_panel(&mut self, ui: &mut egui::Ui) {
+        let ci = self.active;
+        let Some(err) = self.consoles[ci].chain_error.clone() else {
+            return;
+        };
+        let p = pal(ui);
+        let left = self.consoles[ci].queue.len();
+        let mut action: Option<&str> = None;
+        ui.add_space(S2);
+        w::callout(ui, p.danger, p.danger_bg, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(icon::WARNING_CIRCLE)
+                        .size(16.0)
+                        .color(p.danger),
+                );
+                ui.label(
+                    RichText::new("Statement failed")
+                        .family(crate::ui::tokens::semibold())
+                        .color(p.text),
+                );
+                ui.label(
+                    RichText::new(format!("{left} statement(s) still waiting")).color(p.text_dim),
+                );
+            });
+            ui.label(RichText::new(clip_error(&err)).monospace().color(p.text));
+            ui.add_space(S1);
+            ui.horizontal(|ui| {
+                for (b, tip) in [
+                    ("Stop", "skip the rest (Esc)"),
+                    ("Retry", "run the failed statement again"),
+                    ("Ignore", "go on with the next statement"),
+                    ("Ignore all", "go on and ignore further errors"),
+                ] {
+                    if ui.button(b).on_hover_text(tip).clicked() {
+                        action = Some(b);
+                    }
+                }
+                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                    action = Some("Stop");
+                }
+            });
+        });
+        let Some(a) = action else {
+            return;
+        };
+        let c = &mut self.consoles[ci];
+        c.chain_error = None;
+        match a {
+            "Stop" => {
+                let n = c.queue.len();
+                c.queue.clear();
+                c.chain_current = None;
+                self.log(format!("stopped; {n} statement(s) skipped"), false);
+            }
+            "Retry" => {
+                if let Some(st) = c.chain_current.take() {
+                    c.queue.push_front(st);
+                }
+                self.advance_chain(ci);
+            }
+            "Ignore" => self.advance_chain(ci),
+            _ => {
+                c.ignore_errors = true;
+                self.advance_chain(ci);
+            }
+        }
+    }
+}

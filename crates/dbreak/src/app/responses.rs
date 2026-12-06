@@ -1,0 +1,321 @@
+//! Worker responses: turn what the database session sends back into
+//! console and result-tab state.
+
+use super::*;
+
+impl DBreakApp {
+    pub(super) fn drain_responses(&mut self) {
+        self.drain_sources();
+        for ci in 0..self.consoles.len() {
+            while let Some(r) = self.consoles[ci].db.try_recv() {
+                self.handle_console_response(ci, r);
+            }
+        }
+    }
+
+    pub(super) fn handle_console_response(&mut self, ci: usize, r: Response) {
+        // W4b: counts and statistics answer outside the result tabs.
+        let aux_id = match &r {
+            Response::Rows { id, .. } => Some(*id),
+            Response::Error { id: Some(id), .. } => Some(*id),
+            _ => None,
+        };
+        if let Some(id) = aux_id
+            && let Some(a) = self.consoles[ci].aux.remove(&id)
+        {
+            self.aux_response(ci, a, r);
+            return;
+        }
+        let name = self.consoles[ci].name.clone();
+        match r {
+            Response::Connected(_) => {
+                self.consoles[ci].connected = true;
+                self.consoles[ci].connecting = false;
+                // A guarded source with its write window open: this new
+                // session starts read-only, open it too.
+                if let Some(si) = self.csrc(ci)
+                    && self.sources[si].ds.guarded()
+                    && self.sources[si].writes_open()
+                {
+                    self.consoles[ci].db.send(Request::SetReadOnly(false));
+                }
+                // DBREAK_AUTORUN=1 runs the first console once after it connects
+                // (handy for demos and screenshots).
+                if ci == 0 && std::mem::take(&mut self.autorun) {
+                    self.active = 0;
+                    self.execute_at_caret();
+                }
+            }
+            Response::ConnectError(e) => {
+                self.consoles[ci].connecting = false;
+                // The source's own session reports the same error once.
+                let source_failed = self
+                    .csrc(ci)
+                    .is_some_and(|si| self.sources[si].failed.is_some());
+                self.log(format!("{name}: connect failed: {e}"), !source_failed);
+            }
+            Response::Disconnected => {
+                self.consoles[ci].connected = false;
+                self.consoles[ci].in_tx = false;
+            }
+            Response::Schema(_) => {}
+            Response::Rows {
+                id,
+                page,
+                elapsed_ms,
+            } if self.consoles[ci].counts.contains_key(&id) => {
+                let tab = self.consoles[ci].counts.remove(&id).unwrap_or(usize::MAX);
+                let n = page
+                    .rows
+                    .first()
+                    .and_then(|r| r.first())
+                    .cloned()
+                    .flatten()
+                    .and_then(|v| v.parse::<usize>().ok());
+                if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
+                    t.counting = false;
+                    if let (Some(n), Some(pg)) = (n, t.page.as_mut()) {
+                        pg.total = n.max(pg.offset + pg.rows.len());
+                        pg.precise = true;
+                    }
+                }
+                if let Some(n) = n {
+                    self.log(
+                        format!("counted {} rows in {elapsed_ms} ms", with_commas(n)),
+                        false,
+                    );
+                }
+            }
+            Response::Rows {
+                id,
+                page,
+                elapsed_ms,
+            } => {
+                if let Some(tab) = self.consoles[ci].pending.remove(&id) {
+                    let shown = page.rows.len();
+                    let from = page.offset + 1;
+                    self.log(
+                        format!("{shown} rows retrieved starting from {from} in {elapsed_ms} ms"),
+                        false,
+                    );
+                    if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
+                        // An EXPLAIN in a format we can draw becomes a plan tree.
+                        if let Some(p) = plan::from_page(&page) {
+                            t.plan = Some(p);
+                            // "explain (…) select …" → "plan: select …"
+                            t.title = format!("plan: {}", tab_title(plan::strip_explain(&t.sql)));
+                        }
+                        // X6 Fetch more: the next rows go under the loaded ones.
+                        let append = std::mem::take(&mut t.append_next);
+                        match t.page.as_mut() {
+                            Some(old) if append && page.offset == old.offset + old.rows.len() => {
+                                old.rows.extend(page.rows);
+                                old.total = page.total.max(old.offset + old.rows.len());
+                                old.precise = page.precise;
+                            }
+                            _ => t.page = Some(page),
+                        }
+                        t.error = None;
+                        t.affected = None;
+                        t.elapsed_ms = elapsed_ms;
+                        t.running = false;
+                        t.editing = None;
+                        t.record_edit = None;
+                        t.viewer = None;
+                        t.sel_end = None;
+                        if std::mem::take(&mut t.clear_on_load) {
+                            t.pending.clear();
+                        }
+                        // W4b: the row a foreign key pointed at glows.
+                        if std::mem::take(&mut t.flash_on_load)
+                            && t.page.as_ref().is_some_and(|pg| !pg.rows.is_empty())
+                        {
+                            t.selected = Some((0, 0));
+                            t.scroll_to = Some(0);
+                            t.flash_row = Some((0, self.ctx.input(|i| i.time)));
+                            t.select_after_load = None;
+                        }
+                        // Go to row: select the row once its page is here.
+                        if let Some(abs) = t.select_after_load.take()
+                            && let Some(pg) = &t.page
+                            && abs >= pg.offset
+                            && abs < pg.offset + pg.rows.len()
+                        {
+                            let r = abs - pg.offset;
+                            let c = t.selected.map(|(_, c)| c).unwrap_or(0);
+                            t.selected = Some((r, c));
+                            t.scroll_to = Some(r);
+                        } else if t.selected.is_some_and(|(r, _)| {
+                            t.page.as_ref().is_none_or(|pg| r >= pg.rows.len())
+                        }) {
+                            t.selected = None;
+                        }
+                    }
+                }
+                self.chain_done(ci, id, None);
+            }
+            Response::Affected {
+                id,
+                count,
+                elapsed_ms,
+            } => {
+                if let Some(tab) = self.consoles[ci].pending.remove(&id) {
+                    self.log(format!("{count} rows affected in {elapsed_ms} ms"), false);
+                    if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
+                        t.page = None;
+                        t.error = None;
+                        t.affected = Some(count);
+                        t.elapsed_ms = elapsed_ms;
+                        t.running = false;
+                    }
+                }
+                self.chain_done(ci, id, None);
+            }
+            Response::Submitted {
+                id,
+                statements,
+                rows,
+                elapsed_ms,
+            } => {
+                if let Some(tab) = self.consoles[ci].pending.remove(&id) {
+                    let committed = if self.tx_mode == TxMode::Auto {
+                        "committed"
+                    } else {
+                        "pending commit"
+                    };
+                    self.log(
+                        format!(
+                            "{statements} statements, {rows} rows {committed} in {elapsed_ms} ms"
+                        ),
+                        false,
+                    );
+                    self.notify(
+                        ToastKind::Success,
+                        format!("{statements} statements, {rows} rows {committed}"),
+                    );
+                    // Reload the page; staged edits are cleared when it lands.
+                    if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
+                        t.clear_on_load = true;
+                        t.preview = None;
+                        t.error = None;
+                        t.banner = None;
+                        let offset = t.page.as_ref().map(|p| p.offset).unwrap_or(0);
+                        let keep = self.active;
+                        self.active = ci;
+                        self.reload_page(tab, offset);
+                        self.active = keep;
+                    }
+                }
+            }
+            Response::Tx { in_tx, note } => {
+                self.consoles[ci].in_tx = in_tx;
+                if !in_tx {
+                    self.consoles[ci].tx_writes.clear();
+                }
+                if !note.is_empty() {
+                    self.log(format!("{name}: {note}"), false);
+                }
+            }
+            Response::Error {
+                id,
+                message,
+                elapsed_ms,
+                statement,
+            } => {
+                // X1 feedback rule: an error shown in the results area (or
+                // the chain prompt) gets no toast; only orphans do.
+                let inline = id.is_some_and(|id| {
+                    self.consoles[ci].pending.contains_key(&id)
+                        || self.consoles[ci].chain_id == Some(id)
+                });
+                self.log_entry(message.clone(), true, !inline);
+                if let Some(tab) = id.and_then(|id| self.consoles[ci].counts.remove(&id)) {
+                    if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
+                        t.counting = false;
+                    }
+                    return;
+                }
+                if let Some(t) = id
+                    .and_then(|id| self.consoles[ci].pending.remove(&id))
+                    .and_then(|tab| self.consoles[ci].tabs.get_mut(tab))
+                {
+                    t.elapsed_ms = elapsed_ms;
+                    t.running = false;
+                    if t.export.as_ref().is_some_and(|e| Some(e.id) == id) {
+                        t.export = None;
+                    } else if t.page.is_some() {
+                        // The rows are still there (a failed submit or
+                        // reload): say it right above them.
+                        t.banner = Some(table::Banner {
+                            message: message.clone(),
+                            statement,
+                            open: false,
+                        });
+                    } else {
+                        t.error = Some(message.clone());
+                    }
+                }
+                if let Some(id) = id {
+                    self.chain_done(ci, id, Some(message));
+                }
+            }
+            Response::Routines(_) => {}
+            r @ (Response::ImportProgress { .. } | Response::Imported { .. }) => {
+                self.import_response(r);
+            }
+            r @ Response::DdlApplied { .. } => {
+                if !self.structure_applied(&r) && !self.generator_applied(&r) {
+                    self.design_applied(r);
+                }
+            }
+            Response::ExportProgress { id, rows } => {
+                if let Some(&tab) = self.consoles[ci].pending.get(&id)
+                    && let Some(job) = self.consoles[ci]
+                        .tabs
+                        .get_mut(tab)
+                        .and_then(|t| t.export.as_mut())
+                {
+                    job.rows = rows;
+                }
+            }
+            Response::Exported {
+                id,
+                rows,
+                path,
+                cancelled,
+                elapsed_ms,
+            } => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let msg = if cancelled {
+                    format!("Export cancelled after {} rows — {name}", with_commas(rows))
+                } else {
+                    format!("Saved {name} · {} rows", with_commas(rows))
+                };
+                self.log(
+                    format!("{msg} ({}) in {elapsed_ms} ms", path.display()),
+                    false,
+                );
+                self.notify(
+                    if cancelled {
+                        ToastKind::Info
+                    } else {
+                        ToastKind::Success
+                    },
+                    msg.clone(),
+                );
+                if let Some(t) = self.consoles[ci]
+                    .pending
+                    .remove(&id)
+                    .and_then(|tab| self.consoles[ci].tabs.get_mut(tab))
+                {
+                    t.export = None;
+                    let dir = path.parent().map(export::home_label).unwrap_or_default();
+                    t.export_done = Some(format!("{msg} → {dir}"));
+                }
+            }
+        }
+    }
+}

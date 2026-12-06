@@ -1,0 +1,506 @@
+//! Console and result-tab commands: run, explain, cancel, open a table,
+//! load a page, submit staged edits.
+
+use super::*;
+
+impl DBreakApp {
+    pub(super) fn new_request(&mut self, tab: usize) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.consoles[self.active].pending.insert(id, tab);
+        id
+    }
+
+    pub(super) fn resolve_schema(&self, ci: usize, schema: Option<String>, name: &str) -> String {
+        if let Some(s) = schema {
+            return s;
+        }
+        let tables = self
+            .csrc(ci)
+            .map(|i| self.sources[i].tables.as_slice())
+            .unwrap_or(&[]);
+        let candidates: Vec<&TableInfo> = tables.iter().filter(|t| t.name == name).collect();
+        candidates
+            .iter()
+            .find(|t| t.schema == "public")
+            .or(candidates.first())
+            .map(|t| t.schema.clone())
+            .unwrap_or_else(|| "public".to_owned())
+    }
+
+    pub(super) fn run_statements(&mut self, statements: Vec<sql::Statement>) {
+        if self.csrc(self.active).is_none() {
+            self.log("no data source — add one in the explorer first", true);
+            if self.sources.is_empty() {
+                self.open_editor_new();
+            }
+            return;
+        }
+        // `:name` parameters: ask for values first (DataGrip pops the same dialog).
+        if statements
+            .iter()
+            .any(|st| !sql::parameters(&st.text).is_empty())
+        {
+            for st in &statements {
+                for name in sql::parameters(&st.text) {
+                    self.param_values.entry(name).or_default();
+                }
+            }
+            self.param_prompt = Some(statements);
+            return;
+        }
+        self.run_bound(statements);
+    }
+
+    pub(super) fn run_bound(&mut self, statements: Vec<sql::Statement>) {
+        self.run_checked(statements, Check::Normal);
+    }
+
+    /// `run_bound` with the W1a confirmation step: prod guard first, then the
+    /// dialog (linter findings, staging writes, explorer Truncate / Drop).
+    pub(super) fn run_checked(&mut self, statements: Vec<sql::Statement>, check: Check) {
+        // Prod guard: refuse DML / DDL before anything reaches the server.
+        if let Some(message) = self.guard_check(self.active, &statements) {
+            // The one-line banner over the console says it; no toast.
+            self.log(message.clone(), false);
+            self.consoles[self.active].guard_block = Some(GuardBlock {
+                statements,
+                message,
+            });
+            return;
+        }
+        self.consoles[self.active].guard_block = None;
+        if let Some(c) = self.confirm_for_run(self.active, &statements, check) {
+            self.confirm = Some(c);
+            return;
+        }
+        self.ensure_console(self.active);
+        // W4b: a new run replaces the console's idle, unpinned results.
+        if self.consoles[self.active].chain_id.is_none() {
+            self.drop_unpinned(self.active);
+        }
+        let c = &mut self.consoles[self.active];
+        c.queue.extend(statements);
+        c.chain_error = None;
+        self.advance_chain(self.active);
+    }
+
+    /// Send the next queued statement of console `ci`, if none is in flight.
+    pub(super) fn advance_chain(&mut self, ci: usize) {
+        if self.consoles[ci].chain_id.is_some() || self.consoles[ci].chain_error.is_some() {
+            return;
+        }
+        let Some(st) = self.consoles[ci].queue.pop_front() else {
+            self.consoles[ci].ignore_errors = false;
+            self.consoles[ci].chain_current = None;
+            return;
+        };
+        let title = tab_title(&st.text);
+        let source = match sql::simple_table(&st.text) {
+            Some((schema, name)) => Source::Table {
+                schema: self.resolve_schema(ci, schema, &name),
+                name,
+                from_console: true,
+                order: Vec::new(),
+                filter: String::new(),
+            },
+            None => Source::Console,
+        };
+        let (source_id, source_name) = self.tab_source(ci);
+        self.consoles[ci].tabs.push(ResultTab {
+            uid: shell::new_uid(),
+            source_id,
+            source_name,
+            title,
+            sql: st.text.clone(),
+            running: true,
+            source,
+            range: Some(st.range.clone()),
+            ..Default::default()
+        });
+        let tab = self.consoles[ci].tabs.len() - 1;
+        self.consoles[ci].active_tab = tab;
+        self.focus_result = self.consoles[ci].tabs.last().map(|t| t.uid);
+        let id = self.next_id;
+        self.next_id += 1;
+        self.consoles[ci].pending.insert(id, tab);
+        self.consoles[ci].chain_id = Some(id);
+        let short = st
+            .text
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(60)
+            .collect::<String>();
+        self.log(format!("> {short}"), false);
+        let seq = self.push_history(ci, &st.text);
+        self.hist_pending.insert(id, seq);
+        self.consoles[ci].chain_current = Some(st.clone());
+        // Engines with real bind parameters get `:name` as placeholders.
+        let d = self.dialect_of(ci);
+        if (self.tx_mode == TxMode::Manual || self.consoles[ci].in_tx) && !d.is_read(&st.text) {
+            self.consoles[ci].tx_writes.push(st.text.clone());
+        }
+        let (text, params) = if d.binds_parameters() && !sql::parameters(&st.text).is_empty() {
+            let (text, names) = d.placeholders(&st.text);
+            let params: Vec<Option<String>> = names
+                .iter()
+                .map(|n| Some(self.param_values.get(n).cloned().unwrap_or_default()))
+                .collect();
+            let inline = sql::bind_parameters_with(&st.text, &self.param_values, |v| d.literal(v));
+            let t = &mut self.consoles[ci].tabs[tab];
+            t.sql = text.clone();
+            t.params = params.clone();
+            t.inline_sql = Some(inline);
+            (text, params)
+        } else {
+            (st.text, Vec::new())
+        };
+        self.consoles[ci].db.send(Request::Run {
+            id,
+            sql: text,
+            params,
+            offset: 0,
+            page_size: self.page_size,
+            mode: RunMode::Console,
+        });
+    }
+
+    /// A chained request finished (ok or not): move on, or hold for the prompt.
+    pub(super) fn chain_done(&mut self, ci: usize, id: u64, error: Option<String>) {
+        self.history_done(id, error.is_none());
+        if self.consoles[ci].chain_id != Some(id) {
+            return;
+        }
+        self.consoles[ci].chain_id = None;
+        match error {
+            Some(e) if !self.consoles[ci].ignore_errors && !self.consoles[ci].queue.is_empty() => {
+                self.consoles[ci].chain_error = Some(e);
+            }
+            _ => self.advance_chain(ci),
+        }
+    }
+
+    /// Ask the active console's server to stop the statement it is running
+    /// (the worker is busy with it, so this goes out of band).
+    pub(super) fn cancel_running(&mut self) {
+        if self.consoles[self.active].db.cancel() {
+            self.log("cancel requested", false);
+        } else {
+            self.log("this session cannot cancel a running statement", true);
+        }
+    }
+
+    /// The engine's EXPLAIN for the statement at the caret (PostgreSQL:
+    /// `EXPLAIN (FORMAT JSON[, ANALYZE])`).
+    pub(super) fn explain_at_caret(&mut self, analyze: bool) {
+        let c = &self.consoles[self.active];
+        let caret = c.cursor.as_ref().map(|r| r.end).unwrap_or(c.editor.len());
+        let selection = c.cursor.clone().filter(|r| r.start != r.end);
+        let statements = sql::select_to_run(&c.editor, caret, selection);
+        let Some(st) = statements.into_iter().next() else {
+            self.log("nothing to explain", true);
+            return;
+        };
+        let d = self.dialect();
+        let Some(text) = d.explain(&st.text, analyze) else {
+            // The engine has no plan we can draw: say so in a tab, no error.
+            let (source_id, source_name) = self.tab_source(self.active);
+            self.consoles[self.active].tabs.push(ResultTab {
+                uid: shell::new_uid(),
+                source_id,
+                source_name,
+                title: format!("plan: {}", tab_title(&st.text)),
+                ddl: Some(format!("-- Plan not available for {}\n", d.name())),
+                ddl_note: Some(format!("{} has no EXPLAIN we can draw", d.name())),
+                ..Default::default()
+            });
+            self.consoles[self.active].active_tab = self.consoles[self.active].tabs.len() - 1;
+            return;
+        };
+        let wrapped = sql::Statement {
+            range: st.range,
+            text,
+        };
+        self.run_statements(vec![wrapped]);
+    }
+
+    /// Open a table from the explorer: `select t.* from s.t t … offset limit`.
+    /// Open a table, or switch to the tab that already shows it (same data
+    /// source + schema + table) — like double-clicking it in the explorer.
+    pub(super) fn open_table(&mut self, schema: String, name: String) {
+        let source_id = self.consoles[self.active].source.clone();
+        if self.activate_table_tab(&source_id, &schema, &name) {
+            return;
+        }
+        self.open_table_new_tab(schema, name);
+    }
+
+    /// Switch to the open tab of `schema.name` from `source_id`, in whichever
+    /// console holds it. False when there is none.
+    pub(super) fn activate_table_tab(&mut self, source_id: &str, schema: &str, name: &str) -> bool {
+        let found = find_table_tab(
+            self.consoles.iter().map(|c| c.tabs.as_slice()),
+            source_id,
+            schema,
+            name,
+        );
+        let Some((ci, ti)) = found else {
+            return false;
+        };
+        self.active = ci;
+        self.consoles[ci].active_tab = ti;
+        let uid = self.consoles[ci].tabs[ti].uid;
+        self.focus_result = Some(uid);
+        self.focus_table = Some(uid);
+        true
+    }
+
+    /// Always a new tab (Cmd+double-click, "Open in new tab").
+    pub(super) fn open_table_new_tab(&mut self, schema: String, name: String) {
+        self.open_table_with(schema, name, Vec::new());
+    }
+
+    /// A new table tab with filter chips (W4b: a followed foreign key glows
+    /// its row once the page is in).
+    pub(super) fn open_table_with(&mut self, schema: String, name: String, chips: Vec<view::Chip>) {
+        if self.csrc(self.active).is_none() {
+            return;
+        }
+        self.ensure_console(self.active);
+        let (source_id, source_name) = self.tab_source(self.active);
+        self.consoles[self.active].tabs.push(ResultTab {
+            uid: shell::new_uid(),
+            source_id,
+            source_name,
+            title: name.clone(),
+            running: true,
+            source: Source::Table {
+                schema,
+                name,
+                from_console: false,
+                order: Vec::new(),
+                filter: String::new(),
+            },
+            flash_on_load: !chips.is_empty(),
+            chips,
+            ..Default::default()
+        });
+        let tab = self.consoles[self.active].tabs.len() - 1;
+        self.consoles[self.active].active_tab = tab;
+        self.focus_result = self.consoles[self.active].tabs.last().map(|t| t.uid);
+        self.focus_table = self.focus_result;
+        self.reload_page(tab, 0);
+    }
+
+    /// Load `offset` of a tab; `None` means the last page.
+    pub(super) fn load(&mut self, tab: usize, offset: Option<usize>) {
+        let Some(t) = self.consoles[self.active].tabs.get(tab) else {
+            return;
+        };
+        let page_size = self.page_size;
+        let d = self.dialect();
+        let (sql_text, mode) = match &t.source {
+            Source::Table {
+                schema,
+                name,
+                from_console: false,
+                order,
+                filter,
+            } => {
+                let no_pk = t.pk.as_ref().is_some_and(|pk| pk.is_empty());
+                // Views have no row id; only tables get one appended.
+                let row_id = d
+                    .row_id()
+                    .filter(|_| no_pk && self.is_plain_table(schema, name));
+                let mut s = format!(
+                    "select t.*{} from {}.{} t",
+                    row_id.map(|r| format!(", t.{r}")).unwrap_or_default(),
+                    d.quote_ident(schema),
+                    d.quote_ident(name)
+                );
+                let w = view::where_clause_in(d, filter, &t.chips);
+                if !w.is_empty() {
+                    s.push_str(" where ");
+                    s.push_str(&w);
+                }
+                s.push_str(&order_by(order, d));
+                match offset {
+                    Some(o) => (format!("{s}{}", d.paging(o, page_size + 1)), RunMode::Table),
+                    None => (s, RunMode::LastPage),
+                }
+            }
+            _ => (
+                t.sql.clone(),
+                if offset.is_some() {
+                    RunMode::Console
+                } else {
+                    RunMode::LastPage
+                },
+            ),
+        };
+        let params = t.params.clone();
+        let id = self.new_request(tab);
+        let t = &mut self.consoles[self.active].tabs[tab];
+        t.running = true;
+        t.sql = sql_text.clone();
+        t.editing = None;
+        self.consoles[self.active].db.send(Request::Run {
+            id,
+            sql: sql_text,
+            params,
+            offset: offset.unwrap_or(0),
+            page_size,
+            mode,
+        });
+    }
+
+    pub(super) fn reload_page(&mut self, tab: usize, offset: usize) {
+        self.load(tab, Some(offset));
+    }
+
+    pub(super) fn execute_at_caret(&mut self) {
+        let caret = self.consoles[self.active]
+            .cursor
+            .as_ref()
+            .map(|r| r.end)
+            .unwrap_or(self.consoles[self.active].editor.len());
+        let selection = self.consoles[self.active]
+            .cursor
+            .clone()
+            .filter(|r| r.start != r.end);
+        let statements = sql::select_to_run(&self.consoles[self.active].editor, caret, selection);
+        if statements.is_empty() {
+            self.log("nothing to run", true);
+            return;
+        }
+        self.run_statements(statements);
+    }
+
+    /// Make sure a table tab knows its primary key; ask for the columns once.
+    pub(super) fn resolve_pk(&mut self, tab: usize) {
+        let Some(t) = self.consoles[self.active].tabs.get(tab) else {
+            return;
+        };
+        if t.pk.is_some() {
+            return;
+        }
+        let Some((schema, name, from_console)) = t.table() else {
+            return;
+        };
+        let key = (schema.to_owned(), name.to_owned());
+        match self.columns().get(&key) {
+            Some(cols) => {
+                let pk: Vec<String> = cols
+                    .iter()
+                    .filter(|c| c.is_pk)
+                    .map(|c| c.name.clone())
+                    .collect();
+                let needs_ctid = pk.is_empty() && !from_console;
+                self.consoles[self.active].tabs[tab].pk = Some(pk);
+                // Explorer-opened tables without a PK re-run with t.ctid appended.
+                if needs_ctid && !self.consoles[self.active].tabs[tab].running {
+                    let offset = self.consoles[self.active].tabs[tab]
+                        .page
+                        .as_ref()
+                        .map(|p| p.offset)
+                        .unwrap_or(0);
+                    self.reload_page(tab, offset);
+                }
+            }
+            None => {
+                // Not in the explorer model (dropped, or created after connect):
+                // the result stays read-only until the schema is reloaded.
+            }
+        }
+    }
+
+    pub(super) fn open_ddl(&mut self, schema: &str, name: &str) {
+        let (source_id, source_name) = self.tab_source(self.active);
+        let Some(t) = self
+            .tables()
+            .iter()
+            .find(|t| t.schema == schema && t.name == name)
+        else {
+            return;
+        };
+        let d = self.dialect();
+        let text = ddl::generate(t);
+        self.consoles[self.active].tabs.push(ResultTab {
+            uid: shell::new_uid(),
+            source_id,
+            source_name,
+            title: format!("DDL {name}"),
+            ddl: Some(text),
+            ddl_note: Some(d.ddl_note().to_owned()),
+            editor_tab: true,
+            ..Default::default()
+        });
+        self.consoles[self.active].active_tab = self.consoles[self.active].tabs.len() - 1;
+    }
+
+    pub(super) fn submit(&mut self, tab: usize) {
+        self.submit_checked(tab, false);
+    }
+
+    /// Submit staged edits; unless `confirmed`, deletes or multi-row updates
+    /// go through the W1a confirmation dialog first.
+    pub(super) fn submit_checked(&mut self, tab: usize, confirmed: bool) {
+        let Some(t) = self.consoles[self.active].tabs.get(tab) else {
+            return;
+        };
+        if t.pending.is_empty() {
+            self.log("nothing to submit", true);
+            return;
+        }
+        if t.locked {
+            if let Some(si) = self.csrc(self.active)
+                && !self.sources[si].writes_open()
+            {
+                self.guard_confirm = Some((si, None));
+            } else {
+                self.log(
+                    "this result belongs to another session; re-run it first",
+                    true,
+                );
+            }
+            return;
+        }
+        match build_dml(t, self.dialect()) {
+            Ok(statements) => {
+                if !confirmed
+                    && let Some(c) = self.confirm_for_submit(self.active, tab, &statements)
+                {
+                    self.confirm = Some(c);
+                    return;
+                }
+                let commit = self.tx_mode == TxMode::Auto;
+                if !commit {
+                    let previews = statements.iter().map(|d| d.preview.clone());
+                    self.consoles[self.active].tx_writes.extend(previews);
+                }
+                let id = self.new_request(tab);
+                self.log(
+                    format!(
+                        "> submit {} statements ({})",
+                        statements.len(),
+                        if commit { "auto-commit" } else { "manual tx" }
+                    ),
+                    false,
+                );
+                self.consoles[self.active].db.send(Request::Submit {
+                    id,
+                    statements,
+                    commit,
+                });
+            }
+            Err(e) => {
+                self.log(e.clone(), true);
+                self.consoles[self.active].tabs[tab].error = Some(e);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- UI
+}

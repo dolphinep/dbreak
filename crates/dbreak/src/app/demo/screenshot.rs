@@ -1,0 +1,144 @@
+//! Screenshot capture at the end of a demo run.
+
+use super::*;
+
+impl DBreakApp {
+    pub(super) fn maybe_screenshot(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.screenshot_path.clone() else {
+            return;
+        };
+        let ready = match self.demo.as_deref() {
+            // stage: shot once the edits are staged; submit: once the page reloaded.
+            Some("stage") => self.demo_state == 1,
+            Some(m)
+                if m.starts_with("table:")
+                    || m.starts_with("ddl:")
+                    || m == "complete"
+                    || m == "history"
+                    || m == "plan"
+                    || m == "explain-graph"
+                    || m == "explain-compare"
+                    || m == "generator"
+                    || m == "fetch-more"
+                    || m == "chain"
+                    || m == "palette"
+                    || [
+                        "sort",
+                        "newrow",
+                        "transpose",
+                        "record",
+                        "viewer",
+                        "viewer-image",
+                        "filter",
+                        "export",
+                        "fk",
+                        "sources",
+                        "readonly",
+                        "readonly-allow",
+                        "editor",
+                        "source-new",
+                        "password-prompt",
+                        "erd",
+                        "erd-light",
+                        "erd-focus",
+                        "erd-path",
+                        "erd-present",
+                        "graph",
+                        "sqlite",
+                        "mysql",
+                        "engines",
+                        "assistant",
+                        "ai-error",
+                        "settings-ai",
+                        "settings",
+                        "theme-editor",
+                        "welcome",
+                        "cheat-sheet",
+                        "about",
+                        "confirm",
+                        "layout",
+                        "terminal",
+                        "terminal-colors",
+                        "menus",
+                        "menus:table",
+                        "menus:source",
+                        "menus:schema",
+                        "menus:column",
+                        "menus:rename",
+                        "import",
+                        "find",
+                        "goto",
+                        "goto-col",
+                        "suggest-where",
+                        "suggest-join",
+                        "filter-row",
+                        "filter-values",
+                        "structure",
+                        "aggregate",
+                        "paste-rows",
+                        "design",
+                        "design-alter",
+                        "design-relation",
+                        "design-nm",
+                        "design-code",
+                        "design-groups",
+                        "migrations",
+                        "timeline",
+                        "export-migration",
+                        "compare",
+                        "compare-window",
+                        "format",
+                        "multicursor",
+                        "keymap",
+                        "fk-nav",
+                        "related",
+                        "colstats",
+                        "editors",
+                        "json-tree",
+                        "pinned",
+                        "chart",
+                        "ask-result",
+                    ]
+                    .contains(&m) =>
+            {
+                self.demo_state == 3
+            }
+            Some("submit") => {
+                self.demo_state == 2
+                    && self.consoles[self.active].tabs.iter().any(|t| {
+                        !t.running
+                            && t.pending.is_empty()
+                            && t.page.is_some()
+                            && !self.consoles[self.active].pending.contains_key(&0)
+                    })
+                    && self.consoles[self.active].pending.is_empty()
+            }
+            _ => {
+                self.consoles[self.active]
+                    .tabs
+                    .iter()
+                    .any(|t| t.page.is_some() || t.error.is_some())
+                    || (self.demo.is_none() && ctx.input(|i| i.time) > 4.0)
+            }
+        };
+        if !ready {
+            // Idle apps do not repaint; keep checking.
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        if ready && !self.screenshot_requested {
+            self.screenshot_requested = true;
+            let ctx2 = ctx.clone();
+            ctx.request_screenshot(move |image| {
+                let [w, h] = image.resolution();
+                let rgba: Vec<u8> = image.as_raw().to_vec();
+                match image::save_buffer(&path, &rgba, w as u32, h as u32, image::ColorType::Rgba8)
+                {
+                    Ok(()) => tracing::info!("screenshot saved to {path}"),
+                    Err(e) => tracing::error!("screenshot failed: {e}"),
+                }
+                ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx2.request_repaint();
+            });
+        }
+    }
+}
