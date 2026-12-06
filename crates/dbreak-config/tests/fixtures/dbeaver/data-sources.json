@@ -1,0 +1,100 @@
+{
+	"folders": {
+		"Production": {}
+	},
+	"connections": {
+		"postgres-jdbc-18c0de0000a-1": {
+			"provider": "postgresql",
+			"driver": "postgres-jdbc",
+			"name": "breakfast local",
+			"save-password": true,
+			"configuration": {
+				"host": "127.0.0.1",
+				"port": "55439",
+				"database": "breakfast",
+				"url": "jdbc:postgresql://127.0.0.1:55439/breakfast",
+				"user": "breakfast",
+				"configurationType": "MANUAL",
+				"home": "",
+				"type": "dev",
+				"auth-model": "native"
+			}
+		},
+		"postgres-jdbc-18c0de0000a-2": {
+			"provider": "postgresql",
+			"driver": "postgres-jdbc",
+			"name": "orders prod",
+			"folder": "Production",
+			"save-password": true,
+			"configuration": {
+				"host": "10.20.0.15",
+				"port": "5432",
+				"database": "orders",
+				"url": "jdbc:postgresql://10.20.0.15:5432/orders",
+				"type": "prod",
+				"auth-model": "native",
+				"handlers": {
+					"ssh_tunnel": {
+						"type": "TUNNEL",
+						"enabled": true,
+						"save-password": false,
+						"properties": {
+							"host": "jump.example.com",
+							"port": 22,
+							"user": "ops",
+							"authType": "PUBLIC_KEY",
+							"keyPath": "~/.ssh/id_rsa"
+						}
+					},
+					"postgre_ssl": {
+						"type": "CONFIG",
+						"enabled": true,
+						"properties": {
+							"sslMode": "verify-full"
+						}
+					}
+				}
+			}
+		},
+		"mysql8-18c0de0000a-3": {
+			"provider": "mysql",
+			"driver": "mysql8",
+			"name": "cms mysql",
+			"configuration": {
+				"host": "127.0.0.1",
+				"port": 33069,
+				"database": "cms",
+				"user": "app",
+				"type": "test"
+			}
+		},
+		"sqlite-jdbc-18c0de0000a-4": {
+			"provider": "generic",
+			"driver": "sqlite_jdbc",
+			"name": "notes file",
+			"configuration": {
+				"database": "/data/notes.sqlite",
+				"url": "jdbc:sqlite:/data/notes.sqlite",
+				"type": "dev"
+			}
+		}
+	},
+	"connection-types": {
+		"dev": {
+			"name": "Development",
+			"color": "255,255,255",
+			"auto-commit": true
+		},
+		"test": {
+			"name": "Test",
+			"color": "196,255,181",
+			"auto-commit": true
+		},
+		"prod": {
+			"name": "Production",
+			"color": "247,159,129",
+			"auto-commit": false,
+			"confirm-execute": true
+		}
+	}
+}

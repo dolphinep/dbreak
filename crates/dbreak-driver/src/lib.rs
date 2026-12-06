@@ -37,6 +37,7 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
 // The modules name these as `crate::…`.
 #[cfg(feature = "ssh")]
 use dbreak_config::env;
+use dbreak_config::secrets;
 use dbreak_config::workspace;
 #[cfg(feature = "sqlite")]
 use dbreak_core::sql;

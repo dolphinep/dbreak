@@ -1,0 +1,8 @@
+[
+  {
+    "ConnectionName": "notes",
+    "Driver": "SQLite",
+    "DatabasePath": "/data/notes.sqlite",
+    "Enviroment": "local"
+  }
+]

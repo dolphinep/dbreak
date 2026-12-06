@@ -124,13 +124,32 @@ pub(super) enum TestState {
 }
 
 /// X6b: the password prompt of a source in "Ask each time" / "This
-/// session only" mode (or with nothing in memory).
+/// session only" mode (or with nothing in memory). X8: also the master
+/// password prompt of the secrets file (`master`), set once (`create`) or
+/// asked once per session.
 pub(super) struct PwPrompt {
+    /// The source to connect after OK; empty = unlock only.
     pub source_id: String,
     pub password: String,
+    /// X8: the master password typed again when it is first set.
+    pub confirm: String,
     /// Keep it in memory until DBreak quits (else until it disconnects).
     pub remember: bool,
     focus: bool,
+    /// X8: asks for the master password of `secrets.enc`.
+    pub master: bool,
+    /// X8: `secrets.enc` does not exist yet: set a new master password.
+    pub create: bool,
+    /// X8: why the last try failed (wrong master password, too short, …).
+    pub error: Option<String>,
+}
+
+/// X8: "Test" of a password command in the source editor: only the length
+/// of the result is ever kept.
+pub(super) enum CmdTest {
+    Idle,
+    Running(Receiver<Result<usize, String>>),
+    Done(Result<usize, String>),
 }
 
 /// The connection editor window (replaces the V1 Connect window).
@@ -147,12 +166,21 @@ pub(super) struct SourceEditor {
     pub ssh: SshTunnel,
     pub ssh_port: String,
     pub test: TestState,
+    /// X8: the password choice (segmented control) and the command text.
+    pub pw_kind: wsp::PwKind,
+    pub pw_cmd: String,
+    pub cmd_test: CmdTest,
 }
 
 impl SourceEditor {
     pub fn new(draft: DataSource, editing: Option<String>) -> Self {
         let ssh = draft.ssh.clone().unwrap_or_default();
+        let pw_kind = draft.password_mode.kind();
+        let pw_cmd = draft.password_mode.command().unwrap_or("").to_owned();
         Self {
+            pw_kind,
+            pw_cmd,
+            cmd_test: CmdTest::Idle,
             port: draft.port.to_string(),
             ssh_port: ssh.port.to_string(),
             use_ssh: draft.ssh.is_some(),
@@ -173,6 +201,10 @@ impl SourceEditor {
         d.name = d.name.trim().to_owned();
         if d.name.is_empty() {
             return Err("give the data source a name".into());
+        }
+        d.password_mode = self.pw_kind.mode(&self.pw_cmd);
+        if d.kind.networked() && d.password_mode.command() == Some("") {
+            return Err("type the password command, or choose another password option".into());
         }
         if !d.kind.networked() {
             d.path = d.path.trim().to_owned();
@@ -371,14 +403,27 @@ impl DBreakApp {
         let ds = &self.sources[si].ds;
         let id = ds.id.clone();
         match crate::secrets::lookup(
-            ds.password_mode,
+            &ds.password_mode,
             ds.kind.networked(),
             self.secrets.peek(&id).as_deref(),
         ) {
             crate::secrets::Lookup::Use(p) => Some(p),
-            // No entry (or no keychain): an empty password, as before X6b.
-            crate::secrets::Lookup::Keychain => Some(self.secrets.get(&id).unwrap_or_default()),
+            crate::secrets::Lookup::Keychain => {
+                // X8: the master-password file is locked: ask for it first.
+                if self.secrets.locked() {
+                    return None;
+                }
+                let p = self.secrets.get(&id);
+                // The keychain may just have failed over to the file.
+                if self.secrets.locked() {
+                    return None;
+                }
+                // No entry (or no keychain): an empty password, as before X6b.
+                Some(p.unwrap_or_default())
+            }
             crate::secrets::Lookup::Prompt => None,
+            // X8: the session runs the command when it connects.
+            crate::secrets::Lookup::Command => Some(String::new()),
         }
     }
 
@@ -390,11 +435,34 @@ impl DBreakApp {
             return;
         }
         let ds = &self.sources[si].ds;
+        let master = ds.password_mode.is_keychain() && self.secrets.locked();
         self.pw_prompt = Some(PwPrompt {
             source_id: ds.id.clone(),
             password: String::new(),
+            confirm: String::new(),
             remember: true,
             focus: true,
+            master,
+            create: master && !self.secrets.file_exists(),
+            error: None,
+        });
+    }
+
+    /// X8: ask for the master password of `secrets.enc` (set it when the
+    /// file does not exist yet); `source_id` connects afterwards.
+    pub(super) fn open_master_prompt(&mut self, source_id: String) {
+        if self.pw_prompt.is_some() || !self.secrets.locked() {
+            return;
+        }
+        self.pw_prompt = Some(PwPrompt {
+            source_id,
+            password: String::new(),
+            confirm: String::new(),
+            remember: true,
+            focus: true,
+            master: true,
+            create: !self.secrets.file_exists(),
+            error: None,
         });
     }
 
@@ -404,6 +472,10 @@ impl DBreakApp {
         let Some(pr) = self.pw_prompt.as_ref() else {
             return;
         };
+        if pr.master {
+            self.master_prompt(ctx);
+            return;
+        }
         let Some(si) = self.src_index(&pr.source_id) else {
             self.pw_prompt = None;
             return;
@@ -482,6 +554,156 @@ impl DBreakApp {
             self.secrets.remember_transient(&pr.source_id, pr.password);
         }
         self.connect_source(si);
+    }
+
+    /// X8: the master password prompt of `secrets.enc`: unlock (once per
+    /// session) or, the first time, set it (typed twice, with the
+    /// no-recovery warning). OK connects the source it was opened for.
+    fn master_prompt(&mut self, ctx: &egui::Context) {
+        let p = crate::ui::tokens::pal_ctx(ctx);
+        let file = self
+            .secrets
+            .file_path()
+            .and_then(|f| f.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| crate::secrets::SECRETS_FILE.into());
+        let mut go: Option<bool> = None;
+        let Some(pr) = self.pw_prompt.as_mut() else {
+            return;
+        };
+        let title = if pr.create {
+            "Set a master password"
+        } else {
+            "Unlock saved passwords"
+        };
+        let shown = crate::ui::dialog::modal(
+            ctx,
+            "master_prompt",
+            icon::LOCK_KEY,
+            title,
+            crate::ui::dialog::W_S,
+            false,
+            |ui| {
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(20, 0))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Saved passwords are kept in an encrypted file ({file}) instead of the OS keychain."
+                            ))
+                            .color(p.text_dim),
+                        );
+                        ui.add_space(S2);
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut pr.password)
+                                .password(true)
+                                .hint_text("master password")
+                                .desired_width(f32::INFINITY),
+                        );
+                        if pr.focus {
+                            r.request_focus();
+                            pr.focus = false;
+                        }
+                        let mut enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if pr.create {
+                            ui.add_space(S1);
+                            let r2 = ui.add(
+                                egui::TextEdit::singleline(&mut pr.confirm)
+                                    .password(true)
+                                    .hint_text("type it again")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            enter = r2.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                            ui.add_space(S2);
+                            w::callout(ui, p.danger, p.danger_bg, |ui| {
+                                ui.label(
+                                    RichText::new(
+                                        "There is no recovery. If you forget the master password, \
+                                         every saved password has to be entered again.",
+                                    )
+                                    .color(p.text),
+                                );
+                            });
+                        } else {
+                            ui.label(
+                                RichText::new("asked once per session; nothing is sent anywhere")
+                                    .size(FS_SMALL)
+                                    .color(p.text_faint),
+                            );
+                        }
+                        if enter {
+                            go = Some(true);
+                        }
+                        if let Some(err) = &pr.error {
+                            ui.add_space(S1);
+                            ui.label(RichText::new(err).color(p.danger));
+                        }
+                    });
+                crate::ui::dialog::footer(ui, |ui| {
+                    let label = if pr.create { "Set password" } else { "Unlock" };
+                    if crate::ui::dialog::primary(ui, label, true, false).clicked() {
+                        go = Some(true);
+                    }
+                    if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
+                        go = Some(false);
+                    }
+                });
+            },
+        );
+        if shown.cancel {
+            go = Some(false);
+        }
+        let Some(yes) = go else {
+            return;
+        };
+        let Some(mut pr) = self.pw_prompt.take() else {
+            return;
+        };
+        if !yes {
+            self.log("saved passwords stay locked", false);
+            return;
+        }
+        if pr.create {
+            let short = pr.password.chars().count() < crate::secrets::file::MIN_MASTER_LEN;
+            let err = if short {
+                Some(format!(
+                    "use at least {} characters",
+                    crate::secrets::file::MIN_MASTER_LEN
+                ))
+            } else if pr.password != pr.confirm {
+                Some("the two entries differ".to_owned())
+            } else {
+                None
+            };
+            if let Some(e) = err {
+                pr.error = Some(e);
+                pr.focus = true;
+                self.pw_prompt = Some(pr);
+                return;
+            }
+        }
+        match self.secrets.unlock(&pr.password) {
+            Ok(()) => {
+                self.log(
+                    if pr.create {
+                        "master password set; saved passwords go to the encrypted file"
+                    } else {
+                        "saved passwords unlocked for this session"
+                    },
+                    false,
+                );
+                if let Some(si) = self.src_index(&pr.source_id) {
+                    self.connect_source(si);
+                }
+            }
+            Err(e) => {
+                pr.error = Some(e.to_string());
+                pr.password.clear();
+                pr.confirm.clear();
+                pr.focus = true;
+                self.pw_prompt = Some(pr);
+            }
+        }
     }
 
     /// Connect a source: its introspection session and every console bound
@@ -1053,7 +1275,7 @@ impl DBreakApp {
                     } else {
                         self.known_password(si).unwrap_or_default()
                     };
-                    self.store_password(&ds.id, &pw, ds.password_mode, None);
+                    self.store_password(&ds.id, &pw, &ds.password_mode, None);
                     for c in self.consoles.iter_mut().filter(|c| c.source == old_id) {
                         c.source = ds.id.clone();
                     }
@@ -1066,7 +1288,7 @@ impl DBreakApp {
                         }
                     }
                 } else {
-                    let old_mode = self.sources[si].ds.password_mode;
+                    let old_mode = self.sources[si].ds.password_mode.clone();
                     if password_changed || old_mode != ds.password_mode {
                         // Unchanged field: the password already known (in
                         // memory, or from the keychain when moving off it).
@@ -1078,7 +1300,7 @@ impl DBreakApp {
                             self.secrets.peek(&ds.id)
                         };
                         if let Some(pw) = pw {
-                            self.store_password(&ds.id, &pw, ds.password_mode, Some(old_mode));
+                            self.store_password(&ds.id, &pw, &ds.password_mode, Some(&old_mode));
                         } else if old_mode.is_keychain() {
                             self.secrets.delete(&ds.id);
                         }
@@ -1092,6 +1314,7 @@ impl DBreakApp {
                         || o.database != ds.database
                         || o.ssl != ds.ssl
                         || o.ssh != ds.ssh
+                        || o.password_mode != ds.password_mode
                         || o.guarded() != ds.guarded()
                 } || password_changed;
                 self.sources[si].ds = ds;
@@ -1110,7 +1333,7 @@ impl DBreakApp {
             }
             None => {
                 if password_changed || !password.is_empty() {
-                    self.store_password(&ds.id, &password, ds.password_mode, None);
+                    self.store_password(&ds.id, &password, &ds.password_mode, None);
                 }
                 let name = ds.name.clone();
                 let s = SourceState::new(ds, true, &self.ctx);
@@ -1132,9 +1355,17 @@ impl DBreakApp {
         &mut self,
         id: &str,
         pw: &str,
-        mode: wsp::PasswordMode,
-        old: Option<wsp::PasswordMode>,
+        mode: &wsp::PasswordMode,
+        old: Option<&wsp::PasswordMode>,
     ) {
+        // X8: a command source keeps nothing; drop what the old mode kept.
+        if mode.command().is_some() {
+            if old.is_some_and(|m| m.is_keychain()) {
+                self.secrets.delete(id);
+            }
+            self.secrets.forget(id);
+            return;
+        }
         if !mode.is_keychain() {
             if old.is_some_and(|m| m.is_keychain()) {
                 self.secrets.delete(id);
@@ -1148,6 +1379,14 @@ impl DBreakApp {
         }
         match self.secrets.set(id, pw) {
             Stored::Keychain => self.log("password saved in the keychain", false),
+            Stored::File => self.log("password saved in the master password file", false),
+            Stored::Pending => {
+                self.log(
+                    "password kept in memory until the master password file is unlocked",
+                    false,
+                );
+                self.open_master_prompt(String::new());
+            }
             Stored::Session => self.log(
                 "password kept for this session only (keychain unavailable)",
                 false,
@@ -1168,11 +1407,19 @@ impl DBreakApp {
         {
             e.test = TestState::Done(r);
         }
+        if let Some(e) = self.source_editor.as_mut()
+            && let CmdTest::Running(rx) = &e.cmd_test
+            && let Ok(r) = rx.try_recv()
+        {
+            e.cmd_test = CmdTest::Done(r);
+        }
         let p = crate::ui::tokens::pal_ctx(ctx);
-        let keychain = self.secrets.keychain_enabled();
+        let persistent = self.secrets.persistent();
+        let file_backend = self.secrets.backend() == crate::secrets::Backend::File;
         let secrets_note = self.secrets.note.clone();
         let mut open = true;
         let mut do_test = false;
+        let mut do_cmd_test = false;
         let mut do_save = false;
         let mut do_connect = false;
         let Some(e) = self.source_editor.as_mut() else {
@@ -1310,73 +1557,145 @@ impl DBreakApp {
                             label(ui, "User");
                             ui.add(egui::TextEdit::singleline(&mut e.draft.user).desired_width(300.0));
                             ui.end_row();
+                            // X8: where the password comes from (4 ways).
                             label(ui, "Password");
-                            let hint = if e.editing.is_some() && !e.password_changed {
-                                "unchanged (stored)"
-                            } else {
-                                ""
-                            };
-                            if ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut e.password)
-                                        .password(true)
-                                        .hint_text(hint)
-                                        .desired_width(300.0),
-                                )
-                                .changed()
-                            {
-                                e.password_changed = true;
-                            }
-                            ui.end_row();
-                            // X6b: where the password is kept.
-                            ui.label("");
                             ui.horizontal(|ui| {
-                                w::segmented(
-                                    ui,
-                                    &mut e.draft.password_mode,
-                                    &[
-                                        (
-                                            wsp::PasswordMode::Keychain,
-                                            wsp::PasswordMode::Keychain.label(),
-                                            keychain,
-                                            "saved in the OS keychain on Save; the OS may ask once per session when connecting",
-                                        ),
-                                        (
-                                            wsp::PasswordMode::Ask,
-                                            wsp::PasswordMode::Ask.label(),
-                                            true,
-                                            "asked for when connecting (remember for this session optional); nothing is saved",
-                                        ),
-                                        (
-                                            wsp::PasswordMode::Session,
-                                            wsp::PasswordMode::Session.label(),
-                                            true,
-                                            "kept in memory until DBreak quits; asked for again next start",
-                                        ),
-                                    ],
-                                );
+                                let opts: Vec<(wsp::PwKind, &str, bool, &str)> = wsp::PwKind::ALL
+                                    .iter()
+                                    .map(|&k| {
+                                        let (on, tip) = match k {
+                                            wsp::PwKind::Keychain => (
+                                                persistent,
+                                                if file_backend {
+                                                    "saved in the encrypted master password file on Save (no usable OS keychain)"
+                                                } else {
+                                                    "saved in the OS keychain on Save; the OS may ask once per session when connecting"
+                                                },
+                                            ),
+                                            wsp::PwKind::Ask => (
+                                                true,
+                                                "asked for when connecting (remember for this session optional); nothing is saved",
+                                            ),
+                                            wsp::PwKind::Session => (
+                                                true,
+                                                "kept in memory until DBreak quits; asked for again next start",
+                                            ),
+                                            wsp::PwKind::Command => (
+                                                true,
+                                                "a command prints the password (AWS RDS IAM token, op read, vault …); run on every connect, never saved",
+                                            ),
+                                        };
+                                        (k, k.label(), on, tip)
+                                    })
+                                    .collect();
+                                if w::segmented(ui, &mut e.pw_kind, &opts) {
+                                    e.cmd_test = CmdTest::Idle;
+                                }
                             });
                             ui.end_row();
-                            ui.label("");
-                            ui.label(
-                                RichText::new(match (&secrets_note, keychain, e.draft.password_mode) {
-                                    (Some(n), _, _) => n.clone(),
-                                    (None, true, wsp::PasswordMode::Keychain) => {
-                                        "kept in the OS keychain (written on Save), never in workspace.toml".into()
+                            if e.pw_kind == wsp::PwKind::Command {
+                                label(ui, "Command");
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut e.pw_cmd)
+                                        .font(TextStyle::Monospace)
+                                        .desired_rows(2)
+                                        .hint_text("aws rds generate-db-auth-token --hostname %HOSTNAME% --port %PORT% --username %USERNAME% --region ap-southeast-1")
+                                        .desired_width(300.0),
+                                )
+                                .on_hover_text(
+                                    "runs through sh -c (cmd /C on Windows) on every connect; the first line it prints is the password",
+                                );
+                                ui.end_row();
+                                ui.label("");
+                                ui.horizontal(|ui| {
+                                    let running = matches!(e.cmd_test, CmdTest::Running(_));
+                                    if ui
+                                        .add_enabled(
+                                            !running && !e.pw_cmd.trim().is_empty(),
+                                            egui::Button::new(format!("{}  Test", icon::PLAY)),
+                                        )
+                                        .on_hover_text("run it now and show only whether it printed a password")
+                                        .clicked()
+                                    {
+                                        do_cmd_test = true;
                                     }
-                                    (None, _, wsp::PasswordMode::Ask) => {
-                                        "asked for on connect; a password typed here is kept for this session".into()
+                                    match &e.cmd_test {
+                                        CmdTest::Idle => {}
+                                        CmdTest::Running(_) => {
+                                            ui.spinner();
+                                        }
+                                        CmdTest::Done(Ok(n)) => {
+                                            ui.label(
+                                                RichText::new(format!("ok ({n} chars)"))
+                                                    .color(p.success),
+                                            );
+                                        }
+                                        CmdTest::Done(Err(err)) => {
+                                            ui.label(RichText::new(clip_error(err)).color(p.danger));
+                                        }
                                     }
-                                    (None, _, _) => "kept for this session only".into(),
-                                })
-                                .size(FS_SMALL)
-                                .color(if secrets_note.is_some() && keychain {
-                                    p.yolk_text
+                                });
+                                ui.end_row();
+                                ui.label("");
+                                ui.vertical(|ui| {
+                                    ui.set_max_width(300.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(
+                                                "%HOSTNAME% %PORT% %USERNAME% %DATABASE% are filled in · the first line \
+                                                 printed is the password · 30 s timeout · errors go to Problems · \
+                                                 minimal environment (PATH, HOME): put AWS_PROFILE=… in the command",
+                                            )
+                                            .size(FS_SMALL)
+                                            .color(p.text_faint),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                                ui.end_row();
+                            } else {
+                                ui.label("");
+                                let hint = if e.editing.is_some() && !e.password_changed {
+                                    "unchanged (stored)"
                                 } else {
-                                    p.text_faint
-                                }),
-                            );
-                            ui.end_row();
+                                    "password"
+                                };
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut e.password)
+                                            .password(true)
+                                            .hint_text(hint)
+                                            .desired_width(300.0),
+                                    )
+                                    .changed()
+                                {
+                                    e.password_changed = true;
+                                }
+                                ui.end_row();
+                                ui.label("");
+                                ui.label(
+                                    RichText::new(match (&secrets_note, e.pw_kind) {
+                                        (Some(n), _) => n.clone(),
+                                        (None, wsp::PwKind::Keychain) if file_backend => {
+                                            "kept in the encrypted master password file (written on Save), never in workspace.toml".into()
+                                        }
+                                        (None, wsp::PwKind::Keychain) if persistent => {
+                                            "kept in the OS keychain (written on Save), never in workspace.toml".into()
+                                        }
+                                        (None, wsp::PwKind::Ask) => {
+                                            "asked for on connect; a password typed here is kept for this session".into()
+                                        }
+                                        (None, _) => "kept for this session only".into(),
+                                    })
+                                    .size(FS_SMALL)
+                                    .color(if secrets_note.is_some() && persistent {
+                                        p.yolk_text
+                                    } else {
+                                        p.text_faint
+                                    }),
+                                );
+                                ui.end_row();
+                            }
                             label(ui, "Database");
                             ui.add(
                                 egui::TextEdit::singleline(&mut e.draft.database).desired_width(300.0),
@@ -1595,6 +1914,9 @@ impl DBreakApp {
         if do_test {
             self.start_test();
         }
+        if do_cmd_test {
+            self.start_cmd_test();
+        }
         if do_save {
             match self.save_editor() {
                 Ok(si) => {
@@ -1621,6 +1943,31 @@ impl DBreakApp {
         if !open {
             self.source_editor = None;
         }
+    }
+
+    /// X8: run the editor's password command on a background thread; only
+    /// "ok (n chars)" or the error comes back, never the value.
+    pub(super) fn start_cmd_test(&mut self) {
+        let Some(e) = self.source_editor.as_mut() else {
+            return;
+        };
+        let cmd = e.pw_cmd.trim().to_owned();
+        let vars = crate::secrets::command::Vars {
+            host: e.draft.host.clone(),
+            port: e.port.trim().parse().unwrap_or(e.draft.kind.default_port()),
+            user: e.draft.user.clone(),
+            database: e.draft.database.clone(),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.ctx.clone();
+        crate::logging::spawn("password-command-test", move || {
+            let r = crate::secrets::command::run(&cmd, &vars, crate::secrets::command::TIMEOUT)
+                .map(|pw| pw.chars().count())
+                .map_err(|err| err.to_string());
+            tx.send(r).log_warn("report the password command test");
+            ctx.request_repaint();
+        });
+        e.cmd_test = CmdTest::Running(rx);
     }
 
     /// Run "Test connection" for the editor's draft on a background thread.

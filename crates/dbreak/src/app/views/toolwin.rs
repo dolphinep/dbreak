@@ -213,6 +213,7 @@ impl DBreakApp {
     /// plus X3 design lint of the open ERD designs.
     pub(super) fn problem_count(&self) -> usize {
         self.problems(self.active).len()
+            + self.source_problems().len()
             + self.design_issues().len()
             + self.dbml_problems().len()
             + self.consoles[self.active].parse.issues.len()
@@ -263,9 +264,15 @@ impl DBreakApp {
         let issues = self.design_issues();
         let code = self.dbml_problems();
         let parsed = self.consoles[ci].parse.issues.clone();
+        let conn = self.source_problems();
         let mut goto: Option<(u64, crate::erd::design::Issue)> = None;
         let mut goto_code: Option<(u64, Range<usize>)> = None;
-        if list.is_empty() && issues.is_empty() && code.is_empty() && parsed.is_empty() {
+        if list.is_empty()
+            && issues.is_empty()
+            && code.is_empty()
+            && parsed.is_empty()
+            && conn.is_empty()
+        {
             w::empty_state(
                 ui,
                 icon::CHECK_CIRCLE,
@@ -283,6 +290,19 @@ impl DBreakApp {
                 egui::Frame::new()
                     .inner_margin(Margin::same(S2 as i8))
                     .show(ui, |ui| {
+                        // X8: a password command that failed (stderr shown).
+                        for (name, err) in &conn {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(icon::WARNING_CIRCLE).color(p.danger));
+                                ui.label(RichText::new(name).strong().color(p.text));
+                                ui.label(
+                                    RichText::new(err).monospace().size(FS_SMALL).color(p.text),
+                                );
+                            });
+                        }
+                        if !conn.is_empty() {
+                            ui.add_space(S2);
+                        }
                         if !code.is_empty() {
                             dbml_rows(ui, &code, &mut goto_code);
                             ui.add_space(S2);

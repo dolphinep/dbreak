@@ -120,6 +120,9 @@ async fn connect(info: &ConnectionInfo) -> anyhow::Result<Box<dyn Driver>> {
 /// "Test connection": a throw-away session that reports the server version
 /// and the round trip of one query. Blocking; call it off the UI thread.
 pub fn test_connection(info: &ConnectionInfo) -> Result<(String, u128, u128), String> {
+    let mut resolved = info.clone();
+    resolved.resolve_password()?;
+    let info = &resolved;
     match info.engine {
         #[cfg(feature = "postgres")]
         Engine::Postgres => postgres::test_connection(info),
@@ -150,6 +153,9 @@ pub struct ConnectionInfo {
     pub path: String,
     /// The data source id (names a shared in-memory SQLite database).
     pub key: String,
+    /// X8: run this password command when the session connects and use its
+    /// first stdout line as the password (never stored).
+    pub password_command: Option<String>,
 }
 
 // Never print the password (logs, panics, debug output).
@@ -163,6 +169,7 @@ impl std::fmt::Debug for ConnectionInfo {
             .field("ssl", &self.ssl)
             .field("read_only", &self.read_only)
             .field("ssh", &self.ssh.as_ref().map(|s| &s.host))
+            .field("password_command", &self.password_command.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -181,6 +188,7 @@ impl Default for ConnectionInfo {
             ssh: None,
             path: String::new(),
             key: String::new(),
+            password_command: None,
         }
     }
 }
@@ -225,7 +233,28 @@ impl ConnectionInfo {
             ssh: ds.ssh.clone(),
             path: ds.path.clone(),
             key: ds.id.clone(),
+            password_command: ds.password_mode.command().map(str::to_owned),
         }
+    }
+
+    /// X8: run the password command, if any, and put its output in
+    /// `password`. Blocking (up to 30 s); the worker calls it on connect.
+    pub fn resolve_password(&mut self) -> Result<(), String> {
+        let Some(cmd) = self.password_command.as_deref() else {
+            return Ok(());
+        };
+        if !self.engine.networked() {
+            return Ok(());
+        }
+        let vars = crate::secrets::command::Vars {
+            host: self.host.clone(),
+            port: self.port,
+            user: self.user.clone(),
+            database: self.database.clone(),
+        };
+        self.password = crate::secrets::command::run(cmd, &vars, crate::secrets::command::TIMEOUT)
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn label(&self) -> String {
@@ -469,7 +498,11 @@ fn worker(
         let started = Instant::now();
         let mut extra: Vec<Response> = Vec::new();
         let response = match req {
-            Request::Connect(info) => match rt.block_on(connect(&info)) {
+            Request::Connect(mut info) => match info
+                .resolve_password()
+                .map_err(anyhow::Error::msg)
+                .and_then(|()| rt.block_on(connect(&info)))
+            {
                 Ok(driver) => {
                     debug_assert_eq!(driver.dialect().engine(), info.engine);
                     set_cancel(driver.canceller());

@@ -5,7 +5,7 @@
 //! talking to PostgreSQL.
 
 use dbreak_ai as ai;
-use dbreak_config::{env, secrets, snippets, workspace};
+use dbreak_config::{connimport, env, secrets, snippets, workspace};
 use dbreak_core::{
     celledit, chartspec, complete, datanav, ddl, editing, export, find, format, import, lint,
     logging, parsecheck, plan, plangraph, sql, suggest, view,
@@ -79,6 +79,7 @@ fn workspace_arg() -> Result<(String, bool), String> {
 }
 
 fn main() -> eframe::Result {
+    app::bench::mark_start();
     logging::init();
     let ws = match workspace_arg() {
         Ok((n, false)) => n,

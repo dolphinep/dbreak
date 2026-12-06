@@ -1,8 +1,10 @@
 //! DBreak's configuration layer (X7): `DBREAK_*` environment switches,
-//! passwords (OS keychain + session memory), the workspace files under
+//! passwords (OS keychain, X8 master-password file and password commands,
+//! session memory), connection import from other tools (X8), the workspace files under
 //! `~/.config/dbreak/`, snippets and the query history. Depends on
 //! `dbreak-core` only; no UI, no database I/O.
 
+pub mod connimport;
 pub mod env;
 pub mod history;
 pub mod secrets;

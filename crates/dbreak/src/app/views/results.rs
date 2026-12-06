@@ -492,6 +492,37 @@ impl DBreakApp {
                     };
                     ui.add_space((ui.available_width() - right_w).max(S2));
                     let right_start = ui.cursor().left();
+                        // X8: say when DBreak added the LIMIT itself; the
+                        // click shows the statement that was actually sent.
+                        if let Some(n) = t.limit_added {
+                            let sent = t.sql.clone();
+                            ui.menu_button(
+                                RichText::new(format!("{} LIMIT {n} added by DBreak", icon::INFO))
+                                    .size(FS_SMALL)
+                                    .color(p.yolk_text),
+                                |ui| {
+                                    ui.set_max_width(520.0);
+                                    ui.label(
+                                        RichText::new("Statement sent (one extra row tells whether there is a next page)")
+                                            .size(FS_SMALL)
+                                            .color(p.text_faint),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(RichText::new(&sent).monospace().color(p.text))
+                                            .wrap(),
+                                    );
+                                    if ui.button(format!("{}  Copy", icon::COPY)).clicked() {
+                                        ui.ctx().copy_text(sent.clone());
+                                        ui.close();
+                                    }
+                                },
+                            )
+                            .response
+                            .on_hover_text(format!(
+                                "DBreak pages explorer tables {n} rows at a time (Settings → Editor → Page size); click for the statement sent"
+                            ));
+                            ui.add_space(S2);
+                        }
                         ui.label(
                             RichText::new(format!("{} {elapsed} ms", icon::TIMER))
                                 .size(FS_SMALL)

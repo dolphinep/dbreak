@@ -1,5 +1,6 @@
 //! X2: Settings as an editor-area tab (`Tab::Settings`, ⌘,): a section list
-//! on the left (Appearance · Editor · Keymap · AI · MCP) and the page on the
+//! on the left (Appearance · Editor · Keymap · Data sources · Security · AI ·
+//! MCP; the X8 pages are in `security.rs`) and the page on the
 //! right. Appearance has the theme gallery (cards painted from each theme's
 //! own colours), Follow OS, import, density, font sizes, focus rings, top
 //! bar and title bar; the theme editor edits a copy of the current theme
@@ -21,13 +22,19 @@ pub(super) enum Page {
     Keymap,
     Ai,
     Mcp,
+    /// X8: the source list + Import from….
+    DataSources,
+    /// X8: where saved passwords live.
+    Security,
 }
 
 impl Page {
-    const ALL: [Page; 5] = [
+    const ALL: [Page; 7] = [
         Page::Appearance,
         Page::Editor,
         Page::Keymap,
+        Page::DataSources,
+        Page::Security,
         Page::Ai,
         Page::Mcp,
     ];
@@ -39,6 +46,8 @@ impl Page {
             Page::Keymap => (icon::KEYBOARD, "Keymap"),
             Page::Ai => (icon::SPARKLE, "AI"),
             Page::Mcp => (icon::PLUGS, "MCP"),
+            Page::DataSources => (icon::DATABASE, "Data sources"),
+            Page::Security => (icon::LOCK_KEY, "Security"),
         }
     }
 }
@@ -136,6 +145,14 @@ impl DBreakApp {
                             Page::Mcp => {
                                 heading(ui, "MCP server");
                                 self.mcp_settings(ui);
+                            }
+                            Page::DataSources => {
+                                heading(ui, "Data sources");
+                                self.data_sources_page(ui);
+                            }
+                            Page::Security => {
+                                heading(ui, "Security");
+                                self.security_page(ui);
                             }
                         }
                     });

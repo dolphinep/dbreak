@@ -72,6 +72,8 @@ mod navigate;
 mod parse_check;
 #[path = "views/plan_graph.rs"]
 mod plan_graph;
+#[path = "views/security.rs"]
+mod security;
 #[path = "views/settings_page.rs"]
 mod settings_page;
 mod shell;
@@ -94,6 +96,7 @@ mod welcome;
 // Console and result-tab state, the commands that change it, worker
 // responses and the two big views (X7: split out of this file).
 mod action;
+pub mod bench;
 mod commands;
 #[path = "state/console.rs"]
 mod console_state;
@@ -258,6 +261,10 @@ pub struct DBreakApp {
     rename_dlg: Option<menus::RenameDlg>,
     /// W2c: the Import from CSV window.
     import_dlg: Option<import_dialog::ImportDialog>,
+    /// X8: the Import connections window (DataGrip / DBeaver / TablePlus).
+    conn_import: Option<security::ConnImport>,
+    /// X8: benchmark switches (`DBREAK_EXIT_AFTER_FIRST_FRAME`, …).
+    bench: bench::Bench,
     /// W2c: Find in files (the tool window's `Find` tab).
     find: find_panel::FindPanel,
     show_find: bool,
@@ -386,8 +393,26 @@ impl DBreakApp {
             .as_deref()
             .map(files::read_workspace)
             .unwrap_or_default();
-        // DBREAK_NO_KEYCHAIN=1 keeps passwords in memory in the app too.
-        let mut secrets = Secrets::new(!unattended && crate::env::var_os("NO_KEYCHAIN").is_none());
+        // X8: demo / screenshot runs keep passwords in memory only. Otherwise
+        // the OS keychain, or the master-password file when there is none
+        // (DBREAK_NO_KEYCHAIN=1, a keyring error) or Settings → Security
+        // asks for it (`security.toml`).
+        let mut secrets = if unattended {
+            Secrets::new(false)
+        } else {
+            let root = crate::workspace::config_root();
+            let prefs = root
+                .as_deref()
+                .map(crate::secrets::SecurityPrefs::load)
+                .unwrap_or_default();
+            let file = root.map(|r| r.join(crate::secrets::SECRETS_FILE));
+            let backend = crate::secrets::choose_backend(
+                crate::env::var_os("NO_KEYCHAIN").is_none(),
+                file.is_some(),
+                prefs.force_master_file,
+            );
+            Secrets::with_backend(backend, file)
+        };
         let mut sources: Vec<SourceState> = ws_file
             .sources
             .iter()
@@ -557,7 +582,7 @@ impl DBreakApp {
             consoles,
             active: first_active,
             next_console: 2,
-            page_size: db::DEFAULT_PAGE_SIZE,
+            page_size: bench::Bench::page_size().unwrap_or(db::DEFAULT_PAGE_SIZE),
             tx_mode: TxMode::Auto,
             next_id: 1,
             history: match history_path() {
@@ -642,6 +667,8 @@ impl DBreakApp {
             guard_confirm: None,
             rename_dlg: None,
             import_dlg: None,
+            conn_import: None,
+            bench: bench::Bench::from_env(),
             find: Default::default(),
             show_find: false,
             show_settings: false,
@@ -882,6 +909,7 @@ impl eframe::App for DBreakApp {
         self.shell(ui);
         self.terminal_popup(&ctx);
         self.source_editor_window(&ctx);
+        self.conn_import_window(&ctx);
         self.password_prompt(&ctx);
         self.guard_confirm_window(&ctx);
         self.rename_window(&ctx);
@@ -906,6 +934,7 @@ impl eframe::App for DBreakApp {
         focus_ring(&ctx);
         #[cfg(feature = "demo")]
         self.maybe_screenshot(&ctx);
+        self.bench_tick(&ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

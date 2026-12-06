@@ -796,6 +796,13 @@ impl DBreakApp {
                         let where_ = self.secrets.set(ai::ANTHROPIC_KEY_ID, key.trim());
                         self.assistant.key_note = Some(match where_ {
                             crate::secrets::Stored::Keychain => "saved in the OS keychain".into(),
+                            crate::secrets::Stored::File => {
+                                "saved in the master password file".into()
+                            }
+                            crate::secrets::Stored::Pending => {
+                                "kept in memory; saved once the master password file is unlocked"
+                                    .into()
+                            }
                             crate::secrets::Stored::Session => {
                                 "kept for this session only (no keychain)".into()
                             }

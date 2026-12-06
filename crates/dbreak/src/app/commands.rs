@@ -341,10 +341,12 @@ impl DBreakApp {
             ),
         };
         let params = t.params.clone();
+        let limit_added = (mode == RunMode::Table).then_some(page_size);
         let id = self.new_request(tab);
         let t = &mut self.consoles[self.active].tabs[tab];
         t.running = true;
         t.sql = sql_text.clone();
+        t.limit_added = limit_added;
         t.editing = None;
         self.consoles[self.active].db.send(Request::Run {
             id,

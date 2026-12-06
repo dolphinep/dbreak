@@ -50,6 +50,7 @@ pub(super) const MODES: &[&str] = &[
     "graph",
     "highlight",
     "history",
+    "import-preview",
     "import",
     "json-tree",
     "keymap",
@@ -71,7 +72,9 @@ pub(super) const MODES: &[&str] = &[
     "related",
     "settings",
     "settings-ai",
+    "settings-security",
     "sort",
+    "source-command",
     "source-new",
     "sources",
     "sqlite",
@@ -982,6 +985,73 @@ impl DBreakApp {
                 }
                 self.demo_state = 3;
             }
+            return;
+        }
+        // X8 "source-command": the New data source window with the
+        // password command of an RDS IAM source (nothing runs or is saved).
+        if mode == "source-command" {
+            if self.demo_state == 0 {
+                self.open_editor_new();
+                if let Some(e) = self.source_editor.as_mut() {
+                    e.draft.name = "orders-rds".into();
+                    e.draft.host = "orders.cluster-abc123.ap-southeast-1.rds.amazonaws.com".into();
+                    e.draft.user = "app_iam".into();
+                    e.draft.database = "orders".into();
+                    e.draft.ssl = crate::workspace::SslMode::VerifyFull;
+                    e.pw_kind = crate::workspace::PwKind::Command;
+                    e.pw_cmd = "aws rds generate-db-auth-token --hostname %HOSTNAME% --port %PORT% --username %USERNAME% --region ap-southeast-1".into();
+                }
+                self.demo_state = 3;
+            }
+            return;
+        }
+        // X8 "import-preview": Import connections over the DBeaver fixture
+        // (never the owner's files; nothing is imported).
+        if mode == "import-preview" {
+            if self.demo_state == 0 && !self.tables().is_empty() {
+                self.open_settings(Some(settings_page::Page::DataSources));
+                self.conn_import = Some(security::ConnImport {
+                    app: crate::connimport::App::DBeaver,
+                    path: "crates/dbreak-config/tests/fixtures/dbeaver/data-sources.json".into(),
+                    rows: Vec::new(),
+                    error: None,
+                    found: vec!["fixture".into()],
+                });
+                self.load_conn_import();
+                self.show_log = false;
+                self.tool_collapse = Some(Some(true));
+                self.demo_state = 3;
+            }
+            ctx.request_repaint();
+            return;
+        }
+        // X8 "settings-security": Settings → Security with a master-password
+        // file that does not exist yet (a fresh temp path) and the "Set a
+        // master password" prompt; nothing is written.
+        if mode == "settings-security" {
+            if self.demo_state == 0 && !self.tables().is_empty() {
+                // Under target/ (git-ignored); never written by the demo.
+                let path = std::path::Path::new("target")
+                    .join(format!("dbreak-demo-secrets-{}", std::process::id()))
+                    .join(crate::secrets::SECRETS_FILE);
+                let mut s = Secrets::with_backend(crate::secrets::Backend::File, Some(path));
+                for src in &self.sources {
+                    if let Some(pw) = self.secrets.peek(&src.ds.id) {
+                        s.remember(&src.ds.id, pw);
+                    }
+                }
+                self.secrets = s;
+                self.open_settings(Some(settings_page::Page::Security));
+                self.open_master_prompt(String::new());
+                if let Some(pr) = self.pw_prompt.as_mut() {
+                    pr.password = "correct horse".into();
+                    pr.confirm = "correct horse".into();
+                }
+                self.show_log = false;
+                self.tool_collapse = Some(Some(true));
+                self.demo_state = 3;
+            }
+            ctx.request_repaint();
             return;
         }
         if mode == "password-prompt" {

@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written fixture in the shape TablePlus writes; not a real file. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<array>
+	<dict>
+		<key>ConnectionName</key>
+		<string>shop dev</string>
+		<key>DatabaseHost</key>
+		<string>127.0.0.1</string>
+		<key>DatabaseName</key>
+		<string>shop</string>
+		<key>DatabasePort</key>
+		<string>55439</string>
+		<key>DatabaseUser</key>
+		<string>breakfast</string>
+		<key>Driver</key>
+		<string>PostgreSQL</string>
+		<key>Enviroment</key>
+		<string>development</string>
+		<key>ID</key>
+		<string>A1B2C3D4-0000-4000-8000-000000000001</string>
+		<key>isOverSSH</key>
+		<false/>
+		<key>statusColor</key>
+		<string>#5FD49A</string>
+		<key>tLSMode</key>
+		<integer>1</integer>
+	</dict>
+	<dict>
+		<key>ConnectionName</key>
+		<string>cms prod</string>
+		<key>DatabaseHost</key>
+		<string>10.0.3.7</string>
+		<key>DatabaseName</key>
+		<string>cms</string>
+		<key>DatabasePort</key>
+		<string>3306</string>
+		<key>DatabaseUser</key>
+		<string>cms_ro</string>
+		<key>Driver</key>
+		<string>MySQL</string>
+		<key>Enviroment</key>
+		<string>production</string>
+		<key>isOverSSH</key>
+		<true/>
+		<key>ServerAddress</key>
+		<string>bastion.example.com</string>
+		<key>ServerPort</key>
+		<string>22</string>
+		<key>ServerUser</key>
+		<string>ec2-user</string>
+		<key>isUsePrivateKey</key>
+		<false/>
+		<key>tLSMode</key>
+		<integer>2</integer>
+	</dict>
+	<dict>
+		<key>ConnectionName</key>
+		<string>cache</string>
+		<key>Driver</key>
+		<string>Redis</string>
+	</dict>
+</array>
+</plist>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written fixture in the shape DataGrip writes; not a real file. -->
+<application>
+  <component name="SshConfigs">
+    <configs>
+      <sshConfig authType="KEY_PAIR" host="bastion.example.com" id="5a5b0000-0000-4000-8000-0000000000aa" keyPath="$USER_HOME$/.ssh/id_ed25519" port="2222" nameFormat="DESCRIPTIVE" username="deploy" />
+    </configs>
+  </component>
+</application>

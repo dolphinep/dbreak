@@ -126,6 +126,9 @@ pub(super) struct ResultTab {
     pub(super) uid: u64,
     pub(super) title: String,
     pub(super) sql: String,
+    /// X8: DBreak appended `LIMIT n` (+ OFFSET) to `sql` itself (explorer
+    /// tables); the results toolbar says so and shows the statement sent.
+    pub(super) limit_added: Option<usize>,
     pub(super) page: Option<Page>,
     pub(super) error: Option<String>,
     pub(super) affected: Option<u64>,

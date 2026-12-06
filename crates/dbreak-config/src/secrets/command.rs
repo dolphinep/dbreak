@@ -1,0 +1,355 @@
+//! X8: password commands. A data source in `PasswordMode::Command` runs a
+//! shell command on every connect and uses the first line of its standard
+//! output as the password (an AWS RDS IAM token, `op read …`, `vault kv
+//! get …`). The result is never stored or logged.
+//!
+//! Placeholders `%HOSTNAME%` `%PORT%` `%USERNAME%` `%DATABASE%` are not
+//! pasted into the command text. On Unix they become `"$DBREAK_HOSTNAME"`
+//! etc. and the values travel as environment variables, so a host name from
+//! an imported file cannot inject shell syntax. Windows (`cmd /C`) gets the
+//! literal value, and values with `cmd` metacharacters are refused.
+//!
+//! The child gets a minimal environment: `PATH` (on macOS plus the usual
+//! Homebrew folders, which a Finder-launched app does not have), `HOME`,
+//! `USER`, `LANG`, `TMPDIR` (Windows: the variables `cmd` needs), and the
+//! four `DBREAK_*` values. Anything else (`AWS_PROFILE`, …) goes into the
+//! command itself: `env AWS_PROFILE=prod aws rds generate-db-auth-token …`.
+
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// How long a password command may run.
+pub const TIMEOUT: Duration = Duration::from_secs(30);
+/// More output than this is cut (a password is one line).
+const MAX_OUT: usize = 64 * 1024;
+
+/// The connection facts a command may use.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Vars {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub database: String,
+}
+
+impl Vars {
+    fn pairs(&self) -> [(&'static str, String); 4] {
+        [
+            ("HOSTNAME", self.host.clone()),
+            ("PORT", self.port.to_string()),
+            ("USERNAME", self.user.clone()),
+            ("DATABASE", self.database.clone()),
+        ]
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum CommandError {
+    #[error("password command is empty")]
+    Empty,
+    #[error("password command could not start: {0}")]
+    Spawn(String),
+    #[error("password command timed out after {0} s")]
+    Timeout(u64),
+    #[error("password command failed ({status}){}", stderr_note(.stderr))]
+    Failed { status: String, stderr: String },
+    #[error("password command printed nothing{}", stderr_note(.stderr))]
+    NoOutput { stderr: String },
+    #[error("password command: {0}")]
+    Unsafe(String),
+}
+
+fn stderr_note(s: &str) -> String {
+    if s.is_empty() {
+        String::new()
+    } else {
+        format!(": {s}")
+    }
+}
+
+/// The command text with the placeholders replaced (Unix: by quoted
+/// environment references). Pure.
+pub fn expand(template: &str, vars: &Vars) -> Result<String, CommandError> {
+    let mut out = template.to_owned();
+    for (name, value) in vars.pairs() {
+        let ph = format!("%{name}%");
+        if !out.contains(&ph) {
+            continue;
+        }
+        let with = if cfg!(windows) {
+            if value
+                .chars()
+                .any(|c| matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '"' | '\n' | '\r'))
+            {
+                return Err(CommandError::Unsafe(format!(
+                    "{name} contains characters cmd would interpret"
+                )));
+            }
+            value
+        } else {
+            format!("\"$DBREAK_{name}\"")
+        };
+        out = out.replace(&ph, &with);
+    }
+    Ok(out)
+}
+
+/// The password from the command's output: the first line, without the
+/// line ending (and without surrounding blanks). Pure.
+pub fn first_line(stdout: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stdout);
+    let line = text.lines().next()?.trim();
+    (!line.is_empty()).then(|| line.to_owned())
+}
+
+/// The tail of stderr worth showing (last lines, at most ~1000 chars). Pure.
+pub fn stderr_tail(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tail = lines[lines.len().saturating_sub(8)..].join(" | ");
+    if tail.chars().count() > 1000 {
+        let cut: String = tail.chars().rev().take(1000).collect();
+        format!("…{}", cut.chars().rev().collect::<String>())
+    } else {
+        tail
+    }
+}
+
+/// The environment the child sees.
+fn child_env(vars: &Vars) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = Vec::new();
+    let keep: &[&str] = if cfg!(windows) {
+        &[
+            "PATH",
+            "PATHEXT",
+            "SystemRoot",
+            "SystemDrive",
+            "ComSpec",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "TEMP",
+            "TMP",
+            "HOME",
+        ]
+    } else {
+        &["PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR"]
+    };
+    for k in keep {
+        if let Some(v) = std::env::var_os(k) {
+            env.push(((*k).to_owned(), v.to_string_lossy().into_owned()));
+        }
+    }
+    if cfg!(target_os = "macos") {
+        // A Finder-launched app gets PATH=/usr/bin:/bin:/usr/sbin:/sbin.
+        let path = env
+            .iter()
+            .find(|(k, _)| k == "PATH")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".into());
+        let mut parts: Vec<&str> = path.split(':').collect();
+        for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            if !parts.contains(&extra) {
+                parts.push(extra);
+            }
+        }
+        let joined = parts.join(":");
+        env.retain(|(k, _)| k != "PATH");
+        env.push(("PATH".into(), joined));
+    }
+    for (name, value) in vars.pairs() {
+        env.push((format!("DBREAK_{name}"), value));
+    }
+    env
+}
+
+/// Read a pipe to the end (capped) on its own thread.
+fn reader<R: Read + Send + 'static>(name: &str, mut r: R) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    dbreak_core::logging::spawn(name, move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            match r.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if buf.len() < MAX_OUT {
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                }
+            }
+        }
+        buf.truncate(MAX_OUT);
+        tx.send(buf).ok();
+    });
+    rx
+}
+
+/// Run a password command and return the password. Blocking (up to
+/// `timeout`); call it off the UI thread.
+pub fn run(template: &str, vars: &Vars, timeout: Duration) -> Result<String, CommandError> {
+    if template.trim().is_empty() {
+        return Err(CommandError::Empty);
+    }
+    let line = expand(template, vars)?;
+    let mut c = if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", &line]);
+        c
+    } else {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", &line]);
+        c
+    };
+    c.env_clear()
+        .envs(child_env(vars))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(home) = std::env::var_os("HOME") {
+        c.current_dir(home);
+    }
+    let mut child = c.spawn().map_err(|e| CommandError::Spawn(e.to_string()))?;
+    let out_rx = child.stdout.take().map(|o| reader("pwcmd-stdout", o));
+    let err_rx = child.stderr.take().map(|e| reader("pwcmd-stderr", e));
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() >= deadline => {
+                child.kill().ok();
+                child.wait().ok();
+                return Err(CommandError::Timeout(timeout.as_secs().max(1)));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(15)),
+            Err(e) => return Err(CommandError::Spawn(e.to_string())),
+        }
+    };
+    // A grandchild may keep a pipe open: wait for the readers until the
+    // deadline at most.
+    let collect = |rx: Option<mpsc::Receiver<Vec<u8>>>| {
+        rx.and_then(|rx| {
+            rx.recv_timeout(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(200)),
+            )
+            .ok()
+        })
+        .unwrap_or_default()
+    };
+    let stdout = zeroize::Zeroizing::new(collect(out_rx));
+    let stderr = stderr_tail(&collect(err_rx));
+    if !status.success() {
+        return Err(CommandError::Failed {
+            status: status.to_string(),
+            stderr,
+        });
+    }
+    first_line(&stdout).ok_or(CommandError::NoOutput { stderr })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vars() -> Vars {
+        Vars {
+            host: "db.example.com".into(),
+            port: 5432,
+            user: "app".into(),
+            database: "shop".into(),
+        }
+    }
+
+    #[test]
+    fn first_line_trims_and_skips_nothing_else() {
+        assert_eq!(first_line(b"tok\nsecond\n").as_deref(), Some("tok"));
+        assert_eq!(first_line(b"  tok \r\n").as_deref(), Some("tok"));
+        assert_eq!(first_line(b""), None);
+        assert_eq!(first_line(b"\nlater"), None);
+    }
+
+    #[test]
+    fn stderr_tail_keeps_the_last_lines() {
+        let s: String = (0..20).map(|i| format!("line {i}\n")).collect();
+        let t = stderr_tail(s.as_bytes());
+        assert!(t.starts_with("line 12"), "{t}");
+        assert!(t.ends_with("line 19"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn placeholders_become_quoted_environment_references() {
+        let e = expand(
+            "aws rds generate-db-auth-token --hostname %HOSTNAME% --port %PORT% --username %USERNAME%",
+            &vars(),
+        )
+        .expect("expand");
+        assert_eq!(
+            e,
+            "aws rds generate-db-auth-token --hostname \"$DBREAK_HOSTNAME\" --port \"$DBREAK_PORT\" --username \"$DBREAK_USERNAME\""
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runs_through_sh_with_the_values_and_a_minimal_env() {
+        let out = run(
+            "printf '%s:%s:%s:%s\\nnot this line\\n' %HOSTNAME% %PORT% %USERNAME% %DATABASE%",
+            &vars(),
+            TIMEOUT,
+        )
+        .expect("run");
+        assert_eq!(out, "db.example.com:5432:app:shop");
+        // cargo sets CARGO_MANIFEST_DIR for this test process; the child
+        // must not see it.
+        let out = run("echo \"${CARGO_MANIFEST_DIR:-none}\"", &vars(), TIMEOUT).expect("run");
+        assert_eq!(out, "none");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_host_name_cannot_inject_shell_syntax() {
+        let mut v = vars();
+        v.host = "x; echo injected".into();
+        let out = run("echo %HOSTNAME%", &v, TIMEOUT).expect("run");
+        assert_eq!(out, "x; echo injected");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failures_report_status_and_stderr() {
+        let e = run("echo 'token expired' >&2; exit 3", &vars(), TIMEOUT).unwrap_err();
+        match e {
+            CommandError::Failed { status, stderr } => {
+                assert!(status.contains('3'), "{status}");
+                assert_eq!(stderr, "token expired");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            run("true", &vars(), TIMEOUT),
+            Err(CommandError::NoOutput {
+                stderr: String::new()
+            })
+        );
+        assert_eq!(run("  ", &vars(), TIMEOUT), Err(CommandError::Empty));
+        let msg = run("echo nope >&2; exit 1", &vars(), TIMEOUT)
+            .unwrap_err()
+            .to_string();
+        assert!(msg.starts_with("password command failed"), "{msg}");
+        assert!(msg.ends_with(": nope"), "{msg}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_command_times_out() {
+        let t = Instant::now();
+        let e = run("sleep 5; echo late", &vars(), Duration::from_millis(300)).unwrap_err();
+        assert!(matches!(e, CommandError::Timeout(_)), "{e:?}");
+        assert!(t.elapsed() < Duration::from_secs(3));
+    }
+}

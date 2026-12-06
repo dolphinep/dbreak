@@ -160,17 +160,62 @@ pub struct DataSource {
 
 /// X6b: how a data source's password is kept. The keychain is only read
 /// when connecting (once per source per session) and only written on Save
-/// with `Keychain` chosen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// with `Keychain` chosen. X8: `Command` runs a shell command on every
+/// connect instead (`crate::secrets::command`); in workspace.toml it is
+/// `password_mode = { command = { cmd = "…" } }`.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PasswordMode {
-    /// Saved in the OS keychain.
+    /// Saved in the OS keychain (X8: or the master-password file).
     #[default]
     Keychain,
     /// Asked for on connect (with "remember for this session").
     Ask,
     /// Kept in memory until DBreak quits; asked for again next start.
     Session,
+    /// X8: the first stdout line of this command, run on every connect;
+    /// never stored.
+    Command { cmd: String },
+}
+
+/// X8: the four password choices without the command text (the source
+/// editor's segmented control).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PwKind {
+    Keychain,
+    Ask,
+    Session,
+    Command,
+}
+
+impl PwKind {
+    pub const ALL: [PwKind; 4] = [
+        PwKind::Keychain,
+        PwKind::Ask,
+        PwKind::Session,
+        PwKind::Command,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PwKind::Keychain => "Save in keychain",
+            PwKind::Ask => "Ask each time",
+            PwKind::Session => "This session only",
+            PwKind::Command => "Command",
+        }
+    }
+
+    /// The mode for this choice (`cmd` only matters for `Command`).
+    pub fn mode(self, cmd: &str) -> PasswordMode {
+        match self {
+            PwKind::Keychain => PasswordMode::Keychain,
+            PwKind::Ask => PasswordMode::Ask,
+            PwKind::Session => PasswordMode::Session,
+            PwKind::Command => PasswordMode::Command {
+                cmd: cmd.trim().to_owned(),
+            },
+        }
+    }
 }
 
 impl PasswordMode {
@@ -178,12 +223,25 @@ impl PasswordMode {
         *self == PasswordMode::Keychain
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn kind(&self) -> PwKind {
         match self {
-            PasswordMode::Keychain => "Save in keychain",
-            PasswordMode::Ask => "Ask each time",
-            PasswordMode::Session => "This session only",
+            PasswordMode::Keychain => PwKind::Keychain,
+            PasswordMode::Ask => PwKind::Ask,
+            PasswordMode::Session => PwKind::Session,
+            PasswordMode::Command { .. } => PwKind::Command,
         }
+    }
+
+    /// X8: the password command, if this source has one.
+    pub fn command(&self) -> Option<&str> {
+        match self {
+            PasswordMode::Command { cmd } => Some(cmd),
+            _ => None,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        self.kind().label()
     }
 }
 
@@ -765,7 +823,11 @@ mod tests {
         assert!(text.contains("password_mode = \"ask\""));
         assert!(text.contains("password_mode = \"session\""));
         let back = WorkspaceFile::from_toml(&text).unwrap();
-        let modes: Vec<_> = back.sources.iter().map(|s| s.password_mode).collect();
+        let modes: Vec<_> = back
+            .sources
+            .iter()
+            .map(|s| s.password_mode.clone())
+            .collect();
         assert_eq!(
             modes,
             [
@@ -773,6 +835,35 @@ mod tests {
                 PasswordMode::Ask,
                 PasswordMode::Session
             ]
+        );
+    }
+
+    #[test]
+    fn password_command_round_trips() {
+        let mut ws = WorkspaceFile::default();
+        ws.sources.push(DataSource {
+            id: "rds".into(),
+            name: "rds".into(),
+            password_mode: PwKind::Command.mode(
+                " aws rds generate-db-auth-token --hostname %HOSTNAME% --port %PORT% --username %USERNAME% --region ap-southeast-1 ",
+            ),
+            ..Default::default()
+        });
+        let text = ws.to_toml();
+        assert!(text.contains("command"), "{text}");
+        let back = WorkspaceFile::from_toml(&text).unwrap();
+        let m = &back.sources[0].password_mode;
+        assert_eq!(m.kind(), PwKind::Command);
+        assert!(
+            m.command()
+                .is_some_and(|c| c.starts_with("aws rds") && c.ends_with("ap-southeast-1"))
+        );
+        // The inline form a person would write by hand reads too.
+        let hand = "[[source]]\nid = \"x\"\nname = \"x\"\nhost = \"h\"\nport = 5432\nuser = \"u\"\ndatabase = \"d\"\npassword_mode = { command = { cmd = \"op read op://vault/db/password\" } }\n";
+        let back = WorkspaceFile::from_toml(hand).unwrap();
+        assert_eq!(
+            back.sources[0].password_mode.command(),
+            Some("op read op://vault/db/password")
         );
     }
 

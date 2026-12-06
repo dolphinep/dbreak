@@ -220,6 +220,13 @@ const SHOTS: &[Shot] = &[
     // X6b: password choice + prompt (nothing saved, no keychain)
     s("source-new", "x6b-source-password", PG),
     s("password-prompt", "x6b-password-prompt", PG),
+    // X8: password command, connection import (DBeaver fixture), Security
+    // page + master password prompt (temp path, nothing written)
+    s("source-command", "x8-source-command", PG),
+    s("import-preview", "x8-import-preview", PG),
+    s("settings-security", "x8-settings-security", PG),
+    // X8: "LIMIT 500 added by DBreak" in the toolbar of an explorer table
+    s("fetch-more", "x8-limit-label", PG),
     // X6b: the three UI fonts on the same table
     env(
         s("table:menu", "x6b-font-inter", PG),
