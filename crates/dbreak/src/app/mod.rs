@@ -50,6 +50,7 @@ mod terminal;
 mod termview;
 mod titlebar;
 mod toolwin;
+mod welcome;
 use assistant::{Ask, Assistant};
 use confirm::{Check, Confirm};
 use grid::{KeyMark, grid, plan_view};
@@ -718,6 +719,10 @@ pub struct DBreakApp {
     show_find: bool,
     /// X2: the Settings tab in the editor area.
     show_settings: bool,
+    /// X2: the first-run Welcome tab.
+    show_welcome: bool,
+    /// X2: the ⌘? cheat sheet.
+    cheat_sheet: bool,
     settings_page: settings_page::SettingsPage,
     /// X2: a dock tab to bring to the front on the next `sync_dock`.
     focus_tab: Option<Tab>,
@@ -832,7 +837,8 @@ impl DBreakApp {
             .iter()
             .map(|d| SourceState::new(d.clone(), true, &ctx))
             .collect();
-        let env = std::env::var_os("PGHOST").is_some();
+        // X2 demo `welcome` starts without any source (PG* ignored).
+        let env = std::env::var_os("PGHOST").is_some() && demo.as_deref() != Some("welcome");
         if env {
             let info = ConnectionInfo::from_env();
             let ds = DataSource {
@@ -913,6 +919,7 @@ impl DBreakApp {
                 Err(e) => tracing::warn!("DBREAK_MYSQL ignored: {e}"),
             }
         }
+        let show_welcome = sources.is_empty() && matches!(demo.as_deref(), None | Some("welcome"));
         let has = |id: &str| sources.iter().any(|s| s.ds.id == id);
         let active_source = if matches!(demo.as_deref(), Some("readonly" | "readonly-allow")) {
             "env-prod".to_owned()
@@ -1074,6 +1081,8 @@ impl DBreakApp {
             find: Default::default(),
             show_find: false,
             show_settings: false,
+            show_welcome,
+            cheat_sheet: false,
             settings_page: Default::default(),
             focus_tab: None,
             top_bar: settings_top_bar,
@@ -1128,7 +1137,8 @@ impl DBreakApp {
                     app.connect_source(si);
                 }
             }
-        } else if app.sources.is_empty() {
+        } else if app.sources.is_empty() && !app.show_welcome {
+            // X2: a first run gets the Welcome tab instead of the editor.
             app.open_editor_new();
         }
         if app.demo.as_deref() == Some("editor")
@@ -1439,6 +1449,25 @@ impl DBreakApp {
                 self.demo_state = 3;
             }
             ctx.request_repaint();
+            return;
+        }
+        // X2 "welcome": first run, no data source (PG* ignored), the
+        // Welcome tab after a few frames (fonts and logo loaded).
+        if mode == "welcome" {
+            if self.demo_state == 0 && ctx.input(|i| i.time) > 1.0 {
+                self.show_log = false;
+                self.tool_collapse = Some(Some(true));
+                self.demo_state = 3;
+            }
+            ctx.request_repaint();
+            return;
+        }
+        // X2 "cheat-sheet": the ⌘? overlay over the connected shell.
+        if mode == "cheat-sheet" {
+            if self.demo_state == 0 && !self.tables().is_empty() {
+                self.cheat_sheet = true;
+                self.demo_state = 3;
+            }
             return;
         }
         // W1a "about": the About window over the connected shell.
@@ -3150,6 +3179,12 @@ impl DBreakApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.set_width(ui.available_width());
+                    // X2 slim top bar: Run / Explain / Auto-Manual live here.
+                    let slim = self.top_bar == appearance::TopBar::Slim;
+                    if slim {
+                        self.run_controls(ui);
+                        w::vsep(ui);
+                    }
                     if w::icon_button(
                         ui,
                         icon::PLUS,
@@ -3184,7 +3219,7 @@ impl DBreakApp {
                     if let Some(si) = self.csrc(self.active) {
                         self.guard_chip(ui, si);
                     }
-                    if c.in_tx {
+                    if c.in_tx && !slim {
                         w::chip(
                             ui,
                             Some(icon::CIRCLE_HALF),
@@ -4978,6 +5013,8 @@ impl eframe::App for DBreakApp {
         self.confirm_window(&ctx);
         self.related_window(&ctx);
         self.viewer_io();
+        self.cheat_sheet_window(&ctx);
+        focus_ring(&ctx);
         self.maybe_screenshot(&ctx);
     }
 
@@ -4986,6 +5023,62 @@ impl eframe::App for DBreakApp {
         self.autosave_consoles(&ctx, true);
         self.save_workspace_if_changed();
     }
+}
+
+/// X2 (uxui §4.2): a 2 px `focus_ring` 1 px outside the focused control,
+/// only while the last input was Tab / an arrow key (a click hides it), and
+/// only when Settings → Appearance → Focus ring is on. Large widgets (the
+/// SQL editor, grids) are skipped: arrows inside them are not navigation.
+fn focus_ring(ctx: &egui::Context) {
+    let kid = egui::Id::unique("last_input_keyboard");
+    let (key, click) = ctx.input(|i| {
+        let key = i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: Key::Tab
+                        | Key::ArrowUp
+                        | Key::ArrowDown
+                        | Key::ArrowLeft
+                        | Key::ArrowRight,
+                    pressed: true,
+                    ..
+                }
+            )
+        });
+        (key, i.pointer.any_pressed())
+    });
+    let mut kb: bool = ctx.data(|d| d.get_temp(kid)).unwrap_or(false);
+    if key {
+        kb = true;
+    }
+    if click {
+        kb = false;
+    }
+    ctx.data_mut(|d| d.insert_temp(kid, kb));
+    if !kb || !crate::ui::tokens::appearance().focus_ring {
+        return;
+    }
+    let Some(id) = ctx.memory(|m| m.focused()) else {
+        return;
+    };
+    let Some(r) = ctx.read_response(id) else {
+        return;
+    };
+    if r.rect.height() > 64.0 || r.rect.width() > 640.0 {
+        return;
+    }
+    let p = crate::ui::tokens::active();
+    ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("focus_ring_layer"),
+    ))
+    .rect_stroke(
+        r.rect.expand(3.0),
+        CornerRadius::same(crate::ui::tokens::RADIUS + 2),
+        egui::Stroke::new(2.0, p.focus_ring),
+        egui::StrokeKind::Inside,
+    );
 }
 
 impl DBreakApp {
@@ -5029,6 +5122,9 @@ impl DBreakApp {
         }
         if hit(Cmd::Settings) {
             self.open_settings(None);
+        }
+        if hit(Cmd::CheatSheet) {
+            self.cheat_sheet = !self.cheat_sheet;
         }
         if hit(Cmd::ReloadPage) {
             let c = &self.consoles[self.active];
@@ -5085,6 +5181,8 @@ impl DBreakApp {
                         "settings-ai",
                         "settings",
                         "theme-editor",
+                        "welcome",
+                        "cheat-sheet",
                         "about",
                         "confirm",
                         "layout",

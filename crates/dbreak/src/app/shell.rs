@@ -51,6 +51,8 @@ pub(super) enum Tab {
     Compare(u64),
     /// X2: Settings (⌘,), in the editor area.
     Settings,
+    /// X2: first-run Welcome (no data sources yet), in the editor area.
+    Welcome,
 }
 
 /// Left side panel views (activity bar).
@@ -257,7 +259,12 @@ pub(super) fn parse_layout(text: &str, uids: &[u64]) -> Option<(DockState<Tab>, 
         // neither are results or tables (they re-run).
         if matches!(
             t,
-            Tab::Erd(_) | Tab::Result(_) | Tab::Table(_) | Tab::Compare(_) | Tab::Settings
+            Tab::Erd(_)
+                | Tab::Result(_)
+                | Tab::Table(_)
+                | Tab::Compare(_)
+                | Tab::Settings
+                | Tab::Welcome
         ) {
             return false;
         }
@@ -278,7 +285,12 @@ pub(super) fn parse_layout(text: &str, uids: &[u64]) -> Option<(DockState<Tab>, 
             Tab::Output => &mut output,
             Tab::Record => &mut record,
             Tab::Assistant => &mut assistant,
-            Tab::Erd(_) | Tab::Result(_) | Tab::Table(_) | Tab::Compare(_) | Tab::Settings => {
+            Tab::Erd(_)
+            | Tab::Result(_)
+            | Tab::Table(_)
+            | Tab::Compare(_)
+            | Tab::Settings
+            | Tab::Welcome => {
                 unreachable!()
             }
         };
@@ -503,6 +515,14 @@ impl DBreakApp {
                 insert_into(tree, n, Tab::Settings, true);
             }
             (false, true) => remove(tree, Tab::Settings),
+            _ => {}
+        }
+        match (self.show_welcome, tree.find_tab(&Tab::Welcome).is_some()) {
+            (true, false) => {
+                let n = editor_leaf(tree);
+                insert_into(tree, n, Tab::Welcome, true);
+            }
+            (false, true) => remove(tree, Tab::Welcome),
             _ => {}
         }
         if let Some(t) = self.focus_tab.take()
@@ -874,6 +894,7 @@ impl DBreakApp {
         self.show_log = tree.find_tab(&Tab::Output).is_some();
         self.show_find = tree.find_tab(&Tab::Find).is_some();
         self.show_settings = tree.find_tab(&Tab::Settings).is_some();
+        self.show_welcome = tree.find_tab(&Tab::Welcome).is_some();
         self.show_record = tree.find_tab(&Tab::Record).is_some();
         self.show_assistant = tree.find_tab(&Tab::Assistant).is_some();
         self.dock = Some(dock);
@@ -883,7 +904,6 @@ impl DBreakApp {
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
-        let p = pal(ui);
         ui.horizontal_centered(|ui| {
             self.titlebar_begin(ui);
             if let Some(tex) = &self.logo {
@@ -901,234 +921,21 @@ impl DBreakApp {
             ui.label(RichText::new("DBreak").family(semibold()).size(14.5));
             ui.add_space(S2);
 
-            // Data source chip: switch the active console's source, connect,
-            // add / edit sources.
-            let si = self.csrc(self.active);
-            let (dot, label, sub) = match si {
-                Some(i) => {
-                    let st = &self.sources[i];
-                    let state = if st.connected.is_some() {
-                        p.success
-                    } else if st.connecting {
-                        p.yolk
-                    } else {
-                        p.text_faint
-                    };
-                    (state, st.ds.name.clone(), st.ds.label())
-                }
-                None => (p.text_faint, "No data source".to_owned(), String::new()),
-            };
-            let chip = Frame::new()
-                .fill(p.surface2)
-                .stroke(Stroke::new(
-                    1.0,
-                    si.filter(|&i| self.sources[i].ds.guarded())
-                        .map(|_| p.danger)
-                        .unwrap_or(p.border),
-                ))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::symmetric(S2 as i8 + 2, 3))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = S1;
-                        w::dot(ui, dot);
-                        let col = si
-                            .map(|i| sources::src_color(&self.sources[i].ds))
-                            .unwrap_or(p.text_dim);
-                        let glyph = si
-                            .map(|i| sources::engine_icon(self.sources[i].ds.kind))
-                            .unwrap_or(icon::DATABASE);
-                        ui.label(RichText::new(glyph).color(col));
-                        ui.label(RichText::new(label).size(12.5));
-                        ui.label(
-                            RichText::new(icon::CARET_DOWN)
-                                .size(11.0)
-                                .color(p.text_faint),
-                        );
-                    });
-                })
-                .response
-                .interact(Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(if sub.is_empty() {
-                    "pick or add a data source".to_owned()
-                } else {
-                    format!("{sub}\nclick: switch this console's data source")
-                });
-            let mut pick: Option<String> = None;
-            let mut act: Option<Action> = None;
-            egui::Popup::menu(&chip).show(|ui| {
-                ui.set_min_width(220.0);
-                let current = self.consoles[self.active].source.clone();
-                for st in &self.sources {
-                    let mut job = sources::source_job(&st.ds, p.text, 13.0);
-                    if st.ds.group != Group::None {
-                        job.append(
-                            &format!("  {}", st.ds.group.label()),
-                            0.0,
-                            egui::text::TextFormat {
-                                font_id: egui::FontId::proportional(11.0),
-                                color: p.text_faint,
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    if ui
-                        .selectable_label(st.ds.id == current, job)
-                        .on_hover_text(st.ds.label())
-                        .clicked()
-                    {
-                        pick = Some(st.ds.id.clone());
-                    }
-                }
-                if !self.sources.is_empty() {
-                    ui.separator();
-                }
-                if let Some(i) = si {
-                    let st = &self.sources[i];
-                    if st.connected.is_some() {
-                        if ui
-                            .button(format!("{}  Reload schema", icon::ARROWS_CLOCKWISE))
-                            .clicked()
-                        {
-                            act = Some(Action::ReloadSchema);
-                        }
-                        if ui.button(format!("{}  Disconnect", icon::PLUGS)).clicked() {
-                            act = Some(Action::Disconnect);
-                        }
-                    } else if ui
-                        .button(format!("{}  Connect", icon::PLUGS_CONNECTED))
-                        .clicked()
-                    {
-                        act = Some(Action::Connect);
-                    }
-                    if ui
-                        .button(format!("{}  Edit {}…", icon::PENCIL_SIMPLE, st.ds.name))
-                        .clicked()
-                    {
-                        act = Some(Action::EditSource);
-                    }
-                }
-                if ui
-                    .button(format!("{}  New data source…", icon::PLUS))
-                    .clicked()
-                {
-                    act = Some(Action::NewSource);
-                }
-            });
-            if let Some(id) = pick {
-                self.bind_console(self.active, &id);
-            }
-            if let Some(a) = act {
-                let ctx = ui.ctx().clone();
-                self.run_action(&ctx, a);
-            }
-            w::vsep(ui);
-
-            let can = self.csrc(self.active).is_some();
-            if w::primary_button(ui, can, icon::PLAY, "Run")
-                .on_hover_text(km::hint(
-                    "run the statement at the caret, or the selection",
-                    km::Cmd::Run,
-                ))
-                .clicked()
-            {
-                self.execute_at_caret();
-            }
-            w::toolbar_group(ui, |ui| {
-                if w::icon_label_button(
-                    ui,
-                    can,
-                    icon::TREE_STRUCTURE,
-                    "Explain",
-                    &km::hint(
-                        "EXPLAIN (FORMAT JSON) the statement at the caret",
-                        km::Cmd::Explain,
-                    ),
-                )
-                .clicked()
-                {
-                    self.explain_at_caret(false);
-                }
-                if w::icon_button_enabled(
-                    ui,
-                    can,
-                    icon::LIGHTNING,
-                    "Explain analyze — runs the statement! (ANALYZE, BUFFERS)",
-                )
-                .clicked()
-                {
-                    self.explain_at_caret(true);
-                }
-            });
-            w::vsep(ui);
-
-            // Transaction mode as a segmented control.
-            w::toolbar_group(ui, |ui| {
-                for (mode, label, tip) in [
-                    (TxMode::Auto, "Auto", "auto-commit every statement"),
-                    (
-                        TxMode::Manual,
-                        "Manual",
-                        "submits stay open until Commit / Rollback",
-                    ),
-                ] {
-                    let on = self.tx_mode == mode;
-                    let text =
-                        RichText::new(label)
-                            .size(12.0)
-                            .color(if on { p.text } else { p.text_dim });
-                    if ui
-                        .add(
-                            egui::Button::new(text)
-                                .fill(if on { p.bg } else { Color32::TRANSPARENT })
-                                .frame_when_inactive(on)
-                                .min_size(vec2(0.0, 22.0)),
-                        )
-                        .on_hover_text(tip)
-                        .clicked()
-                    {
-                        self.tx_mode = mode;
-                    }
-                }
-            });
-            if self.consoles[self.active].in_tx {
-                w::chip(
-                    ui,
-                    Some(icon::CIRCLE_HALF),
-                    "tx open",
-                    p.yolk_text,
-                    p.cell_modified,
-                );
-                if w::icon_label_button(
-                    ui,
-                    true,
-                    icon::CHECK,
-                    "Commit",
-                    "commit the open transaction",
-                )
-                .clicked()
-                {
-                    self.request_commit();
-                }
-                if w::icon_label_button(
-                    ui,
-                    true,
-                    icon::ARROW_COUNTER_CLOCKWISE,
-                    "Rollback",
-                    "roll back the open transaction",
-                )
-                .clicked()
-                {
-                    self.consoles[self.active].db.send(Request::Rollback);
-                    // Rolled-back data must be re-read.
-                    let active = self.consoles[self.active].active_tab;
-                    if let Some(t) = self.consoles[self.active].tabs.get_mut(active) {
-                        t.clear_on_load = true;
-                        let offset = t.page.as_ref().map(|p| p.offset).unwrap_or(0);
-                        self.reload_page(active, offset);
-                    }
-                }
+            let slim = self.top_bar == appearance::TopBar::Slim;
+            if slim {
+                // X2 slim bar: the search box sits in the middle of the
+                // window (its width is measured when drawn, kept a frame).
+                let wid = egui::Id::unique("top_palette_box_w");
+                let bw: f32 = ui.ctx().data(|d| d.get_temp(wid)).unwrap_or(300.0);
+                let mid = ui.max_rect().center().x;
+                let gap = (mid - bw / 2.0 - ui.cursor().left()).max(S2);
+                ui.add_space(gap);
+                let r = self.palette_box(ui);
+                ui.ctx().data_mut(|d| d.insert_temp(wid, r.rect.width()));
+            } else {
+                self.source_chip(ui);
+                w::vsep(ui);
+                self.run_controls(ui);
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1153,29 +960,274 @@ impl DBreakApp {
                     icon::CLOCK_COUNTER_CLOCKWISE,
                     &km::hint("History", km::Cmd::ToggleHistory),
                 );
-                ui.add_space(S1);
-                // A search-box look-alike that opens the palette.
-                let r = Frame::new()
-                    .fill(p.bg)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(CornerRadius::same(tokens::RADIUS))
-                    .inner_margin(Margin::symmetric(S2 as i8, 2))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(icon::MAGNIFYING_GLASS).color(p.text_faint));
-                            ui.label(RichText::new("Search commands, tables").color(p.text_faint));
-                            ui.add_space(S3);
-                            w::key_hint(ui, &km::label(km::Cmd::Palette));
-                        });
-                    })
-                    .response
-                    .interact(Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if r.clicked() {
-                    self.palette.open_with("");
+                if !slim {
+                    ui.add_space(S1);
+                    self.palette_box(ui);
                 }
             });
         });
+    }
+
+    /// A search-box look-alike that opens the command palette.
+    fn palette_box(&mut self, ui: &mut egui::Ui) -> egui::Response {
+        let p = pal(ui);
+        let r = Frame::new()
+            .fill(p.bg)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(CornerRadius::same(tokens::RADIUS))
+            .inner_margin(Margin::symmetric(S2 as i8, 2))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::MAGNIFYING_GLASS).color(p.text_faint));
+                    ui.label(RichText::new("Search commands, tables").color(p.text_faint));
+                    ui.add_space(S3);
+                    w::key_hint(ui, &km::label(km::Cmd::Palette));
+                });
+            })
+            .response
+            .interact(Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if r.clicked() {
+            self.palette.open_with("");
+        }
+        r
+    }
+
+    /// The top bar's data source chip (classic layout): switch the active
+    /// console's source, connect, add / edit sources.
+    fn source_chip(&mut self, ui: &mut egui::Ui) {
+        let p = pal(ui);
+        let si = self.csrc(self.active);
+        let (dot, label, sub) = match si {
+            Some(i) => {
+                let st = &self.sources[i];
+                let state = if st.connected.is_some() {
+                    p.success
+                } else if st.connecting {
+                    p.yolk
+                } else {
+                    p.text_faint
+                };
+                (state, st.ds.name.clone(), st.ds.label())
+            }
+            None => (p.text_faint, "No data source".to_owned(), String::new()),
+        };
+        let chip = Frame::new()
+            .fill(p.surface2)
+            .stroke(Stroke::new(
+                1.0,
+                si.filter(|&i| self.sources[i].ds.guarded())
+                    .map(|_| p.danger)
+                    .unwrap_or(p.border),
+            ))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(S2 as i8 + 2, 3))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = S1;
+                    w::dot(ui, dot);
+                    let col = si
+                        .map(|i| sources::src_color(&self.sources[i].ds))
+                        .unwrap_or(p.text_dim);
+                    let glyph = si
+                        .map(|i| sources::engine_icon(self.sources[i].ds.kind))
+                        .unwrap_or(icon::DATABASE);
+                    ui.label(RichText::new(glyph).color(col));
+                    ui.label(RichText::new(label).size(12.5));
+                    ui.label(
+                        RichText::new(icon::CARET_DOWN)
+                            .size(11.0)
+                            .color(p.text_faint),
+                    );
+                });
+            })
+            .response
+            .interact(Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if sub.is_empty() {
+                "pick or add a data source".to_owned()
+            } else {
+                format!("{sub}\nclick: switch this console's data source")
+            });
+        let mut pick: Option<String> = None;
+        let mut act: Option<Action> = None;
+        egui::Popup::menu(&chip).show(|ui| {
+            ui.set_min_width(220.0);
+            let current = self.consoles[self.active].source.clone();
+            for st in &self.sources {
+                let mut job = sources::source_job(&st.ds, p.text, 13.0);
+                if st.ds.group != Group::None {
+                    job.append(
+                        &format!("  {}", st.ds.group.label()),
+                        0.0,
+                        egui::text::TextFormat {
+                            font_id: egui::FontId::proportional(11.0),
+                            color: p.text_faint,
+                            ..Default::default()
+                        },
+                    );
+                }
+                if ui
+                    .selectable_label(st.ds.id == current, job)
+                    .on_hover_text(st.ds.label())
+                    .clicked()
+                {
+                    pick = Some(st.ds.id.clone());
+                }
+            }
+            if !self.sources.is_empty() {
+                ui.separator();
+            }
+            if let Some(i) = si {
+                let st = &self.sources[i];
+                if st.connected.is_some() {
+                    if ui
+                        .button(format!("{}  Reload schema", icon::ARROWS_CLOCKWISE))
+                        .clicked()
+                    {
+                        act = Some(Action::ReloadSchema);
+                    }
+                    if ui.button(format!("{}  Disconnect", icon::PLUGS)).clicked() {
+                        act = Some(Action::Disconnect);
+                    }
+                } else if ui
+                    .button(format!("{}  Connect", icon::PLUGS_CONNECTED))
+                    .clicked()
+                {
+                    act = Some(Action::Connect);
+                }
+                if ui
+                    .button(format!("{}  Edit {}…", icon::PENCIL_SIMPLE, st.ds.name))
+                    .clicked()
+                {
+                    act = Some(Action::EditSource);
+                }
+            }
+            if ui
+                .button(format!("{}  New data source…", icon::PLUS))
+                .clicked()
+            {
+                act = Some(Action::NewSource);
+            }
+        });
+        if let Some(id) = pick {
+            self.bind_console(self.active, &id);
+        }
+        if let Some(a) = act {
+            let ctx = ui.ctx().clone();
+            self.run_action(&ctx, a);
+        }
+    }
+
+    /// Run · Explain · Explain analyze · Auto / Manual · Commit / Rollback:
+    /// in the top bar (classic) or the console toolbar (slim, X2).
+    pub(super) fn run_controls(&mut self, ui: &mut egui::Ui) {
+        let p = pal(ui);
+        let can = self.csrc(self.active).is_some();
+        if w::primary_button(ui, can, icon::PLAY, "Run")
+            .on_hover_text(km::hint(
+                "run the statement at the caret, or the selection",
+                km::Cmd::Run,
+            ))
+            .clicked()
+        {
+            self.execute_at_caret();
+        }
+        w::toolbar_group(ui, |ui| {
+            if w::icon_label_button(
+                ui,
+                can,
+                icon::TREE_STRUCTURE,
+                "Explain",
+                &km::hint(
+                    "EXPLAIN (FORMAT JSON) the statement at the caret",
+                    km::Cmd::Explain,
+                ),
+            )
+            .clicked()
+            {
+                self.explain_at_caret(false);
+            }
+            if w::icon_button_enabled(
+                ui,
+                can,
+                icon::LIGHTNING,
+                "Explain analyze — runs the statement! (ANALYZE, BUFFERS)",
+            )
+            .clicked()
+            {
+                self.explain_at_caret(true);
+            }
+        });
+        w::vsep(ui);
+
+        // Transaction mode as a segmented control.
+        w::toolbar_group(ui, |ui| {
+            for (mode, label, tip) in [
+                (TxMode::Auto, "Auto", "auto-commit every statement"),
+                (
+                    TxMode::Manual,
+                    "Manual",
+                    "submits stay open until Commit / Rollback",
+                ),
+            ] {
+                let on = self.tx_mode == mode;
+                let text =
+                    RichText::new(label)
+                        .size(12.0)
+                        .color(if on { p.text } else { p.text_dim });
+                if ui
+                    .add(
+                        egui::Button::new(text)
+                            .fill(if on { p.bg } else { Color32::TRANSPARENT })
+                            .frame_when_inactive(on)
+                            .min_size(vec2(0.0, 22.0)),
+                    )
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    self.tx_mode = mode;
+                }
+            }
+        });
+        if self.consoles[self.active].in_tx {
+            w::chip(
+                ui,
+                Some(icon::CIRCLE_HALF),
+                "tx open",
+                p.yolk_text,
+                p.cell_modified,
+            );
+            if w::icon_label_button(
+                ui,
+                true,
+                icon::CHECK,
+                "Commit",
+                "commit the open transaction",
+            )
+            .clicked()
+            {
+                self.request_commit();
+            }
+            if w::icon_label_button(
+                ui,
+                true,
+                icon::ARROW_COUNTER_CLOCKWISE,
+                "Rollback",
+                "roll back the open transaction",
+            )
+            .clicked()
+            {
+                self.consoles[self.active].db.send(Request::Rollback);
+                // Rolled-back data must be re-read.
+                let active = self.consoles[self.active].active_tab;
+                if let Some(t) = self.consoles[self.active].tabs.get_mut(active) {
+                    t.clear_on_load = true;
+                    let offset = t.page.as_ref().map(|p| p.offset).unwrap_or(0);
+                    self.reload_page(active, offset);
+                }
+            }
+        }
     }
 
     fn activity_bar(&mut self, ui: &mut egui::Ui) {
@@ -2405,6 +2457,7 @@ impl TabViewer for Viewer<'_> {
                 None => "Compare".to_owned(),
             },
             Tab::Settings => format!("{}  Settings", icon::GEAR),
+            Tab::Welcome => format!("{}  Welcome", icon::HAND_WAVING),
         };
         text.into()
     }
@@ -2454,6 +2507,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Erd(uid) => app.erd_tab(ui, uid),
             Tab::Compare(uid) => app.compare_tab(ui, uid),
             Tab::Settings => app.settings_tab(ui),
+            Tab::Welcome => app.welcome_tab(ui),
         }
     }
 
@@ -2517,9 +2571,12 @@ impl TabViewer for Viewer<'_> {
             }
             Tab::Result(_) => OnCloseResponse::Close,
             Tab::Results | Tab::Problems | Tab::Terminal => OnCloseResponse::Ignore,
-            Tab::History | Tab::Output | Tab::Record | Tab::Assistant | Tab::Find => {
-                OnCloseResponse::Close
-            }
+            Tab::History
+            | Tab::Output
+            | Tab::Record
+            | Tab::Assistant
+            | Tab::Find
+            | Tab::Welcome => OnCloseResponse::Close,
             Tab::Erd(uid) => {
                 app.erds.retain(|v| v.uid != uid);
                 OnCloseResponse::Close

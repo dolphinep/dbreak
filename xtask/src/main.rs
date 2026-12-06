@@ -33,6 +33,12 @@ struct Shot {
 
 const PG: &str = "demo/up.sh";
 const AUTORUN: &[(&str, &str)] = &[("DBREAK_AUTORUN", "1")];
+const AUTORUN_LIGHT: &[(&str, &str)] = &[("DBREAK_AUTORUN", "1"), ("DBREAK_THEME", "dbreak-light")];
+const AUTORUN_MOCHA: &[(&str, &str)] = &[
+    ("DBREAK_AUTORUN", "1"),
+    ("DBREAK_THEME", "catppuccin-mocha"),
+];
+const AUTORUN_DRACULA: &[(&str, &str)] = &[("DBREAK_AUTORUN", "1"), ("DBREAK_THEME", "dracula")];
 
 const fn s(mode: &'static str, shot: &'static str, needs: &'static str) -> Shot {
     Shot {
@@ -198,6 +204,11 @@ const SHOTS: &[Shot] = &[
     // X2
     s("settings", "x2-settings", PG),
     s("theme-editor", "x2-theme-editor", PG),
+    s("welcome", "x2-welcome", "nothing (PG* ignored)"),
+    s("cheat-sheet", "x2-cheat-sheet", PG),
+    env(s("", "v1-shell-light", PG), AUTORUN_LIGHT),
+    env(s("", "x2-catppuccin", PG), AUTORUN_MOCHA),
+    env(s("", "x2-dracula", PG), AUTORUN_DRACULA),
 ];
 
 /// The demo PostgreSQL from `demo/up.sh` (local Docker only), used when the

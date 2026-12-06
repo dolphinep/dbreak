@@ -9,6 +9,26 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X2 — slim top bar, focus rings, Welcome, cheat sheet
+- Setting `top_bar = slim | classic` (settings.json, Settings → Appearance;
+  default slim). Slim: Run / Explain / Explain analyze / Auto-Manual /
+  Commit-Rollback move into the console toolbar beside its data source
+  picker; the top bar keeps the logo, a centred ⌘K search box, History,
+  Output and the theme toggle. Classic = the pre-X2 layout.
+- Focus rings (uxui §4.2): 2 px `focus_ring`, 1 px outside the focused
+  control, only after Tab / arrow keys (a click hides it); off with
+  Settings → Appearance → Focus ring. Large widgets (SQL editor, grid)
+  are skipped.
+- Welcome tab on a first run (no data sources): Connect a database, Open
+  the demo database (`demo/up.sh`, unsaved source, password in memory),
+  Import a VS Code theme, Keyboard cheat sheet, four key hints. It replaces
+  the New data source dialog that used to open by itself.
+- Keyboard cheat sheet (`Cmd::CheatSheet`, ⇧⌘/ = ⌘?): every command with
+  its current chord, by area, built from the keymap registry.
+- Shots: `x2-welcome` (demo `welcome`, ignores PG*), `x2-cheat-sheet`,
+  `v1-shell-light` (DBreak Light), `x2-catppuccin` (Mocha), `x2-dracula`;
+  `v1-shell` re-shot with the slim bar.
+
 ### X2 — Settings tab + theme editor
 - Settings is an editor-area tab (⌘, = `Cmd::Settings`, gear in the
   activity bar, palette `Settings`) with sections Appearance / Editor /
