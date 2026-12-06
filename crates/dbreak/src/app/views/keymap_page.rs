@@ -363,6 +363,7 @@ impl DBreakApp {
         }
     }
 
+    #[cfg(feature = "demo")]
     /// Demo "keymap": the page open, one changed binding that clashes and a
     /// chord being recorded (in memory only).
     pub(super) fn keymap_demo(&mut self) {

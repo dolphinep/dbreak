@@ -586,6 +586,7 @@ impl DBreakApp {
         }
     }
 
+    #[cfg(feature = "demo")]
     /// Index of the loaded tab of `schema.name` in the active console.
     fn demo_table_tab(&self, schema: &str, name: &str) -> Option<usize> {
         self.consoles[self.active].tabs.iter().position(|t| {
@@ -595,6 +596,7 @@ impl DBreakApp {
         })
     }
 
+    #[cfg(feature = "demo")]
     /// W4b demos: `fk-nav` (orders → Go to referenced row → customers, the
     /// row glowing), `related` (the popover of a customer, counts in),
     /// `colstats` (whole-table statistics of `orders.status`). Read-only.

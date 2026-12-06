@@ -144,6 +144,7 @@ impl ErdView {
         self.canvas.fit_pending = true;
     }
 
+    #[cfg(feature = "demo")]
     /// Built, fitted and (graph) no longer moving.
     pub fn settled(&self) -> bool {
         self.built > 0
@@ -1759,6 +1760,7 @@ fn side_pane(ui: &mut egui::Ui, v: &mut ErdView, si: usize, acts: &mut Vec<ErdAc
 }
 
 impl DBreakApp {
+    #[cfg(feature = "demo")]
     /// Demo modes `erd`, `erd-light`, `erd-focus`, `graph`, `erd-export`: the
     /// `shop` schema with `shop.orders` selected. `erd-export` writes the
     /// SVG to `$DBREAK_ERD_OUT` (default `docs/screenshots/v4-erd.svg`) and

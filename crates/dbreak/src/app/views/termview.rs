@@ -12,6 +12,7 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
 
 use super::*;
+#[cfg(feature = "demo")]
 use crate::logging::LogErr;
 use dbreak_term::input::{self as tin, Key as TKey, Mods};
 use dbreak_term::{Color as TColor, SpawnOptions, TermState, Terminal};
@@ -436,6 +437,7 @@ impl DBreakApp {
 
 // ------------------------------------------------------------ demos
 
+#[cfg(feature = "demo")]
 /// The 16-colour / 256-colour / truecolor test the `terminal-colors` demo
 /// runs (plain POSIX sh).
 const COLOR_TEST: &str = r#"e=$(printf '\033')
@@ -466,6 +468,7 @@ printf '  24-bit\n'
 "#;
 
 impl DBreakApp {
+    #[cfg(feature = "demo")]
     /// Demo shell: `/bin/sh` with a plain prompt, a throwaway HOME and a
     /// folder under the temp dir — no rc files, no home path, no host name
     /// on screen. `psql` from Homebrew's keg-only libpq is put on PATH.
@@ -501,6 +504,7 @@ impl DBreakApp {
         })
     }
 
+    #[cfg(feature = "demo")]
     /// W2a demos. `terminal`: a tab for the demo source, `psql` (env only,
     /// password from a throwaway `.pgpass`) and `\dt`. `terminal-colors`:
     /// the colour test. demo_state 3 = ready for the shot.

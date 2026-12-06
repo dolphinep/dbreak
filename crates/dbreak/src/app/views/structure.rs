@@ -496,6 +496,7 @@ impl DBreakApp {
     }
 }
 
+#[cfg(feature = "demo")]
 /// Demo `structure`: edits that only grow the Pending DDL.
 pub(super) fn demo_edits(v: &mut StructView) {
     let id = v.s.add_column();

@@ -61,6 +61,7 @@ impl MigrationsDlg {
         }
     }
 
+    #[cfg(feature = "demo")]
     /// Select row `i` (its warnings show below the list).
     pub fn select(&mut self, i: usize) {
         self.sel = Some(i);
@@ -928,6 +929,7 @@ fn snapshot_dir(ws: &Path, name: &str) -> PathBuf {
 }
 
 impl ExportMigDlg {
+    #[cfg(feature = "demo")]
     pub fn set_name(&mut self, name: &str) {
         name.clone_into(&mut self.name);
     }

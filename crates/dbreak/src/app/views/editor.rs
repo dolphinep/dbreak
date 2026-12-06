@@ -628,14 +628,17 @@ pub(super) fn paint_extras(
     }
 }
 
+#[cfg(feature = "demo")]
 /// W4a demo text for `format`: one long line, mixed-case keywords.
 const UGLY: &str = "-- top dishes per category, last 7 days\n\
 SELECT m.category,m.name, count(o.id) AS orders, sum(o.qty*m.price) revenue,rank() over(partition by m.category order by count(o.id) desc) as rnk FROM menu m join orders o on o.menu_id=m.id and o.created_at>now()-interval '7 days' Where m.price between 40 and 200 and m.name not like 'test%' GROUP BY m.category,m.name having count(o.id)>2 ORDER BY m.category, rnk limit 20;\n";
 
+#[cfg(feature = "demo")]
 /// W4a demo text for `multicursor`.
 const MULTI: &str = "select\n  name,\n  price,\n  category\nfrom menu\nwhere price > 80;\n";
 
 impl DBreakApp {
+    #[cfg(feature = "demo")]
     /// W4a demos: `format` (the same query before / after Format, side by
     /// side) and `multicursor` (three carets typing `m.` at once). Nothing
     /// runs against the database.

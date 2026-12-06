@@ -428,6 +428,7 @@ fn tree_node(
 // ------------------------------------------------------------ demos
 
 impl DBreakApp {
+    #[cfg(feature = "demo")]
     /// The console result of `sql` once loaded.
     fn demo_console_tab(&self, sql: &str) -> Option<usize> {
         self.consoles[self.active]
@@ -436,6 +437,7 @@ impl DBreakApp {
             .position(|t| t.sql == sql && t.page.is_some() && !t.running)
     }
 
+    #[cfg(feature = "demo")]
     /// W4b editor demos: `editors` (date picker on `cafe.specials.starts_at`,
     /// boolean and enum cells in view), `json-tree` (the cell viewer's Tree
     /// tab on `meta`), `pinned` (a pinned result, then two more runs: the

@@ -644,6 +644,7 @@ impl DBreakApp {
 }
 
 impl DBreakApp {
+    #[cfg(feature = "demo")]
     /// Demo "history": two older entries (in memory), four statements run
     /// from a second console (one fails, the chain goes on), one favorite,
     /// the panel open. Nothing is saved (demo runs never persist).

@@ -391,6 +391,7 @@ fn place_tool_tab(tree: &mut Tree<Tab>, tab: Tab, focus: bool) {
 }
 
 impl DBreakApp {
+    #[cfg(feature = "demo")]
     /// W4a demo: put console `uid` in a new pane right of the editor area.
     /// False until the dock has the tab.
     pub(super) fn split_console_right(&mut self, uid: u64) -> bool {

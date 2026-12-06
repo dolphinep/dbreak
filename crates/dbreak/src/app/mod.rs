@@ -98,6 +98,7 @@ mod commands;
 mod console_state;
 #[path = "views/console.rs"]
 mod console_ui;
+#[cfg(feature = "demo")]
 mod demo;
 #[path = "state/edits.rs"]
 mod edits;
@@ -106,6 +107,7 @@ mod responses;
 mod results_state;
 #[path = "views/results.rs"]
 mod results_ui;
+#[cfg(feature = "demo")]
 #[path = "demo/screenshot.rs"]
 mod screenshot;
 use assistant::{Ask, Assistant};
@@ -178,6 +180,7 @@ pub struct DBreakApp {
     autorun: bool,
     /// DBREAK_SCREENSHOT=<path.png>: save a frame once results are in, then quit.
     screenshot_path: Option<String>,
+    #[cfg_attr(not(feature = "demo"), allow(dead_code))]
     screenshot_requested: bool,
     /// DBREAK_DEMO=stage|submit: stage a few edits on the first editable
     /// result (and submit them) — used for screenshots and smoke tests.
@@ -198,6 +201,7 @@ pub struct DBreakApp {
     /// X6: parse-check results from the background passes.
     parse_chan: parse_check::ParseChan,
     /// W2b: when the current demo step started (seconds, egui time).
+    #[cfg_attr(not(feature = "demo"), allow(dead_code))]
     demo_t0: f64,
 
     // ---- V1 shell
@@ -297,6 +301,7 @@ pub struct DBreakApp {
     /// Bring this Compare tab to the front once.
     focus_compare: Option<u64>,
     /// Demo `compare`: the session that makes / drops the scratch schema.
+    #[cfg_attr(not(feature = "demo"), allow(dead_code))]
     demo_db: Option<(usize, DbHandle)>,
 
     // ---- V6 terminal
@@ -363,7 +368,11 @@ impl DBreakApp {
         let themes = appearance::Themes::from_settings(&settings, ws_dir.is_some());
         themes.apply(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
-        let demo = crate::env::var("DEMO");
+        let demo = if cfg!(feature = "demo") {
+            crate::env::var("DEMO")
+        } else {
+            None
+        };
         let settings_terminal = settings.terminal.clone();
         let settings_top_bar = settings.top_bar;
         let settings_export_dir = settings.export_dir.clone();
@@ -677,6 +686,13 @@ impl DBreakApp {
         if let Some(note) = keymap_page::load_keymap(&cc.egui_ctx, app.persist) {
             app.log(note, true);
         }
+        #[cfg(feature = "demo")]
+        if let Some(m) = app.demo.as_deref()
+            && !demo::known(m)
+        {
+            let note = format!("DBREAK_DEMO={m}: unknown demo mode (cargo xtask shots lists them)");
+            app.log(note, true);
+        }
         if layout_migrated {
             app.log(
                 "layout: the saved layout is from before the editor area / tool window split \
@@ -856,6 +872,7 @@ impl eframe::App for DBreakApp {
         self.tick_designs(now);
         self.tick_reload_after();
         self.autosave_consoles(&ctx, false);
+        #[cfg(feature = "demo")]
         if self.demo.is_some() {
             let active = self.consoles[self.active].active_tab;
             self.run_demo(&ctx, active);
@@ -885,6 +902,7 @@ impl eframe::App for DBreakApp {
         self.viewer_io();
         self.cheat_sheet_window(&ctx);
         focus_ring(&ctx);
+        #[cfg(feature = "demo")]
         self.maybe_screenshot(&ctx);
     }
 

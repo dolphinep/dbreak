@@ -385,6 +385,7 @@ impl DBreakApp {
 
     // ------------------------------------------------------------ demos
 
+    #[cfg(feature = "demo")]
     /// `chart`: a grouped console result as bars. `ask-result`: "Ask about
     /// this result" with the offline provider, its chart applied.
     pub(super) fn chart_demo(&mut self, mode: &str) {

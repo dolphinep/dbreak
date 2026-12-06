@@ -8,6 +8,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["demo"]
+# Demo / screenshot mode (`DBREAK_DEMO`, `cargo xtask shots`). Off in a
+# build that should not carry it: `--no-default-features`.
+demo = []
+
 [dependencies]
 dbreak-ai.workspace = true
 dbreak-mcp.workspace = true

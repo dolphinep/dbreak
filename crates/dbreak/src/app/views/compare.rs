@@ -817,6 +817,7 @@ impl DBreakApp {
 
     // ------------------------------------------------------------- demo
 
+    #[cfg(feature = "demo")]
     /// Demo `compare`: a scratch copy of `shop` as `w3_compare` on the demo
     /// PostgreSQL with a few changes, compared with `shop`, then dropped
     /// again (before the shot; the comparison stays on screen).

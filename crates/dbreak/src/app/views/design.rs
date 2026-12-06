@@ -1441,6 +1441,7 @@ impl DBreakApp {
         }
     }
 
+    #[cfg(feature = "demo")]
     /// Demo modes `design` (blank, 3 tables + 2 FKs) and `design-alter`
     /// (seeded from `shop`, one column renamed and one added).
     pub(super) fn design_demo(&mut self, ctx: &egui::Context, mode: &str) {
@@ -1682,6 +1683,7 @@ impl DBreakApp {
     }
 }
 
+#[cfg(any(test, feature = "demo"))]
 /// The blank demo design: bakeries ← breads ← batches.
 fn demo_bakery(d: &mut Design) {
     let col = |d: &mut Design, t: u32, name: &str, ty: PType, nullable: bool| {
@@ -3182,6 +3184,7 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
     key
 }
 
+#[cfg(feature = "demo")]
 /// X4 demo `design-groups`: the shop laid out in two groups + the rest.
 fn demo_groups(ds: &mut DesignState) {
     let p = crate::ui::tokens::active();

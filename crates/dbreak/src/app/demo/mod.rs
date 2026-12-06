@@ -3,6 +3,98 @@
 
 use super::*;
 
+/// Every mode the shot table in `xtask/src/main.rs` runs (a test keeps the
+/// two in step); `ddl:<table>` and `table:<name>` take a parameter.
+pub(super) const MODES: &[&str] = &[
+    "about",
+    "aggregate",
+    "ai-error",
+    "ask-result",
+    "assistant",
+    "chain",
+    "chart",
+    "cheat-sheet",
+    "colstats",
+    "compare",
+    "complete",
+    "confirm",
+    "design",
+    "design-alter",
+    "design-code",
+    "design-groups",
+    "design-nm",
+    "design-relation",
+    "editor",
+    "editors",
+    "erd",
+    "erd-focus",
+    "erd-light",
+    "erd-path",
+    "erd-present",
+    "explain-compare",
+    "explain-graph",
+    "export",
+    "export-migration",
+    "fetch-more",
+    "filter",
+    "filter-row",
+    "filter-values",
+    "find",
+    "fk",
+    "fk-nav",
+    "format",
+    "generator",
+    "goto",
+    "goto-col",
+    "graph",
+    "highlight",
+    "history",
+    "import",
+    "json-tree",
+    "keymap",
+    "layout",
+    "menus",
+    "menus:source",
+    "migrations",
+    "multicursor",
+    "mysql",
+    "newrow",
+    "palette",
+    "password-prompt",
+    "paste-rows",
+    "pinned",
+    "plan",
+    "readonly",
+    "readonly-allow",
+    "record",
+    "related",
+    "settings",
+    "settings-ai",
+    "sort",
+    "source-new",
+    "sources",
+    "sqlite",
+    "stage",
+    "structure",
+    "submit",
+    "suggest-join",
+    "suggest-where",
+    "table:menu",
+    "terminal-colors",
+    "theme-editor",
+    "timeline",
+    "transpose",
+    "viewer",
+    "viewer-image",
+    "welcome",
+];
+
+/// Is `mode` one this build knows? An unknown `DBREAK_DEMO` is reported in
+/// the Output log instead of silently showing the plain app.
+pub(super) fn known(mode: &str) -> bool {
+    mode.starts_with("ddl:") || mode.starts_with("table:") || MODES.contains(&mode)
+}
+
 impl DBreakApp {
     /// Scripted edits for DBREAK_DEMO (see field docs).
     pub(super) fn run_demo(&mut self, ctx: &egui::Context, tab: usize) {
@@ -1233,5 +1325,36 @@ impl DBreakApp {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The shot table and the app agree on the mode names, both ways.
+    #[test]
+    fn xtask_shot_table_matches_the_modes() {
+        let table = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../xtask/src/main.rs"
+        ));
+        let mut in_table = Vec::new();
+        for (i, _) in table.match_indices("s(\"") {
+            let rest = &table[i + 3..];
+            let Some(end) = rest.find('"') else { continue };
+            let mode = &rest[..end];
+            if !mode.is_empty() {
+                in_table.push(mode);
+            }
+        }
+        assert!(in_table.len() > 50, "shot table not found");
+        for m in &in_table {
+            assert!(known(m), "xtask runs unknown demo mode {m:?}");
+        }
+        for m in MODES {
+            assert!(in_table.contains(m), "demo mode {m:?} has no shot in xtask");
+        }
+        assert!(!known("no-such-mode"));
     }
 }

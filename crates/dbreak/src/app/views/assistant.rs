@@ -471,6 +471,7 @@ impl DBreakApp {
 
     // ------------------------------------------------------------ demos
 
+    #[cfg(feature = "demo")]
     /// `assistant`: ask for a query, run the proposal, show its result.
     /// `ai-error`: a typo fails, then "Fix it". `settings-ai`: the settings.
     pub(super) fn assistant_demo(&mut self, mode: &str) {
