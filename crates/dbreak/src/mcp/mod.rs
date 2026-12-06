@@ -95,7 +95,9 @@ pub fn run_headless(ws_name: &str) -> Result<(), String> {
         let keychain = crate::env::var_os("NO_KEYCHAIN").is_none();
         let mut secrets = Secrets::new(keychain);
         for ds in file.sources {
-            let password = if ds.kind.networked() {
+            // X6b: only keychain sources have a stored password; the
+            // others ask on connect, which a headless server cannot.
+            let password = if ds.kind.networked() && ds.password_mode.is_keychain() {
                 secrets.get(&ds.id).unwrap_or_default()
             } else {
                 String::new()

@@ -706,6 +706,8 @@ pub struct DBreakApp {
     logo: Option<egui::TextureHandle>,
     /// W1a: the About window is open.
     about_open: bool,
+    /// X6b: the password prompt of a source that asks on connect.
+    pw_prompt: Option<sources::PwPrompt>,
     /// W1a: the confirmation dialog in front of a risky write.
     confirm: Option<Confirm>,
     /// W1a: the Export window.
@@ -868,7 +870,8 @@ impl DBreakApp {
             .as_deref()
             .map(files::read_workspace)
             .unwrap_or_default();
-        let mut secrets = Secrets::new(!unattended);
+        // DBREAK_NO_KEYCHAIN=1 keeps passwords in memory in the app too.
+        let mut secrets = Secrets::new(!unattended && crate::env::var_os("NO_KEYCHAIN").is_none());
         let mut sources: Vec<SourceState> = ws_file
             .sources
             .iter()
@@ -1096,6 +1099,7 @@ impl DBreakApp {
             palette: CommandPalette::default(),
             logo: load_logo(&cc.egui_ctx),
             about_open: false,
+            pw_prompt: None,
             confirm: None,
             export_dlg: None,
             export_dir: settings_export_dir,
@@ -2114,6 +2118,32 @@ impl DBreakApp {
                     .as_ref()
                     .is_some_and(|e| matches!(e.test, sources::TestState::Done(_)))
             {
+                self.demo_state = 3;
+            }
+            return;
+        }
+        // X6b: the New data source window (password choice, default Ask)
+        // and the password prompt over the env source. Nothing is saved.
+        if mode == "source-new" {
+            if self.demo_state == 0 {
+                self.open_editor_new();
+                if let Some(e) = self.source_editor.as_mut() {
+                    e.draft.name = "staging".into();
+                    e.draft.host = "db.internal".into();
+                    e.draft.user = "app".into();
+                    e.draft.database = "shop".into();
+                }
+                self.demo_state = 3;
+            }
+            return;
+        }
+        if mode == "password-prompt" {
+            if self.demo_state == 0 && !self.sources.is_empty() {
+                let si = 0;
+                self.sources[si].ds.password_mode = crate::workspace::PasswordMode::Ask;
+                let id = self.sources[si].ds.id.clone();
+                self.secrets.forget(&id);
+                self.open_password_prompt(si);
                 self.demo_state = 3;
             }
             return;
@@ -5263,6 +5293,7 @@ impl eframe::App for DBreakApp {
         self.shell(ui);
         self.terminal_popup(&ctx);
         self.source_editor_window(&ctx);
+        self.password_prompt(&ctx);
         self.guard_confirm_window(&ctx);
         self.rename_window(&ctx);
         self.properties_window(&ctx);
@@ -5440,6 +5471,8 @@ impl DBreakApp {
                         "readonly",
                         "readonly-allow",
                         "editor",
+                        "source-new",
+                        "password-prompt",
                         "erd",
                         "erd-light",
                         "erd-focus",

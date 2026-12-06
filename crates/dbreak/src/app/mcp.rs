@@ -2,6 +2,7 @@
 //! and the Settings → MCP section with setup snippets for Claude Code /
 //! Claude Desktop. The headless stdio server is `dbreak --mcp`.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -35,6 +36,9 @@ pub(super) struct McpState {
     pub log_tx: Sender<String>,
     pub log_rx: Receiver<String>,
     pub calls: usize,
+    /// X6b: sources whose password was not in memory when the server
+    /// started (it never reads the keychain); a connect restarts it.
+    pub missing_pw: HashSet<String>,
 }
 
 impl McpState {
@@ -47,6 +51,7 @@ impl McpState {
             log_tx,
             log_rx,
             calls: 0,
+            missing_pw: Default::default(),
         }
     }
 }
@@ -76,15 +81,18 @@ impl DBreakApp {
 
     fn start_mcp(&mut self) {
         let mut sources = Vec::new();
+        self.mcp.missing_pw.clear();
         for s in &self.sources {
-            let password = if s.ds.kind.networked() {
-                self.secrets.get(&s.ds.id).unwrap_or_default()
-            } else {
-                String::new()
-            };
+            // X6b: memory only — the server may start with the app, and the
+            // keychain is never read at start. Sources connected later make
+            // it restart with their password (`mcp_source_connected`).
+            let password = self.secrets.peek(&s.ds.id);
+            if password.is_none() && s.ds.kind.networked() {
+                self.mcp.missing_pw.insert(s.ds.id.clone());
+            }
             sources.push(mcp::backend::Source {
                 ds: s.ds.clone(),
-                password,
+                password: password.unwrap_or_default(),
             });
         }
         let db: Arc<dyn mcp::tools::Db> = Arc::new(mcp::backend::DbBackend::new(sources));
@@ -110,6 +118,17 @@ impl DBreakApp {
                 self.log(format!("mcp: cannot listen: {e}"), true);
                 self.mcp.error = Some(e);
             }
+        }
+    }
+
+    /// X6b: a source connected; if the running server lacked its password,
+    /// restart it so it can use it.
+    pub(super) fn mcp_source_connected(&mut self, id: &str) {
+        if self.mcp.http.is_some()
+            && self.mcp.missing_pw.contains(id)
+            && self.secrets.peek(id).is_some()
+        {
+            self.restart_mcp();
         }
     }
 

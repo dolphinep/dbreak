@@ -213,6 +213,9 @@ const SHOTS: &[Shot] = &[
     s("explain-compare", "x6-explain-compare", PG),
     s("generator", "x6-generator", PG),
     s("fetch-more", "x6-fetch-more", PG),
+    // X6b: password choice + prompt (nothing saved, no keychain)
+    s("source-new", "x6b-source-password", PG),
+    s("password-prompt", "x6b-password-prompt", PG),
     // X6b: the three UI fonts on the same table
     env(
         s("table:menu", "x6b-font-inter", PG),

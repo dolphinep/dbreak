@@ -49,6 +49,21 @@ long write-up of each phase with screenshots is in the git history of
   names the target. With Follow OS on, the toggle overrides the OS until
   the OS switches again (toast both ways; a restart follows the OS).
   State transitions unit-tested (`appearance::toggle_tests`).
+- Passwords: nothing touches the OS keychain at start any more. Each data
+  source has `Password: Save in keychain | Ask each time | This session
+  only` in the New / Edit window (workspace.toml `password_mode`; new
+  sources default to Ask each time; sources saved before keep the keychain,
+  read lazily). The keychain is read only when a keychain source connects,
+  at most once per source per session (a miss is not asked again), and
+  written only on Save with "Save in keychain"; switching away deletes the
+  entry. Ask / session sources get a password prompt on connect with
+  "Remember for this session" (off = until the source disconnects); a
+  rejected password is dropped so the next connect asks again. The in-app
+  MCP server starts with in-memory passwords only and restarts when a
+  source it lacked connects; headless `--mcp` reads the keychain only for
+  keychain sources. `DBREAK_NO_KEYCHAIN=1` now also applies to the app.
+  Demos `source-new` / `password-prompt` (→ `x6b-source-password.png`,
+  `x6b-password-prompt.png`; nothing saved).
 
 ### Fixed
 - Paste from other apps into the console (and anywhere else) now works: eframe was built without its `clipboard` feature, so egui only saw text copied inside DBreak. `links` is enabled too, so links in the UI open in the browser.

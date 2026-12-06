@@ -123,6 +123,16 @@ pub(super) enum TestState {
     Done(Result<(String, u128, u128), String>),
 }
 
+/// X6b: the password prompt of a source in "Ask each time" / "This
+/// session only" mode (or with nothing in memory).
+pub(super) struct PwPrompt {
+    pub source_id: String,
+    pub password: String,
+    /// Keep it in memory until DBreak quits (else until it disconnects).
+    pub remember: bool,
+    focus: bool,
+}
+
 /// The connection editor window (replaces the V1 Connect window).
 pub(super) struct SourceEditor {
     pub draft: DataSource,
@@ -350,12 +360,129 @@ impl DBreakApp {
     }
 
     pub(super) fn conn_info(&mut self, si: usize) -> ConnectionInfo {
-        let id = self.sources[si].ds.id.clone();
-        let pw = self.secrets.get(&id).unwrap_or_default();
+        let pw = self.known_password(si).unwrap_or_default();
         ConnectionInfo::from_source(&self.sources[si].ds, pw)
     }
 
+    /// X6b: the password of source `si` without asking the user: memory,
+    /// or (keychain sources only) the keychain, read at most once per
+    /// session. `None` = it has to be asked for ([`Self::password_prompt`]).
+    pub(super) fn known_password(&mut self, si: usize) -> Option<String> {
+        let ds = &self.sources[si].ds;
+        let id = ds.id.clone();
+        match crate::secrets::lookup(
+            ds.password_mode,
+            ds.kind.networked(),
+            self.secrets.peek(&id).as_deref(),
+        ) {
+            crate::secrets::Lookup::Use(p) => Some(p),
+            // No entry (or no keychain): an empty password, as before X6b.
+            crate::secrets::Lookup::Keychain => Some(self.secrets.get(&id).unwrap_or_default()),
+            crate::secrets::Lookup::Prompt => None,
+        }
+    }
+
     // --------------------------------------------------------- connecting
+
+    /// X6b: ask for the password of source `si` (one prompt at a time).
+    pub(super) fn open_password_prompt(&mut self, si: usize) {
+        if self.pw_prompt.is_some() {
+            return;
+        }
+        let ds = &self.sources[si].ds;
+        self.pw_prompt = Some(PwPrompt {
+            source_id: ds.id.clone(),
+            password: String::new(),
+            remember: true,
+            focus: true,
+        });
+    }
+
+    /// X6b: the password prompt; OK keeps the password in memory (for the
+    /// session, or until the source disconnects) and connects.
+    pub(super) fn password_prompt(&mut self, ctx: &egui::Context) {
+        let Some(pr) = self.pw_prompt.as_ref() else {
+            return;
+        };
+        let Some(si) = self.src_index(&pr.source_id) else {
+            self.pw_prompt = None;
+            return;
+        };
+        let p = crate::ui::tokens::pal_ctx(ctx);
+        let ds = self.sources[si].ds.clone();
+        let mut go: Option<bool> = None;
+        let Some(pr) = self.pw_prompt.as_mut() else {
+            return;
+        };
+        let shown = crate::ui::dialog::modal(
+            ctx,
+            "password_prompt",
+            icon::KEY,
+            &format!("Password for {}", ds.name),
+            crate::ui::dialog::W_S,
+            false,
+            |ui| {
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(20, 0))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(ds.label()).monospace().color(p.text_dim));
+                        ui.add_space(S2);
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut pr.password)
+                                .password(true)
+                                .hint_text("password")
+                                .desired_width(f32::INFINITY),
+                        );
+                        if pr.focus {
+                            r.request_focus();
+                            pr.focus = false;
+                        }
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            go = Some(true);
+                        }
+                        ui.add_space(S1);
+                        ui.checkbox(&mut pr.remember, "Remember for this session")
+                            .on_hover_text(
+                                "kept in memory until DBreak quits; off: only until this source disconnects",
+                            );
+                        ui.label(
+                            RichText::new(
+                                "nothing is saved; Edit data source → Save in keychain to keep it",
+                            )
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
+                        );
+                    });
+                crate::ui::dialog::footer(ui, |ui| {
+                    if crate::ui::dialog::primary(ui, "Connect", true, false).clicked() {
+                        go = Some(true);
+                    }
+                    if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
+                        go = Some(false);
+                    }
+                });
+            },
+        );
+        if shown.cancel {
+            go = Some(false);
+        }
+        let Some(yes) = go else {
+            return;
+        };
+        let Some(pr) = self.pw_prompt.take() else {
+            return;
+        };
+        if !yes {
+            self.log(format!("connect to {} cancelled", ds.name), false);
+            return;
+        }
+        if pr.remember {
+            self.secrets.remember(&pr.source_id, pr.password);
+        } else {
+            self.secrets.remember_transient(&pr.source_id, pr.password);
+        }
+        self.connect_source(si);
+    }
 
     /// Connect a source: its introspection session and every console bound
     /// to it that has no session yet.
@@ -363,6 +490,12 @@ impl DBreakApp {
         let s = &self.sources[si];
         if s.connecting || s.connected.is_some() {
             self.connect_bound_consoles(si);
+            return;
+        }
+        // X6b: "Ask each time" / "This session only" without a password in
+        // memory: ask first; OK connects.
+        if self.known_password(si).is_none() {
+            self.open_password_prompt(si);
             return;
         }
         let info = self.conn_info(si);
@@ -401,6 +534,8 @@ impl DBreakApp {
         let id = self.sources[si].ds.id.clone();
         self.sources[si].db.send(Request::Disconnect);
         self.sources[si].connecting = false;
+        // X6b: a password typed without "remember for this session".
+        self.secrets.forget_transient(&id);
         for c in self.consoles.iter_mut().filter(|c| c.source == id) {
             c.db.send(Request::Disconnect);
             c.connecting = false;
@@ -499,12 +634,23 @@ impl DBreakApp {
                         s.failed = None;
                         s.connected = Some(label.clone());
                         s.db.send(Request::LoadSchema);
+                        let id = s.ds.id.clone();
                         self.log(format!("{name}: connected to {label}"), false);
+                        self.mcp_source_connected(&id);
                     }
                     Response::ConnectError(e) => {
                         let s = &mut self.sources[si];
                         s.connecting = false;
                         s.failed = Some(e.clone());
+                        // X6b: a wrong typed password is not kept (the
+                        // next connect asks again).
+                        let lower = e.to_lowercase();
+                        if !s.ds.password_mode.is_keychain()
+                            && (lower.contains("password") || lower.contains("authentication"))
+                        {
+                            let id = s.ds.id.clone();
+                            self.secrets.forget(&id);
+                        }
                         self.log(format!("{name}: connect failed: {e}"), true);
                     }
                     Response::Disconnected => {
@@ -831,6 +977,8 @@ impl DBreakApp {
     pub(super) fn open_editor_new(&mut self) {
         let mut d = DataSource {
             id: wsp::new_id(),
+            // X6b: new sources ask on connect until "Save in keychain".
+            password_mode: wsp::PasswordMode::Ask,
             ..Default::default()
         };
         d.name = String::new();
@@ -845,7 +993,7 @@ impl DBreakApp {
 
     pub(super) fn duplicate_source(&mut self, si: usize) {
         let d = self.sources[si].ds.duplicate(wsp::new_id());
-        let pw = self.secrets.get(&self.sources[si].ds.id);
+        let pw = self.known_password(si);
         let mut e = SourceEditor::new(d, None);
         if let Some(pw) = pw {
             e.password = pw;
@@ -857,7 +1005,12 @@ impl DBreakApp {
     pub(super) fn delete_source(&mut self, si: usize) {
         let s = self.sources.remove(si);
         s.db.send(Request::Disconnect);
-        self.secrets.delete(&s.ds.id);
+        // X6b: only keychain sources have an entry to delete.
+        if s.ds.password_mode.is_keychain() {
+            self.secrets.delete(&s.ds.id);
+        } else {
+            self.secrets.forget(&s.ds.id);
+        }
         let fallback = self
             .sources
             .first()
@@ -898,9 +1051,9 @@ impl DBreakApp {
                     let pw = if password_changed {
                         password.clone()
                     } else {
-                        self.secrets.get(&old_id).unwrap_or_default()
+                        self.known_password(si).unwrap_or_default()
                     };
-                    self.store_password(&ds.id, &pw);
+                    self.store_password(&ds.id, &pw, ds.password_mode, None);
                     for c in self.consoles.iter_mut().filter(|c| c.source == old_id) {
                         c.source = ds.id.clone();
                     }
@@ -912,8 +1065,24 @@ impl DBreakApp {
                             t.source_id = ds.id.clone();
                         }
                     }
-                } else if password_changed {
-                    self.store_password(&ds.id, &password);
+                } else {
+                    let old_mode = self.sources[si].ds.password_mode;
+                    if password_changed || old_mode != ds.password_mode {
+                        // Unchanged field: the password already known (in
+                        // memory, or from the keychain when moving off it).
+                        let pw = if password_changed {
+                            Some(password.clone())
+                        } else if old_mode.is_keychain() {
+                            self.known_password(si)
+                        } else {
+                            self.secrets.peek(&ds.id)
+                        };
+                        if let Some(pw) = pw {
+                            self.store_password(&ds.id, &pw, ds.password_mode, Some(old_mode));
+                        } else if old_mode.is_keychain() {
+                            self.secrets.delete(&ds.id);
+                        }
+                    }
                 }
                 let changed = {
                     let o = &self.sources[si].ds;
@@ -941,7 +1110,7 @@ impl DBreakApp {
             }
             None => {
                 if password_changed || !password.is_empty() {
-                    self.store_password(&ds.id, &password);
+                    self.store_password(&ds.id, &password, ds.password_mode, None);
                 }
                 let name = ds.name.clone();
                 let s = SourceState::new(ds, true, &self.ctx);
@@ -956,7 +1125,27 @@ impl DBreakApp {
         Ok(si)
     }
 
-    fn store_password(&mut self, id: &str, pw: &str) {
+    /// Keep a saved source's password by its mode (X6b): the keychain is
+    /// written only for "Save in keychain"; leaving the keychain deletes the
+    /// entry; the other modes keep it in memory for this session.
+    fn store_password(
+        &mut self,
+        id: &str,
+        pw: &str,
+        mode: wsp::PasswordMode,
+        old: Option<wsp::PasswordMode>,
+    ) {
+        if !mode.is_keychain() {
+            if old.is_some_and(|m| m.is_keychain()) {
+                self.secrets.delete(id);
+            }
+            if pw.is_empty() {
+                self.secrets.forget(id);
+            } else {
+                self.secrets.remember(id, pw.to_owned());
+            }
+            return;
+        }
         match self.secrets.set(id, pw) {
             Stored::Keychain => self.log("password saved in the keychain", false),
             Stored::Session => self.log(
@@ -1139,14 +1328,46 @@ impl DBreakApp {
                                 e.password_changed = true;
                             }
                             ui.end_row();
+                            // X6b: where the password is kept.
+                            ui.label("");
+                            ui.horizontal(|ui| {
+                                w::segmented(
+                                    ui,
+                                    &mut e.draft.password_mode,
+                                    &[
+                                        (
+                                            wsp::PasswordMode::Keychain,
+                                            wsp::PasswordMode::Keychain.label(),
+                                            keychain,
+                                            "saved in the OS keychain on Save; the OS may ask once per session when connecting",
+                                        ),
+                                        (
+                                            wsp::PasswordMode::Ask,
+                                            wsp::PasswordMode::Ask.label(),
+                                            true,
+                                            "asked for when connecting (remember for this session optional); nothing is saved",
+                                        ),
+                                        (
+                                            wsp::PasswordMode::Session,
+                                            wsp::PasswordMode::Session.label(),
+                                            true,
+                                            "kept in memory until DBreak quits; asked for again next start",
+                                        ),
+                                    ],
+                                );
+                            });
+                            ui.end_row();
                             ui.label("");
                             ui.label(
-                                RichText::new(match (&secrets_note, keychain) {
-                                    (Some(n), _) => n.clone(),
-                                    (None, true) => {
-                                        "kept in the OS keychain, never in workspace.toml".into()
+                                RichText::new(match (&secrets_note, keychain, e.draft.password_mode) {
+                                    (Some(n), _, _) => n.clone(),
+                                    (None, true, wsp::PasswordMode::Keychain) => {
+                                        "kept in the OS keychain (written on Save), never in workspace.toml".into()
                                     }
-                                    (None, false) => "kept for this session only".into(),
+                                    (None, _, wsp::PasswordMode::Ask) => {
+                                        "asked for on connect; a password typed here is kept for this session".into()
+                                    }
+                                    (None, _, _) => "kept for this session only".into(),
                                 })
                                 .size(FS_SMALL)
                                 .color(if secrets_note.is_some() && keychain {
@@ -1420,7 +1641,9 @@ impl DBreakApp {
             e.password.clone()
         } else {
             let id = e.editing.clone().unwrap_or_default();
-            self.secrets.get(&id).unwrap_or_default()
+            self.src_index(&id)
+                .and_then(|si| self.known_password(si))
+                .unwrap_or_default()
         };
         let mut info = ConnectionInfo::from_source(&ds, pw);
         info.read_only = true;

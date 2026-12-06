@@ -194,6 +194,39 @@ pub struct DataSource {
     /// Never honoured for prod, and never for UPDATE / DELETE without WHERE.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_confirm: bool,
+    /// X6b: where the password lives. Missing in workspace.toml = the
+    /// keychain (every source before X6b); new sources start as `ask`.
+    #[serde(default, skip_serializing_if = "PasswordMode::is_keychain")]
+    pub password_mode: PasswordMode,
+}
+
+/// X6b: how a data source's password is kept. The keychain is only read
+/// when connecting (once per source per session) and only written on Save
+/// with `Keychain` chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PasswordMode {
+    /// Saved in the OS keychain.
+    #[default]
+    Keychain,
+    /// Asked for on connect (with "remember for this session").
+    Ask,
+    /// Kept in memory until DBreak quits; asked for again next start.
+    Session,
+}
+
+impl PasswordMode {
+    pub fn is_keychain(&self) -> bool {
+        *self == PasswordMode::Keychain
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PasswordMode::Keychain => "Save in keychain",
+            PasswordMode::Ask => "Ask each time",
+            PasswordMode::Session => "This session only",
+        }
+    }
 }
 
 impl Default for DataSource {
@@ -214,6 +247,7 @@ impl Default for DataSource {
             path: String::new(),
             pre_connect: String::new(),
             no_confirm: false,
+            password_mode: PasswordMode::Keychain,
         }
     }
 }
@@ -742,6 +776,39 @@ mod tests {
         assert_eq!(s.ssl, SslMode::Prefer);
         assert!(!s.read_only && s.ssh.is_none() && !s.guarded());
         assert!(WorkspaceFile::from_toml("").unwrap().sources.is_empty());
+        // X6b: sources from before the password choice keep the keychain.
+        assert_eq!(s.password_mode, PasswordMode::Keychain);
+    }
+
+    #[test]
+    fn password_mode_round_trips_and_the_keychain_default_is_not_written() {
+        let mut ws = WorkspaceFile::default();
+        let mut a = DataSource {
+            id: "a".into(),
+            name: "a".into(),
+            ..Default::default()
+        };
+        ws.sources.push(a.clone());
+        a.id = "b".into();
+        a.password_mode = PasswordMode::Ask;
+        ws.sources.push(a.clone());
+        a.id = "c".into();
+        a.password_mode = PasswordMode::Session;
+        ws.sources.push(a);
+        let text = ws.to_toml();
+        assert_eq!(text.matches("password_mode").count(), 2, "{text}");
+        assert!(text.contains("password_mode = \"ask\""));
+        assert!(text.contains("password_mode = \"session\""));
+        let back = WorkspaceFile::from_toml(&text).unwrap();
+        let modes: Vec<_> = back.sources.iter().map(|s| s.password_mode).collect();
+        assert_eq!(
+            modes,
+            [
+                PasswordMode::Keychain,
+                PasswordMode::Ask,
+                PasswordMode::Session
+            ]
+        );
     }
 
     #[test]
