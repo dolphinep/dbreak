@@ -160,6 +160,12 @@ impl Canvas {
         self.to_screen(p)
     }
 
+    /// X6: use the camera without [`Canvas::show`] (the plan graph): the
+    /// rect the world is drawn into this frame.
+    pub fn set_view(&mut self, rect: Rect) {
+        self.last_rect = rect;
+    }
+
     /// The canvas rect of the last frame.
     pub fn view_rect(&self) -> Rect {
         self.last_rect

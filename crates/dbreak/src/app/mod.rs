@@ -45,6 +45,7 @@ mod menus;
 mod migrations;
 mod navigate;
 mod parse_check;
+mod plan_graph;
 mod settings_page;
 mod shell;
 mod sources;
@@ -209,6 +210,8 @@ struct ResultTab {
     range: Option<Range<usize>>,
     /// Parsed `EXPLAIN (FORMAT JSON)` output, drawn as a tree instead of a grid.
     plan: Option<plan::Plan>,
+    /// X6: Tree / Graph / Compare and the graph camera.
+    plan_ui: plan_graph::PlanUi,
     /// Hidden from the in-editor results list (the tab stays).
     inline_hidden: bool,
     /// Column statistics panel open.
@@ -514,6 +517,8 @@ struct Console {
     expand_stack: Vec<crate::editing::Sel>,
     /// X6: parse-check findings (advisory).
     parse: parse_check::ParseState,
+    /// X6: the plan pinned for "Compare plans" (tab title, plan).
+    pinned_plan: Option<(String, plan::Plan)>,
     /// W4a: the editor's rect last frame (⌘-click adds a caret there).
     editor_rect: Option<egui::Rect>,
     /// W4a: where the caret was last drawn (popups anchor there).
@@ -564,6 +569,7 @@ impl Console {
             carets: Vec::new(),
             expand_stack: Vec::new(),
             parse: parse_check::ParseState::default(),
+            pinned_plan: None,
             editor_rect: None,
             caret_rect: None,
             in_tx: false,
@@ -1526,6 +1532,56 @@ impl DBreakApp {
         // replies (FakeProvider: no network, no key).
         if matches!(mode.as_str(), "assistant" | "ai-error" | "settings-ai") {
             self.assistant_demo(&mode);
+            return;
+        }
+        // X6 "explain-graph": explain analyze a join → Graph view.
+        // "explain-compare": pin that plan, explain a filtered variant →
+        // Compare. Read-only (EXPLAIN ANALYZE of SELECTs only).
+        if mode == "explain-graph" || mode == "explain-compare" {
+            const A: &str = "select m.name, count(*) from orders o join menu m on m.id = o.menu_id where o.qty > 1 group by m.name order by 2 desc";
+            const B: &str = "select m.name, count(*) from orders o join menu m on m.id = o.menu_id where o.qty > 1 and m.id < 40 group by m.name order by 2 desc";
+            // A finished plan tab whose statement contains `needle`.
+            let has_plan = |app: &Self, needle: &str| {
+                app.consoles[app.active]
+                    .tabs
+                    .iter()
+                    .any(|t| t.plan.is_some() && !t.running && t.sql.contains(needle))
+            };
+            match self.demo_state {
+                0 if !self.tables().is_empty() => {
+                    self.consoles[self.active].editor = A.into();
+                    self.consoles[self.active].cursor = Some(5..5);
+                    self.explain_at_caret(true);
+                    self.demo_state = 1;
+                }
+                1 if has_plan(self, "o.qty > 1 group") => {
+                    let c = &mut self.consoles[self.active];
+                    if mode == "explain-graph" {
+                        if let Some(t) = c.tabs.iter_mut().rev().find(|t| t.plan.is_some()) {
+                            t.plan_ui.mode = plan_graph::PlanMode::Graph;
+                        }
+                        self.demo_state = 3;
+                    } else {
+                        if let Some(t) = c.tabs.iter().rev().find(|t| t.plan.is_some())
+                            && let Some(p) = &t.plan
+                        {
+                            c.pinned_plan = Some((t.title.clone(), p.clone()));
+                        }
+                        c.editor = B.into();
+                        c.cursor = Some(5..5);
+                        self.explain_at_caret(true);
+                        self.demo_state = 2;
+                    }
+                }
+                2 if has_plan(self, "m.id < 40") => {
+                    let c = &mut self.consoles[self.active];
+                    if let Some(t) = c.tabs.iter_mut().rev().find(|t| t.plan.is_some()) {
+                        t.plan_ui.mode = plan_graph::PlanMode::Compare;
+                    }
+                    self.demo_state = 3;
+                }
+                _ => {}
+            }
             return;
         }
         // "plan": explain analyze a join, screenshot the plan tab.
@@ -4076,23 +4132,7 @@ impl DBreakApp {
             return;
         }
         if self.consoles[self.active].tabs[active].plan.is_some() {
-            let t = &mut self.consoles[self.active].tabs[active];
-            let mut explain = false;
-            egui::Frame::new()
-                .inner_margin(Margin::same(S2 as i8))
-                .show(ui, |ui| {
-                    if ui
-                        .small_button(format!("{}  Explain plan", icon::SPARKLE))
-                        .on_hover_text("ask the assistant where the time goes")
-                        .clicked()
-                    {
-                        explain = true;
-                    }
-                    plan_view(ui, t, false)
-                });
-            if explain {
-                self.ask(Ask::ExplainPlan);
-            }
+            self.plan_tab(ui, active);
             return;
         }
         let uid = self.consoles[self.active].tabs[active].uid;
@@ -5238,6 +5278,8 @@ impl DBreakApp {
                     || m == "complete"
                     || m == "history"
                     || m == "plan"
+                    || m == "explain-graph"
+                    || m == "explain-compare"
                     || m == "chain"
                     || m == "palette"
                     || [

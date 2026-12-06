@@ -25,6 +25,7 @@ mod logging;
 mod mcp;
 mod parsecheck;
 mod plan;
+mod plangraph;
 mod secrets;
 mod snippets;
 mod sql;

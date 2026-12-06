@@ -9,6 +9,26 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X6 — Explain graph + compare plans
+- Plan tabs get `Tree | Graph | Compare`. Graph (`app/plan_graph.rs` +
+  pure `plangraph.rs`): the plan as a left-to-right tree drawn with the
+  egui painter, each box taller the more of the query it adds by itself
+  (own time with ANALYZE, own cost otherwise) with a share bar, the hot
+  path (most expensive child from the root) in red, full scans in yellow,
+  hover = every number and extra of the node; wheel / pinch zoom, drag
+  pan, double-click fit, using the ERD canvas camera (`Canvas::set_view`
+  added so the camera works without the ERD painter). PostgreSQL JSON and
+  MySQL JSON / ANALYZE plans draw; SQLite's query-plan rows have no costs,
+  so its Graph button is disabled (tree only).
+- `Pin plan` keeps a plan per console; after running again, `Compare`
+  lines the two up node by node (same child position): node labels side
+  by side, cost / rows / time with the change in %, green = cheaper or
+  faster, red = worse, yellow = changed node or row count; removed nodes
+  red, new ones green; execution time change in the header.
+- Demos `explain-graph` (→ `x6-explain.png`) and `explain-compare` (pins
+  a join, explains a filtered variant → `x6-explain-compare.png`); both
+  run EXPLAIN ANALYZE of SELECTs only.
+
 ### X6 — Structure tab + explorer extras + Copy as
 - Tables opened from the explorer get a `Data | Structure` switch
   (`app/structure.rs` + pure `erd/structure.rs`): columns (name, type,
