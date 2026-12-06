@@ -17,13 +17,6 @@ pub mod graph;
 pub mod layout;
 pub mod model;
 pub mod png;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the Import migrations window (next X5 step) wires the SQL import into the app"
-    )
-)]
 pub mod sqlimport;
 pub mod structure;
 pub mod svg;
