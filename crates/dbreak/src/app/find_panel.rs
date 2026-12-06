@@ -181,10 +181,10 @@ impl DBreakApp {
         }
         for s in &self.snippets {
             docs.push(Doc {
-                target: Target::Snippet(s.abbr.clone()),
-                title: s.abbr.clone(),
+                target: Target::Snippet(s.prefix.clone()),
+                title: s.prefix.clone(),
                 badge: "snippet",
-                text: Some(s.text.clone()),
+                text: Some(s.body.clone()),
                 path: None,
             });
         }

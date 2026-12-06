@@ -94,6 +94,7 @@ fn glyph(kind: Kind, p: &Palette) -> (&'static str, Color32) {
         Kind::Operator => (icon::EQUALS, p.text_dim),
         Kind::Value => (icon::QUOTES, p.syntax.string),
         Kind::Postfix => (icon::LIGHTNING, p.yolk_text),
+        Kind::Snippet => (icon::BRACKETS_CURLY, p.yolk_text),
     }
 }
 
@@ -152,10 +153,20 @@ pub fn show(ctx: &egui::Context, id: egui::Id, at: egui::Pos2, st: &mut State) -
                                                         egui::Align::Center,
                                                     ),
                                                     |ui| {
-                                                        ui.label(
-                                                            RichText::new(&item.detail)
-                                                                .size(FS_SMALL)
-                                                                .color(p.text_faint),
+                                                        if item.kind == Kind::Snippet {
+                                                            ui.label(
+                                                                RichText::new("snippet")
+                                                                    .size(FS_SMALL)
+                                                                    .color(p.yolk_text),
+                                                            );
+                                                        }
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(&item.detail)
+                                                                    .size(FS_SMALL)
+                                                                    .color(p.text_faint),
+                                                            )
+                                                            .truncate(),
                                                         );
                                                     },
                                                 );

@@ -14,7 +14,7 @@ use crate::driver::{
 };
 use crate::secrets::Secrets;
 use crate::sql;
-use crate::workspace::{self as wsp, DataSource, Group, Snippet};
+use crate::workspace::{self as wsp, DataSource, Group};
 use crate::{complete, ddl, export, plan, view};
 
 use crate::logging::LogErr;
@@ -44,6 +44,7 @@ mod mcp;
 mod menus;
 mod migrations;
 mod navigate;
+mod parse_check;
 mod settings_page;
 mod shell;
 mod sources;
@@ -507,6 +508,8 @@ struct Console {
     carets: Vec<crate::editing::Sel>,
     /// W4a: selections before each ⌥↑, for ⌥↓.
     expand_stack: Vec<crate::editing::Sel>,
+    /// X6: parse-check findings (advisory).
+    parse: parse_check::ParseState,
     /// W4a: the editor's rect last frame (⌘-click adds a caret there).
     editor_rect: Option<egui::Rect>,
     /// W4a: where the caret was last drawn (popups anchor there).
@@ -556,6 +559,7 @@ impl Console {
             goto: None,
             carets: Vec::new(),
             expand_stack: Vec::new(),
+            parse: parse_check::ParseState::default(),
             editor_rect: None,
             caret_rect: None,
             in_tx: false,
@@ -665,6 +669,8 @@ pub struct DBreakApp {
     value_gen: u64,
     /// `value_gen` the open popups were built with.
     value_gen_seen: u64,
+    /// X6: parse-check results from the background passes.
+    parse_chan: parse_check::ParseChan,
     /// W2b: when the current demo step started (seconds, egui time).
     demo_t0: f64,
 
@@ -736,7 +742,7 @@ pub struct DBreakApp {
     props_source: Option<String>,
     /// W2b: refresh this source's explorer once that console is idle.
     reload_after: Option<(u64, String)>,
-    snippets: Vec<Snippet>,
+    snippets: Vec<crate::snippets::Snippet>,
     query_files: Vec<String>,
     query_scan_at: f64,
     /// Queries panel: (file, new name) being renamed.
@@ -991,7 +997,7 @@ impl DBreakApp {
             .as_deref()
             .and_then(|d| shell::load_layout(d, &uids))
             .unwrap_or_else(|| (shell::default_dock(uids[0]), false));
-        let snippets = files::load_snippets(ws_dir.as_deref());
+        let snippets = files::all_snippets(ws_dir.as_deref());
         // The console in front of the restored layout is the active one.
         let front = dock.main_surface().iter().find_map(|n| {
             let leaf = n.get_leaf()?;
@@ -1051,6 +1057,7 @@ impl DBreakApp {
             value_pending: HashSet::new(),
             value_gen: 0,
             value_gen_seen: 0,
+            parse_chan: parse_check::ParseChan::default(),
             themes,
             dock: Some(dock),
             // X2: Settings left the side panel for a tab.
@@ -3528,8 +3535,10 @@ impl DBreakApp {
                         line += 1;
                     }
                 }
-                // W4a: extra carets and the rename marks.
+                // X6: parse-check squiggles + gutter dots.
                 let c = &self.consoles[self.active];
+                parse_check::paint(ui, &out, &c.editor, &c.parse.issues, p);
+                // W4a: extra carets and the rename marks.
                 let marks: Vec<Range<usize>> = self
                     .rename
                     .as_ref()
@@ -3639,11 +3648,21 @@ impl DBreakApp {
                     values: &values,
                     recent: &self.recent_completions,
                 };
-                crate::suggest::suggest(&self.consoles[self.active].editor, caret, &cat, forced)
-                    .map(|s| {
-                        value_target = s.value_target.clone();
-                        crate::ui::suggest_popup::State::new(s)
-                    })
+                let text = &self.consoles[self.active].editor;
+                let snips = crate::snippets::items(
+                    text,
+                    caret,
+                    crate::snippets::Scope::Sql,
+                    &self.snippets,
+                );
+                crate::snippets::merge_into(
+                    crate::suggest::suggest(text, caret, &cat, forced),
+                    snips,
+                )
+                .map(|s| {
+                    value_target = s.value_target.clone();
+                    crate::ui::suggest_popup::State::new(s)
+                })
             } else {
                 None
             };
@@ -5023,6 +5042,7 @@ impl eframe::App for DBreakApp {
         self.new_workspace_window(&ctx);
         self.param_window(&ctx);
         self.themes_tick(&ctx);
+        self.parse_tick(&ctx);
         self.keymap(&ctx);
         self.about_window(&ctx);
         self.keymap_window(&ctx);

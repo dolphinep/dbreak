@@ -211,7 +211,10 @@ impl DBreakApp {
     /// Findings in the active console (the `Problems` tab title, status bar)
     /// plus X3 design lint of the open ERD designs.
     pub(super) fn problem_count(&self) -> usize {
-        self.problems(self.active).len() + self.design_issues().len() + self.dbml_problems().len()
+        self.problems(self.active).len()
+            + self.design_issues().len()
+            + self.dbml_problems().len()
+            + self.consoles[self.active].parse.issues.len()
     }
 
     /// X4: problems of the DBML code panes: (tab uid, design name, line,
@@ -258,9 +261,10 @@ impl DBreakApp {
         let list = self.problems(ci);
         let issues = self.design_issues();
         let code = self.dbml_problems();
+        let parsed = self.consoles[ci].parse.issues.clone();
         let mut goto: Option<(u64, crate::erd::design::Issue)> = None;
         let mut goto_code: Option<(u64, Range<usize>)> = None;
-        if list.is_empty() && issues.is_empty() && code.is_empty() {
+        if list.is_empty() && issues.is_empty() && code.is_empty() && parsed.is_empty() {
             w::empty_state(
                 ui,
                 icon::CHECK_CIRCLE,
@@ -284,6 +288,11 @@ impl DBreakApp {
                         }
                         if !issues.is_empty() {
                             design_issue_rows(ui, &issues, &mut goto);
+                            ui.add_space(S2);
+                        }
+                        if !parsed.is_empty() {
+                            let text = &self.consoles[ci].editor;
+                            parse_rows(ui, text, &self.consoles[ci].name, &parsed, &mut jump);
                             ui.add_space(S2);
                         }
                         if list.is_empty() {
@@ -485,6 +494,57 @@ fn dbml_rows(
             .on_hover_text("go to the line in the code pane");
         if r.clicked() {
             *goto = Some((*uid, x.span.clone()));
+        }
+    }
+}
+
+/// X6: parse-check rows of the active console (click = the bad token).
+fn parse_rows(
+    ui: &mut egui::Ui,
+    text: &str,
+    console: &str,
+    rows: &[crate::parsecheck::Issue],
+    jump: &mut Option<usize>,
+) {
+    let p = pal(ui);
+    let errors = rows.iter().filter(|x| !x.unsupported).count();
+    ui.label(
+        RichText::new(format!(
+            "Parser · {console} · {errors} error{} · {} note{} (advisory, Run is never blocked)",
+            if errors == 1 { "" } else { "s" },
+            rows.len() - errors,
+            if rows.len() - errors == 1 { "" } else { "s" },
+        ))
+        .size(FS_SMALL)
+        .color(p.text_faint),
+    );
+    ui.add_space(S1);
+    for x in rows {
+        let (glyph, col) = if x.unsupported {
+            (icon::INFO, p.text_dim)
+        } else {
+            (icon::X_CIRCLE, p.danger)
+        };
+        let r = ui
+            .horizontal(|ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(glyph).color(col));
+                ui.label(
+                    RichText::new(format!(
+                        "Ln {}",
+                        crate::parsecheck::line_of(text, x.at.start)
+                    ))
+                    .monospace()
+                    .color(p.text_faint),
+                );
+                ui.add(egui::Label::new(RichText::new(&x.message).color(p.text)).truncate());
+            })
+            .response
+            .interact(Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("go to the token");
+        if r.clicked() {
+            *jump = Some(x.at.start);
         }
     }
 }

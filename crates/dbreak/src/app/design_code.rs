@@ -416,9 +416,18 @@ pub(super) fn code_pane(
         && output.response.has_focus()
     {
         if (edited && accept.is_none()) || forced {
-            cp.suggest = dbml::complete::suggest(&cp.text, c, doc, forced)
-                .filter(|s| !s.items.is_empty())
-                .map(suggest_popup::State::new);
+            let snips = crate::snippets::items(
+                &cp.text,
+                c,
+                crate::snippets::Scope::Dbml,
+                &crate::snippets::active(),
+            );
+            cp.suggest = crate::snippets::merge_into(
+                dbml::complete::suggest(&cp.text, c, doc, forced),
+                snips,
+            )
+            .filter(|s| !s.items.is_empty())
+            .map(suggest_popup::State::new);
         } else if cp.synced != Some(c) && !edited {
             cp.suggest = None;
         }
@@ -456,7 +465,7 @@ pub(super) fn code_pane(
 }
 
 /// A wavy underline from `x0` to `x1` at `y`.
-fn squiggle(painter: &egui::Painter, x0: f32, x1: f32, y: f32, col: Color32) {
+pub(super) fn squiggle(painter: &egui::Painter, x0: f32, x1: f32, y: f32, col: Color32) {
     let step = 2.0;
     let mut pts: Vec<Pos2> = Vec::new();
     let mut x = x0;

@@ -621,34 +621,6 @@ pub fn default_snippets() -> Vec<Snippet> {
     ]
 }
 
-/// If the word right before `caret` is a snippet abbreviation, return the
-/// byte range to replace and the text to put there.
-pub fn expand_at<'a>(
-    text: &str,
-    caret: usize,
-    snippets: &'a [Snippet],
-) -> Option<(std::ops::Range<usize>, &'a str)> {
-    if caret > text.len() || !text.is_char_boundary(caret) {
-        return None;
-    }
-    let before = &text[..caret];
-    let start = before
-        .char_indices()
-        .rev()
-        .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
-        .last()
-        .map(|(i, _)| i)?;
-    let word = &before[start..];
-    // `x.sel` is a column, not a snippet.
-    if before[..start].ends_with('.') {
-        return None;
-    }
-    snippets
-        .iter()
-        .find(|s| s.abbr == word)
-        .map(|s| (start..caret, s.text.as_str()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -782,20 +754,6 @@ mod tests {
         d.group = Group::Prod;
         assert!(d.guarded());
         assert_eq!(d.rgb(), [0xF2, 0x6D, 0x6D]);
-    }
-
-    #[test]
-    fn snippet_expansion() {
-        let sn = default_snippets();
-        let (r, t) = expand_at("sel", 3, &sn).unwrap();
-        assert_eq!((r, t), (0..3, "select * from ${1:table}$0"));
-        let text = "x;\ncnt";
-        let (r, t) = expand_at(text, text.len(), &sn).unwrap();
-        assert_eq!((r, t), (3..6, "select count(*) from ${1:table}$0"));
-        assert!(expand_at("select", 6, &sn).is_none());
-        assert!(expand_at("t.sel", 5, &sn).is_none());
-        assert!(expand_at("sel ", 4, &sn).is_none());
-        assert!(expand_at("", 0, &sn).is_none());
     }
 
     #[test]

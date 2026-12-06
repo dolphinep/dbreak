@@ -9,6 +9,30 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X6 — editor: parse errors + snippets
+- `parsecheck.rs` (pure): every finished statement of the active console
+  (ended with `;`, or one the caret is not in) is parsed with `sqlparser`
+  for the console's dialect in a background pass 400 ms after the last
+  edit. Failures become a red squiggle at the parser's line / column, a
+  gutter dot, the message after the line, and a `Problems` row (click = the
+  token). Advisory only: Run never consults it. Statements outside the core
+  DML / DDL set (psql meta-commands, `VACUUM`, routines …) that the parser
+  does not cover are faint "unsupported by parser" notes, not errors.
+  `:name` parameters are masked before parsing.
+- `snippets.rs` (pure): built-ins (`sel`, `selw`, `cnt`, `ins`, `upd`,
+  `del`, `cte`, `join`, `lj`, `grp`, `case`, `ex`, `lim`; DBML `tbl`, `ref`,
+  `enum`, `note`, `grp`) + the user's `~/.config/dbreak/snippets.toml`
+  (`prefix`, `body` with `${1:x}` / `$1` / `$0`, `description`,
+  `scope = "sql" | "dbml"`; a commented template is written on first use)
+  + the workspace's older `snippets.toml`. Snippets show in the X1
+  suggestion popup with a `snippet` tag (console and DBML code pane); Tab
+  walks the placeholders, repeated numbers are edited together.
+- Postfix templates: `orders.count`, `orders.ins` (columns the database
+  fills itself are left out, one placeholder per value), `orders.desc`
+  (`describe` / `pragma table_info` / information schema); on a column in
+  scope `status.in`, `status.null`, `status.notnull`, `status.like`
+  (`o.status.in` keeps the alias).
+
 ### X5 — docs
 - `docs/MIGRATIONS.md`: supported tools and layouts, dialect notes, what is
   applied and what is ignored, known `sqlparser` gaps, export naming,

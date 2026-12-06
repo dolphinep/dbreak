@@ -12,7 +12,8 @@
 //! - `col = ` items after SET, the missing columns in `INSERT INTO t (…)` and
 //!   the value for the current position in `VALUES (…)`;
 //! - postfix templates at the start of a statement: `orders.sel`,
-//!   `orders.cnt`, `orders.join`.
+//!   `orders.cnt` / `.count`, `orders.join`, `orders.ins`, `orders.desc`;
+//!   on a column in scope: `status.in`, `status.null`, `status.like`.
 //!
 //! Candidates are ranked by a small fuzzy scorer (prefix > word boundary >
 //! substring > subsequence), then by kind (column in scope > table >
@@ -122,6 +123,8 @@ pub enum Kind {
     Value,
     /// `orders.sel` → `select * from orders`.
     Postfix,
+    /// A snippet (built-in or from `snippets.toml`), added by the caller.
+    Snippet,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -951,6 +954,7 @@ fn kind_weight(kind: Kind, rank: u8) -> i32 {
     match kind {
         Kind::JoinCond => 900,
         Kind::Postfix => 860,
+        Kind::Snippet => 840,
         Kind::Value => 820,
         Kind::Operator => 800,
         Kind::Column if rank == 0 => 700,
@@ -1827,6 +1831,72 @@ fn insert_column_list(toks: &[T]) -> Option<Vec<String>> {
     )
 }
 
+/// The statement `orders.desc` expands to: the engine's own describe where
+/// it has one, else the information schema (PostgreSQL).
+fn describe_sql(flavor: Flavor, t: &TableInfo, name: &str) -> String {
+    match flavor {
+        Flavor::Mysql => format!("describe {name}"),
+        Flavor::Sqlite => format!("pragma table_info({name})"),
+        Flavor::Postgres => format!(
+            "select column_name, data_type, is_nullable, column_default \
+             from information_schema.columns where table_schema = '{}' and table_name = '{}' \
+             order by ordinal_position",
+            t.schema.replace('\'', "''"),
+            t.name.replace('\'', "''")
+        ),
+    }
+}
+
+/// `col.in` / `col.null` / `col.like` when `q` is a column in scope
+/// (optionally behind `alias.`): the replacement starts at the alias so the
+/// qualified name is kept.
+fn column_postfix(b: &mut Builder, refs: &[Ref], before: &[T], q: &str, qstart: usize) {
+    let n = before.len();
+    let qualifier = (n >= 2 && before[n - 1].is(format::Kind::Dot) && before[n - 2].is_ident())
+        .then(|| &before[n - 2]);
+    let is_col = |r: &Ref| r.cols.iter().any(|(c, _)| c.eq_ignore_ascii_case(q));
+    let (start, lead) = match qualifier {
+        Some(a) => {
+            if !refs
+                .iter()
+                .any(|r| r.label().eq_ignore_ascii_case(&a.s) && is_col(r))
+            {
+                return;
+            }
+            (a.start, format!("{}.", a.s))
+        }
+        None => {
+            // A table or alias name is not a column here.
+            if refs.iter().any(|r| r.label().eq_ignore_ascii_case(q)) || !refs.iter().any(is_col) {
+                return;
+            }
+            (qstart, String::new())
+        }
+    };
+    let col = format!("{lead}{q}");
+    let items = [
+        (
+            "in",
+            format!("{col} in (${{1}})$0"),
+            format!("{col} in (…)"),
+        ),
+        ("null", format!("{col} is null$0"), format!("{col} is null")),
+        (
+            "notnull",
+            format!("{col} is not null$0"),
+            format!("{col} is not null"),
+        ),
+        (
+            "like",
+            format!("{col} like '%${{1}}%'$0"),
+            format!("{col} like '%…%'"),
+        ),
+    ];
+    for (label, insert, detail) in items {
+        b.push_at(label.into(), insert, detail, Kind::Postfix, 0, start);
+    }
+}
+
 fn qualified_items(
     b: &mut Builder,
     cat: &Catalog,
@@ -1867,6 +1937,50 @@ fn qualified_items(
             0,
             qstart,
         );
+        b.push_at(
+            "count".into(),
+            format!("select count(*) from {name}$0"),
+            format!("select count(*) from {name}"),
+            Kind::Postfix,
+            0,
+            qstart,
+        );
+        // `insert into t (a, b) values (${1:a}, ${2:b})`: columns the
+        // database fills by itself (identity, generated, defaulted keys) are
+        // left out.
+        let cols: Vec<&crate::driver::ColumnInfo> = t
+            .columns
+            .iter()
+            .filter(|c| {
+                c.generated.is_empty() && c.identity.is_empty() && !(c.is_pk && c.has_default)
+            })
+            .collect();
+        if !cols.is_empty() {
+            let names: Vec<String> = cols.iter().map(|c| ident(&c.name, cat.flavor)).collect();
+            let vals: Vec<String> = cols
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!("${{{}:{}}}", i + 1, c.name.replace('}', "")))
+                .collect();
+            let head = format!("insert into {name} ({})", names.join(", "));
+            b.push_at(
+                "ins".into(),
+                format!("{head} values ({})$0", vals.join(", ")),
+                format!("{head} values (…)"),
+                Kind::Postfix,
+                0,
+                qstart,
+            );
+        }
+        let desc = describe_sql(cat.flavor, t, &name);
+        b.push_at(
+            "desc".into(),
+            format!("{desc}$0"),
+            desc,
+            Kind::Postfix,
+            0,
+            qstart,
+        );
         let me = Ref {
             name: t.name.clone(),
             alias: Some(a.clone()),
@@ -1896,6 +2010,8 @@ fn qualified_items(
             );
         }
     }
+    // Column postfix: `status.in`, `o.status.null`, `name.like`.
+    column_postfix(b, refs, before, q, qstart);
     // alias / table in scope → its columns
     let mut hit = false;
     for r in refs {
@@ -2360,6 +2476,46 @@ mod tests {
             l.contains(&"select * from orders o join customers c on o.customer_id = c.id"),
             "{l:?}"
         );
+    }
+
+    #[test]
+    fn x6_table_postfixes_count_ins_desc() {
+        let s = run("orders.count|");
+        assert_eq!(s.items[0].insert, "select count(*) from orders$0");
+        let s = run("orders.ins|");
+        assert_eq!(s.items[0].label, "ins");
+        assert_eq!(
+            s.items[0].insert,
+            "insert into orders (id, customer_id, status, total, paid, created_at) values \
+             (${1:id}, ${2:customer_id}, ${3:status}, ${4:total}, ${5:paid}, ${6:created_at})$0"
+        );
+        let e = crate::complete::expand_placeholders(&s.items[0].insert);
+        assert_eq!(e.stops.len(), 7);
+        let s = run("orders.desc|");
+        assert_eq!(s.items[0].label, "desc");
+        assert!(s.items[0].insert.contains("information_schema.columns"));
+        assert!(s.items[0].insert.contains("table_name = 'orders'"));
+        assert_eq!(s.items[0].start, 0);
+    }
+
+    #[test]
+    fn x6_column_postfixes_keep_the_qualifier() {
+        let s = run("select * from orders where status.in|");
+        let it = s.items.iter().find(|i| i.label == "in").expect("in");
+        assert_eq!(it.insert, "status in (${1})$0");
+        assert_eq!(it.start, "select * from orders where ".len());
+        let s = run("select * from orders o where o.status.nu|");
+        let it = s.items.iter().find(|i| i.label == "null").expect("null");
+        assert_eq!(it.insert, "o.status is null$0");
+        assert_eq!(it.start, "select * from orders o where ".len());
+        let s = run("select * from customers c where c.name.like|");
+        let it = s.items.iter().find(|i| i.label == "like").expect("like");
+        let e = crate::complete::expand_placeholders(&it.insert);
+        assert_eq!(e.text, "c.name like '%%'");
+        assert_eq!(e.stops[0], vec![14..14]);
+        // An alias is not a column: `o.` still lists columns, no postfix.
+        let s = run("select * from orders o where o.|");
+        assert!(s.items.iter().all(|i| i.kind == Kind::Column));
     }
 
     #[test]

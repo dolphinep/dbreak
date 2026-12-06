@@ -29,6 +29,33 @@ pub(super) fn read_workspace(dir: &Path) -> WorkspaceFile {
     }
 }
 
+/// X6: every snippet a console knows: built-ins, then the user's
+/// `~/.config/dbreak/snippets.toml` (a commented template is written on
+/// first use), then the workspace's `snippets.toml`. Demo / screenshot runs
+/// (`dir` = None) read neither file.
+pub(super) fn all_snippets(dir: Option<&Path>) -> Vec<crate::snippets::Snippet> {
+    use crate::snippets as sn;
+    let mut user = Vec::new();
+    if dir.is_some()
+        && let Some(root) = wsp::config_root()
+    {
+        let path = root.join("snippets.toml");
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match sn::parse(&text) {
+                Ok(v) => user = v,
+                Err(e) => tracing::warn!("snippets.toml unreadable: {e}"),
+            },
+            Err(_) => {
+                std::fs::write(&path, sn::TEMPLATE).log_warn("write the snippets template");
+            }
+        }
+    }
+    let ws = sn::from_workspace(&load_snippets(dir));
+    let all = sn::merge([sn::builtins(), user, ws]);
+    sn::set_active(all.clone());
+    all
+}
+
 /// `snippets.toml` of the workspace; written with the defaults on first use.
 pub(super) fn load_snippets(dir: Option<&Path>) -> Vec<Snippet> {
     let Some(dir) = dir else {
@@ -423,12 +450,16 @@ impl DBreakApp {
         ui.add_space(S2);
         ui.separator();
         w::panel_header(ui, "Snippets", |_| {});
-        for s in &self.snippets {
+        for s in self
+            .snippets
+            .iter()
+            .filter(|s| s.scope == crate::snippets::Scope::Sql)
+        {
             ui.horizontal(|ui| {
-                w::key_hint(ui, &s.abbr);
+                w::key_hint(ui, &s.prefix);
                 ui.add(
                     egui::Label::new(
-                        RichText::new(s.text.trim_end())
+                        RichText::new(s.body.trim_end())
                             .monospace()
                             .size(FS_SMALL + 0.5)
                             .color(p.text_dim),
@@ -439,7 +470,7 @@ impl DBreakApp {
             });
         }
         ui.label(
-            RichText::new("type the abbreviation, then Tab · edit snippets.toml")
+            RichText::new("type the prefix, then Tab · ~/.config/dbreak/snippets.toml")
                 .size(FS_SMALL)
                 .color(p.text_faint),
         );
@@ -484,7 +515,12 @@ impl DBreakApp {
             .filter(|r| r.start == r.end)
             .map(|r| r.end)
             .unwrap_or(usize::MAX);
-        let Some((range, text)) = wsp::expand_at(&c.editor, caret, &self.snippets) else {
+        let Some((range, text)) = crate::snippets::expand_at(
+            &c.editor,
+            caret,
+            crate::snippets::Scope::Sql,
+            &self.snippets,
+        ) else {
             return false;
         };
         let text = text.to_owned();
