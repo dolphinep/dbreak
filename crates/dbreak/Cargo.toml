@@ -1,0 +1,53 @@
+[package]
+name = "dbreak"
+description = "A database IDE in Rust, built by studying how DataGrip behaves (clean-room)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+eframe.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+egui_dock.workspace = true
+egui-phosphor.workspace = true
+egui_plot.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono.workspace = true
+image.workspace = true
+keyring.workspace = true
+toml.workspace = true
+postgres-native-tls.workspace = true
+native-tls.workspace = true
+russh.workspace = true
+resvg.workspace = true
+# V5 dialects: SQLite compiled in (no system library), declared column types.
+rusqlite.workspace = true
+mysql_async.workspace = true
+# Native file dialog for the SQLite file picker (portal on Linux, no GTK).
+rfd.workspace = true
+# V6 assistant: Claude Messages API + Ollama over HTTP (rustls, chunked reads).
+reqwest.workspace = true
+# V6 MCP server: stdio + Streamable HTTP (served with hyper on 127.0.0.1).
+rmcp.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rust_xlsxwriter.workspace = true
+portable-pty.workspace = true
+vt100.workspace = true
+# W2c: COPY FROM STDIN sink (tokio-postgres) and Find in files regex.
+futures-util.workspace = true
+bytes.workspace = true
+regex.workspace = true
+
+[lints]
+workspace = true

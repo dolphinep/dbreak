@@ -34,7 +34,7 @@ mod workspace;
 
 /// The DBreak mark (docs/logo.png), decoded at start for the window icon.
 fn window_icon() -> egui::IconData {
-    let bytes = include_bytes!("../docs/logo.png");
+    let bytes = include_bytes!("../../../docs/logo.png");
     match image::load_from_memory(bytes) {
         Ok(img) => {
             let img = img.into_rgba8();

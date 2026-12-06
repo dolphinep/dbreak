@@ -1670,7 +1670,7 @@ impl DBreakApp {
                     self.execute_at_caret();
                 }
                 "viewer-image" => {
-                    let hex: String = include_bytes!("../../docs/logo-mark.png")
+                    let hex: String = include_bytes!("../../../../docs/logo-mark.png")
                         .iter()
                         .map(|b| format!("{b:02x}"))
                         .collect();
@@ -4960,7 +4960,7 @@ fn find_table_tab<'a>(
 /// The DBreak mark without its tile (docs/logo-mark.png, 256 px), for the
 /// top bar and the About window; the tiled logo is the window icon.
 fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let img = image::load_from_memory(include_bytes!("../../docs/logo-mark.png")).ok()?;
+    let img = image::load_from_memory(include_bytes!("../../../../docs/logo-mark.png")).ok()?;
     let img = img.into_rgba8();
     let (w, h) = img.dimensions();
     let color = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());

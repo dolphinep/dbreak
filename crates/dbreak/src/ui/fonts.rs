@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use egui::{FontData, FontDefinitions, FontFamily};
 
-const INTER: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
-const INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
-const PLEX_MONO: &[u8] = include_bytes!("../../assets/fonts/IBMPlexMono-Regular.ttf");
-const PLEX_THAI: &[u8] = include_bytes!("../../assets/fonts/IBMPlexSansThaiLooped-Regular.ttf");
+const INTER: &[u8] = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf");
+const INTER_SEMIBOLD: &[u8] = include_bytes!("../../../../assets/fonts/Inter-SemiBold.ttf");
+const PLEX_MONO: &[u8] = include_bytes!("../../../../assets/fonts/IBMPlexMono-Regular.ttf");
+const PLEX_THAI: &[u8] =
+    include_bytes!("../../../../assets/fonts/IBMPlexSansThaiLooped-Regular.ttf");
 
 /// The bundled text fonts, for rasterising exports (ERD PNG).
 pub const FONT_FILES: [&[u8]; 4] = [INTER, INTER_SEMIBOLD, PLEX_MONO, PLEX_THAI];

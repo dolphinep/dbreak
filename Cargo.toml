@@ -1,14 +1,16 @@
-[package]
-name = "dbreak"
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
-description = "A database IDE in Rust, built by studying how DataGrip behaves (clean-room)."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dolphinep/dbreak"
 publish = false
 
-[dependencies]
+[workspace.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 egui = "0.38"
 egui_extras = { version = "0.38", default-features = false }
@@ -49,18 +51,18 @@ futures-util = { version = "0.3", default-features = false, features = ["sink"] 
 bytes = "1"
 regex = "1"
 
-[profile.release]
-opt-level = 3
-lto = "thin"
-
-[lints.rust]
+[workspace.lints.rust]
 unsafe_code = "deny"
 unused_qualifications = "warn"
 
-[lints.clippy]
+[workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 dbg_macro = "deny"
 todo = "deny"
 print_stdout = "warn"
 unwrap_used = "warn"
 too_many_arguments = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
