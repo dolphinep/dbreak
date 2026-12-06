@@ -9,6 +9,34 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X9 — data safety, part 1 (7 Dec 2026)
+
+Added:
+- Invariant: DBreak never rewrites the user's SQL silently (`ARCHITECTURE.md`); audit of every
+  place a statement is built or changed in `docs/SAFETY.md`.
+- Row limit by stream cut: console statements are sent byte for byte and DBreak stops reading
+  after the page; "showing first N rows · more available"; Fetch more continues the same cursor.
+  Closing the cursor is transaction-aware (PostgreSQL cancel outside a transaction / drain inside,
+  MySQL `KILL QUERY` from a second connection, SQLite stops stepping).
+- Cancel button in the console toolbar; the log says what cancel means for the session state.
+- Access mode per data source: read-only / read-write / full (`access` in workspace.toml, migrated
+  from `read_only` + group on load; prod defaults to read-only), statement classifier
+  read / lock / DML / DDL + destructive across PostgreSQL, MySQL and SQLite; status bar + explorer
+  badges; 3-way control in Settings → Data sources and the source editor.
+- Commit preview before every grid Submit: each statement with the rows it must affect, a
+  checkbox per statement (unchecked edits stay staged), Copy all. Skippable only for full-access,
+  non-prod sources.
+- Whole-result export asks first ("Export about N rows (≈ size)?", engine EXPLAIN estimate),
+  writes `<name>.partial` and renames when complete, removes it on cancel or error; progress and
+  Cancel in the status bar.
+- MCP `run_query` streams too and returns `applied_limit` + `limit_method`; `list_sources` reports
+  `access`.
+- Demo modes `commit-preview`, `access-modes`, `export-ask`, `more-available` → `x9-*.png`.
+
+Changed:
+- Tables without a primary key or row id refuse grid edits (matching on every column is gone).
+- MySQL sessions set `net_write_timeout = 3600` so an open cursor survives a slow reader.
+
 ### X8 — secrets, connection import, benchmarks (7 Dec 2026)
 
 Added:

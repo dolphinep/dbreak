@@ -145,6 +145,29 @@ the demo databases from `demo/up.sh` (PostgreSQL), `demo/mysql.sh` and
 * **One session = one connection**, requests answered in order.
 * **Every write goes through the prod guard** and, for explorer actions,
   a confirmation dialog.
+* **DBreak never rewrites the user's SQL silently (X9).** A statement typed
+  in a console is sent byte for byte: the row limit is a *stream cut* on
+  the session (DBreak stops reading after N rows and keeps the cursor open
+  for Fetch more), never a `LIMIT` added to the text. The only exceptions,
+  each visible to the user:
+  1. **Statement splitting**: a script is split at `;` and each statement
+     is sent on its own (trimmed, without the separator).
+  2. **`:name` parameters** on engines that bind them become `$1` / `?`
+     placeholders with the values typed in the parameter bar (the
+     inlined form is shown in the log and the result title).
+  3. **App SQL that wraps the user's statement**, always shown in the log
+     (`> …`) before it runs: Count (`select count(*) from (…) t`), Explain
+     (`explain (format json) …` / `explain format=json …` / `explain query
+     plan …`, also used for the export row estimate), column statistics
+     (`select … from (select * from (…) s0 limit 10000) s`).
+
+  SQL that DBreak writes itself (explorer table open, filters, sort, grid
+  DML, DDL from Structure / ERD / generator, export of an explorer table)
+  may carry limits, but they are visible: "LIMIT n added by DBreak" on the
+  result (click = the statement sent), the commit preview for grid DML,
+  the Pending DDL pane before Apply. MCP `run_query` sends the checked
+  statement as written and returns `applied_limit` + `limit_method`.
+  Audit table and access modes: `docs/SAFETY.md`.
 * **Shortcuts only through `dbreak_ui::keymap`**: never a literal chord for
   a command, and never a global keymap (it lives in the egui context).
 * **Secrets (X8).** No password, key or master password is ever written

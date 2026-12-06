@@ -1,0 +1,111 @@
+# Data safety (X9)
+
+What DBreak does to keep your data and your SQL safe: what it sends, how it
+limits rows, how it cancels, which writes each access mode allows, how grid
+edits are committed and how exports are written.
+
+## 1. Your SQL is sent as written
+
+**Invariant:** DBreak never rewrites the user's SQL silently. The full rule
+and its three exceptions are in `ARCHITECTURE.md` → Invariants. Every place
+that builds or changes a statement:
+
+| Where | Whose SQL | What is sent | Visible how |
+|---|---|---|---|
+| Console Run / Run all | user | the statement byte for byte (split at `;`); row limit = stream cut, no `LIMIT` | "showing first N rows · more available" in the result toolbar |
+| Console `:name` parameters (PG, MySQL) | user | `:name` → `$1` / `?` placeholders + typed values | parameter bar; inlined text in the log / title |
+| Console Fetch more / Next page | user | open cursor: nothing is sent, the session reads on. Cursor closed: the statement again, the first rows skipped client-side | "· more exist" when the cursor was closed; tooltip says it re-runs |
+| Console Last page | user | the statement, read to the end | — |
+| Count (`# count`) | app wraps user | `select count(*) from (<sql>) t` (explorer table: `select count(*) from <table> t where …`) | logged `> …` |
+| Explain / Explain analyze | app wraps user | `explain (format json) <sql>` · `explain format=json <sql>` / `explain analyze` · `explain query plan <sql>` | plan tab, logged |
+| Column statistics | app wraps user | `select … from (select * from (<sql>) s0 limit 10000) s` (tables: `tablesample` or `limit`) | "first 10,000 rows" / "~x% sample" note |
+| Explorer table open, filter, sort, pager | app | `select t.* from s.t t [where …] [order by …] offset o limit n+1` (+ `ctid` / `rowid` when there is no PK) | **"LIMIT n added by DBreak"** (click = statement sent + Copy) |
+| `Dialect::paging` | app | only the explorer table path above | same label |
+| Grid Submit | app | one `UPDATE` / `INSERT` / `DELETE` per staged change, keyed by PK / row id, each must affect exactly 1 row | **commit preview** (every statement, rows, checkboxes, Copy all) |
+| Whole-result export | user (console) / app (explorer table) | console: the statement as written; table: the select above without `LIMIT` | export dialog; asks with an estimate when more rows exist than are loaded |
+| Export schema (explorer menu) | app | `select * from s.t` per table | logged |
+| MCP `run_query` | AI client | the single checked read-only statement as written; stream cut at `limit` | JSON `applied_limit`, `limit_method` |
+| MCP `explain` | app wraps client | `Dialect::explain(sql, false)` | tool output |
+| Data generator | app | INSERT script | preview, Open in console / Save .sql, Apply = confirm |
+| Structure tab / ERD Design Apply | app | DDL diff | Pending DDL pane, confirm |
+| DDL viewer | app | catalog queries | read-only tab |
+
+## 2. Row limit = stream cut
+
+Console statements run in `RunMode::Stream`: the driver reads the result as
+it streams in and stops after `page_size` rows. The rest stays on the
+session ("more available"); Fetch more continues the **same** cursor. Any
+other request on that session first closes it, transaction-aware:
+
+| Engine | Outside a transaction | Inside a transaction |
+|---|---|---|
+| PostgreSQL | cancel request (`57014`), the rest is never computed | drain: read and drop the remaining rows (a cancel would abort your transaction) |
+| MySQL | `KILL QUERY` from a second connection (error 1317), then drop the result | same (KILL QUERY ends the statement, not the transaction) |
+| SQLite | the cursor thread stops stepping and finalizes | same |
+
+The log says which happened ("open result closed: the query was stopped on
+the server" / "… inside your transaction: n more rows read and dropped").
+Writes (DML / DDL) are never cut: they run to the end.
+
+The **Cancel** button (stop icon after Run) cancels a running statement the
+same way; its tooltip and the log say what that means for the session
+state, and the status bar keeps showing "transaction open" while one is.
+
+Live evidence (`crates/dbreak-driver/tests/live_stream.rs`, `#[ignore]`,
+demo DBs): `select * from generate_series(1, 10000000)` on PostgreSQL returns
+the first 500 rows in ~0.4 s, Fetch more in 0 ms, cut + next statement in
+~75 ms, and `pg_stat_activity` shows the backend `idle` running the next
+query afterwards. In a transaction the cut drains 199,499 rows and the
+transaction stays usable. MySQL: first 500 rows ~1.5 s, the query is in the
+processlist before the cut and gone after. SQLite runs in the normal test
+suite.
+
+## 3. Access modes
+
+Per data source, `access = "read-only" | "read-write" | "full"` in
+`workspace.toml` (old files: `read_only = true` → read-only, prod group →
+read-only, else full; the new field is written on the next save). New prod
+sources default to read-only.
+
+| Statement class | read-only | read-write | full |
+|---|---|---|---|
+| Read (`SELECT`, `SHOW`, `EXPLAIN` without ANALYZE, …) | runs | runs | runs |
+| Lock (`SELECT … FOR UPDATE / SHARE`, `LOCK IN SHARE MODE`) | refused (it is a write) | runs | runs |
+| DML (`INSERT` / `UPDATE` / `DELETE` / `MERGE`, `COPY … FROM`, `CALL`, CTE with DML, `EXPLAIN ANALYZE` of DML) | refused | confirm (always) | runs; destructive asks |
+| DDL / admin (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `GRANT`, `SET GLOBAL`, `PRAGMA x = …`, …) | refused | refused | runs; destructive asks |
+
+Destructive = `DROP`, `TRUNCATE`, `UPDATE` / `DELETE` without `WHERE`.
+Read-only is enforced twice: the server session is read-only where the
+engine allows it (PostgreSQL `default_transaction_read_only`, MySQL `SET
+SESSION TRANSACTION READ ONLY`, SQLite a read-only open / `PRAGMA query_only`) and DBreak refuses the statement before it
+is sent. "Allow writes" opens a temporary write window (full) on a guarded
+source. The mode shows in the status bar (READ-ONLY / READ-WRITE / FULL
+ACCESS / writes open) and as an RO / RW badge in the explorer; change it in
+Settings → Data sources or the source editor.
+
+## 4. Committing grid edits
+
+Every Submit opens the **commit preview**: each statement the staged edits
+become (DELETE, UPDATE, INSERT, in that order) with the rows it must affect,
+a checkbox per statement and **Copy all**. Submit sends the checked ones in
+one transaction; if any statement affects a different number of rows,
+everything is rolled back. Unchecked edits stay staged (the page is patched
+in place instead of reloaded). Only a `full` source outside prod with
+"commit grid edits without the preview" on skips it (the W1a confirmation
+for deletes / multi-row updates still applies).
+
+Tables without a primary key and without a row id (`ctid`, `rowid`) refuse
+grid edits: "has no primary key, so DBreak cannot tell its rows apart".
+Matching rows on every column was removed — duplicates would be hit.
+
+## 5. Exporting all rows
+
+Export → Whole result asks first when more rows exist than are loaded:
+"Export about 1,204,000 rows (≈ 310 MB)? Only 500 are loaded now." The
+estimate is the engine's (`EXPLAIN`: PostgreSQL Plan Rows, MySQL rows per
+scan; SQLite gives none and the dialog says so), the size is the loaded
+rows rendered in the chosen format. Inside a PostgreSQL transaction no
+EXPLAIN is sent (an error would abort it). The file is written as
+`<name>.partial` and renamed when complete; Cancel or an error removes it.
+Progress (rows of ~estimate, %) and Cancel show in the status bar and above
+the result.

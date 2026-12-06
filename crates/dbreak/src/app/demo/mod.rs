@@ -7,6 +7,7 @@ use super::*;
 /// two in step); `ddl:<table>` and `table:<name>` take a parameter.
 pub(super) const MODES: &[&str] = &[
     "about",
+    "access-modes",
     "aggregate",
     "ai-error",
     "ask-result",
@@ -15,6 +16,7 @@ pub(super) const MODES: &[&str] = &[
     "chart",
     "cheat-sheet",
     "colstats",
+    "commit-preview",
     "compare",
     "complete",
     "confirm",
@@ -35,6 +37,7 @@ pub(super) const MODES: &[&str] = &[
     "explain-compare",
     "explain-graph",
     "export",
+    "export-ask",
     "export-migration",
     "fetch-more",
     "filter",
@@ -58,6 +61,7 @@ pub(super) const MODES: &[&str] = &[
     "menus",
     "menus:source",
     "migrations",
+    "more-available",
     "multicursor",
     "mysql",
     "newrow",
@@ -401,6 +405,15 @@ impl DBreakApp {
         // replies (FakeProvider: no network, no key).
         if matches!(mode.as_str(), "assistant" | "ai-error" | "settings-ai") {
             self.assistant_demo(&mode);
+            return;
+        }
+        // X9 demos (nothing is written; see `x9_demo`).
+        if matches!(
+            mode.as_str(),
+            "commit-preview" | "access-modes" | "export-ask" | "more-available"
+        ) {
+            self.x9_demo(&mode);
+            ctx.request_repaint();
             return;
         }
         // X6 "fetch-more": public.orders, then Fetch more twice (rows
@@ -1184,6 +1197,98 @@ impl DBreakApp {
         if mode == "submit" {
             self.submit_checked(tab, true, None);
             self.demo_state = 2;
+        }
+    }
+
+    /// X9 demos. `commit-preview`: three edits staged on public.menu, then
+    /// the commit preview with the DELETE unchecked (nothing is sent).
+    /// `access-modes`: Settings → Data sources with the mode per source.
+    /// `export-ask`: public.orders (200 of many rows loaded), Export → Whole
+    /// result → the "export about N rows ≈ size?" question.
+    /// `more-available`: a 10,000,000-row generate_series cut at 500 rows.
+    fn x9_demo(&mut self, mode: &str) {
+        let ready = |app: &Self| {
+            app.consoles[app.active]
+                .tabs
+                .last()
+                .is_some_and(|t| t.page.is_some() && !t.running)
+        };
+        let last = |app: &Self| app.consoles[app.active].tabs.len().saturating_sub(1);
+        match (mode, self.demo_state) {
+            ("access-modes", 0) if !self.tables().is_empty() => {
+                self.open_settings(Some(settings_page::Page::DataSources));
+                self.show_log = false;
+                self.tool_collapse = Some(Some(true));
+                self.demo_state = 3;
+            }
+            ("more-available", 0) if self.consoles[self.active].connected => {
+                let c = &mut self.consoles[self.active];
+                c.editor = "-- ten million rows: DBreak reads the first page and stops\n\
+                            select n, md5(n::text) as hash\n\
+                            from generate_series(1, 10000000) as n;\n"
+                    .into();
+                c.cursor = Some(70..70);
+                self.execute_at_caret();
+                self.demo_state = 1;
+            }
+            ("more-available", 1) if self.demo_ready_tab().is_some() => self.demo_state = 3,
+            ("commit-preview" | "export-ask", 0) if !self.tables().is_empty() => {
+                self.page_size = 200;
+                let table = if mode == "export-ask" {
+                    "orders"
+                } else {
+                    "menu"
+                };
+                self.open_table("public".into(), table.into());
+                self.demo_state = 1;
+            }
+            ("commit-preview", 1)
+                if ready(self) && self.consoles[self.active].tabs[last(self)].pk.is_some() =>
+            {
+                let i = last(self);
+                let t = &mut self.consoles[self.active].tabs[i];
+                let page = t.page.as_ref().expect("page");
+                let price = page.columns.iter().position(|c| c.name == "price");
+                let name = page.columns.iter().position(|c| c.name == "name");
+                let end = page.rows.len().saturating_sub(1);
+                if let Some(c) = price {
+                    set_cell(t, 0, c, Some("99.50".into()));
+                }
+                if let Some(c) = name {
+                    set_cell(t, 1, c, Some("ข้าวไข่เจียว".into()));
+                }
+                delete_row(t, end);
+                self.submit_checked(i, false, None);
+                if let Some(cp) = self.commit_preview.as_mut()
+                    && let Some(d) = cp
+                        .items
+                        .iter_mut()
+                        .find(|it| matches!(it.origin, Origin::Delete(_)))
+                {
+                    d.on = false;
+                }
+                self.demo_state = 3;
+            }
+            ("export-ask", 1) if ready(self) => {
+                let i = last(self);
+                let uid = self.consoles[self.active].tabs[i].uid;
+                let mut dlg = export_dialog::ExportDialog::new(uid);
+                dlg.scope = export_dialog::Scope::Whole;
+                let ci = self.active;
+                self.begin_export_ask(ci, i, &mut dlg, &export::Format::Csv, true);
+                self.export_dlg = Some(dlg);
+                self.demo_state = 2;
+            }
+            ("export-ask", 2)
+                if self
+                    .export_dlg
+                    .as_ref()
+                    .and_then(|d| d.ask.as_ref())
+                    .is_some_and(|a| a.estimate.is_some()) =>
+            {
+                self.demo_state = 3;
+            }
+            _ => {}
         }
     }
 

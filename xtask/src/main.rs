@@ -230,6 +230,12 @@ const SHOTS: &[Shot] = &[
     s("settings-security", "x8-settings-security", PG),
     // X8: "LIMIT 500 added by DBreak" in the toolbar of an explorer table
     s("fetch-more", "x8-limit-label", PG),
+    // X9: data safety (nothing is written: the preview is not submitted,
+    // the export is not started)
+    s("commit-preview", "x9-commit-preview", PG),
+    s("access-modes", "x9-access-modes", PG),
+    s("export-ask", "x9-export-ask", PG),
+    s("more-available", "x9-more-available", PG),
     // X6b: the three UI fonts on the same table
     env(
         s("table:menu", "x6b-font-inter", PG),

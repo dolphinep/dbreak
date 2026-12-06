@@ -101,6 +101,10 @@ impl DBreakApp {
                         "pinned",
                         "chart",
                         "ask-result",
+                        "commit-preview",
+                        "access-modes",
+                        "export-ask",
+                        "more-available",
                     ]
                     .contains(&m) =>
             {

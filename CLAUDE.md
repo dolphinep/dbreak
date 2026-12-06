@@ -257,6 +257,14 @@ The MCP server stays keychain/memory only. `connimport/` = pure DataGrip / DBeav
 `x8-limit-label` = `fetch-more`. Bench switches `DBREAK_EXIT_AFTER_FIRST_FRAME`, `DBREAK_BENCH_TABLE|PAGE|FETCH|FRAMES`
 (`BENCHMARKS.md`). `cargo xtask dist [--bin path]` → `.app` / `.zip` / `.dmg` + sha256; `packaging/homebrew/dbreak.rb`
 is a template — never publish, tag or push a tap.
+**X9 data safety (`docs/SAFETY.md`):** never add a `LIMIT` or otherwise change a console statement — the row
+limit is `RunMode::Stream` (driver `fetch_more` / `close_cursor`, `Request::CloseCursor`, `Response::CursorClosed`);
+any new place that builds SQL goes into the SAFETY.md audit table and shows what it sent. `sql::Class` (effect read /
+lock / DML / DDL + destructive) via `Dialect::class_of`; `AccessMode` (`access` in workspace.toml) `allows` /
+`confirms`. Grid Submit → `CommitPreview` (`views/commit_preview.rs`, `build_dml_tagged` + `Origin`,
+`apply_submitted` for partial submits). Exports write `driver::partial_path` then rename. Live tests
+`crates/dbreak-driver/tests/live_stream.rs` (PG / MySQL `#[ignore]`). Demos `commit-preview`, `access-modes`,
+`export-ask`, `more-available` → `x9-*.png`; nothing is written.
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no

@@ -166,6 +166,43 @@ fn scope_rows(t: &ResultTab, scope: Scope) -> (Vec<db::Column>, Vec<Vec<Option<S
 }
 
 impl DBreakApp {
+    /// X9: ask before a whole-result export: the engine's estimate (EXPLAIN
+    /// on the session, answered through `Aux::ExportEstimate`) and the size
+    /// of one loaded row in `format`.
+    pub(super) fn begin_export_ask(
+        &mut self,
+        ci: usize,
+        ti: usize,
+        dlg: &mut ExportDialog,
+        format: &Format,
+        downloads: bool,
+    ) {
+        let t = &self.consoles[ci].tabs[ti];
+        let uid = t.uid;
+        let (columns, rows) = scope_rows(t, Scope::Page);
+        let size = export::render(format, &dlg.opts, &columns, &rows)
+            .map(|b| b.len())
+            .unwrap_or(0);
+        let loaded = rows.len();
+        let d = self.dialect_of(ci);
+        let explain = d.explain(&t.base_select(d), false);
+        // PostgreSQL aborts a transaction on any error: no EXPLAIN there.
+        let in_tx = self.consoles[ci].in_tx && d.error_aborts_tx();
+        let asked = match explain {
+            Some(sql) if !in_tx => {
+                self.send_aux(ci, sql, navigate::Aux::ExportEstimate { uid });
+                None
+            }
+            _ => Some(None),
+        };
+        dlg.ask = Some(ExportAsk {
+            estimate: asked,
+            loaded,
+            bytes_per_row: size as f64 / loaded.max(1) as f64,
+            downloads,
+        });
+    }
+
     pub(super) fn open_export_dialog(&mut self, result: u64) {
         self.export_dlg = Some(ExportDialog::new(result));
     }
@@ -468,32 +505,12 @@ impl DBreakApp {
         // X9: more rows exist than are loaded: ask first, with the engine's
         // estimate and the size it means in this format.
         let to_file = downloads || dlg.dest == Dest::File;
-        let t = &self.consoles[ci].tabs[ti];
-        let more = t.page.as_ref().is_some_and(|pg| !pg.precise);
+        let more = self.consoles[ci].tabs[ti]
+            .page
+            .as_ref()
+            .is_some_and(|pg| !pg.precise);
         if dlg.scope == Scope::Whole && to_file && more && !matches!(go, Go::Confirmed) {
-            let (columns, rows) = scope_rows(t, Scope::Page);
-            let size = export::render(&format, &dlg.opts, &columns, &rows)
-                .map(|b| b.len())
-                .unwrap_or(0);
-            let loaded = rows.len();
-            let explain = self
-                .dialect()
-                .explain(&t.base_select(self.dialect()), false);
-            // PostgreSQL aborts a transaction on any error: no EXPLAIN there.
-            let in_tx = self.consoles[ci].in_tx && self.dialect().error_aborts_tx();
-            let asked = match explain {
-                Some(sql) if !in_tx => {
-                    self.send_aux(ci, sql, navigate::Aux::ExportEstimate { uid });
-                    None
-                }
-                _ => Some(None),
-            };
-            dlg.ask = Some(ExportAsk {
-                estimate: asked,
-                loaded,
-                bytes_per_row: size as f64 / loaded.max(1) as f64,
-                downloads,
-            });
+            self.begin_export_ask(ci, ti, &mut dlg, &format, downloads);
             self.export_dlg = Some(dlg);
             return;
         }
