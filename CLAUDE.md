@@ -34,7 +34,7 @@ demo/up.sh                                  # demo Postgres in Docker + seed
 PGHOST=127.0.0.1 PGPORT=55439 PGUSER=breakfast PGPASSWORD=breakfast PGDATABASE=breakfast cargo run --release
 ```
 Dev switches (`README.md` → Run): `DBREAK_AUTORUN=1`, `DBREAK_EDITOR="…"`,
-`DBREAK_SCREENSHOT=path.png`, `DBREAK_THEME=light|dark`,
+`DBREAK_SCREENSHOT=path.png`, `DBREAK_THEME=<theme id>` (old `light|dark` still work),
 `DBREAK_DEMO=stage|submit|table:<t>|ddl:<t>|complete|history|plan|chain|palette` (W2c: `import|find|goto|goto-col`),
 V2: `sort|newrow|transpose|record|viewer|viewer-image|filter|export|fk`;
 `DBREAK_EXPORT_DIR=dir` for whole-result exports (shoot `export` with it).
@@ -157,6 +157,22 @@ X3 (ERD relations): design FKs carry `cardinality` / `parent_required` (mirrors 
 (wishlists junction collapsed to N:M → `x3-nm.png`), `erd-path` (customers + products, path + JOIN → `x3-path.png`),
 `erd-present` (present mode at orders → `x3-present.png`); all read-only, nothing saved. The live design tests now
 also apply a 1:1 relation and a junction table.
+X2 (themes + shell): themes are data — `crates/dbreak/src/theme/` (pure: `mod.rs` TOML parse / write with `base`
+layering, `checks()` WCAG pairs, user folder scan + load; `vscode.rs` VS Code `.json` / `.tmTheme` import; `plist.rs`),
+11 presets in `assets/themes/*.toml` (embedded; regenerate with `python3 assets/themes/gen_presets.py`, which nudges
+third-party colours to AA and writes the changes into each header — keep those MIT credits; format + licences in
+`docs/THEMES.md`). `crates/dbreak/src/ui/tokens.rs` is now a thin view: `Palette { ui, syntax, grid, term }` derefs to the
+UI colours (`p.bg`, `p.syntax.keyword`, `p.grid.null`, `p.term.ansi`), the active palette sits in a global (`active()`),
+palettes are interned (leaked once per distinct palette) so `&'static Palette` still works; `Appearance` (density, font
+sizes, focus ring) likewise. `crates/dbreak/src/app/appearance.rs`: active theme, Follow OS pair, hot reload (mtime poll ≤ 1/s
+in `themes_tick`), `save_user_theme`, import; `crates/dbreak/src/app/settings_page.rs`: Settings tab (`Tab::Settings`, ⌘, =
+`Cmd::Settings`) + theme editor; `crates/dbreak/src/app/welcome.rs`: Welcome tab (`Tab::Welcome`, first run without sources) +
+cheat sheet (`Cmd::CheatSheet`, ⌘?). settings.json gains `theme` (an id), `follow_os`, `theme_dark`, `theme_light`,
+`appearance`, `top_bar` (`slim` default: `shell::run_controls` drawn in the console toolbar; `classic` = top bar). Never
+hard-code a colour: add a role to the theme tables (and every preset via the generator). Demos `settings`,
+`theme-editor` (nothing saved), `welcome` (ignores PG*), `cheat-sheet` → `x2-*.png`; `v1-shell-light`, `x2-catppuccin`,
+`x2-dracula` = `DBREAK_AUTORUN=1` + `DBREAK_THEME=dbreak-light|catppuccin-mocha|dracula`. Demo / screenshot runs never read
+or write `~/.config/dbreak/themes`.
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
@@ -182,7 +198,7 @@ CI: `.github/workflows/ci.yml` (3 OS, Windows may fail); `release.yml` is a draf
 `xtask/src/main.rs` `SHOTS` as well as below. Paths below are relative to the repo root.
 
 ## Layout
-`crates/dbreak/src/main.rs` (window, icon) · `crates/dbreak/src/ui/` (design system: `tokens.rs` colours/spacing/themes,
+`crates/dbreak/src/main.rs` (window, icon) · `crates/dbreak/src/theme/` (X2 theme engine, pure) · `crates/dbreak/src/ui/` (design system: `tokens.rs` palette view / spacing / appearance,
 `fonts.rs`, `widgets.rs`, `toast.rs`, `palette.rs` command palette) · `crates/dbreak/src/app/mod.rs` (app state,
 consoles, result view, explorer, history, demo driver) · `crates/dbreak/src/app/shell.rs` (top/activity/status
 bars, egui_dock layout (W1b: editor area + tool window, layout migration) + persistence, palette actions) · `crates/dbreak/src/app/grid.rs` (data grid incl. the W1b transposed grid, plan view,

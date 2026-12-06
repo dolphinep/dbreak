@@ -9,6 +9,12 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X2 — docs
+- `docs/THEMES.md`: file format, every token, contrast rules, VS Code
+  mapping table, preset list with licences and AA adjustments.
+- README features / switches, `docs/PLAN.md` X2 row, `CLAUDE.md`,
+  `docs/devlog.md`.
+
 ### X2 — slim top bar, focus rings, Welcome, cheat sheet
 - Setting `top_bar = slim | classic` (settings.json, Settings → Appearance;
   default slim). Slim: Run / Explain / Explain analyze / Auto-Manual /

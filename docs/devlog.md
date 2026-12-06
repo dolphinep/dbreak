@@ -1,5 +1,69 @@
 # DBreak devlog (DataFastz until 5 Dec 2026)
 
+## X2 — theme engine + shell (Dec 2026)
+
+Goal from the v4 plan: themes as data (presets + your own files + VS Code
+import), a Settings tab with a theme editor, and a slimmer shell. Five
+commits: theme engine `4680dd8`, VS Code import `1f6bd69`, Settings tab +
+theme editor `241ac27`, slim top bar + Welcome `aed0ae9`, docs (this one).
+
+- **`&'static Palette` everywhere.** Until X2 the two palettes were
+  `const`s and ~70 call sites held `&'static Palette`. Rather than thread a
+  lifetime through all of them, the active palette is *interned*: each
+  distinct palette is leaked once into a `HashMap<Palette, &'static
+  Palette>` behind a lock, and `pal(ui)` returns the current one. Cheap for
+  switching presets (11 entries at most), but the theme editor makes a new
+  palette per colour-picker drag step, so a long editing session leaks a
+  few hundred small structs. Acceptable for now; a generation-counted
+  `Arc` swap is the clean fix if it ever matters.
+- **Hot reload without a watcher crate.** `themes_tick` runs every frame
+  but only scans `~/.config/dbreak/themes` (paths + mtimes, no reads) once
+  a second, and only asks egui for a repaint every second while a user
+  theme is active or Settings is open — an idle app with a preset stays
+  idle. A changed fingerprint reloads every user file; the active theme is
+  replaced in place, or falls back to DBreak Dark / Light if its file went
+  away. Saving from the theme editor rescans first, so the next poll does
+  not see its own write as a change. While the editor previews a working
+  copy, reloads never overwrite it.
+- **Third-party palettes fail our own contrast test.** Copied straight,
+  many original colours miss AA on DBreak's backgrounds, so the generator
+  nudges them; even then the first run of `every_preset_passes_contrast`
+  failed Solarized Dark (body text on `surface2`, 4.11:1), a pair the
+  generator did not check yet. It now nudges lightness
+  until each pair passes (4.52 / 3.02 targets so rounding to hex cannot
+  undo it) and writes every change into the file header. So "Solarized
+  Light" is Solarized-shaped, not pixel-identical — 28 colours moved.
+- **Round trips.** egui stores colours premultiplied, so a naive
+  `#RRGGBBAA` → `Color32` → hex can come back a unit off for low alphas,
+  and "save a copy, load it back" would give a different theme.
+  `color_hex` searches for the straight colour that premultiplies to the
+  exact stored value; the round-trip test is exact for every preset.
+- **One test that lied.** The TOML round trip passed a resolver that knew
+  no base themes, so partial files failed with "unknown base theme"; the
+  test now uses the built-in resolver, the same one the app uses.
+- **Dead code vs. one commit per deliverable.** The import functions were
+  written with the engine, but clippy's dead-code lint (with `-D
+  warnings`) failed D1 until they had callers — they were held back to D2.
+- **Screenshots.** The first Settings shots had a squashed hex field (a
+  singleline `TextEdit` takes the remaining width in a horizontal layout;
+  `add_sized` fixed it) and the page cramped above an empty tool window
+  (the demo now folds it). The Welcome shot first showed the New data
+  source dialog on top: a source-less start used to open it by itself, and
+  now shows Welcome instead.
+- **Slim bar.** Run / Explain / Auto-Manual moved into the console
+  toolbar via one shared `run_controls`; the source picker was already
+  there, so the top bar lost its source chip and centres the ⌘K box
+  (width measured when drawn, kept a frame). `classic` keeps the old bar.
+- **Timings.** The whole workspace test suite runs in ~0.4 s (351 + 16
+  tests; the 14 theme tests parse all 11 presets several times). Switching
+  themes is a palette swap plus `ctx.set_style` on both egui theme slots —
+  no visible delay; the terminal reads its colours every frame, so a
+  running shell recolours at once. Each screenshot run (release build
+  cached) takes a few seconds, one at a time.
+- Not done from §4.2: the 2 px accent line on the active panel's tab
+  strip; the focus ring skips large widgets (editor, grid) because arrows
+  inside them are not navigation.
+
 ## X3 — ERD relation editing on the line (Dec 2026)
 
 Owner's feedback (6 Dec): "in ERD design I can't find where to change a

@@ -36,8 +36,20 @@ at a time.
   `1:N` label to change cardinality, required, on delete, columns, or make
   it many-to-many), find the join path between two tables, design lint,
   present mode, schema compare with a migration script.
+- **Themes:** 11 presets (DBreak Dark / Light, High Contrast, Catppuccin
+  ×4, Dracula, Solarized ×2), your own TOML themes hot-reloaded without a
+  restart, VS Code / TextMate theme import, a theme editor with live preview
+  and WCAG contrast badges, Follow the OS, density and font sizes
+  (`docs/THEMES.md`).
+- **Shell:** Settings as a tab (⌘,), a slim top bar (Run / Explain in the
+  console toolbar; `classic` keeps the old layout), keyboard focus rings, a
+  Welcome tab on first run and a ⌘? shortcut cheat sheet.
 - **Around it:** a built-in terminal, an assistant (Claude API or local
   Ollama) that never runs anything by itself, and a read-only MCP server.
+
+![DBreak Light](docs/screenshots/v1-shell-light.png)
+
+![The theme editor: a copy of DBreak Dark previewing live, with contrast badges](docs/screenshots/x2-theme-editor.png)
 
 ![Results with a chart view](docs/screenshots/w4-chart.png)
 
@@ -83,7 +95,7 @@ PGHOST=localhost PGPORT=5432 PGUSER=me PGPASSWORD=secret PGDATABASE=mydb cargo r
 Developer switches: `DBREAK_AUTORUN=1` runs the console once after connecting,
 `DBREAK_EDITOR="select …"` presets the console text,
 `DBREAK_SCREENSHOT=path.png` saves a frame once results arrive and quits,
-`DBREAK_THEME=light|dark` overrides the saved theme,
+`DBREAK_THEME=<id>` (any preset or user theme id; `light` / `dark` still work) overrides the saved theme,
 `DBREAK_DEMO=stage|submit|table:<name>|ddl:<name>|complete|history|plan|chain|palette` scripts grid
 edits / an explorer-opened table / a DDL tab / the completion popup / a second console with the history panel and a parameter prompt / an explain-analyze plan / a failing chain with results in editor / the command palette (used for the screenshots in `docs/` and smoke tests).
 V2 adds `sort|newrow|transpose|record|viewer|viewer-image|filter|export|fk` (the `v2-*.png` shots; `fk` tries a delete that a foreign key refuses, and is rolled back),
@@ -99,6 +111,7 @@ W1b adds `layout` (three tables beside the console, a result in the bottom pane,
 W2a adds `terminal` (an in-app tab for a prod copy of the env source: `psql` connects from the environment, then `\dt`; it needs `psql` on PATH or Homebrew's `libpq`) and `terminal-colors` (the colour test) — the `w2-*.png` shots; both run `/bin/sh` with a plain prompt in a folder under the temp dir, never your shell's rc files. The V6 popup shot `v6-terminal.png` is kept as it was.
 W2b adds `menus` (a table's right-click menu held open → `w2-menu-table.png`), `menus:source` (→ `w2-menu-source.png`), `menus:schema`, `menus:column` and `menus:rename` (Rename public.menu → menus stops at the confirmation dialog; nothing runs); `DBREAK_TITLEBAR=native|custom` picks the title bar for one run (`w2-titlebar.png` = `DBREAK_AUTORUN=1`, no demo).
 W2c adds `import` (the Import window on `demo/import-sample.csv`, new table `public.import_sample`; nothing is imported → `w2-import.png`), `find` (usages of `menu.price` in the Find tab → `w2-find.png`), `goto` (palette with `price` → `w2-goto.png`) and `goto-col` (`shop.reviews.body` opened from Go to → `w2-goto-col.png`); `find` / `goto` want `demo/seed-w2c.sql` (loaded by `demo/up.sh`).
+X2 adds `settings`, `theme-editor` (nothing saved), `welcome` (ignores `PG*`: a first run with no source) and `cheat-sheet`; `DBREAK_THEME=<id>` picks any theme id for one run (`v1-shell-light`, `x2-catppuccin`, `x2-dracula` are `DBREAK_AUTORUN=1` with `dbreak-light`, `catppuccin-mocha`, `dracula`).
 X1 adds `suggest-join`, `suggest-where`, `filter-row`, `filter-values`, `aggregate` and `paste-rows` (the `x1-*.png` shots; `paste-rows` only stages rows, nothing is submitted).
 The pre-rename `DATAFASTZ_*` names are still read when the `DBREAK_*` one is unset (deprecated; a line in Output says so).
 `--workspace <name>` (or `-w`) opens a workspace other than `default`; `--mcp` runs the MCP server on stdio instead of the window.
@@ -106,7 +119,7 @@ The pre-rename `DATAFASTZ_*` names are still read when the `DBREAK_*` one is uns
 The SSH tunnel has a live test that is ignored by default:
 `DBREAK_TEST_SSH=user@host:port DBREAK_TEST_SSH_KEY=path PG…=… cargo test ssh_tunnel_live -- --ignored`.
 
-Keys: Cmd+Enter run (in a result: Submit) · Cmd+I assistant: write a query · Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close result · Cmd+Shift+H history · Cmd+Shift+E explain · Cmd+Shift+O output · Cmd+J collapse / expand the tool window · Ctrl+Space complete.
+Keys: Cmd+? (Cmd+Shift+/) every shortcut · Cmd+, settings · Cmd+Enter run (in a result: Submit) · Cmd+I assistant: write a query · Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close result · Cmd+Shift+H history · Cmd+Shift+E explain · Cmd+Shift+O output · Cmd+J collapse / expand the tool window · Ctrl+Space complete.
 In an ERD: F fit (the selection, if any) · + / - zoom · Esc clear selection · ctrl+scroll / pinch zoom · shift-click add to selection · two tables selected = join path + Copy JOIN · Cmd+Alt+P present (← / → tables, Esc exits). Design mode: click a line or its `1:N` label to edit it · R new relation · Enter edit the selected line · 1 / 2 / 3 = 1:1 / 1:N / N:M and N = required while it is open · Shift+F flip · Tab / Shift+Tab walk the lines of a table.
 In a result: Cmd+F find · Cmd+C copy as TSV · Cmd+V paste cells · Cmd+Shift+V paste as new rows · Cmd+Alt+F filter row · Cmd+A select all · Enter cell viewer · Cmd+N new row · Cmd+Delete delete rows · arrows / Shift+arrows move / extend.
 
@@ -123,6 +136,7 @@ and `docs/PLAN.md` for what is next.
 - `ARCHITECTURE.md` — code map, data flow, invariants.
 - `CONTRIBUTING.md` — toolchain, quality gate, demo databases, screenshots.
 - `SECURITY.md` — reporting a vulnerability, threat notes.
+- `docs/THEMES.md` — theme file format, tokens, VS Code import, preset licences.
 - `docs/devlog.md` — the build diary behind the videos.
 
 ## Fonts
