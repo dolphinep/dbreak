@@ -1,0 +1,22 @@
+[package]
+name = "dbreak-ui"
+description = "DBreak's design system on egui: tokens, fonts, icons, widgets, theme engine, keymap, SQL highlighting and the ER diagram canvas."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dbreak-core.workspace = true
+dbreak-erd.workspace = true
+egui.workspace = true
+egui-phosphor.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

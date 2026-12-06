@@ -13,11 +13,10 @@ use dbreak_core::{
 use dbreak_driver as driver;
 use dbreak_erd::{datagen, erd};
 use dbreak_mcp as mcp;
+use dbreak_ui as ui;
+use dbreak_ui::{keymap, theme};
 
 mod app;
-mod keymap;
-mod theme;
-mod ui;
 
 /// The DBreak mark (docs/logo.png), decoded at start for the window icon.
 /// The first window size: 1280×820, or `DBREAK_WINDOW=1180x820` (X6b, for

@@ -1073,7 +1073,8 @@ mod tests {
     #[test]
     fn color_table() {
         let dark = &crate::ui::tokens::dark().term.ansi;
-        let light = &crate::ui::tokens::light().term.ansi;
+        let light_pal = Palette::of_theme(crate::theme::fallback(crate::theme::Kind::Light));
+        let light = &light_pal.term.ansi;
         assert_eq!(indexed(1, dark), dark[1]);
         assert_eq!(indexed(9, light), light[9]);
         assert_ne!(dark[1], light[1]);

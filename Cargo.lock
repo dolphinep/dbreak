@@ -969,6 +969,7 @@ dependencies = [
  "dbreak-erd",
  "dbreak-mcp",
  "dbreak-term",
+ "dbreak-ui",
  "ecolor",
  "eframe",
  "egui",
@@ -1108,6 +1109,20 @@ dependencies = [
  "portable-pty",
  "tracing",
  "vt100",
+]
+
+[[package]]
+name = "dbreak-ui"
+version = "0.1.0"
+dependencies = [
+ "dbreak-core",
+ "dbreak-erd",
+ "egui",
+ "egui-phosphor",
+ "serde",
+ "serde_json",
+ "toml",
+ "tracing",
 ]
 
 [[package]]
