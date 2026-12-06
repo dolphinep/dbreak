@@ -72,7 +72,12 @@ Bench switches (`BENCHMARKS.md`; they print `dbreak bench: …` on stderr and ne
 `DBREAK_EXIT_AFTER_FIRST_FRAME=1` quits after the first frame (launch time),
 `DBREAK_BENCH_TABLE=schema.table` opens a table once the schema is loaded, `DBREAK_BENCH_PAGE=n` sets the page size,
 `DBREAK_BENCH_FETCH=n` presses Fetch more until `n` rows are loaded and then idles (read the RSS, kill the PID),
-`DBREAK_BENCH_FRAMES=n` reports the CPU time of `n` frames with the AccessKit tree off and then on, and quits.
+`DBREAK_BENCH_FRAMES=n` reports the CPU time of `n` frames with the AccessKit tree off and then on, and quits
+(after `DBREAK_BENCH_FETCH` rows when both are set).
+X9 (2): `DBREAK_BENCH_ORDER=column` sorts the bench table (by the primary key → keyset paging),
+`DBREAK_BENCH_FIND=text` opens Find in the result before the frames are sampled,
+`DBREAK_BENCH_STARTUP=1` prints the time of each startup step.
+`cargo xtask bench [--quick] [--debug] [--bin path]` runs them all and prints the `BENCHMARKS.md` table.
 
 ## Adding a demo or screenshot
 

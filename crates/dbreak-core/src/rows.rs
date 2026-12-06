@@ -1223,6 +1223,7 @@ mod tests {
         }
         r.shrink_to_fit();
         let per_row = r.heap_bytes() / n;
+        eprintln!("packed 10-column row: {per_row} bytes");
         assert_eq!(
             r.lane_kinds(),
             [

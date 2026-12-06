@@ -9,6 +9,32 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X9 (2) — speed (7 Dec 2026)
+
+Added:
+- Packed row store (`dbreak-core/src/rows.rs`): result rows in 4,096-row chunks with one lane per
+  column; integers, floats and timestamps that print back exactly are stored typed, other values
+  as text in one byte buffer with offsets, NULL as a bitmap. 45–53 B per row (100k / 1M rows)
+  instead of one `String` per cell; cells are read as borrowed text.
+- Keyset Fetch more: an explorer table sorted by its primary key fetches the next page after the
+  last loaded key (`Dialect::keyset_after`) instead of `OFFSET`; other pages show "OFFSET n" with
+  its cost.
+- An open console result is closed after 5 minutes unread (Settings → Editor → Close open result:
+  1 / 5 / 15 / 60 min or never); the log says so and Fetch more re-runs the statement.
+- `cargo xtask bench` prints the `BENCHMARKS.md` table; bench switches `DBREAK_BENCH_ORDER`,
+  `DBREAK_BENCH_FIND`, `DBREAK_BENCH_STARTUP`.
+
+Changed:
+- PostgreSQL inside a transaction: a cut read gets `SAVEPOINT dbreak_cut` first, so closing it
+  cancels and rolls back to the savepoint (~40 ms for a 10M-row read) instead of reading every
+  remaining row.
+- The results view no longer clones the whole page every frame; display order and Find matches
+  are cached. 1M rows via Fetch more: 99 s → 11 s (OFFSET) / 3.3 s (keyset); 100k console rows:
+  15.2 s → 0.34 s; RSS at 1M rows 1.52 GB → 0.70 GB; Find open at 100k rows 51 → 0.5 ms per frame.
+- Theme presets are parsed one at a time on demand; only the newest 500 history lines are decoded.
+- dist builds dependencies at `opt-level = "s"` (ours and egui at 3): 35.2 → 31.0 MB, same frame
+  time. Release no longer links std's debug info (63.8 → 61.3 MB).
+
 ### X9 — data safety, part 1 (7 Dec 2026)
 
 Added:

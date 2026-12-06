@@ -173,7 +173,7 @@ fn psql(sql: &str) -> Result<(), String> {
 }
 
 fn mb(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    format!("{:.1} MB", bytes as f64 / 1_000_000.0)
 }
 
 pub fn bench(args: &[String]) -> Result<(), String> {

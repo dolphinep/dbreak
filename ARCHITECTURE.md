@@ -55,7 +55,11 @@ prints the graph with line counts and fails if a rule below is broken.
 ```
 
 * `crates/dbreak-core` — pure logic, data in / data out, most unit tests:
-  `model` (engine, column / page / table types), `dialect` (the `Dialect`
+  `model` (engine, column / page / table types), `rows` (X9 (2): the packed
+  row store behind `Page.rows` — 4,096-row chunks, one lane per column,
+  typed ints / floats / bools / timestamps when they print back exactly,
+  text in one byte buffer with offsets, NULL bitmap; cells read as
+  `Cow<str>`), `dialect` (the `Dialect`
   trait: quoting, keywords, catalog SQL per engine), `sql` (split, statement
   under the caret, `:name` parameters, read / write classifier), `complete`,
   `suggest`, `ddl`, `export`, `import`, `plan` / `plangraph`, `view` (sort,
@@ -103,8 +107,8 @@ prints the graph with line counts and fails if a rule below is broken.
   * `demo/` — demo / screenshot mode, compiled only with the `demo` cargo
     feature (on by default).
 * `xtask` — `cargo xtask check` (fmt, clippy, test, crate graph, deny),
-  `shots` (screenshot demos), `dist` (stripped release binary), and
-  `crate-graph`.
+  `shots` (screenshot demos), `dist` (stripped release binary),
+  `crate-graph`, and `bench` (X9 (2): the `BENCHMARKS.md` table).
 
 ### Where the pure logic lives
 
