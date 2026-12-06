@@ -964,6 +964,7 @@ dependencies = [
  "chrono",
  "dbreak-config",
  "dbreak-core",
+ "dbreak-driver",
  "dbreak-term",
  "eframe",
  "egui",
@@ -1023,6 +1024,25 @@ dependencies = [
  "sqlparser",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "dbreak-driver"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "dbreak-config",
+ "dbreak-core",
+ "futures-util",
+ "mysql_async",
+ "native-tls",
+ "postgres-native-tls",
+ "rusqlite",
+ "russh",
+ "tokio",
+ "tokio-postgres",
+ "tracing",
 ]
 
 [[package]]

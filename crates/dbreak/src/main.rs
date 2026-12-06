@@ -9,16 +9,15 @@ use dbreak_core::{
     celledit, chartspec, complete, datanav, ddl, dialect, editing, export, find, format, import,
     lint, logging, model, parsecheck, plan, plangraph, sql, suggest, view,
 };
+use dbreak_driver as driver;
 
 mod ai;
 mod app;
 mod datagen;
-mod driver;
 mod erd;
 mod keymap;
 mod mcp;
 mod theme;
-mod tunnel;
 mod ui;
 
 /// The DBreak mark (docs/logo.png), decoded at start for the window icon.

@@ -1,0 +1,27 @@
+[package]
+name = "dbreak-driver"
+description = "DBreak's database sessions: the request / response protocol, one worker per session, PostgreSQL / MySQL / SQLite drivers and the SSH tunnel."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dbreak-config.workspace = true
+dbreak-core.workspace = true
+anyhow.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+mysql_async.workspace = true
+native-tls.workspace = true
+postgres-native-tls.workspace = true
+rusqlite.workspace = true
+russh.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

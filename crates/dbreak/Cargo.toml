@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+dbreak-driver.workspace = true
 dbreak-config.workspace = true
 dbreak-core.workspace = true
 dbreak-term.workspace = true

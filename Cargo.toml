@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 # Workspace crates.
+dbreak-driver = { path = "crates/dbreak-driver", version = "0.1.0" }
 dbreak-config = { path = "crates/dbreak-config", version = "0.1.0" }
 dbreak-core = { path = "crates/dbreak-core", version = "0.1.0" }
 dbreak-term = { path = "crates/dbreak-term", version = "0.1.0" }
