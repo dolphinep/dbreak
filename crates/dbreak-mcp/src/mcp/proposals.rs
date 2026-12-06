@@ -152,6 +152,16 @@ pub fn classify(
     Ok(out)
 }
 
+/// A proposal id as [`ProposalStore::submit`] makes it: letters, digits,
+/// `-` and `_` only (never a path).
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 fn clip(s: &str) -> String {
     let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if one.chars().count() <= 60 {
@@ -214,8 +224,13 @@ impl ProposalStore {
         let mut found: Vec<Proposal> = rd
             .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
-            .filter_map(|t| serde_json::from_str::<Proposal>(&t).ok())
+            .filter_map(|e| {
+                let p = serde_json::from_str::<Proposal>(&std::fs::read_to_string(e.path()).ok()?)
+                    .ok()?;
+                // Review #9: the id names the file it is written back to;
+                // only ids DBreak makes, and only in their own file.
+                (valid_id(&p.id) && e.path().file_stem()? == p.id.as_str()).then_some(p)
+            })
             .collect();
         found.sort_by(|a, b| a.created.cmp(&b.created).then(a.id.cmp(&b.id)));
         let Ok(mut items) = self.items.lock() else {
@@ -452,6 +467,19 @@ mod tests {
         // The server sees the click made in the app.
         assert_eq!(server.get(&p.id).unwrap().status, Status::Discarded);
         assert!(!app.refresh(), "nothing new");
+        // Review #9: a file whose id is a path (or not its own name) is
+        // ignored, so an update never writes outside the folder.
+        let mut evil = p.clone();
+        evil.id = "../../escaped".into();
+        std::fs::write(dir.join("evil.json"), serde_json::to_string(&evil).unwrap()).unwrap();
+        evil.id = "other".into();
+        std::fs::write(
+            dir.join("renamed.json"),
+            serde_json::to_string(&evil).unwrap(),
+        )
+        .unwrap();
+        app.refresh();
+        assert_eq!(app.all().len(), 1, "{:?}", app.all());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
