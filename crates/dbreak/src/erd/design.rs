@@ -1316,6 +1316,7 @@ impl Design {
                         indexed: indexed.contains(&c.id),
                     })
                     .collect(),
+                color: t.color.clone(),
                 ..Default::default()
             });
         }

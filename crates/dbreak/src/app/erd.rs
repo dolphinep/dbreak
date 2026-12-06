@@ -255,6 +255,11 @@ impl ErdView {
     }
 
     fn file_name(&self) -> String {
+        if self.design_on
+            && let Some(ds) = &self.design
+        {
+            return format!("erd-design-{}", ds.doc.name);
+        }
         format!(
             "erd-{}-{}",
             self.source,
@@ -263,6 +268,11 @@ impl ErdView {
     }
 
     pub fn svg(&self, p: &Palette) -> String {
+        if self.design_on
+            && let Some(ds) = &self.design
+        {
+            return ds.svg(p);
+        }
         match (self.mode, &self.sim) {
             (Mode::Graph, Some(sim)) => crate::erd::svg::graph(&self.model, &sim.pos, p),
             _ => crate::erd::svg::diagram(&self.model, &self.rects, self.shown, p),
@@ -1972,6 +1982,21 @@ fn design_tools(
                 acts.push(ErdAct::Design(act));
                 ui.close();
             }
+        }
+        ui.separator();
+        if ui
+            .button(format!("{}  Export SVG…", icon::FILE_SVG))
+            .clicked()
+        {
+            acts.push(ErdAct::Export(false));
+            ui.close();
+        }
+        if ui
+            .button(format!("{}  Export PNG (2×)…", icon::FILE_PNG))
+            .clicked()
+        {
+            acts.push(ErdAct::Export(true));
+            ui.close();
         }
     });
     w::vsep(ui);

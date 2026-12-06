@@ -68,6 +68,16 @@ pub(super) struct DesignState {
     /// X4: the DBML text of this design (made when the pane first opens
     /// or a `.dbml` file is read; it follows the diagram from then on).
     pub code: Option<design_code::CodePane>,
+    /// X4: the selected group / note / enum (side pane edits it).
+    pub sel_obj: Option<Obj>,
+}
+
+/// X4: a design object that is not a table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Obj {
+    Group(u32),
+    Note(u32),
+    Enum(u32),
 }
 
 impl DesignState {
@@ -101,6 +111,7 @@ impl DesignState {
             rects: Vec::new(),
             frames: 0,
             code: None,
+            sel_obj: None,
         }
     }
 
@@ -163,6 +174,12 @@ impl DesignState {
             .filter(|s| s.runnable)
             .map(|s| s.sql.clone())
             .collect()
+    }
+
+    /// X4: the design as SVG, groups / notes / enums included.
+    pub fn svg(&self, p: &Palette) -> String {
+        let x = crate::erd::extras::build(&self.doc, &self.rects);
+        crate::erd::svg::diagram_with(&self.model, &self.rects, Shown::All, p, &x)
     }
 
     fn table_at(&self, i: usize) -> Option<&DTable> {
@@ -646,7 +663,12 @@ impl DBreakApp {
                         pending_pane(ui, ds, &src_name, connected, &mut acts);
                         return;
                     }
-                    let r = design_side(ui, ds, sel, &mut acts);
+                    let r =
+                        if ds.sel_obj.is_some() && sel.is_none() && ds.side_tab == SideTab::Table {
+                            obj_editor(ui, ds)
+                        } else {
+                            design_side(ui, ds, sel, &mut acts)
+                        };
                     if r.is_some() {
                         edit_key = r;
                     }
@@ -741,6 +763,9 @@ impl DBreakApp {
         v.canvas.edge_selected = ds
             .sel_fk
             .and_then(|(_, f)| ds.model.relations.iter().position(|r| r.fk_id == Some(f)));
+        // X4: groups, notes, enum nodes.
+        v.canvas.extras = crate::erd::extras::build(&ds.doc, &ds.rects);
+        v.canvas.extra_selected = ds.sel_obj.and_then(|o| obj_extra(&v.canvas.extras, o));
         let canvas_rect = ui.available_rect_before_wrap();
         let mut no_centers: Vec<Pos2> = Vec::new();
         let out = v.canvas.show(
@@ -760,6 +785,19 @@ impl DBreakApp {
         }
         if out.drag_stopped {
             ds.drag_seq += 1;
+        }
+        if let Some((x, d)) = out.extra_drag {
+            move_extra(&mut ds.doc, &v.canvas.extras, x, d);
+            edit_key = Some(egui::Id::NULL.with(("erd_design_drag", ds.drag_seq)));
+        }
+        if let Some(x) = out.extra_clicked {
+            ds.sel_obj = extra_obj(&v.canvas.extras, x);
+            ds.sel_fk = None;
+            v.canvas.selected.clear();
+            ds.side_tab = SideTab::Table;
+            v.side = true;
+        } else if out.selection_changed || out.edge_clicked.is_some() || out.bg_clicked.is_some() {
+            ds.sel_obj = None;
         }
         if ds.placing
             && let Some(at) = out.bg_clicked
@@ -876,6 +914,21 @@ impl DBreakApp {
                     if let Some(id) = id {
                         ds.doc.add_column(id);
                     }
+                    ui.close();
+                }
+                if ui
+                    .button(format!("{}  Group the selected tables", icon::SELECTION))
+                    .clicked()
+                {
+                    let ids: Vec<u32> = v
+                        .canvas
+                        .selected
+                        .iter()
+                        .filter_map(|&i| ds.doc.tables.get(i).map(|t| t.id))
+                        .collect();
+                    add_obj(ds, Obj::Group(0), ids);
+                    v.canvas.selected.clear();
+                    v.side = true;
                     ui.close();
                 }
                 if ui
@@ -1388,6 +1441,14 @@ impl DBreakApp {
                             nm: None,
                         });
                     }
+                } else if mode == "design-groups" {
+                    // X4: two table groups, a sticky note, an enum node
+                    // linked to orders.status, two header colours.
+                    self.new_design(vi, "shop", true);
+                    let v = &mut self.erds[vi];
+                    let ds = v.design.as_mut().expect("design");
+                    demo_groups(ds);
+                    v.side = false;
                 } else if mode == "design-code" {
                     // X4: the code pane beside the diagram, caret in
                     // `orders`, one broken line further down.
@@ -1473,6 +1534,15 @@ impl DBreakApp {
                     }
                     ds.frames = 0;
                     v.side = false;
+                    self.demo_state = 4;
+                } else if ready && mode == "design-groups" {
+                    // Close enough to read the cards, nodes and labels.
+                    let v = self.erds.last_mut().expect("erd");
+                    v.canvas.zoom = 0.6;
+                    v.canvas.center_on(Pos2::new(700.0, 380.0));
+                    if let Some(ds) = v.design.as_mut() {
+                        ds.frames = 0;
+                    }
                     self.demo_state = 4;
                 } else if ready {
                     self.demo_state = 3;
@@ -2534,6 +2604,56 @@ fn design_summary(ui: &mut egui::Ui, ds: &mut DesignState) {
             ask_select(ui, t.id);
         }
     }
+    // X4: groups, notes, enums.
+    ui.add_space(S2);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Groups · notes · enums")
+                .family(semibold())
+                .color(p.text_dim),
+        );
+    });
+    let mut pick: Option<Obj> = None;
+    let rows: Vec<(Obj, &str, String)> = ds
+        .doc
+        .groups
+        .iter()
+        .map(|g| (Obj::Group(g.id), icon::SELECTION, g.name.clone()))
+        .chain(
+            ds.doc
+                .notes
+                .iter()
+                .map(|n| (Obj::Note(n.id), icon::NOTE, n.name.clone())),
+        )
+        .chain(
+            ds.doc
+                .enums
+                .iter()
+                .map(|e| (Obj::Enum(e.id), icon::LIST_BULLETS, e.name.clone())),
+        )
+        .collect();
+    for (o, glyph, name) in rows {
+        if ui
+            .add(egui::Button::new(format!("{glyph}  {name}")).frame_when_inactive(false))
+            .clicked()
+        {
+            pick = Some(o);
+        }
+    }
+    ui.horizontal(|ui| {
+        if ui.small_button(format!("{} Group", icon::PLUS)).clicked() {
+            add_obj(ds, Obj::Group(0), Vec::new());
+        }
+        if ui.small_button(format!("{} Note", icon::PLUS)).clicked() {
+            add_obj(ds, Obj::Note(0), Vec::new());
+        }
+        if ui.small_button(format!("{} Enum", icon::PLUS)).clicked() {
+            add_obj(ds, Obj::Enum(0), Vec::new());
+        }
+    });
+    if pick.is_some() {
+        ds.sel_obj = pick;
+    }
 }
 
 /// Track the focused text field so its keystrokes coalesce.
@@ -2640,6 +2760,11 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
         if field(ui, r, &mut key) {
             t.comment = Some(comment).filter(|c| !c.is_empty());
         }
+        // X4: DBML `headercolor`.
+        ui.horizontal(|ui| {
+            ui.label(dim("header"));
+            color_field(ui, ("table_color", tid), &mut t.color, &mut key);
+        });
     }
     ui.add_space(S2);
 
@@ -2938,6 +3063,422 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
         ds.doc.remove_table(tid);
     }
     key
+}
+
+/// X4 demo `design-groups`: the shop laid out in two groups + the rest.
+fn demo_groups(ds: &mut DesignState) {
+    let p = crate::ui::tokens::active();
+    let hex = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+    let d = &mut ds.doc;
+    let id_of = |d: &Design, n: &str| d.tables.iter().find(|t| t.name == n).map(|t| t.id);
+    let blocks: [(&str, &[&str], f32); 3] = [
+        (
+            "Ordering",
+            &["orders", "order_items", "payments", "shipments"],
+            0.0,
+        ),
+        (
+            "Catalog",
+            &["products", "categories", "product_categories", "reviews"],
+            780.0,
+        ),
+        (
+            "",
+            &["customers", "addresses", "carts", "cart_items"],
+            1560.0,
+        ),
+    ];
+    for (name, tables, x0) in blocks {
+        let ids: Vec<u32> = tables.iter().filter_map(|n| id_of(d, n)).collect();
+        for (k, id) in ids.iter().enumerate() {
+            if let Some(t) = d.table_mut(*id) {
+                t.pos = [x0 + (k % 2) as f32 * 330.0, (k / 2) as f32 * 230.0];
+            }
+        }
+        if !name.is_empty() {
+            let gid = d.fresh_id();
+            d.groups.push(crate::erd::design::DGroup {
+                id: gid,
+                name: name.into(),
+                tables: ids,
+                color: Some(hex(if name == "Ordering" {
+                    p.chart_1
+                } else {
+                    p.chart_3
+                })),
+                note: None,
+            });
+        }
+    }
+    let eid = d.fresh_id();
+    let schema = d.schema.clone();
+    d.enums.push(crate::erd::design::DEnum {
+        id: eid,
+        schema,
+        name: "order_status".into(),
+        values: ["new", "paid", "shipped", "cancelled"]
+            .iter()
+            .map(|v| crate::erd::design::DEnumValue {
+                name: (*v).into(),
+                note: None,
+            })
+            .collect(),
+        pos: [40.0, 520.0],
+    });
+    if let Some(o) = id_of(d, "orders").and_then(|id| d.table_mut(id)) {
+        if let Some(c) = o.columns.iter_mut().find(|c| c.name == "status") {
+            c.raw = "order_status".into();
+        }
+        o.color = Some(hex(p.chart_1));
+    }
+    if let Some(t) = id_of(d, "products").and_then(|id| d.table_mut(id)) {
+        t.color = Some(hex(p.chart_3));
+    }
+    let nid = d.fresh_id();
+    d.notes.push(crate::erd::design::DNote {
+        id: nid,
+        name: "checkout".into(),
+        text: "An order is paid once; refunds are new payments with a negative amount.".into(),
+        color: Some(hex(p.chart_2)),
+        pos: [380.0, 520.0],
+    });
+    ds.sel_obj = Some(Obj::Group(d.groups[0].id));
+}
+
+/// X4: the canvas extra drawing design object `o`.
+fn obj_extra(x: &crate::erd::extras::Extras, o: Obj) -> Option<crate::erd::extras::Extra> {
+    use crate::erd::extras::{Extra, NodeKind};
+    match o {
+        Obj::Group(id) => x.groups.iter().position(|g| g.id == id).map(Extra::Group),
+        Obj::Note(id) => x
+            .nodes
+            .iter()
+            .position(|n| n.kind == NodeKind::Note && n.id == id)
+            .map(Extra::Node),
+        Obj::Enum(id) => x
+            .nodes
+            .iter()
+            .position(|n| n.kind == NodeKind::Enum && n.id == id)
+            .map(Extra::Node),
+    }
+}
+
+fn extra_obj(x: &crate::erd::extras::Extras, e: crate::erd::extras::Extra) -> Option<Obj> {
+    use crate::erd::extras::{Extra, NodeKind};
+    match e {
+        Extra::Group(i) => x.groups.get(i).map(|g| Obj::Group(g.id)),
+        Extra::Node(i) => x.nodes.get(i).map(|n| match n.kind {
+            NodeKind::Note => Obj::Note(n.id),
+            NodeKind::Enum => Obj::Enum(n.id),
+        }),
+    }
+}
+
+/// X4: a group drag moves its tables; a node drag moves the node.
+fn move_extra(
+    d: &mut Design,
+    x: &crate::erd::extras::Extras,
+    e: crate::erd::extras::Extra,
+    by: egui::Vec2,
+) {
+    let mv = |p: &mut [f32; 2]| {
+        p[0] += by.x;
+        p[1] += by.y;
+    };
+    match extra_obj(x, e) {
+        Some(Obj::Group(id)) => {
+            let members: Vec<u32> = d
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .map(|g| g.tables.clone())
+                .unwrap_or_default();
+            for t in d.tables.iter_mut().filter(|t| members.contains(&t.id)) {
+                mv(&mut t.pos);
+            }
+        }
+        Some(Obj::Note(id)) => {
+            if let Some(n) = d.notes.iter_mut().find(|n| n.id == id) {
+                mv(&mut n.pos);
+            }
+        }
+        Some(Obj::Enum(id)) => {
+            if let Some(n) = d.enums.iter_mut().find(|n| n.id == id) {
+                mv(&mut n.pos);
+            }
+        }
+        None => {}
+    }
+}
+
+/// X4: colour swatches (the theme's chart colours) + none + `#hex`.
+fn color_field(
+    ui: &mut egui::Ui,
+    salt: (&str, u32),
+    color: &mut Option<String>,
+    key: &mut Option<egui::Id>,
+) -> bool {
+    let p = pal(ui);
+    let hex = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if ui
+            .selectable_label(color.is_none(), "none")
+            .on_hover_text("no colour")
+            .clicked()
+        {
+            *color = None;
+            changed = true;
+        }
+        for c in [
+            p.chart_1, p.chart_2, p.chart_3, p.chart_4, p.chart_5, p.chart_6,
+        ] {
+            let h = hex(c);
+            let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+            let on = color.as_deref() == Some(h.as_str());
+            ui.painter().rect_filled(r, 4.0, c);
+            if on {
+                ui.painter().rect_stroke(
+                    r.expand(1.5),
+                    5.0,
+                    egui::Stroke::new(1.5, p.text),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            if resp.on_hover_text(&h).clicked() {
+                *color = Some(h);
+                changed = true;
+            }
+        }
+        let mut text = color.clone().unwrap_or_default();
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .id_salt(salt)
+                .hint_text("#rrggbb")
+                .desired_width(72.0),
+        );
+        if r.changed() {
+            *key = Some(r.id);
+            let t = text.trim();
+            if t.is_empty() {
+                *color = None;
+                changed = true;
+            } else if crate::erd::extras::hex(t).is_some() {
+                *color = Some(t.to_owned());
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+/// X4: the side pane for a selected group / note / enum.
+fn obj_editor(ui: &mut egui::Ui, ds: &mut DesignState) -> Option<egui::Id> {
+    let p = pal(ui);
+    let mut key = None;
+    let dim = |s: &str| RichText::new(s).size(FS_SMALL).color(p.text_faint);
+    let mut delete = false;
+    egui::ScrollArea::vertical()
+        .id_salt("erd_design_obj_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| match ds.sel_obj {
+            Some(Obj::Group(id)) => {
+                let names: Vec<(u32, String)> = ds
+                    .doc
+                    .tables
+                    .iter()
+                    .map(|t| (t.id, t.name.clone()))
+                    .collect();
+                let Some(g) = ds.doc.groups.iter_mut().find(|g| g.id == id) else {
+                    return;
+                };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::SELECTION).color(p.accent_text));
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut g.name)
+                            .font(egui::FontId::new(15.0, semibold()))
+                            .desired_width(220.0),
+                    );
+                    field(ui, r, &mut key);
+                });
+                ui.label(dim("table group · drag its label to move all its tables"));
+                ui.add_space(S2);
+                ui.label(dim("colour"));
+                color_field(ui, ("group_color", id), &mut g.color, &mut key);
+                ui.add_space(S2);
+                ui.label(dim("tables"));
+                for (tid, n) in &names {
+                    let mut on = g.tables.contains(tid);
+                    if ui.checkbox(&mut on, n).changed() {
+                        if on {
+                            g.tables.push(*tid);
+                        } else {
+                            g.tables.retain(|t| t != tid);
+                        }
+                    }
+                }
+                ui.add_space(S2);
+                let mut note = g.note.clone().unwrap_or_default();
+                let r = ui.add(
+                    egui::TextEdit::multiline(&mut note)
+                        .hint_text("note")
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
+                if field(ui, r, &mut key) {
+                    g.note = Some(note).filter(|n| !n.is_empty());
+                }
+                ui.add_space(S2);
+                delete = ui
+                    .button(format!("{}  Delete group", icon::TRASH))
+                    .clicked();
+            }
+            Some(Obj::Note(id)) => {
+                let Some(n) = ds.doc.notes.iter_mut().find(|n| n.id == id) else {
+                    return;
+                };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::NOTE).color(p.accent_text));
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut n.name)
+                            .font(egui::FontId::new(15.0, semibold()))
+                            .desired_width(220.0),
+                    );
+                    field(ui, r, &mut key);
+                });
+                ui.label(dim("sticky note · DBML `Note name { '…' }`"));
+                ui.add_space(S2);
+                let r = ui.add(
+                    egui::TextEdit::multiline(&mut n.text)
+                        .desired_rows(5)
+                        .desired_width(f32::INFINITY),
+                );
+                field(ui, r, &mut key);
+                ui.add_space(S2);
+                ui.label(dim("colour"));
+                color_field(ui, ("note_color", id), &mut n.color, &mut key);
+                ui.add_space(S2);
+                delete = ui.button(format!("{}  Delete note", icon::TRASH)).clicked();
+            }
+            Some(Obj::Enum(id)) => {
+                let Some(e) = ds.doc.enums.iter_mut().find(|e| e.id == id) else {
+                    return;
+                };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::LIST_BULLETS).color(p.accent_text));
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut e.name)
+                            .font(egui::FontId::new(15.0, semibold()))
+                            .desired_width(220.0),
+                    );
+                    field(ui, r, &mut key);
+                });
+                ui.label(dim(&format!(
+                    "enum type in {} · columns use it by name",
+                    if e.schema.is_empty() {
+                        "the default schema"
+                    } else {
+                        e.schema.as_str()
+                    }
+                )));
+                ui.add_space(S2);
+                let mut remove: Option<usize> = None;
+                for (k, v) in e.values.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut v.name)
+                                .id_salt(("enum_val", id, k))
+                                .desired_width(200.0),
+                        );
+                        field(ui, r, &mut key);
+                        if w::icon_button(ui, icon::X, "remove this value").clicked() {
+                            remove = Some(k);
+                        }
+                    });
+                }
+                if let Some(k) = remove {
+                    e.values.remove(k);
+                }
+                if ui.small_button(format!("{} Value", icon::PLUS)).clicked() {
+                    e.values.push(crate::erd::design::DEnumValue {
+                        name: format!("value_{}", e.values.len() + 1),
+                        note: None,
+                    });
+                }
+                ui.add_space(S2);
+                delete = ui.button(format!("{}  Delete enum", icon::TRASH)).clicked();
+            }
+            None => {}
+        });
+    if delete {
+        match ds.sel_obj.take() {
+            Some(Obj::Group(id)) => ds.doc.groups.retain(|g| g.id != id),
+            Some(Obj::Note(id)) => ds.doc.notes.retain(|n| n.id != id),
+            Some(Obj::Enum(id)) => ds.doc.enums.retain(|e| e.id != id),
+            None => {}
+        }
+    }
+    key
+}
+
+/// X4: add a group (of the selected tables), a note or an enum near the
+/// diagram's right edge.
+fn add_obj(ds: &mut DesignState, what: Obj, tables: Vec<u32>) {
+    let right = ds
+        .doc
+        .tables
+        .iter()
+        .map(|t| t.pos[0] + 260.0)
+        .fold(0.0_f32, f32::max);
+    let top = ds
+        .doc
+        .tables
+        .iter()
+        .map(|t| t.pos[1])
+        .fold(f32::MAX, f32::min);
+    let top = if top == f32::MAX { 0.0 } else { top };
+    let id = ds.doc.fresh_id();
+    let n = |prefix: &str, k: usize| format!("{prefix}_{}", k + 1);
+    match what {
+        Obj::Group(_) => {
+            let name = n("group", ds.doc.groups.len());
+            ds.doc.groups.push(crate::erd::design::DGroup {
+                id,
+                name,
+                tables,
+                color: None,
+                note: None,
+            });
+            ds.sel_obj = Some(Obj::Group(id));
+        }
+        Obj::Note(_) => {
+            let name = n("note", ds.doc.notes.len());
+            ds.doc.notes.push(crate::erd::design::DNote {
+                id,
+                name,
+                text: "".into(),
+                color: None,
+                pos: [right + 40.0, top],
+            });
+            ds.sel_obj = Some(Obj::Note(id));
+        }
+        Obj::Enum(_) => {
+            let name = n("kind", ds.doc.enums.len());
+            let schema = ds.doc.schema.clone();
+            ds.doc.enums.push(crate::erd::design::DEnum {
+                id,
+                schema,
+                name,
+                values: vec![crate::erd::design::DEnumValue {
+                    name: "a".into(),
+                    note: None,
+                }],
+                pos: [right + 40.0, top + 200.0],
+            });
+            ds.sel_obj = Some(Obj::Enum(id));
+        }
+    }
 }
 
 #[cfg(test)]

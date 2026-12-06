@@ -11,6 +11,7 @@ pub mod compare;
 pub mod dbml;
 pub mod ddl_gen;
 pub mod design;
+pub mod extras;
 pub mod geom;
 pub mod graph;
 pub mod layout;

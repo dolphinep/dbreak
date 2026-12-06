@@ -13,6 +13,7 @@ use egui::{
 };
 
 use super::design::End;
+use super::extras::{Extra, Extras, NodeKind};
 use super::geom::{self, Edge, Shown};
 use super::graph;
 use super::model::Model;
@@ -54,6 +55,11 @@ pub struct Output {
     /// X3: a port or line-end drag was dropped on a card header (`table`)
     /// or on empty canvas (`None`): pick the target from a list at `at`.
     pub drop_pick: Option<(Drag, Option<usize>, Pos2)>,
+    /// X4: a group (by its label strip) or a note / enum node was dragged
+    /// by this world delta.
+    pub extra_drag: Option<(Extra, Vec2)>,
+    /// X4: a group label / node was clicked.
+    pub extra_clicked: Option<Extra>,
 }
 
 /// X3: what a drag that needs a target was dragging.
@@ -96,6 +102,9 @@ pub struct Canvas {
     pub path: Vec<usize>,
     /// X3 present mode: no minimap, bigger labels.
     pub present: bool,
+    /// X4: groups, notes, enum nodes (Design mode).
+    pub extras: Extras,
+    pub extra_selected: Option<Extra>,
 }
 
 impl Default for Canvas {
@@ -117,6 +126,8 @@ impl Default for Canvas {
             anchor: None,
             path: Vec::new(),
             present: false,
+            extras: Extras::default(),
+            extra_selected: None,
         }
     }
 }
@@ -224,7 +235,8 @@ impl Canvas {
                     .iter()
                     .enumerate()
                     .filter(|(i, _)| !m.tables[*i].hidden)
-                    .map(|(_, r)| *r),
+                    .map(|(_, r)| *r)
+                    .chain(self.extras.bounds()),
                 24.0,
             ),
             Mode::Graph => geom::bounds(
@@ -294,6 +306,36 @@ impl Canvas {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, p.bg);
         self.dots(&painter, rect, p);
+        if mode == Mode::Diagram {
+            self.paint_groups(&painter, p);
+        }
+
+        // ---- X4: group label strips (under the cards in the hit test)
+        if mode == Mode::Diagram {
+            for (gi, g) in self.extras.groups.iter().enumerate() {
+                let h = self.rect_to_screen(g.handle());
+                if !h.intersects(rect) {
+                    continue;
+                }
+                let r = ui.interact(
+                    h,
+                    ui.scope_id().with(("erd_group", gi)),
+                    Sense::click_and_drag(),
+                );
+                if r.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                }
+                if r.dragged() {
+                    out.extra_drag = Some((Extra::Group(gi), r.drag_delta() / self.zoom));
+                }
+                if r.drag_stopped() {
+                    out.drag_stopped = true;
+                }
+                if r.clicked() {
+                    out.extra_clicked = Some(Extra::Group(gi));
+                }
+            }
+        }
 
         // ---- items (interaction first, so highlight reacts this frame)
         let mut hovered = None;
@@ -368,6 +410,30 @@ impl Canvas {
             }
         }
         self.hovered = hovered;
+        // X4: notes and enum nodes (over the cards in the hit test).
+        if mode == Mode::Diagram {
+            for (ni, n) in self.extras.nodes.iter().enumerate() {
+                let sr = self.rect_to_screen(n.rect);
+                if !sr.intersects(rect) {
+                    continue;
+                }
+                let r = ui.interact(
+                    sr,
+                    ui.scope_id().with(("erd_node", ni)),
+                    Sense::click_and_drag(),
+                );
+                if r.dragged() {
+                    out.extra_drag = Some((Extra::Node(ni), r.drag_delta() / self.zoom));
+                }
+                if r.drag_stopped() {
+                    out.drag_stopped = true;
+                }
+                if r.clicked() {
+                    out.extra_clicked = Some(Extra::Node(ni));
+                    clicked_item = true;
+                }
+            }
+        }
         // W3a: column ports, registered after the cards so they win the hit test.
         let mut port_hover: Option<Pos2> = None;
         if self.design && mode == Mode::Diagram && self.zoom >= 0.28 {
@@ -542,8 +608,138 @@ impl Canvas {
             }
             Mode::Graph => self.graph(ui, &painter, m, centers, &focus, &lit, hovered),
         }
+        if mode == Mode::Diagram {
+            self.paint_nodes(&painter, rects, p);
+        }
         self.minimap(ui, &painter, rect, m, mode, rects, centers, world_bounds, p);
         out
+    }
+
+    /// X4: group regions behind the cards.
+    fn paint_groups(&self, painter: &Painter, p: &Palette) {
+        let z = self.zoom;
+        for (gi, g) in self.extras.groups.iter().enumerate() {
+            let sr = self.rect_to_screen(g.rect);
+            let c = g.color.unwrap_or(p.accent);
+            let sel = self.extra_selected == Some(Extra::Group(gi));
+            let rad = CornerRadius::same((10.0 * z).round().clamp(1.0, 30.0) as u8);
+            painter.rect_filled(sr, rad, c.gamma_multiply(0.07));
+            painter.rect_stroke(
+                sr,
+                rad,
+                Stroke::new(
+                    if sel { 2.0 } else { 1.0 },
+                    c.gamma_multiply(if sel { 0.9 } else { 0.45 }),
+                ),
+                StrokeKind::Inside,
+            );
+            if z >= 0.2 {
+                let h = self.rect_to_screen(g.handle());
+                painter
+                    .with_clip_rect(h.intersect(painter.clip_rect()))
+                    .text(
+                        h.left_center() + vec2(10.0 * z, 0.0),
+                        Align2::LEFT_CENTER,
+                        &g.label,
+                        FontId::new((13.0 * z).max(10.0), semibold()),
+                        mix_text(c, p),
+                    );
+            }
+        }
+    }
+
+    /// X4: enum links (dotted), sticky notes and enum nodes over the cards.
+    fn paint_nodes(&self, painter: &Painter, rects: &[Rect], p: &Palette) {
+        let z = self.zoom;
+        let x = &self.extras;
+        for l in &x.links {
+            if let Some((a, b)) = super::extras::link_ends(x, l, rects) {
+                painter.extend(Shape::dashed_line(
+                    &[self.to_screen(a), self.to_screen(b)],
+                    Stroke::new(1.2, p.text_faint),
+                    4.0 * z.max(0.5),
+                    3.0 * z.max(0.5),
+                ));
+            }
+        }
+        for (ni, n) in x.nodes.iter().enumerate() {
+            let sr = self.rect_to_screen(n.rect);
+            if !sr.intersects(painter.clip_rect()) {
+                continue;
+            }
+            let sel = self.extra_selected == Some(Extra::Node(ni));
+            let rad = CornerRadius::same((6.0 * z).round().clamp(1.0, 24.0) as u8);
+            painter.rect_filled(
+                sr.translate(vec2(0.0, 2.0 * z)),
+                rad,
+                Color32::from_black_alpha(40),
+            );
+            let (fill, head, title_col) = match n.kind {
+                NodeKind::Note => {
+                    let c = n.color.unwrap_or(p.yolk);
+                    let f = super::extras::mix(p.surface, c, 0.22);
+                    (f, f, mix_text(c, p))
+                }
+                NodeKind::Enum => (p.surface, p.surface2, p.text),
+            };
+            painter.rect_filled(sr, rad, fill);
+            let hr = Rect::from_min_size(sr.min, vec2(sr.width(), super::extras::NODE_HEAD * z));
+            painter.rect_filled(
+                hr,
+                CornerRadius {
+                    nw: rad.nw,
+                    ne: rad.ne,
+                    sw: 0,
+                    se: 0,
+                },
+                head,
+            );
+            painter.rect_stroke(
+                sr,
+                rad,
+                if sel {
+                    Stroke::new(2.0, p.accent)
+                } else {
+                    Stroke::new(1.0, p.border)
+                },
+                StrokeKind::Inside,
+            );
+            if z < 0.25 {
+                continue;
+            }
+            let clip = painter.with_clip_rect(sr.intersect(painter.clip_rect()));
+            let title = match n.kind {
+                NodeKind::Note => format!("{}  {}", icon::NOTE, n.title),
+                NodeKind::Enum => format!("enum  {}", n.title),
+            };
+            clip.text(
+                hr.left_center() + vec2(geom::PAD_X * z, 0.0),
+                Align2::LEFT_CENTER,
+                title,
+                FontId::new(13.0 * z, semibold()),
+                title_col,
+            );
+            let font = match n.kind {
+                NodeKind::Note => FontId::proportional(12.5 * z),
+                NodeKind::Enum => FontId::monospace(12.0 * z),
+            };
+            for (k, line) in n.lines.iter().enumerate() {
+                clip.text(
+                    pos2(
+                        sr.left() + geom::PAD_X * z,
+                        hr.bottom() + (5.0 + (k as f32 + 0.5) * super::extras::LINE_H) * z,
+                    ),
+                    Align2::LEFT_CENTER,
+                    line,
+                    font.clone(),
+                    if n.kind == NodeKind::Enum {
+                        p.text_dim
+                    } else {
+                        p.text
+                    },
+                );
+            }
+        }
     }
 
     fn dots(&self, painter: &Painter, rect: Rect, p: &Palette) {
@@ -726,6 +922,7 @@ impl Canvas {
             let bright = lit(i);
             let fade = |c: Color32| if bright { c } else { c.gamma_multiply(DIM) };
             let selected = self.selected.contains(&i);
+            let tc = t.color.as_deref().and_then(super::extras::hex);
             let rad = CornerRadius::same((6.0 * z).round().clamp(1.0, 24.0) as u8);
             // Shadow, body, header.
             painter.rect_filled(
@@ -744,7 +941,11 @@ impl Canvas {
                     sw: 0,
                     se: 0,
                 },
-                fade(p.surface2),
+                // X4: DBML `headercolor` tints the header and its bar.
+                fade(match &tc {
+                    Some(c) => super::extras::mix(p.surface2, *c, 0.35),
+                    None => p.surface2,
+                }),
             );
             painter.rect_filled(
                 Rect::from_min_size(
@@ -752,7 +953,11 @@ impl Canvas {
                     vec2(3.0 * z, (geom::HEADER_H - 16.0) * z),
                 ),
                 1.5 * z,
-                fade(if selected { p.yolk } else { p.accent }),
+                fade(if selected {
+                    p.yolk
+                } else {
+                    tc.unwrap_or(p.accent)
+                }),
             );
             let border = if selected {
                 Stroke::new(2.0, p.accent)
@@ -1143,4 +1348,9 @@ fn row_at(m: &Model, rects: &[Rect], shown: Shown, q: Pos2) -> Option<(usize, us
     }
     let k = (y / geom::ROW_H) as usize;
     vis.get(k).map(|&c| (i, c))
+}
+
+/// A label colour from a user colour that still reads on the canvas.
+fn mix_text(c: Color32, p: &Palette) -> Color32 {
+    super::extras::mix(c, p.text, 0.35)
 }

@@ -1254,7 +1254,12 @@ impl DBreakApp {
         }
         if matches!(
             mode.as_str(),
-            "design" | "design-alter" | "design-relation" | "design-nm" | "design-code"
+            "design"
+                | "design-alter"
+                | "design-relation"
+                | "design-nm"
+                | "design-code"
+                | "design-groups"
         ) {
             self.design_demo(ctx, &mode);
             return;
@@ -5213,6 +5218,7 @@ impl DBreakApp {
                         "design-relation",
                         "design-nm",
                         "design-code",
+                        "design-groups",
                         "compare",
                         "compare-window",
                         "format",

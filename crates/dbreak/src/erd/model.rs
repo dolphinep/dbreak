@@ -26,6 +26,8 @@ pub struct Table {
     /// X3: a junction table drawn collapsed as an N:M line (not drawn, not
     /// hit-tested; its two relations are hidden too).
     pub hidden: bool,
+    /// X4: header colour of a design card (`#rrggbb`).
+    pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -510,6 +512,7 @@ fn table_of(t: &TableInfo) -> Table {
             })
             .collect(),
         hidden: false,
+        color: None,
     }
 }
 

@@ -9,6 +9,22 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X4 — groups, notes, enums on the canvas + Mermaid
+- `erd/extras.rs` (pure): DBML `TableGroup` = a labelled rounded region
+  behind its cards (drag the label to move every table in it), sticky
+  `Note` = a coloured note node, `Enum` = a node listing its values with a
+  dotted line to every column of that type; `headercolor` tints the card
+  header and its bar. Drawn on the canvas and in the SVG / PNG export
+  (`svg::diagram_with`); Design mode gets Export SVG / PNG in its `⋯` menu.
+- Side pane: click a group label / note / enum to edit it (name, colour
+  swatches from the theme's chart colours or `#hex`, members, text, values,
+  delete); the design summary lists them with `+ Group` `+ Note` `+ Enum`;
+  a card's context menu groups the selected tables; the table editor has a
+  header colour. Everything round-trips through the DBML code.
+- Mermaid `erDiagram` export: Copy / Save `.mmd` (`⋯` menu).
+- Demo `design-groups` → `docs/screenshots/x4-groups.png`.
+- Not done: orthogonal line routing (open in `docs/PLAN.md`).
+
 ### X4 — DBML code pane (live, two-way)
 - Design mode gets a `</> Code` toggle (⌥⌘E, `erd.code_pane`) that opens a
   DBML editor left of the canvas; its width is remembered (`code_pane_w` in

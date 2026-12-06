@@ -6,6 +6,7 @@ use std::fmt::Write;
 
 use egui::{Color32, Pos2, Rect};
 
+use super::extras::{self, Extras, NodeKind};
 use super::geom::{self, Shown};
 use super::graph;
 use super::model::Model;
@@ -69,17 +70,42 @@ fn open(out: &mut String, view: Rect, bg: Color32) {
 
 /// The ER diagram: `rects[i]` is the card of `m.tables[i]`.
 pub fn diagram(m: &Model, rects: &[Rect], shown: Shown, p: &Palette) -> String {
+    diagram_with(m, rects, shown, p, &Extras::default())
+}
+
+/// X4: the diagram with a design's groups, notes and enum nodes.
+pub fn diagram_with(m: &Model, rects: &[Rect], shown: Shown, p: &Palette, x: &Extras) -> String {
     let view = geom::bounds(
         rects
             .iter()
             .zip(&m.tables)
             .filter(|(_, t)| !t.hidden)
-            .map(|(r, _)| *r),
+            .map(|(r, _)| *r)
+            .chain(x.bounds()),
         48.0,
     );
     let mut s = String::new();
     open(&mut s, view, p.bg);
     let _ = writeln!(s, "<title>{}</title>", escape(&title(m)));
+    for g in &x.groups {
+        let c = g.color.unwrap_or(p.accent);
+        let r = g.rect;
+        let _ = writeln!(
+            s,
+            "<g class=\"group\"><rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"10\" {} {} stroke-width=\"1\"/>\
+             <text x=\"{:.1}\" y=\"{:.1}\" font-size=\"13\" font-weight=\"600\" {}>{}</text></g>",
+            r.left(),
+            r.top(),
+            r.width(),
+            r.height(),
+            paint("fill", c.gamma_multiply(0.07)),
+            paint("stroke", c.gamma_multiply(0.45)),
+            r.left() + 10.0,
+            r.top() + extras::GROUP_LABEL_H / 2.0 + 4.5,
+            paint("fill", extras::mix(c, p.text, 0.35)),
+            escape(&g.label)
+        );
+    }
 
     // Edges under the cards.
     let line = p.text_faint;
@@ -140,7 +166,8 @@ pub fn diagram(m: &Model, rects: &[Rect], shown: Shown, p: &Palette) -> String {
             paint("fill", p.surface),
             paint("stroke", p.border)
         );
-        // Header band with rounded top corners.
+        // Header band with rounded top corners (X4: `headercolor` tint).
+        let tc = t.color.as_deref().and_then(extras::hex);
         let (x0, y0, x1, yh) = (r.left(), r.top(), r.right(), r.top() + geom::HEADER_H);
         let _ = writeln!(
             s,
@@ -149,7 +176,10 @@ pub fn diagram(m: &Model, rects: &[Rect], shown: Shown, p: &Palette) -> String {
             x0 + 6.0,
             x1 - 6.0,
             y0 + 6.0,
-            paint("fill", p.surface2)
+            paint(
+                "fill",
+                tc.map_or(p.surface2, |c| extras::mix(p.surface2, c, 0.35))
+            )
         );
         let _ = writeln!(
             s,
@@ -157,7 +187,7 @@ pub fn diagram(m: &Model, rects: &[Rect], shown: Shown, p: &Palette) -> String {
             x0,
             y0 + 8.0,
             geom::HEADER_H - 16.0,
-            paint("fill", p.accent)
+            paint("fill", tc.unwrap_or(p.accent))
         );
         let _ = writeln!(
             s,
@@ -226,8 +256,79 @@ pub fn diagram(m: &Model, rects: &[Rect], shown: Shown, p: &Palette) -> String {
         }
         let _ = writeln!(s, "</g>");
     }
+    nodes(&mut s, x, rects, p);
     s.push_str("</svg>\n");
     s
+}
+
+/// X4: enum links, sticky notes and enum nodes.
+fn nodes(s: &mut String, x: &Extras, rects: &[Rect], p: &Palette) {
+    for l in &x.links {
+        if let Some((a, b)) = extras::link_ends(x, l, rects) {
+            let _ = writeln!(
+                s,
+                "<path class=\"enum-link\" d=\"M{:.1} {:.1} L{:.1} {:.1}\" fill=\"none\" stroke-dasharray=\"4 3\" stroke-width=\"1.2\" {}/>",
+                a.x,
+                a.y,
+                b.x,
+                b.y,
+                paint("stroke", p.text_faint)
+            );
+        }
+    }
+    for n in &x.nodes {
+        let r = n.rect;
+        let (fill, head, title_col, class, title) = match n.kind {
+            NodeKind::Note => {
+                let c = n.color.unwrap_or(p.yolk);
+                let f = extras::mix(p.surface, c, 0.22);
+                (f, f, extras::mix(c, p.text, 0.35), "note", n.title.clone())
+            }
+            NodeKind::Enum => (
+                p.surface,
+                p.surface2,
+                p.text,
+                "enum",
+                format!("enum  {}", n.title),
+            ),
+        };
+        let _ = writeln!(
+            s,
+            "<g class=\"{class}\"><rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"6\" {} {} stroke-width=\"1\"/>\
+             <rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"6\" {}/>\
+             <text x=\"{:.1}\" y=\"{:.1}\" font-size=\"13\" font-weight=\"600\" {}>{}</text>",
+            r.left(),
+            r.top(),
+            r.width(),
+            r.height(),
+            paint("fill", fill),
+            paint("stroke", p.border),
+            r.left() + 0.5,
+            r.top() + 0.5,
+            r.width() - 1.0,
+            extras::NODE_HEAD - 0.5,
+            paint("fill", head),
+            r.left() + geom::PAD_X,
+            r.top() + extras::NODE_HEAD / 2.0 + 4.5,
+            paint("fill", title_col),
+            escape(&title)
+        );
+        for (k, line) in n.lines.iter().enumerate() {
+            let y = r.top() + extras::NODE_HEAD + 5.0 + (k as f32 + 0.5) * extras::LINE_H + 4.0;
+            let (font, col) = match n.kind {
+                NodeKind::Note => (FONT, p.text),
+                NodeKind::Enum => (MONO, p.text_dim),
+            };
+            let _ = write!(
+                s,
+                "<text x=\"{:.1}\" y=\"{y:.1}\" font-size=\"12\" font-family=\"{font}\" {}>{}</text>",
+                r.left() + geom::PAD_X,
+                paint("fill", col),
+                escape(line)
+            );
+        }
+        let _ = writeln!(s, "</g>");
+    }
 }
 
 /// The relationship graph: circles sized by rows, straight FK lines.
