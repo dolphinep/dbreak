@@ -1,0 +1,850 @@
+//! X5: migration folders in the ERD. `Import migrations…` reads a folder
+//! (Flyway, golang-migrate, sqlx, dbmate, diesel, Liquibase formatted SQL,
+//! Prisma or plain numbered files), applies every migration in memory to an
+//! empty design and lists what each one did. "Open timeline" opens the last
+//! snapshot as a design (HEAD, editable) with a slider over the snapshots
+//! (read-only). Nothing here touches a database.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use egui::{Frame, Margin, Rect, RichText, Sense, vec2};
+
+use super::design::DesignState;
+use super::*;
+use crate::driver::Engine;
+use crate::erd::canvas::{Mark, Marks};
+use crate::erd::sqlimport::layouts::{self, Migration, SourceFile, Tool};
+use crate::erd::sqlimport::timeline::{self, Status, Timeline};
+use crate::erd::sqlimport::{self as sqlimport, Severity};
+
+/// Seconds per step while the timeline plays.
+const PLAY_STEP: f64 = 0.8;
+
+/// The `Import migrations…` window.
+pub(super) struct MigrationsDlg {
+    /// The ERD view it opens into.
+    pub view: u64,
+    pub folder: Option<PathBuf>,
+    files: Vec<SourceFile>,
+    pub tool: Tool,
+    detected: Tool,
+    pub engine: Engine,
+    guessed: Option<Engine>,
+    migrations: Vec<Migration>,
+    pub timeline: Option<Timeline>,
+    pub skip: BTreeSet<usize>,
+    sel: Option<usize>,
+    error: Option<String>,
+    /// Milliseconds the last build took.
+    took: f64,
+}
+
+impl MigrationsDlg {
+    pub fn new(view: u64, engine: Engine) -> Self {
+        Self {
+            view,
+            folder: None,
+            files: Vec::new(),
+            tool: Tool::Plain,
+            detected: Tool::Plain,
+            engine,
+            guessed: None,
+            migrations: Vec::new(),
+            timeline: None,
+            skip: BTreeSet::new(),
+            sel: None,
+            error: None,
+            took: 0.0,
+        }
+    }
+
+    /// Select row `i` (its warnings show below the list).
+    pub fn select(&mut self, i: usize) {
+        self.sel = Some(i);
+    }
+
+    /// Read `path` (a folder), detect its tool and build the timeline.
+    pub fn load(&mut self, path: &Path) {
+        self.folder = Some(path.to_path_buf());
+        self.skip.clear();
+        self.sel = None;
+        match layouts::read_folder(path) {
+            Ok(files) => {
+                self.detected = layouts::detect(&files);
+                self.tool = self.detected;
+                self.guessed = layouts::guess_engine(&files);
+                if let Some(e) = self.guessed {
+                    self.engine = e;
+                }
+                self.files = files;
+                self.collect();
+            }
+            Err(e) => {
+                self.files.clear();
+                self.migrations.clear();
+                self.timeline = None;
+                self.error = Some(format!("not read: {e}"));
+            }
+        }
+    }
+
+    /// Order the files as migrations of `self.tool`, then build.
+    fn collect(&mut self) {
+        match layouts::collect(self.tool, &self.files) {
+            Ok(m) if m.is_empty() => {
+                self.migrations = m;
+                self.timeline = None;
+                self.error = Some(format!(
+                    "no {} migrations in this folder",
+                    self.tool.label()
+                ));
+            }
+            Ok(m) => {
+                self.migrations = m;
+                self.error = None;
+                self.build();
+            }
+            Err(e) => {
+                self.migrations.clear();
+                self.timeline = None;
+                self.error = Some(e);
+            }
+        }
+    }
+
+    fn build(&mut self) {
+        let t0 = std::time::Instant::now();
+        let name = self.name();
+        let t = timeline::build(
+            &name,
+            self.engine,
+            sqlimport::default_schema(self.engine),
+            self.tool,
+            &self.migrations,
+            &self.skip,
+        );
+        self.took = t0.elapsed().as_secs_f64() * 1000.0;
+        // Show the first step with something to say.
+        if self.sel.is_none() {
+            self.sel = t.steps.iter().position(|s| s.status != Status::Applied);
+        }
+        self.timeline = Some(t);
+    }
+
+    /// Design name: the folder's name (its parent's when it is `migrations`).
+    pub fn name(&self) -> String {
+        let Some(f) = &self.folder else {
+            return "migrations".into();
+        };
+        let leaf = |p: &Path| {
+            p.file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let own = leaf(f);
+        let generic = matches!(
+            own.as_str(),
+            "migrations" | "migration" | "db" | "sql" | "changelog" | "schema"
+        );
+        match f.parent().map(leaf).filter(|p| generic && !p.is_empty()) {
+            Some(parent) => format!("{parent}-{own}"),
+            None => own,
+        }
+    }
+}
+
+/// The timeline over an imported folder, kept by the ERD view.
+pub(super) struct TimelineView {
+    pub t: Timeline,
+    /// Steps applied in the shown design (0 = empty, `len` = HEAD).
+    pub at: usize,
+    pub playing: bool,
+    next_at: f64,
+    /// HEAD (the editable design) while a snapshot is shown.
+    head: Option<Box<DesignState>>,
+}
+
+impl TimelineView {
+    fn len(&self) -> usize {
+        self.t.steps.len()
+    }
+
+    /// `3/6 · 000003 create orders · 2026-12-01`.
+    fn label(&self) -> String {
+        let n = self.len();
+        match self.at.checked_sub(1).and_then(|i| self.t.steps.get(i)) {
+            Some(s) => {
+                let mut out = format!("{}/{n} · {}", self.at, s.migration.title());
+                if let Some(d) = &s.migration.date {
+                    out.push_str(" · ");
+                    out.push_str(d);
+                }
+                out
+            }
+            None => format!("0/{n} · before the first migration"),
+        }
+    }
+}
+
+/// Show step `k` in view `v`: HEAD is the editable design, every other
+/// step a read-only copy of its snapshot (cards keep their place).
+pub(super) fn goto(v: &mut erd::ErdView, k: usize) {
+    let Some(tl) = v.timeline.as_mut() else {
+        return;
+    };
+    let k = k.min(tl.len());
+    tl.at = k;
+    if k == tl.len() {
+        if let Some(head) = tl.head.take() {
+            v.design = Some(head);
+        }
+        return;
+    }
+    let mut snap = DesignState::new(tl.t.at(k).clone());
+    snap.read_only = true;
+    // Keep what the pane showed (code pane follows the snapshot).
+    if let Some(cur) = v.design.as_ref()
+        && cur.code.is_some()
+    {
+        snap.code = Some(design_code::CodePane::from_design(&snap.doc));
+    }
+    if tl.head.is_none() {
+        tl.head = v.design.take();
+    }
+    v.design = Some(Box::new(snap));
+    v.canvas.selected.clear();
+}
+
+/// Highlights of the shown step: added / changed tables and columns, and
+/// ghosts where dropped tables were.
+pub(super) fn marks(v: &erd::ErdView) -> Marks {
+    let mut m = Marks::default();
+    let (Some(tl), Some(ds)) = (v.timeline.as_ref(), v.design.as_ref()) else {
+        return m;
+    };
+    let Some(step) = tl.at.checked_sub(1).and_then(|i| tl.t.steps.get(i)) else {
+        return m;
+    };
+    let ch = &step.changed;
+    if ch.is_empty() {
+        return m;
+    }
+    for (i, t) in ds.doc.tables.iter().enumerate() {
+        if ch.added_tables.contains(&t.id) {
+            m.tables.insert(i, Mark::Added);
+        } else if ch.changed_tables.contains(&t.id) {
+            m.tables.insert(i, Mark::Changed);
+        }
+        for c in &t.columns {
+            if ch.added_cols.contains(&c.id) {
+                m.cols.insert((i, c.name.clone()), Mark::Added);
+            } else if ch.changed_cols.contains(&c.id) {
+                m.cols.insert((i, c.name.clone()), Mark::Changed);
+            }
+        }
+    }
+    for (name, pos) in &ch.dropped {
+        let r = Rect::from_min_size(egui::pos2(pos[0], pos[1]), vec2(220.0, 96.0));
+        m.ghosts.push((r, name.clone()));
+    }
+    m
+}
+
+/// What the timeline bar asks for.
+pub(super) enum BarAct {
+    Goto(usize),
+    Close,
+}
+
+/// The slider row under the ERD toolbar (Design mode with a timeline):
+/// ⏮ ◀ ▶ ▶| slider, `k/n · migration · date`, keys ⌥← / ⌥→ / ⌥P, play
+/// at one step per 0.8 s.
+pub(super) fn timeline_bar(ui: &mut egui::Ui, v: &mut erd::ErdView, keys: bool) -> Option<BarAct> {
+    let p = pal(ui);
+    let tl = v.timeline.as_mut()?;
+    let n = tl.len();
+    let now = ui.input(|i| i.time);
+    let mut act: Option<BarAct> = None;
+    if keys {
+        use crate::keymap::{Cmd, consume};
+        let (prev, next, play) = ui.input_mut(|i| {
+            (
+                consume(i, Cmd::ErdTimelinePrev),
+                consume(i, Cmd::ErdTimelineNext),
+                consume(i, Cmd::ErdTimelinePlay),
+            )
+        });
+        if prev {
+            tl.playing = false;
+            act = Some(BarAct::Goto(tl.at.saturating_sub(1)));
+        } else if next {
+            tl.playing = false;
+            act = Some(BarAct::Goto((tl.at + 1).min(n)));
+        } else if play {
+            toggle_play(tl, now);
+        }
+    }
+    if tl.playing && act.is_none() {
+        if now >= tl.next_at {
+            if tl.at >= n {
+                tl.playing = false;
+            } else {
+                act = Some(BarAct::Goto(tl.at + 1));
+                tl.next_at = now + PLAY_STEP;
+                if tl.at + 1 >= n {
+                    tl.playing = false;
+                }
+            }
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(
+                (tl.next_at - now).max(0.02),
+            ));
+    }
+    Frame::new()
+        .fill(p.surface)
+        .inner_margin(Margin::symmetric(S2 as i8, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = S1;
+                ui.label(RichText::new(icon::CLOCK_COUNTER_CLOCKWISE).color(p.text_dim))
+                    .on_hover_text(format!(
+                        "{} migrations · {}",
+                        tl.t.tool.label(),
+                        tl.t.engine.label()
+                    ));
+                if w::icon_button_enabled(ui, tl.at > 0, icon::SKIP_BACK, "first (empty design)")
+                    .clicked()
+                {
+                    tl.playing = false;
+                    act = Some(BarAct::Goto(0));
+                }
+                let prev_tip =
+                    crate::keymap::hint("previous migration", crate::keymap::Cmd::ErdTimelinePrev);
+                if w::icon_button_enabled(ui, tl.at > 0, icon::CARET_LEFT, &prev_tip).clicked() {
+                    tl.playing = false;
+                    act = Some(BarAct::Goto(tl.at.saturating_sub(1)));
+                }
+                let play_tip =
+                    crate::keymap::hint("play / pause", crate::keymap::Cmd::ErdTimelinePlay);
+                let glyph = if tl.playing { icon::PAUSE } else { icon::PLAY };
+                if w::icon_button(ui, glyph, &play_tip).clicked() {
+                    toggle_play(tl, now);
+                }
+                let next_tip =
+                    crate::keymap::hint("next migration", crate::keymap::Cmd::ErdTimelineNext);
+                if w::icon_button_enabled(ui, tl.at < n, icon::CARET_RIGHT, &next_tip).clicked() {
+                    tl.playing = false;
+                    act = Some(BarAct::Goto((tl.at + 1).min(n)));
+                }
+                if w::icon_button_enabled(ui, tl.at < n, icon::SKIP_FORWARD, "HEAD (editable)")
+                    .clicked()
+                {
+                    tl.playing = false;
+                    act = Some(BarAct::Goto(n));
+                }
+                let mut k = tl.at;
+                ui.spacing_mut().slider_width = 220.0;
+                let slider = ui.add(
+                    egui::Slider::new(&mut k, 0..=n)
+                        .show_value(false)
+                        .step_by(1.0),
+                );
+                if slider.changed() && k != tl.at {
+                    tl.playing = false;
+                    act = Some(BarAct::Goto(k));
+                }
+                // Ticks: failed steps in red, warned in yellow.
+                let r = slider.rect;
+                let span = (r.width() - 12.0).max(1.0);
+                for (i, s) in tl.t.steps.iter().enumerate() {
+                    let c = match s.status {
+                        Status::Failed => p.danger,
+                        Status::Warnings => p.yolk,
+                        Status::Skipped => p.text_faint,
+                        Status::Applied => continue,
+                    };
+                    let x = r.left() + 6.0 + span * (i + 1) as f32 / n.max(1) as f32;
+                    ui.painter()
+                        .circle_filled(egui::pos2(x, r.bottom() - 1.0), 2.5, c);
+                }
+                let label = tl.label();
+                let (text, color) = if tl.at < n {
+                    (format!("{label}  ·  read-only"), p.text_dim)
+                } else {
+                    (format!("{label}  ·  HEAD"), p.text)
+                };
+                ui.label(RichText::new(text).size(FS_SMALL).color(color));
+                if let Some(s) = tl.at.checked_sub(1).and_then(|i| tl.t.steps.get(i)) {
+                    let sum = s.changed.summary();
+                    if !sum.is_empty() {
+                        ui.label(RichText::new(sum).size(FS_SMALL).color(p.text_faint))
+                            .on_hover_text(
+                                "tables added (+), changed (~), dropped (−) by this migration",
+                            );
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if w::icon_button(ui, icon::X, "close the timeline (the design stays)")
+                        .clicked()
+                    {
+                        act = Some(BarAct::Close);
+                    }
+                });
+            });
+        });
+    act
+}
+
+fn toggle_play(tl: &mut TimelineView, now: f64) {
+    tl.playing = !tl.playing;
+    if tl.playing {
+        if tl.at >= tl.len() {
+            // From the start again.
+            tl.at = 0;
+        }
+        tl.next_at = now;
+    }
+}
+
+fn status_style(p: &Palette, s: Status) -> (&'static str, Color32) {
+    match s {
+        Status::Applied => (icon::CHECK_CIRCLE, p.success),
+        Status::Warnings => (icon::WARNING, p.yolk),
+        Status::Failed => (icon::X_CIRCLE, p.danger),
+        Status::Skipped => (icon::MINUS_CIRCLE, p.text_faint),
+    }
+}
+
+impl DBreakApp {
+    /// Open `Import migrations…` for view `vi` (and read `folder` when given).
+    pub(super) fn open_migrations(&mut self, vi: usize, folder: Option<PathBuf>) {
+        let engine = self
+            .src_index(&self.erds[vi].source)
+            .map(|si| self.sources[si].ds.kind)
+            .unwrap_or(Engine::Postgres);
+        let mut dlg = MigrationsDlg::new(self.erds[vi].uid, engine);
+        if let Some(f) = folder {
+            dlg.load(&f);
+        }
+        self.migrations_dlg = Some(dlg);
+    }
+
+    /// X5: a `.sql` file becomes a new design (in memory, never run).
+    pub(super) fn design_from_sql_file(&mut self, vi: usize, path: Option<PathBuf>) {
+        let path = match path {
+            Some(p) => p,
+            None if self.demo.is_some() || self.screenshot_path.is_some() => return,
+            None => match rfd::FileDialog::new()
+                .add_filter("SQL", &["sql"])
+                .pick_file()
+            {
+                Some(p) => p,
+                None => return,
+            },
+        };
+        let text = match std::fs::read(&path) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) => {
+                self.notify(ToastKind::Error, format!("not read: {e}"));
+                return;
+            }
+        };
+        let engine = layouts::guess_engine(&[SourceFile::new("x.sql", &text)])
+            .or_else(|| {
+                self.src_index(&self.erds[vi].source)
+                    .map(|si| self.sources[si].ds.kind)
+            })
+            .unwrap_or(Engine::Postgres);
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "imported".into());
+        let (doc, report) =
+            sqlimport::design_from_sql(&name, engine, sqlimport::default_schema(engine), &text);
+        let summary = report.summary();
+        let first_err = report
+            .warnings
+            .iter()
+            .find(|w| w.severity == Severity::Error)
+            .map(|w| w.label());
+        let v = &mut self.erds[vi];
+        v.timeline = None;
+        v.design = Some(Box::new(DesignState::new(doc)));
+        v.design_on = true;
+        v.canvas.selected.clear();
+        v.canvas.fit_pending = true;
+        self.log(
+            format!("design {name} from {}: {summary}", path.display()),
+            false,
+        );
+        match first_err {
+            Some(e) => self.notify(ToastKind::Info, format!("{name}: {summary} — {e}")),
+            None => self.notify(ToastKind::Success, format!("{name}: {summary}")),
+        }
+    }
+
+    /// Open the built timeline in its view: HEAD as the design.
+    pub(super) fn open_timeline(&mut self, dlg: MigrationsDlg) {
+        let Some(vi) = self.find_erd(dlg.view) else {
+            return;
+        };
+        let Some(t) = dlg.timeline else {
+            return;
+        };
+        let n = t.steps.len();
+        let failed = t.failed();
+        let head = t.head().clone();
+        let name = head.name.clone();
+        let v = &mut self.erds[vi];
+        v.design = Some(Box::new(DesignState::new(head)));
+        v.design_on = true;
+        v.canvas.selected.clear();
+        v.canvas.fit_pending = true;
+        v.timeline = Some(Box::new(TimelineView {
+            t,
+            at: n,
+            playing: false,
+            next_at: 0.0,
+            head: None,
+        }));
+        self.log(
+            format!("design {name}: {n} migrations imported ({failed} failed)"),
+            false,
+        );
+    }
+
+    /// The `Import migrations…` window.
+    pub(super) fn migrations_window(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = self.migrations_dlg.take() else {
+            return;
+        };
+        // A folder dropped anywhere while the window is open.
+        let dropped = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .find(|p| p.is_dir())
+        });
+        if let Some(d) = dropped {
+            dlg.load(&d);
+        }
+        let p = crate::ui::tokens::pal_ctx(ctx);
+        let mut pick = false;
+        let mut open = false;
+        let mut close = false;
+        let mut rebuild = false;
+        let mut recollect = false;
+        let shown = crate::ui::dialog::modal(
+            ctx,
+            "migrations",
+            icon::CLOCK_COUNTER_CLOCKWISE,
+            "Import migrations",
+            crate::ui::dialog::W_L,
+            false,
+            |ui| {
+                ui.label(
+                    RichText::new(
+                        "Every migration is applied in memory to an empty design; \
+                         nothing runs on a database.",
+                    )
+                    .size(FS_SMALL)
+                    .color(p.text_dim),
+                );
+                ui.add_space(S2);
+                egui::Grid::new("migr_grid")
+                    .num_columns(2)
+                    .spacing([S3, S2])
+                    .show(ui, |ui| {
+                        ui.label("Folder");
+                        ui.horizontal(|ui| {
+                            let shown = match &dlg.folder {
+                                Some(f) => folder_label(f),
+                                None => "drop a folder here, or choose one".into(),
+                            };
+                            ui.label(
+                                RichText::new(format!("{}  {shown}", icon::FOLDER_OPEN)).color(
+                                    if dlg.folder.is_some() {
+                                        p.text
+                                    } else {
+                                        p.text_faint
+                                    },
+                                ),
+                            );
+                            if ui.button("Choose…").clicked() {
+                                pick = true;
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Tool");
+                        ui.horizontal(|ui| {
+                            let before = dlg.tool;
+                            egui::ComboBox::from_id_salt("migr_tool")
+                                .selected_text(dlg.tool.label())
+                                .width(170.0)
+                                .show_ui(ui, |ui| {
+                                    for t in Tool::ALL {
+                                        let l = if t == dlg.detected && dlg.folder.is_some() {
+                                            format!("{}  (detected)", t.label())
+                                        } else {
+                                            t.label().to_owned()
+                                        };
+                                        ui.selectable_value(&mut dlg.tool, t, l);
+                                    }
+                                });
+                            if dlg.tool != before {
+                                recollect = true;
+                            }
+                            if dlg.folder.is_some() && dlg.tool == dlg.detected {
+                                ui.label(
+                                    RichText::new("detected from the layout")
+                                        .size(FS_SMALL)
+                                        .color(p.text_faint),
+                                );
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Dialect");
+                        ui.horizontal(|ui| {
+                            let before = dlg.engine;
+                            egui::ComboBox::from_id_salt("migr_engine")
+                                .selected_text(dlg.engine.label())
+                                .width(170.0)
+                                .show_ui(ui, |ui| {
+                                    for e in [Engine::Postgres, Engine::Mysql, Engine::Sqlite] {
+                                        ui.selectable_value(&mut dlg.engine, e, e.label());
+                                    }
+                                });
+                            if dlg.engine != before {
+                                rebuild = true;
+                            }
+                            if dlg.guessed.is_some_and(|g| g == dlg.engine) {
+                                ui.label(
+                                    RichText::new("guessed from the SQL")
+                                        .size(FS_SMALL)
+                                        .color(p.text_faint),
+                                );
+                            }
+                        });
+                        ui.end_row();
+                    });
+                if let Some(e) = &dlg.error {
+                    ui.add_space(S2);
+                    w::callout(ui, p.danger, p.danger_bg, |ui| {
+                        ui.label(RichText::new(e).color(p.text));
+                    });
+                }
+                if let Some(t) = &dlg.timeline {
+                    ui.add_space(S2);
+                    let n = t.steps.len();
+                    let ok = t
+                        .steps
+                        .iter()
+                        .filter(|s| s.status == Status::Applied)
+                        .count();
+                    let skipped = t
+                        .steps
+                        .iter()
+                        .filter(|s| s.status == Status::Skipped)
+                        .count();
+                    let mut parts = vec![format!("{n} migrations"), format!("{ok} applied")];
+                    if t.warned() > 0 {
+                        parts.push(format!("{} with warnings", t.warned()));
+                    }
+                    if t.failed() > 0 {
+                        parts.push(format!("{} failed", t.failed()));
+                    }
+                    if skipped > 0 {
+                        parts.push(format!("{skipped} skipped"));
+                    }
+                    parts.push(format!("{} tables at HEAD", t.head().tables.len()));
+                    if t.tool.has_down() {
+                        parts.push("downs checked".into());
+                    }
+                    parts.push(format!("{:.0} ms", dlg.took));
+                    ui.label(
+                        RichText::new(parts.join(" · "))
+                            .size(FS_SMALL)
+                            .color(p.text_dim),
+                    );
+                    ui.add_space(S1);
+                    let row_h = 24.0;
+                    egui::ScrollArea::vertical()
+                        .id_salt("migr_list")
+                        .max_height(250.0)
+                        .auto_shrink([false, true])
+                        .show_rows(ui, row_h, n, |ui, range| {
+                            for i in range {
+                                let s = &t.steps[i];
+                                let (glyph, color) = status_style(p, s.status);
+                                let sel = dlg.sel == Some(i);
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), row_h),
+                                    Sense::click(),
+                                );
+                                if sel || resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        4.0,
+                                        if sel { p.row_selected } else { p.surface3 },
+                                    );
+                                }
+                                if resp.clicked() {
+                                    dlg.sel = Some(i);
+                                }
+                                let mut row = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(rect.shrink2(vec2(6.0, 0.0)))
+                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                );
+                                row.spacing_mut().item_spacing.x = S2;
+                                row.label(RichText::new(glyph).color(color))
+                                    .on_hover_text(s.status.label());
+                                cell(
+                                    &mut row,
+                                    120.0,
+                                    RichText::new(&s.migration.version)
+                                        .monospace()
+                                        .size(FS_SMALL)
+                                        .color(p.text_dim),
+                                );
+                                cell(&mut row, 260.0, RichText::new(&s.migration.name).color(p.text));
+                                row.label(
+                                    RichText::new(s.migration.date.clone().unwrap_or_default())
+                                        .size(FS_SMALL)
+                                        .color(p.text_faint),
+                                );
+                                row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if matches!(s.status, Status::Failed | Status::Skipped) {
+                                        let skipped = dlg.skip.contains(&i);
+                                        let (label, tip) = if skipped {
+                                            ("Unskip", "apply this migration again")
+                                        } else {
+                                            ("Skip", "leave this migration out; the next ones apply to the step before")
+                                        };
+                                        if ui.small_button(label).on_hover_text(tip).clicked() {
+                                            if skipped {
+                                                dlg.skip.remove(&i);
+                                            } else {
+                                                dlg.skip.insert(i);
+                                            }
+                                            rebuild = true;
+                                        }
+                                    }
+                                    let sum = s.changed.summary();
+                                    if !sum.is_empty() {
+                                        ui.label(RichText::new(sum).size(FS_SMALL).color(p.text_dim));
+                                    }
+                                });
+                            }
+                        });
+                    // Detail of the selected step.
+                    if let Some(s) = dlg.sel.and_then(|i| t.steps.get(i)) {
+                        ui.add_space(S2);
+                        ui.label(
+                            RichText::new(format!(
+                                "{}  {} — {}",
+                                s.migration.file,
+                                s.status.label(),
+                                s.report.summary()
+                            ))
+                            .size(FS_SMALL)
+                            .color(p.text_dim),
+                        );
+                        let warns = timeline::step_warnings(s);
+                        egui::ScrollArea::vertical()
+                            .id_salt("migr_detail")
+                            .max_height(110.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                if warns.is_empty() {
+                                    ui.label(
+                                        RichText::new("no warnings")
+                                            .size(FS_SMALL)
+                                            .color(p.text_faint),
+                                    );
+                                }
+                                for wn in &warns {
+                                    let c = match wn.severity {
+                                        Severity::Error => p.danger,
+                                        Severity::Warn => p.yolk,
+                                    };
+                                    let text = if wn.line > 0 {
+                                        wn.label()
+                                    } else {
+                                        wn.reason.clone()
+                                    };
+                                    ui.label(
+                                        RichText::new(text).monospace().size(FS_SMALL).color(c),
+                                    );
+                                }
+                            });
+                    }
+                }
+                crate::ui::dialog::footer(ui, |ui| {
+                    let n = dlg.timeline.as_ref().map_or(0, |t| t.steps.len());
+                    let ready = n > 0;
+                    let label = if ready {
+                        format!("Open timeline ({n} steps)")
+                    } else {
+                        "Open timeline".to_owned()
+                    };
+                    if crate::ui::dialog::primary(ui, &label, ready, false).clicked()
+                        || (ready && crate::ui::dialog::confirm_key(ui, false))
+                    {
+                        open = true;
+                    }
+                    if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            },
+        );
+        if pick
+            && self.demo.is_none()
+            && self.screenshot_path.is_none()
+            && let Some(f) = rfd::FileDialog::new().pick_folder()
+        {
+            dlg.load(&f);
+        }
+        if recollect {
+            dlg.skip.clear();
+            dlg.sel = None;
+            dlg.collect();
+        } else if rebuild {
+            dlg.build();
+        }
+        if open {
+            self.open_timeline(dlg);
+            return;
+        }
+        if shown.cancel || close {
+            return;
+        }
+        self.migrations_dlg = Some(dlg);
+    }
+}
+
+/// A left-aligned, truncated label `w` wide.
+fn cell(ui: &mut egui::Ui, w: f32, text: RichText) {
+    let h = ui.available_height();
+    ui.allocate_ui_with_layout(
+        vec2(w, h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_width(w);
+            ui.add(egui::Label::new(text).truncate());
+        },
+    );
+}
+
+/// `~/x/migrations` (or the path) for the window.
+fn folder_label(f: &Path) -> String {
+    let s = f.display().to_string();
+    match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() && s.starts_with(&h) => format!("~{}", &s[h.len()..]),
+        _ => s,
+    }
+}

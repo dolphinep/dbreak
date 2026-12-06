@@ -4,7 +4,7 @@
 //! selection and its neighbours stay bright, the rest dims), edge tooltips,
 //! a minimap. Geometry comes from [`super::geom`] so exports match.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use egui::epaint::CubicBezierShape;
 use egui::{
@@ -62,6 +62,25 @@ pub struct Output {
     pub extra_clicked: Option<Extra>,
 }
 
+/// X5: how the migration timeline marks a table or column for one step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Added,
+    Changed,
+}
+
+/// X5: what the current migration step did, drawn on the cards: added =
+/// success colour, changed = yolk, dropped tables = dashed ghosts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Marks {
+    /// By table index of the model.
+    pub tables: BTreeMap<usize, Mark>,
+    /// (table index, column name).
+    pub cols: BTreeMap<(usize, String), Mark>,
+    /// Dropped tables: world rect + name.
+    pub ghosts: Vec<(Rect, String)>,
+}
+
 /// X3: what a drag that needs a target was dragging.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drag {
@@ -105,6 +124,8 @@ pub struct Canvas {
     /// X4: groups, notes, enum nodes (Design mode).
     pub extras: Extras,
     pub extra_selected: Option<Extra>,
+    /// X5: migration timeline highlights.
+    pub marks: Marks,
 }
 
 impl Default for Canvas {
@@ -128,6 +149,7 @@ impl Default for Canvas {
             present: false,
             extras: Extras::default(),
             extra_selected: None,
+            marks: Marks::default(),
         }
     }
 }
@@ -914,6 +936,30 @@ impl Canvas {
             }
         }
 
+        // X5: tables the current migration step dropped, as dashed ghosts.
+        for (r, name) in &self.marks.ghosts {
+            let sr = self.rect_to_screen(*r);
+            if !sr.intersects(view) {
+                continue;
+            }
+            let c = p.danger.gamma_multiply(0.7);
+            let st = Stroke::new(1.5, c);
+            let pts = [
+                sr.left_top(),
+                sr.right_top(),
+                sr.right_bottom(),
+                sr.left_bottom(),
+                sr.left_top(),
+            ];
+            painter.extend(Shape::dashed_line(&pts, st, 6.0, 4.0));
+            painter.text(
+                sr.left_top() + vec2(geom::PAD_X * z, 14.0 * z),
+                Align2::LEFT_CENTER,
+                format!("{name}  (dropped)"),
+                FontId::proportional((12.5 * z).max(10.0)),
+                c,
+            );
+        }
         for (i, t) in m.tables.iter().enumerate() {
             let sr = self.rect_to_screen(rects[i]);
             if t.hidden || !sr.intersects(view) {
@@ -967,6 +1013,15 @@ impl Canvas {
                 Stroke::new(1.0, fade(p.border))
             };
             painter.rect_stroke(sr, rad, border, StrokeKind::Inside);
+            match self.marks.tables.get(&i) {
+                Some(Mark::Added) => {
+                    painter.rect_stroke(sr, rad, Stroke::new(2.5, p.success), StrokeKind::Outside);
+                }
+                Some(Mark::Changed) => {
+                    painter.rect_stroke(sr, rad, Stroke::new(2.5, p.yolk), StrokeKind::Outside);
+                }
+                None => {}
+            }
             let clip = painter.with_clip_rect(sr.intersect(view));
             if z < OVERVIEW_Z && !self.present {
                 // X3 semantic zoom: too small for rows; name + column count,
@@ -1032,6 +1087,23 @@ impl Canvas {
                 let row = self.rect_to_screen(geom::row_rect(rects[i], k));
                 if hot.contains(&(i, c.name.as_str())) {
                     clip.rect_filled(row.shrink2(vec2(3.0 * z, 1.0 * z)), 3.0 * z, p.row_selected);
+                }
+                match self.marks.cols.get(&(i, c.name.clone())) {
+                    Some(Mark::Added) => {
+                        clip.rect_filled(
+                            row.shrink2(vec2(3.0 * z, 1.0 * z)),
+                            3.0 * z,
+                            p.row_inserted,
+                        );
+                    }
+                    Some(Mark::Changed) => {
+                        clip.rect_filled(
+                            row.shrink2(vec2(3.0 * z, 1.0 * z)),
+                            3.0 * z,
+                            p.cell_modified,
+                        );
+                    }
+                    None => {}
                 }
                 let (g, gc) = if c.pk {
                     (icon::KEY, p.yolk_text)

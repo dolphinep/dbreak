@@ -119,6 +119,9 @@ pub enum Cmd {
     ErdPresentNext,
     ErdPresentPrev,
     ErdCodePane,
+    ErdTimelinePrev,
+    ErdTimelineNext,
+    ErdTimelinePlay,
     // Terminal
     FocusTerminal,
     TermCopy,
@@ -548,6 +551,27 @@ pub static DEFS: &[Def] = &[
         "Design mode: show / hide the DBML code pane",
         A::Erd,
         &["cmd+alt+E"],
+    ),
+    d(
+        Cmd::ErdTimelinePrev,
+        "erd.timeline_prev",
+        "Migration timeline: one step back",
+        A::Erd,
+        &["alt+ArrowLeft"],
+    ),
+    d(
+        Cmd::ErdTimelineNext,
+        "erd.timeline_next",
+        "Migration timeline: one step forward",
+        A::Erd,
+        &["alt+ArrowRight"],
+    ),
+    d(
+        Cmd::ErdTimelinePlay,
+        "erd.timeline_play",
+        "Migration timeline: play / pause",
+        A::Erd,
+        &["alt+P"],
     ),
     d(
         Cmd::FocusTerminal,

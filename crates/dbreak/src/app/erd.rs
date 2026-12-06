@@ -107,6 +107,8 @@ pub(super) struct ErdView {
     /// X3 find path: `select … join …` along the highlighted path, and
     /// the table names in walking order.
     path_sql: Option<(String, Vec<String>)>,
+    /// X5: the migration timeline this design came from.
+    pub timeline: Option<Box<migrations::TimelineView>>,
 }
 
 /// X3 present mode state.
@@ -395,6 +397,7 @@ impl DBreakApp {
             rel_pop_fresh: false,
             present: None,
             path_sql: None,
+            timeline: None,
         });
         self.focus_erd = Some(uid);
         if let Some(si) = self.src_index(source)
@@ -568,6 +571,25 @@ impl DBreakApp {
             self.erds[vi].design_on = true;
             self.import_dbml(vi, Some(path));
         }
+        // X5: a folder opens `Import migrations…`, a `.sql` file a design.
+        if over && self.migrations_dlg.is_none() {
+            let dropped = ui.ctx().input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_path_buf())
+                    .find(|p| {
+                        p.is_dir() || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("sql"))
+                    })
+            });
+            if let Some(path) = dropped {
+                if path.is_dir() {
+                    self.open_migrations(vi, Some(path));
+                } else {
+                    self.design_from_sql_file(vi, Some(path));
+                }
+            }
+        }
         if self.erds[vi].design_on {
             if self.sources[si].connected.is_none()
                 && !self.sources[si].connecting
@@ -575,6 +597,22 @@ impl DBreakApp {
             {
                 self.connect_source(si);
             }
+            // X5: the migration timeline (slider, keys, highlights).
+            let keys = ui.rect_contains_pointer(ui.max_rect())
+                && !ui.ctx().memory(|m| m.focused().is_some());
+            let v = &mut self.erds[vi];
+            if v.timeline.is_some() {
+                match migrations::timeline_bar(ui, v, keys) {
+                    Some(migrations::BarAct::Goto(k)) => migrations::goto(v, k),
+                    Some(migrations::BarAct::Close) => {
+                        let n = v.timeline.as_ref().map_or(0, |t| t.t.steps.len());
+                        migrations::goto(v, n);
+                        v.timeline = None;
+                    }
+                    None => {}
+                }
+            }
+            v.canvas.marks = migrations::marks(v);
             self.design_body(ui, vi);
             for a in acts {
                 self.run_erd_act(vi, a);
@@ -1888,6 +1926,26 @@ fn design_tools(
                 .clicked()
             {
                 acts.push(ErdAct::Design(DesignAct::Seed));
+                ui.close();
+            }
+            ui.separator();
+            if ui
+                .button(format!("{}  From SQL file…", icon::FILE_SQL))
+                .on_hover_text("CREATE TABLE / ALTER … read into a design (never run)")
+                .clicked()
+            {
+                acts.push(ErdAct::Design(DesignAct::FromSql(None)));
+                ui.close();
+            }
+            if ui
+                .button(format!(
+                    "{}  Import migrations…",
+                    icon::CLOCK_COUNTER_CLOCKWISE
+                ))
+                .on_hover_text("a migration folder: a design per step + a timeline")
+                .clicked()
+            {
+                acts.push(ErdAct::Design(DesignAct::Migrations));
                 ui.close();
             }
             ui.data_mut(|d| d.insert_temp(id, name));

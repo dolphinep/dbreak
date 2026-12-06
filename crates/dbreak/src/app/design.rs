@@ -70,6 +70,8 @@ pub(super) struct DesignState {
     pub code: Option<design_code::CodePane>,
     /// X4: the selected group / note / enum (side pane edits it).
     pub sel_obj: Option<Obj>,
+    /// X5: a timeline snapshot: edits are dropped, nothing is saved.
+    pub read_only: bool,
 }
 
 /// X4: a design object that is not a table.
@@ -112,6 +114,7 @@ impl DesignState {
             frames: 0,
             code: None,
             sel_obj: None,
+            read_only: false,
         }
     }
 
@@ -312,6 +315,10 @@ pub(super) enum DesignAct {
     CopyDbml,
     CopyMermaid,
     SaveMermaid,
+    /// X5: a `.sql` file as a new design (None = pick one).
+    FromSql(Option<std::path::PathBuf>),
+    /// X5: the `Import migrations…` window.
+    Migrations,
 }
 
 impl DBreakApp {
@@ -351,6 +358,7 @@ impl DBreakApp {
         };
         let v = &mut self.erds[vi];
         v.design = Some(Box::new(DesignState::new(doc)));
+        v.timeline = None;
         v.design_on = true;
         v.canvas.selected.clear();
         v.canvas.fit_pending = true;
@@ -413,6 +421,7 @@ impl DBreakApp {
                     ds.code = Some(cp);
                 }
                 v.design = Some(Box::new(ds));
+                v.timeline = None;
                 v.design_on = true;
                 v.canvas.selected.clear();
                 v.canvas.fit_pending = true;
@@ -575,7 +584,7 @@ impl DBreakApp {
         let mut edit_key: Option<egui::Id> = None;
 
         // ---- keys: undo / redo / delete, X3 relation keys
-        if !typing {
+        if !typing && !ds.read_only {
             use crate::keymap::{Cmd, consume, pressed};
             let (redo, undo, del) = ui.input_mut(|i| {
                 (
@@ -956,6 +965,11 @@ impl DBreakApp {
         // ---- record the change (one undo step per field / drag)
         // FK flags follow the columns (null / unique edited in the table).
         ds.doc.sync_fks();
+        if ds.read_only {
+            // X5: a snapshot stays what the migrations made.
+            ds.doc = before.clone();
+            ds.placing = false;
+        }
         if !history_moved && ds.doc != before {
             ds.changed(before, edit_key, now);
         }
@@ -979,7 +993,12 @@ impl DBreakApp {
             DesignAct::Seed => self.new_design(vi, "", true),
             DesignAct::Open(name) => self.open_design(vi, &name),
             DesignAct::Save => self.save_design(vi, false),
+            DesignAct::Apply if self.erds[vi].design.as_ref().is_some_and(|d| d.read_only) => {
+                self.notify(ToastKind::Info, "go back to HEAD on the timeline to apply");
+            }
             DesignAct::Apply => self.apply_design(vi, false),
+            DesignAct::FromSql(path) => self.design_from_sql_file(vi, path),
+            DesignAct::Migrations => self.open_migrations(vi, None),
             DesignAct::CopyDdl => {
                 if let Some(ds) = &self.erds[vi].design {
                     let text = ddl_gen::script(&ds.stmts);
@@ -1351,6 +1370,27 @@ impl DBreakApp {
             {
                 act = Some(DesignAct::Seed);
             }
+            ui.horizontal(|ui| {
+                let w = 330.0;
+                ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+                if ui
+                    .button(format!("{}  From SQL file…", icon::FILE_SQL))
+                    .on_hover_text("CREATE TABLE / ALTER … read into a design (never run)")
+                    .clicked()
+                {
+                    act = Some(DesignAct::FromSql(None));
+                }
+                if ui
+                    .button(format!(
+                        "{}  Import migrations…",
+                        icon::CLOCK_COUNTER_CLOCKWISE
+                    ))
+                    .on_hover_text("a migration folder: a design per step + a timeline")
+                    .clicked()
+                {
+                    act = Some(DesignAct::Migrations);
+                }
+            });
             if !saved.is_empty() {
                 ui.add_space(S3);
                 ui.label(
@@ -1478,6 +1518,27 @@ impl DBreakApp {
                         }
                     }
                     ds.code = Some(cp);
+                } else if mode == "migrations" || mode == "timeline" {
+                    // X5: the bundled golang-migrate folder (6 steps on the
+                    // shop schema): the window after import, or the
+                    // timeline at step 4 with its highlights.
+                    let folder = crate::env::var("MIGRATIONS")
+                        .unwrap_or_else(|| "demo/migrations/golang-migrate".into());
+                    self.open_migrations(vi, Some(std::path::PathBuf::from(folder)));
+                    if mode == "migrations" {
+                        if let Some(d) = self.migrations_dlg.as_mut() {
+                            d.select(3);
+                        }
+                        self.erds[vi].frames = 0;
+                        self.demo_state = 5;
+                        return;
+                    }
+                    if let Some(d) = self.migrations_dlg.take() {
+                        self.open_timeline(d);
+                    }
+                    let v = &mut self.erds[vi];
+                    migrations::goto(v, 4);
+                    v.side = false;
                 } else if mode == "design-alter" {
                     self.new_design(vi, "shop", true);
                     let ds = self.erds[vi].design.as_mut().expect("design");
@@ -1545,6 +1606,14 @@ impl DBreakApp {
                     }
                     self.demo_state = 4;
                 } else if ready {
+                    self.demo_state = 3;
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                }
+            }
+            5 => {
+                // The migrations window: a few frames to lay out.
+                if self.erds.last().is_some_and(|v| v.frames > 8) {
                     self.demo_state = 3;
                 } else {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));

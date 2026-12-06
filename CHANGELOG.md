@@ -9,6 +9,44 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X5 — migration folders + schema timeline
+- `erd/sqlimport/layouts.rs` (pure): detects the tool from the folder
+  layout — Prisma (`<ts>_name/migration.sql` + `migration_lock.toml`),
+  diesel (`<date>_name/up.sql` + `down.sql`), Flyway (`V1__x.sql`, `U`
+  undo, `R__` repeatables last), Liquibase formatted SQL (changesets +
+  `--rollback`), dbmate (`-- migrate:up` / `-- migrate:down` sections, line
+  numbers kept), golang-migrate (`N_name.up.sql` / `.down.sql`), sqlx
+  (timestamps, `.up.sql` or simple), else plain numbered files — orders
+  the migrations (natural order, duplicate versions are an error), reads a
+  date from timestamp versions and guesses the dialect.
+- `erd/sqlimport/timeline.rs` (pure): applies the migrations in memory, a
+  snapshot per step with stable ids, per-step status (applied / warnings /
+  failed / skipped), what changed (tables and columns added / changed,
+  tables dropped), one layout over every table that ever existed (cards
+  stay put while scrubbing). golang-migrate, diesel and dbmate downs are
+  checked: down after up must give the design before, leftovers are
+  warnings ("column orders.note remains").
+- `Import migrations…` window (ERD Design mode → New… or the start page,
+  or drop a folder on the ERD tab): folder picker / drop, detected tool and
+  dialect (both overridable), list with per-file status, the warnings of the
+  selected file with line numbers, Skip / Unskip on failed files (the next
+  ones apply to the step before). "Open timeline" opens HEAD as an editable
+  design (Pending DDL, DBML pane, Save as usual).
+- Timeline bar under the ERD toolbar: first / previous / play / next /
+  HEAD, a slider with red / yellow ticks on failed / warned steps, label
+  `k/n · migration · date`. Keys `Cmd::ErdTimelinePrev` / `Next` / `Play`
+  (⌥← / ⌥→ / ⌥P); play steps every 0.8 s. Steps before HEAD are
+  read-only snapshots (edits are dropped, never autosaved, Apply refused).
+  The canvas outlines tables the step added (success) or changed (yolk),
+  tints their added / changed columns, and draws dashed ghosts where
+  dropped tables were.
+- `From SQL file…` (New… popup, start page, or drop a `.sql` on the ERD):
+  a schema dump or script becomes a new design (never run).
+- Demo folder `demo/migrations/golang-migrate/` (6 steps on the shop
+  schema; step 4's down is incomplete on purpose). Demos `migrations`
+  (the window, step 4 selected → `x5-migrations.png`) and `timeline`
+  (step 4 with highlights → `x5-timeline.png`); read-only, nothing saved.
+
 ### X5 — SQL → design (import, pure)
 - `erd/sqlimport/` (pure, never touches a database): a SQL script is
   cleaned (psql `\` meta-commands and `COPY … FROM stdin` data blanked out,

@@ -169,6 +169,13 @@ the text after any other change, errors keep the last good design + "stale" bann
 settings.json `code_pane_w`. Demos `design-code` (shop seeded, code pane, caret in `orders`, one broken line →
 `x4-code.png`) and `design-groups` (two groups, a note, an enum, header colours → `x4-groups.png`); read-only, nothing
 saved. Format + mapping table: `docs/DBML.md`.
+X5 (SQL / migration import): `crates/dbreak/src/erd/sqlimport/` (pure + tested, never touches a database: `mod.rs`
+`apply_sql` / `design_from_sql` with `sqlparser` 0.64 per statement + line-numbered `Report`, `apply.rs` AST → design,
+`layouts.rs` tool detection + ordering, `timeline.rs` snapshots / changes / down checks) · `crates/dbreak/src/app/migrations.rs`
+(`Import migrations…` window, `TimelineView` in `ErdView.timeline`, timeline bar, read-only snapshots via
+`DesignState.read_only`, canvas `Marks`) · `Cmd::ErdTimelinePrev` / `Next` / `Play`. Fixture folder
+`demo/migrations/golang-migrate/`. Demos `migrations` (→ `x5-migrations.png`) and `timeline` (step 4 →
+`x5-timeline.png`); read-only, nothing saved. `DBREAK_MIGRATIONS=dir` points both demos at another folder.
 X2 (themes + shell): themes are data — `crates/dbreak/src/theme/` (pure: `mod.rs` TOML parse / write with `base`
 layering, `checks()` WCAG pairs, user folder scan + load; `vscode.rs` VS Code `.json` / `.tmTheme` import; `plist.rs`),
 11 presets in `assets/themes/*.toml` (embedded; regenerate with `python3 assets/themes/gen_presets.py`, which nudges

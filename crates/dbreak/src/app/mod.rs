@@ -42,6 +42,7 @@ mod import_dialog;
 mod keymap_page;
 mod mcp;
 mod menus;
+mod migrations;
 mod navigate;
 mod settings_page;
 mod shell;
@@ -752,6 +753,8 @@ pub struct DBreakApp {
 
     // ---- W3b schema compare
     compare_dlg: Option<compare::CompareDlg>,
+    /// X5: `Import migrations…` (ERD Design mode).
+    migrations_dlg: Option<migrations::MigrationsDlg>,
     compares: Vec<compare::CompareView>,
     /// Bring this Compare tab to the front once.
     focus_compare: Option<u64>,
@@ -1102,6 +1105,7 @@ impl DBreakApp {
             focus_erd: None,
             erd_png: None,
             compare_dlg: None,
+            migrations_dlg: None,
             compares: Vec::new(),
             focus_compare: None,
             demo_db: None,
@@ -1260,6 +1264,8 @@ impl DBreakApp {
                 | "design-nm"
                 | "design-code"
                 | "design-groups"
+                | "migrations"
+                | "timeline"
         ) {
             self.design_demo(ctx, &mode);
             return;
@@ -5019,6 +5025,7 @@ impl eframe::App for DBreakApp {
         self.export_window(&ctx);
         self.import_window(&ctx);
         self.compare_window(&ctx);
+        self.migrations_window(&ctx);
         self.confirm_window(&ctx);
         self.related_window(&ctx);
         self.viewer_io();
@@ -5219,6 +5226,8 @@ impl DBreakApp {
                         "design-nm",
                         "design-code",
                         "design-groups",
+                        "migrations",
+                        "timeline",
                         "compare",
                         "compare-window",
                         "format",
