@@ -9,6 +9,36 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X5 — SQL → design (import, pure)
+- `erd/sqlimport/` (pure, never touches a database): a SQL script is
+  cleaned (psql `\` meta-commands and `COPY … FROM stdin` data blanked out,
+  offsets kept), split with `sql::split` and parsed **one statement at a
+  time** with `sqlparser` 0.64 (Apache-2.0, pinned `=0.64.0`) for the
+  PostgreSQL / MySQL / SQLite dialect, then applied to a design document:
+  `CREATE TABLE` (types, PK / UNIQUE / NOT NULL / DEFAULT / CHECK / COMMENT,
+  inline and table-level FKs with their actions, forward references
+  resolved later), `CREATE [UNIQUE] INDEX`, `ALTER TABLE` (add / drop /
+  rename / alter / MySQL modify + change column, add / drop / rename
+  constraint, drop primary key / foreign key / index, rename table),
+  `RENAME TABLE`, `ALTER INDEX … RENAME`, `DROP TABLE / INDEX / TYPE /
+  SCHEMA`, `CREATE TYPE … AS ENUM` + `ALTER TYPE` (add / rename value,
+  rename), `COMMENT ON TABLE / COLUMN`, schema-qualified names.
+- Auto-increment in every spelling ends up as `is_auto()`: `serial` /
+  `bigserial` / `smallserial`, `GENERATED … AS IDENTITY` (also pg_dump's
+  `ADD GENERATED … (SEQUENCE NAME …)`), a `nextval(…)` default, MySQL
+  `AUTO_INCREMENT`, SQLite `INTEGER PRIMARY KEY [AUTOINCREMENT]`.
+  Constraint names default to the engine's pattern (`t_pkey`,
+  `t_col_fkey`, `t_col_key`, MySQL `t_ibfk_N`) so a later `DROP CONSTRAINT`
+  finds them.
+- Never a hard failure: data / session statements (INSERT, SET, COPY,
+  PRAGMA, LOCK …) are counted; views, functions, triggers, `DO` blocks,
+  expression indexes are warnings; unparseable DDL and ALTERs of unknown
+  tables are errors — each with statement index, byte span and line.
+  `pg_dump`, `mysqldump` and SQLite `.schema` output import.
+- Tests: the SQLite demo DDL imported = a database built from it (Compare
+  shows nothing; always runs); `demo/seed-erd.sql` = the demo PG `shop` and
+  `demo/seed-mysql.sql` = the demo MySQL (`#[ignore]`, read-only, pass).
+
 ### X4 — groups, notes, enums on the canvas + Mermaid
 - `erd/extras.rs` (pure): DBML `TableGroup` = a labelled rounded region
   behind its cards (drag the label to move every table in it), sticky

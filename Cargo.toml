@@ -55,6 +55,8 @@ bytes = "1"
 regex = "1"
 # X4: DBML lexer (ERD as code).
 logos = "0.16"
+# X5: SQL / migration import (parser only; the AST changes between minors, so pinned).
+sqlparser = "=0.64.0"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

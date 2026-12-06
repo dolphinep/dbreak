@@ -13,6 +13,7 @@ dbreak-term.workspace = true
 eframe.workspace = true
 egui.workspace = true
 logos.workspace = true
+sqlparser.workspace = true
 egui_extras.workspace = true
 egui_dock.workspace = true
 egui-phosphor.workspace = true
