@@ -23,40 +23,73 @@ use crate::ui::tokens::{FS_SMALL, S1, S2, S3};
 use crate::ui::widgets as w;
 use crate::ui::{CommandPalette, Palette, PaletteItem, ToastKind, Toasts, icon, pal};
 
+// Windows and panels live under views/; `#[path]` keeps them direct children
+// of `app` (they reach its state through `super::*`).
+#[path = "views/about.rs"]
 mod about;
+#[path = "views/appearance.rs"]
 mod appearance;
+#[path = "views/assistant.rs"]
 mod assistant;
+#[path = "views/chart.rs"]
 mod chart;
+#[path = "views/compare.rs"]
 mod compare;
+#[path = "views/confirm.rs"]
 mod confirm;
+#[path = "views/datagen_win.rs"]
 mod datagen_win;
+#[path = "views/design.rs"]
 mod design;
+#[path = "views/design_code.rs"]
 mod design_code;
+#[path = "views/editor.rs"]
 mod editor;
+#[path = "views/editors.rs"]
 mod editors;
+#[path = "views/erd.rs"]
 mod erd;
+#[path = "views/export_dialog.rs"]
 mod export_dialog;
+#[path = "views/files.rs"]
 mod files;
+#[path = "views/find_panel.rs"]
 mod find_panel;
+#[path = "views/grid.rs"]
 mod grid;
+#[path = "views/history.rs"]
 mod history;
+#[path = "views/import_dialog.rs"]
 mod import_dialog;
+#[path = "views/keymap_page.rs"]
 mod keymap_page;
 mod mcp;
 mod menus;
+#[path = "views/migrations.rs"]
 mod migrations;
+#[path = "views/navigate.rs"]
 mod navigate;
 mod parse_check;
+#[path = "views/plan_graph.rs"]
 mod plan_graph;
+#[path = "views/settings_page.rs"]
 mod settings_page;
 mod shell;
+#[path = "views/sources.rs"]
 mod sources;
+#[path = "views/structure.rs"]
 mod structure;
+#[path = "views/table.rs"]
 mod table;
+#[path = "views/terminal.rs"]
 mod terminal;
+#[path = "views/termview.rs"]
 mod termview;
+#[path = "views/titlebar.rs"]
 mod titlebar;
+#[path = "views/toolwin.rs"]
 mod toolwin;
+#[path = "views/welcome.rs"]
 mod welcome;
 use assistant::{Ask, Assistant};
 use confirm::{Check, Confirm};
