@@ -849,20 +849,34 @@ pub fn parse_url(url: &str) -> Result<ParsedUrl, String> {
     for pair in query.unwrap_or("").split('&').filter(|s| !s.is_empty()) {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
         let v = decode(v)?;
-        match k {
+        // MySQL's spelling: DISABLED / PREFERRED / REQUIRED / VERIFY_CA / VERIFY_IDENTITY.
+        let mysql_ssl = |v: &str| match v.to_ascii_uppercase().as_str() {
+            "DISABLED" => SslMode::parse("disable"),
+            "PREFERRED" => SslMode::parse("prefer"),
+            "REQUIRED" => SslMode::parse("require"),
+            "VERIFY_CA" | "VERIFY_IDENTITY" => SslMode::parse("verify-full"),
+            _ => None,
+        };
+        // Review #20: JDBC keys are camelCase (`sslMode=VERIFY_IDENTITY`,
+        // `useSSL` / `requireSSL` / `verifyServerCertificate`).
+        let truthy = v.eq_ignore_ascii_case("true");
+        match k.to_ascii_lowercase().as_str() {
             "sslmode" => {
-                out.ssl = Some(SslMode::parse(&v).ok_or(format!("unknown sslmode {v:?}"))?);
+                out.ssl = Some(
+                    SslMode::parse(&v)
+                        .or_else(|| mysql_ssl(&v))
+                        .ok_or(format!("unknown sslmode {v:?}"))?,
+                );
             }
-            // MySQL's spelling: DISABLED / PREFERRED / REQUIRED / VERIFY_CA / VERIFY_IDENTITY.
             "ssl-mode" | "ssl_mode" => {
-                let pg = match v.to_ascii_uppercase().as_str() {
-                    "DISABLED" => "disable",
-                    "PREFERRED" => "prefer",
-                    "REQUIRED" => "require",
-                    "VERIFY_CA" | "VERIFY_IDENTITY" => "verify-full",
-                    _ => "",
-                };
-                out.ssl = Some(SslMode::parse(pg).ok_or(format!("unknown ssl-mode {v:?}"))?);
+                out.ssl = Some(mysql_ssl(&v).ok_or(format!("unknown ssl-mode {v:?}"))?);
+            }
+            "verifyservercertificate" if truthy => out.ssl = SslMode::parse("verify-full"),
+            "requiressl" if truthy && out.ssl != SslMode::parse("verify-full") => {
+                out.ssl = SslMode::parse("require");
+            }
+            "usessl" if out.ssl.is_none() || !truthy => {
+                out.ssl = SslMode::parse(if truthy { "prefer" } else { "disable" });
             }
             "host" if out.host.is_none() => out.host = Some(v),
             "port" if out.port.is_none() => {
@@ -988,6 +1002,20 @@ mod tests {
         assert_eq!(u.user.as_deref(), Some("u"));
         assert_eq!(u.password.as_deref(), Some("p"));
         assert_eq!(u.ssl, Some(SslMode::Disable));
+    }
+
+    #[test]
+    fn jdbc_mysql_ssl_keys() {
+        let ssl = |q: &str| parse_url(&format!("mysql://h:3306/db?{q}")).unwrap().ssl;
+        assert_eq!(ssl("sslMode=VERIFY_IDENTITY"), Some(SslMode::VerifyFull));
+        assert_eq!(ssl("sslMode=REQUIRED"), Some(SslMode::Require));
+        assert_eq!(ssl("useSSL=true&requireSSL=true"), Some(SslMode::Require));
+        assert_eq!(
+            ssl("useSSL=true&requireSSL=true&verifyServerCertificate=true"),
+            Some(SslMode::VerifyFull)
+        );
+        assert_eq!(ssl("useSSL=false"), Some(SslMode::Disable));
+        assert_eq!(ssl("sslmode=require"), Some(SslMode::Require));
     }
 
     #[test]

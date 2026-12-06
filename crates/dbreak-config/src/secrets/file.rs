@@ -158,6 +158,15 @@ fn parse_header(b: &[u8]) -> Result<(KdfParams, [u8; SALT_LEN], [u8; NONCE_LEN])
         t: u32_at(b, 14),
         p: u32_at(b, 18),
     };
+    // Review #18: the KDF cost comes from the file and is used before the
+    // AEAD can tell a damaged header; refuse costs that would exhaust memory
+    // or hang the unlock (DBreak writes 19 MiB / 2 / 1).
+    if k.m_kib > 1 << 20 || !(1..=64).contains(&k.t) || !(1..=16).contains(&k.p) {
+        return Err(VaultError::Format(format!(
+            "key derivation cost out of range (m = {} KiB, t = {}, p = {})",
+            k.m_kib, k.t, k.p
+        )));
+    }
     let mut salt = [0u8; SALT_LEN];
     salt.copy_from_slice(&b[22..22 + SALT_LEN]);
     let mut nonce = [0u8; NONCE_LEN];
@@ -282,10 +291,17 @@ impl Vault {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let tmp = self.path.with_extension("enc.tmp");
+        // Review #19: a temp file of our own (two writers never share one,
+        // and a stale file with other permissions is never reused).
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let tmp = self
+            .path
+            .with_extension(format!("enc.{}.{nanos}.tmp", std::process::id()));
         {
             let mut o = std::fs::OpenOptions::new();
-            o.write(true).create(true).truncate(true);
+            o.write(true).create_new(true);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
@@ -296,7 +312,10 @@ impl Vault {
             f.write_all(&ct)?;
             f.sync_all()?;
         }
-        std::fs::rename(&tmp, &self.path)?;
+        if let Err(e) = std::fs::rename(&tmp, &self.path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
         Ok(())
     }
 }
@@ -398,6 +417,44 @@ mod tests {
         assert_ne!(first[38..62], second[38..62], "new nonce");
         v.set("a", "").expect("remove");
         assert!(Vault::open(&path, "m-password").expect("open").is_empty());
+    }
+
+    #[test]
+    fn an_absurd_cost_in_the_header_is_refused_before_deriving() {
+        for k in [
+            KdfParams {
+                m_kib: u32::MAX,
+                t: 2,
+                p: 1,
+            },
+            KdfParams {
+                m_kib: 19_456,
+                t: u32::MAX,
+                p: 1,
+            },
+            KdfParams {
+                m_kib: 19_456,
+                t: 2,
+                p: 0,
+            },
+        ] {
+            let mut full = header(k, &[1; SALT_LEN], &[2; NONCE_LEN]);
+            full.extend_from_slice(&[0; 16]);
+            assert!(
+                matches!(parse_header(&full), Err(VaultError::Format(_))),
+                "{k:?}"
+            );
+        }
+        // Writes leave no temp file behind.
+        let path = temp("tmpfiles");
+        let mut v = Vault::create(&path, "m-password", TEST_KDF).expect("create");
+        v.set("a", "one").expect("set");
+        let left: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left, ["secrets.enc"], "{left:?}");
     }
 
     #[test]

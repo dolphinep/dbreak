@@ -107,7 +107,27 @@ pub fn first_line(stdout: &[u8]) -> Option<String> {
 /// The tail of stderr worth showing (last lines, at most ~1000 chars). Pure.
 pub fn stderr_tail(stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    // Review #17: some tools print the secret on stderr (`security
+    // find-generic-password -g` prints `password: "…"`); a line that names
+    // one is replaced, since this text is shown, logged and can reach an
+    // MCP client.
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let low = l.to_ascii_lowercase();
+            let named = ["pass", "secret", "credential"]
+                .iter()
+                .any(|w| low.contains(w));
+            let valued = ["token", "key"].iter().any(|w| low.contains(w))
+                && (low.contains('=') || low.contains(':'));
+            if named || valued {
+                "[a line mentioning a secret was hidden]"
+            } else {
+                l
+            }
+        })
+        .collect();
     let tail = lines[lines.len().saturating_sub(8)..].join(" | ");
     if tail.chars().count() > 1000 {
         let cut: String = tail.chars().rev().take(1000).collect();
@@ -278,6 +298,15 @@ mod tests {
         let t = stderr_tail(s.as_bytes());
         assert!(t.starts_with("line 12"), "{t}");
         assert!(t.ends_with("line 19"));
+    }
+
+    #[test]
+    fn stderr_lines_naming_a_secret_are_hidden() {
+        let t =
+            stderr_tail(b"keychain: \"login\"\npassword: \"hunter22\"\nAPI_TOKEN=abc\nexit 1\n");
+        assert!(!t.contains("hunter22"), "{t}");
+        assert!(!t.contains("abc"), "{t}");
+        assert!(t.ends_with("exit 1"), "{t}");
     }
 
     #[cfg(unix)]
