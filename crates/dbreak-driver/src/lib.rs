@@ -5,9 +5,12 @@
 //!
 //! Cargo features (all on by default): `postgres`, `mysql`, `sqlite` (one
 //! per engine; a source of a disabled engine fails to connect with a clear
-//! message) and `ssh` (the russh tunnel).
+//! message) and `ssh` (the built-in russh tunnel; the system `ssh` client
+//! of X9 (3) needs no feature).
 
 mod driver;
+/// X9 (3): the tunnel through the system `ssh` program (no cargo feature).
+pub mod ssh_system;
 #[cfg(feature = "ssh")]
 pub mod tunnel;
 /// Without the `ssh` feature: same API, every tunnel fails to open.
@@ -35,10 +38,8 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
 }
 
 // The modules name these as `crate::…`.
-#[cfg(feature = "ssh")]
 use dbreak_config::env;
 use dbreak_config::secrets;
 use dbreak_config::workspace;
-#[cfg(feature = "sqlite")]
 use dbreak_core::sql;
 use dbreak_core::{dialect, export, import, logging, model};

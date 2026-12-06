@@ -1425,6 +1425,19 @@ impl DBreakApp {
                         None => (p.text_faint, "offline".into()),
                     };
                     ui.label(small(t, c));
+                    // X9 (3): which SSH client carries the session.
+                    if let Some(ssh) = st.ds.ssh.as_ref().filter(|_| st.ds.kind.networked()) {
+                        ui.label(small(
+                            format!("via ssh ({})", ssh.mode.label()),
+                            p.text_faint,
+                        ))
+                        .on_hover_text(match ssh.mode {
+                            wsp::SshMode::System => {
+                                "tunnel through the system ssh program (~/.ssh/config, agent)"
+                            }
+                            wsp::SshMode::Builtin => "tunnel through DBreak's built-in SSH client",
+                        });
+                    }
                     if ui
                         .add(
                             egui::Button::new(small(icon::TERMINAL.into(), p.text_dim))

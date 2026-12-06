@@ -118,6 +118,7 @@ pub fn parse(text: &str) -> Result<Vec<Imported>, ImportError> {
                         } else {
                             String::new()
                         },
+                        ..Default::default()
                     });
                 } else if id.contains("ssl") {
                     row.ssl = s(props, "sslMode")

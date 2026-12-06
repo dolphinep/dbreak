@@ -181,6 +181,7 @@ pub fn parse(text: &str) -> Result<Vec<Imported>, ImportError> {
                 } else {
                     String::new()
                 },
+                ..Default::default()
             });
         }
         out.push(row);

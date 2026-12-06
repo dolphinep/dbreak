@@ -92,17 +92,50 @@ impl SslMode {
     }
 }
 
+/// X9 (3): which SSH client opens a source's tunnel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SshMode {
+    /// DBreak's own client (russh): key file without passphrase or the
+    /// ssh-agent; `~/.ssh/config` is not read. Every source saved before
+    /// X9 (3) has no `mode` and stays on this one.
+    #[default]
+    Builtin,
+    /// The `ssh` program on PATH (`ssh -N -L …`): `~/.ssh/config` aliases,
+    /// ProxyJump, the agent and hardware keys work as in a terminal.
+    System,
+}
+
+impl SshMode {
+    pub fn is_builtin(&self) -> bool {
+        *self == SshMode::Builtin
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SshMode::Builtin => "built-in",
+            SshMode::System => "system",
+        }
+    }
+}
+
 /// SSH jump host for a data source: a local port forward to `host:port` of
 /// the database, as seen from the SSH server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshTunnel {
+    /// A host name, or (system mode) a `~/.ssh/config` alias.
     pub host: String,
     #[serde(default = "default_ssh_port")]
     pub port: u16,
+    /// Empty in system mode = whatever `~/.ssh/config` says.
     pub user: String,
-    /// Private key file (OpenSSH format, no passphrase); empty = ssh-agent.
+    /// Private key file (OpenSSH format, no passphrase); empty = ssh-agent
+    /// (system mode: `~/.ssh/config` / the agent).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key_path: String,
+    /// X9 (3): missing in workspace.toml = `builtin`.
+    #[serde(default, skip_serializing_if = "SshMode::is_builtin")]
+    pub mode: SshMode,
 }
 
 fn default_ssh_port() -> u16 {
@@ -116,6 +149,7 @@ impl Default for SshTunnel {
             port: 22,
             user: String::new(),
             key_path: String::new(),
+            mode: SshMode::Builtin,
         }
     }
 }
@@ -896,6 +930,7 @@ mod tests {
                         port: 2222,
                         user: "ops".into(),
                         key_path: "~/.ssh/id_ed25519".into(),
+                        mode: SshMode::System,
                     }),
                     pre_connect: "cloud-sql-proxy shop:asia-southeast1:db --port 5433".into(),
                     ..Default::default()
@@ -999,6 +1034,28 @@ mod tests {
             back.sources[0].password_mode.command(),
             Some("op read op://vault/db/password")
         );
+    }
+
+    /// X9 (3): a tunnel saved before the SSH mode existed stays built-in,
+    /// and built-in is not written (older DBreaks read the file unchanged).
+    #[test]
+    fn ssh_mode_defaults_to_builtin_and_round_trips() {
+        let old = "[[source]]\nid = \"x\"\nname = \"x\"\nhost = \"h\"\nport = 5432\nuser = \"u\"\ndatabase = \"d\"\n[source.ssh]\nhost = \"bastion\"\nuser = \"ops\"\n";
+        let back = WorkspaceFile::from_toml(old).unwrap();
+        let ssh = back.sources[0].ssh.clone().unwrap();
+        assert_eq!(ssh.mode, SshMode::Builtin);
+        assert_eq!(ssh.port, 22);
+        let text = back.to_toml();
+        assert!(!text.contains("mode"), "{text}");
+        let mut ws = back;
+        if let Some(s) = ws.sources[0].ssh.as_mut() {
+            s.mode = SshMode::System;
+            s.user.clear();
+        }
+        let text = ws.to_toml();
+        assert!(text.contains("mode = \"system\""), "{text}");
+        let again = WorkspaceFile::from_toml(&text).unwrap();
+        assert_eq!(again.sources[0].ssh.as_ref().unwrap().mode, SshMode::System);
     }
 
     #[test]

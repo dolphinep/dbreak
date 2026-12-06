@@ -185,7 +185,12 @@ pub(super) struct SourceEditor {
 
 impl SourceEditor {
     pub fn new(draft: DataSource, editing: Option<String>) -> Self {
-        let ssh = draft.ssh.clone().unwrap_or_default();
+        let mut ssh = draft.ssh.clone().unwrap_or_default();
+        // X9 (3): a tunnel that does not exist yet starts on the system
+        // client when there is one (saved tunnels keep their mode).
+        if draft.ssh.is_none() && dbreak_driver::ssh_system::ssh_program().is_some() {
+            ssh.mode = wsp::SshMode::System;
+        }
         let pw_kind = draft.password_mode.kind();
         let pw_cmd = draft.password_mode.command().unwrap_or("").to_owned();
         Self {
@@ -236,6 +241,16 @@ impl SourceEditor {
             .map_err(|_| format!("port {:?} is not a number", self.port))?;
         d.ssh = if self.use_ssh {
             let mut s = self.ssh.clone();
+            s.host = s.host.trim().to_owned();
+            s.user = s.user.trim().to_owned();
+            if s.host.is_empty() {
+                return Err(
+                    "type the SSH host (or, with the system client, a ~/.ssh/config alias)".into(),
+                );
+            }
+            if s.mode == wsp::SshMode::Builtin && s.user.is_empty() {
+                return Err("the built-in SSH client needs a user (the system client can take it from ~/.ssh/config)".into());
+            }
             s.port = self
                 .ssh_port
                 .trim()
@@ -1885,11 +1900,64 @@ impl DBreakApp {
                             ui.end_row();
                         }
                         if e.use_ssh && e.draft.kind.networked() {
+                            // X9 (3): which client opens the tunnel.
+                            let have_ssh = dbreak_driver::ssh_system::ssh_program().is_some();
+                            label(ui, "  SSH client");
+                            ui.vertical(|ui| {
+                                let opts = [
+                                    (
+                                        wsp::SshMode::System,
+                                        "system ssh",
+                                        have_ssh || e.ssh.mode == wsp::SshMode::System,
+                                        if have_ssh {
+                                            "the ssh program on PATH: ~/.ssh/config aliases, ProxyJump, \
+                                             the agent and hardware keys work as in a terminal"
+                                        } else {
+                                            "no ssh program on PATH"
+                                        },
+                                    ),
+                                    (
+                                        wsp::SshMode::Builtin,
+                                        "built-in",
+                                        true,
+                                        "DBreak's own client: a key file without passphrase, or the \
+                                         ssh-agent; ~/.ssh/config is not read",
+                                    ),
+                                ];
+                                w::segmented(ui, &mut e.ssh.mode, &opts);
+                                let note = match (e.ssh.mode, have_ssh) {
+                                    (wsp::SshMode::System, true) => {
+                                        "runs ssh -N -L without prompts (BatchMode): a key with a \
+                                         passphrase must be in the agent"
+                                    }
+                                    (wsp::SshMode::System, false) => {
+                                        "no ssh program found on PATH: install OpenSSH or use built-in"
+                                    }
+                                    (wsp::SshMode::Builtin, _) => {
+                                        "host key must be in ~/.ssh/known_hosts"
+                                    }
+                                };
+                                ui.label(
+                                    RichText::new(note).size(FS_SMALL).color(
+                                        if e.ssh.mode == wsp::SshMode::System && !have_ssh {
+                                            p.danger
+                                        } else {
+                                            p.text_faint
+                                        },
+                                    ),
+                                );
+                            });
+                            ui.end_row();
+                            let system = e.ssh.mode == wsp::SshMode::System;
                             label(ui, "  SSH host");
                             ui.horizontal(|ui| {
                                 ui.add(
                                     egui::TextEdit::singleline(&mut e.ssh.host)
-                                        .hint_text("bastion.example.com")
+                                        .hint_text(if system {
+                                            "bastion.example.com or a ~/.ssh/config alias"
+                                        } else {
+                                            "bastion.example.com"
+                                        })
                                         .desired_width(220.0),
                                 );
                                 ui.label(RichText::new("port").color(p.text_dim));
@@ -1900,20 +1968,26 @@ impl DBreakApp {
                             ui.end_row();
                             label(ui, "  SSH user");
                             ui.add(
-                                egui::TextEdit::singleline(&mut e.ssh.user).desired_width(300.0),
+                                egui::TextEdit::singleline(&mut e.ssh.user)
+                                    .hint_text(if system { "empty: from ~/.ssh/config" } else { "" })
+                                    .desired_width(300.0),
                             );
                             ui.end_row();
                             label(ui, "  Key file");
                             ui.add(
                                 egui::TextEdit::singleline(&mut e.ssh.key_path)
-                                    .hint_text("~/.ssh/id_ed25519 — empty: ssh-agent")
+                                    .hint_text(if system {
+                                        "empty: ~/.ssh/config and the agent"
+                                    } else {
+                                        "~/.ssh/id_ed25519 — empty: ssh-agent"
+                                    })
                                     .desired_width(300.0),
                             );
                             ui.end_row();
                             ui.label("");
                             ui.label(
                                 RichText::new(
-                                    "host key must be in ~/.ssh/known_hosts; DB host/port are as seen from the SSH server",
+                                    "DB host / port are as seen from the SSH server",
                                 )
                                 .size(FS_SMALL)
                                 .color(p.text_faint),

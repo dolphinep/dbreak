@@ -78,9 +78,24 @@ fn workspace_arg() -> Result<(String, bool), String> {
     Ok((name, mcp))
 }
 
+/// X9 (3): kills the system `ssh` tunnel children that are still running
+/// when `main` returns or unwinds from a panic (sessions kill their own on
+/// disconnect; this catches the ones alive at exit).
+struct SshChildren;
+
+impl Drop for SshChildren {
+    fn drop(&mut self) {
+        let n = dbreak_driver::ssh_system::shutdown();
+        if n > 0 {
+            tracing::info!("stopped {n} system ssh tunnel(s) at exit");
+        }
+    }
+}
+
 fn main() -> eframe::Result {
     app::bench::mark_start();
     logging::init();
+    let _ssh_children = SshChildren;
     let ws = match workspace_arg() {
         Ok((n, false)) => n,
         Ok((n, true)) => {

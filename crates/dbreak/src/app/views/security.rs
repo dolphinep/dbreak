@@ -506,8 +506,12 @@ impl DBreakApp {
             .iter()
             .filter_map(|s| {
                 let e = s.failed.as_ref()?;
-                e.starts_with("password command")
-                    .then(|| (s.ds.name.clone(), e.clone()))
+                // X9 (3): ssh failures (system client stderr, built-in
+                // login / host key) are listed too.
+                (e.starts_with("password command")
+                    || e.starts_with("system ssh")
+                    || e.starts_with("SSH "))
+                .then(|| (s.ds.name.clone(), e.clone()))
             })
             .collect()
     }

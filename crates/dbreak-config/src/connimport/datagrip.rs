@@ -82,6 +82,7 @@ fn ssh_configs(text: &str) -> Result<HashMap<String, SshTunnel>, ImportError> {
                 } else {
                     String::new()
                 },
+                ..Default::default()
             },
         );
     }

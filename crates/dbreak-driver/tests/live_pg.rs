@@ -234,8 +234,45 @@ fn ssh_tunnel_live() {
         port: port.parse().expect("ssh port"),
         user: user.into(),
         key_path: dbreak_config::env::var("TEST_SSH_KEY").unwrap_or_default(),
+        ..Default::default()
     });
     let (version, connect_ms, _) = test_connection(&info).expect("tunnel");
     assert!(version.starts_with("PostgreSQL"), "{version}");
     eprintln!("through the tunnel: {version} in {connect_ms} ms");
+}
+
+/// X9 (3): the same check through the system `ssh` program. Uses only the
+/// `DBREAK_TEST_SSH*` settings (never the owner's own hosts): `DBREAK_TEST_SSH`
+/// = `user@host[:port]` or a `~/.ssh/config` alias, `DBREAK_TEST_SSH_KEY`
+/// optional; the `PG*` variables describe the database as seen from the SSH
+/// server. Skipped when `DBREAK_TEST_SSH` is unset or no `ssh` is on PATH.
+/// `cargo test ssh_system_tunnel_live -- --ignored`.
+#[test]
+#[ignore = "needs DBREAK_TEST_SSH and a reachable SSH server"]
+fn ssh_system_tunnel_live() {
+    use dbreak_config::workspace::SshMode;
+    let Some(target) = dbreak_config::env::var("TEST_SSH") else {
+        eprintln!("DBREAK_TEST_SSH not set; skipped");
+        return;
+    };
+    if ssh_system::ssh_program().is_none() {
+        eprintln!("no ssh program on PATH; skipped");
+        return;
+    }
+    let (user, hostport) = target.split_once('@').unwrap_or(("", target.as_str()));
+    let (host, port) = hostport.rsplit_once(':').unwrap_or((hostport, "22"));
+    let mut info = ConnectionInfo::from_env();
+    info.ssl = SslMode::Disable;
+    info.ssh = Some(SshTunnel {
+        host: host.into(),
+        port: port.parse().expect("ssh port"),
+        user: user.into(),
+        key_path: dbreak_config::env::var("TEST_SSH_KEY").unwrap_or_default(),
+        mode: SshMode::System,
+    });
+    let (version, connect_ms, _) = test_connection(&info).expect("system ssh tunnel");
+    assert!(version.starts_with("PostgreSQL"), "{version}");
+    // The throw-away session dropped its tunnel: no ssh child is left.
+    assert_eq!(ssh_system::running(), 0);
+    eprintln!("through system ssh: {version} in {connect_ms} ms");
 }

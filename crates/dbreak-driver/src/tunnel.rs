@@ -10,6 +10,10 @@
 //! `DBREAK_KNOWN_HOSTS`); an unknown or changed key is refused — ssh to
 //! the host once from a terminal to trust it. Auth: a private key file
 //! without passphrase, or every key the ssh-agent offers.
+//!
+//! X9 (3): a source in `SshMode::System` gets the forward from the system
+//! `ssh` program instead (`ssh_system.rs`); the engines see the same
+//! [`Tunnel`] either way.
 
 use std::sync::Arc;
 
@@ -18,16 +22,22 @@ use russh::client;
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 
 use crate::logging::LogErr;
-use crate::workspace::SshTunnel;
+use crate::workspace::{SshMode, SshTunnel};
 
 pub struct Tunnel {
     pub local_port: u16,
-    accept: tokio::task::JoinHandle<()>,
+    /// Which client holds the forward (X9 (3)).
+    pub mode: SshMode,
+    accept: Option<tokio::task::JoinHandle<()>>,
+    /// System mode: the `ssh` child (killed when this drops).
+    _system: Option<crate::ssh_system::SystemTunnel>,
 }
 
 impl Drop for Tunnel {
     fn drop(&mut self) {
-        self.accept.abort();
+        if let Some(a) = &self.accept {
+            a.abort();
+        }
     }
 }
 
@@ -71,8 +81,22 @@ fn expand_home(path: &str) -> std::path::PathBuf {
     }
 }
 
-/// Log in and start forwarding a local port to `db_host:db_port`.
+/// Log in and start forwarding a local port to `db_host:db_port`, with the
+/// client the source chose ([`SshMode`]).
 pub async fn open(ssh: &SshTunnel, db_host: &str, db_port: u16) -> anyhow::Result<Tunnel> {
+    if ssh.mode == SshMode::System {
+        let t = crate::ssh_system::open(ssh, db_host, db_port).await?;
+        return Ok(Tunnel {
+            local_port: t.local_port,
+            mode: SshMode::System,
+            accept: None,
+            _system: Some(t),
+        });
+    }
+    open_builtin(ssh, db_host, db_port).await
+}
+
+async fn open_builtin(ssh: &SshTunnel, db_host: &str, db_port: u16) -> anyhow::Result<Tunnel> {
     if ssh.host.trim().is_empty() || ssh.user.trim().is_empty() {
         bail!("SSH tunnel needs a host and a user");
     }
@@ -147,7 +171,12 @@ pub async fn open(ssh: &SshTunnel, db_host: &str, db_port: u16) -> anyhow::Resul
             });
         }
     });
-    Ok(Tunnel { local_port, accept })
+    Ok(Tunnel {
+        local_port,
+        mode: SshMode::Builtin,
+        accept: Some(accept),
+        _system: None,
+    })
 }
 
 async fn auth_agent(handle: &mut client::Handle<Checker>, user: &str) -> anyhow::Result<bool> {

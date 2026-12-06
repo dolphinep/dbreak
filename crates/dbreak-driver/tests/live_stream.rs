@@ -11,9 +11,11 @@
 //!
 //! They create nothing; every statement only reads.
 
+#[cfg(feature = "sqlite")]
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(any(feature = "postgres", feature = "mysql"))]
 use dbreak_config::workspace::SslMode;
 use dbreak_driver::*;
 
@@ -72,6 +74,7 @@ fn closed(seen: &[Response]) -> Option<CursorEnd> {
     })
 }
 
+#[cfg(any(feature = "postgres", feature = "mysql"))]
 fn info_from(url: &str, engine: Engine) -> ConnectionInfo {
     let u = dbreak_config::workspace::parse_url(url).expect("test URL");
     ConnectionInfo {
@@ -420,6 +423,7 @@ fn sqlite_open_result_closes_after_idle_timeout() {
 
 /// X9: an export writes `<file>.partial` and renames it when complete; a
 /// cancelled export leaves neither file behind.
+#[cfg(feature = "sqlite")]
 #[test]
 fn sqlite_export_renames_when_complete_and_cleans_up_on_cancel() {
     use std::sync::Arc;
