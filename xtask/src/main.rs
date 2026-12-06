@@ -207,6 +207,8 @@ const SHOTS: &[Shot] = &[
     s("migrations", "x5-migrations", PG),
     s("timeline", "x5-timeline", PG),
     s("export-migration", "x5-export", PG),
+    // X6
+    s("structure", "x6-structure", PG),
     // X2
     s("settings", "x2-settings", PG),
     s("theme-editor", "x2-theme-editor", PG),

@@ -46,6 +46,10 @@ pub(super) enum ConfirmWhat {
     ApplyDesign {
         erd: u64,
     },
+    /// X6: apply the pending DDL of the Structure tab of result tab `tab`.
+    ApplyStructure {
+        tab: u64,
+    },
 }
 
 pub(super) struct Confirm {
@@ -367,7 +371,9 @@ impl DBreakApp {
                     ConfirmWhat::Submit { .. } => "Submit changes".to_owned(),
                     ConfirmWhat::Commit { .. } => "Commit".to_owned(),
                     ConfirmWhat::Import => "Import".to_owned(),
-                    ConfirmWhat::ApplyDesign { .. } => "Apply DDL".to_owned(),
+                    ConfirmWhat::ApplyDesign { .. } | ConfirmWhat::ApplyStructure { .. } => {
+                        "Apply DDL".to_owned()
+                    }
                     ConfirmWhat::Run { .. } => "Run".to_owned(),
                 };
                 crate::ui::dialog::footer(ui, |ui| {
@@ -441,6 +447,7 @@ impl DBreakApp {
                     self.apply_design(vi, true);
                 }
             }
+            ConfirmWhat::ApplyStructure { tab } => self.apply_structure(tab, true),
             ConfirmWhat::DeleteSource { id } => {
                 if let Some(si) = self.src_index(&id) {
                     self.delete_source(si);

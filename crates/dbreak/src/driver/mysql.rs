@@ -661,6 +661,46 @@ async fn load_routines(conn: &mut Conn) -> anyhow::Result<Vec<RoutineInfo>> {
                 kind,
                 args,
                 definition,
+                table: String::new(),
+            }
+        })
+        .chain(load_triggers(conn).await?)
+        .collect())
+}
+
+/// X6: triggers of the current database (definition built from
+/// `information_schema.triggers`).
+async fn load_triggers(conn: &mut Conn) -> anyhow::Result<Vec<RoutineInfo>> {
+    let rows: Vec<Row> = conn
+        .query(
+            "select trigger_schema, trigger_name, event_object_table, action_timing, \
+               event_manipulation, action_statement \
+             from information_schema.triggers \
+             where trigger_schema = coalesce(database(), trigger_schema) \
+               and trigger_schema not in ('mysql', 'information_schema', 'performance_schema', 'sys') \
+             order by 1, 3, 2",
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let (schema, name, table) = (cell_s(r, 0), cell_s(r, 1), cell_s(r, 2));
+            let definition = format!(
+                "create trigger {} {} {} on {}.{} for each row\n{};",
+                MYSQL.quote_ident(&name),
+                cell_s(r, 3).to_ascii_lowercase(),
+                cell_s(r, 4).to_ascii_lowercase(),
+                MYSQL.quote_ident(&schema),
+                MYSQL.quote_ident(&table),
+                cell_s(r, 5)
+            );
+            RoutineInfo {
+                schema,
+                name,
+                kind: "TRIGGER".into(),
+                args: String::new(),
+                definition,
+                table,
             }
         })
         .collect())

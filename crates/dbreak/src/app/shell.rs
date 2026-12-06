@@ -1901,7 +1901,11 @@ impl DBreakApp {
             }
         }
         if let Some(i) = si {
-            for r in &self.sources[i].routines {
+            for r in self.sources[i]
+                .routines
+                .iter()
+                .filter(|r| !matches!(r.kind.as_str(), "TRIGGER" | "SEQUENCE"))
+            {
                 let proc = r.kind == "PROCEDURE";
                 v.push((
                     PaletteItem {

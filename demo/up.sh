@@ -2,7 +2,8 @@
 # Start the demo Postgres (port 55439, user/pass/db = breakfast) and load demo/seed.sql
 # plus demo/seed-erd.sql (the `shop` schema for the ERD) and demo/seed-w2c.sql
 # (`reports`: a view and a function for Go to anything / Find in files) and demo/seed-w4b.sql
-# (`cafe`: an enum, booleans, dates, jsonb, bytea and Thai text for the W4b cell editors).
+# (`cafe`: an enum, booleans, dates, jsonb, bytea and Thai text for the W4b cell editors) and
+# demo/seed-x6.sql (a CHECK + a trigger on shop.orders for the X6 Structure tab).
 # log_statement=all so you can watch what the IDE sends: docker logs -f bfz-datagrip-pg
 set -e
 cd "$(dirname "$0")"
@@ -15,4 +16,5 @@ docker exec -i bfz-datagrip-pg psql -U breakfast -d breakfast -q < seed.sql
 docker exec -i bfz-datagrip-pg psql -U breakfast -d breakfast -q -v ON_ERROR_STOP=1 < seed-erd.sql
 docker exec -i bfz-datagrip-pg psql -U breakfast -d breakfast -q -v ON_ERROR_STOP=1 < seed-w2c.sql
 docker exec -i bfz-datagrip-pg psql -U breakfast -d breakfast -q -v ON_ERROR_STOP=1 < seed-w4b.sql
+docker exec -i bfz-datagrip-pg psql -U breakfast -d breakfast -q -v ON_ERROR_STOP=1 < seed-x6.sql
 echo "demo db up: PGHOST=127.0.0.1 PGPORT=55439 PGUSER=breakfast PGPASSWORD=breakfast PGDATABASE=breakfast"

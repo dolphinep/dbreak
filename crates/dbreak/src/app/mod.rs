@@ -48,6 +48,7 @@ mod parse_check;
 mod settings_page;
 mod shell;
 mod sources;
+mod structure;
 mod table;
 mod terminal;
 mod termview;
@@ -170,6 +171,9 @@ struct Editing {
 
 #[derive(Default)]
 struct ResultTab {
+    /// X6: Data / Structure side of a table opened from the explorer.
+    view: structure::View,
+    structure: Option<Box<structure::StructView>>,
     /// Data source the rows came from (V3); a console may switch later.
     source_id: String,
     source_name: String,
@@ -1567,6 +1571,40 @@ impl DBreakApp {
             }
             return;
         }
+        // X6 "structure": shop.orders on its Structure side with a new
+        // column, a comment, an index and a check pending (nothing applied).
+        if mode == "structure" {
+            let now = ctx.input(|i| i.time);
+            let ci = self.active;
+            if self.demo_state == 0 && !self.tables().is_empty() {
+                self.open_table("shop".into(), "orders".into());
+                self.demo_state = 1;
+                self.demo_t0 = now;
+            } else if self.demo_state == 1
+                && let Some(t) = self.consoles[ci]
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.page.is_some() && !t.running)
+            {
+                t.view = structure::View::Structure;
+                self.demo_state = 2;
+                self.demo_t0 = now;
+            } else if self.demo_state == 2 && now - self.demo_t0 > 0.6 {
+                if let Some(v) = self.consoles[ci]
+                    .tabs
+                    .iter_mut()
+                    .find_map(|t| t.structure.as_mut())
+                {
+                    structure::demo_edits(v);
+                }
+                self.demo_state = 4;
+                self.demo_t0 = now;
+            } else if self.demo_state == 4 && now - self.demo_t0 > 1.0 {
+                self.demo_state = 3;
+            }
+            ctx.request_repaint();
+            return;
+        }
         // X1 "filter-row": shop.products with three filter-row cells applied
         // on the server (contains, range, comparison).
         // X1 "filter-values": shop.orders, the value picker of `status` open
@@ -2553,7 +2591,11 @@ impl DBreakApp {
             r @ (Response::ImportProgress { .. } | Response::Imported { .. }) => {
                 self.import_response(r);
             }
-            r @ Response::DdlApplied { .. } => self.design_applied(r),
+            r @ Response::DdlApplied { .. } => {
+                if !self.structure_applied(&r) {
+                    self.design_applied(r);
+                }
+            }
             Response::ExportProgress { id, rows } => {
                 if let Some(&tab) = self.consoles[ci].pending.get(&id)
                     && let Some(job) = self.consoles[ci]
@@ -4029,6 +4071,10 @@ impl DBreakApp {
             }
             return;
         }
+        // X6: Data | Structure over a real table.
+        if self.structure_switch(ui, active) {
+            return;
+        }
         if self.consoles[self.active].tabs[active].plan.is_some() {
             let t = &mut self.consoles[self.active].tabs[active];
             let mut explain = false;
@@ -5243,6 +5289,7 @@ impl DBreakApp {
                         "suggest-join",
                         "filter-row",
                         "filter-values",
+                        "structure",
                         "aggregate",
                         "paste-rows",
                         "design",

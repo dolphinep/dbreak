@@ -186,6 +186,54 @@ pub fn insert_statements<'a>(
     out
 }
 
+/// X6: `(v1, v2, …)` of the selected cells (distinct, in order; NULLs left
+/// out), typed like INSERT values: paste after `where id in`.
+pub fn in_list<'a>(columns: &[Column], rows: impl Iterator<Item = &'a Row>) -> String {
+    let mut seen: Vec<String> = Vec::new();
+    for row in rows {
+        for (c, v) in columns.iter().zip(row) {
+            if let Some(v) = v.as_deref() {
+                let lit = sql_value(Some(v), &c.type_name);
+                if !seen.contains(&lit) {
+                    seen.push(lit);
+                }
+            }
+        }
+    }
+    format!("({})", seen.join(", "))
+}
+
+/// X6: a WHERE condition matching each row exactly (`a = 1 and b is
+/// null`); several rows are OR-ed, one per line.
+pub fn where_clause<'a>(columns: &[Column], rows: impl Iterator<Item = &'a Row>) -> String {
+    let conds: Vec<String> = rows
+        .map(|row| {
+            columns
+                .iter()
+                .zip(row)
+                .map(|(c, v)| match v.as_deref() {
+                    None => format!("{} is null", quote_ident(&c.name)),
+                    Some(v) => format!(
+                        "{} = {}",
+                        quote_ident(&c.name),
+                        sql_value(Some(v), &c.type_name)
+                    ),
+                })
+                .collect::<Vec<_>>()
+                .join(" and ")
+        })
+        .collect();
+    match conds.len() {
+        0 => String::new(),
+        1 => conds[0].clone(),
+        _ => conds
+            .iter()
+            .map(|c| format!("({c})"))
+            .collect::<Vec<_>>()
+            .join("\n   or "),
+    }
+}
+
 /// One `update t set … where key = …;` per row; `keys` are column indices
 /// (the primary key). Key columns are not repeated in the SET list.
 pub fn update_statements<'a>(
@@ -705,6 +753,25 @@ mod tests {
 
     fn rows(p: &Page) -> impl Iterator<Item = &[Option<String>]> {
         p.rows.iter().map(|r| r.as_slice())
+    }
+
+    #[test]
+    fn x6_in_list_and_where_clause() {
+        let p = page();
+        let ids = &p.columns[..1];
+        let one: Vec<Vec<Option<String>>> = p.rows.iter().map(|r| vec![r[0].clone()]).collect();
+        assert_eq!(in_list(ids, one.iter().map(Vec::as_slice)), "(1, 2)");
+        let names = &p.columns[1..2];
+        let col: Vec<Vec<Option<String>>> = p.rows.iter().map(|r| vec![r[1].clone()]).collect();
+        // NULL is left out of an IN list; text is quoted.
+        assert_eq!(in_list(names, col.iter().map(Vec::as_slice)), "('a,b')");
+        let w = where_clause(&p.columns[..2], rows(&p).take(1));
+        assert_eq!(w, "id = 1 and name = 'a,b'");
+        let w = where_clause(&p.columns[..2], rows(&p));
+        assert_eq!(
+            w,
+            "(id = 1 and name = 'a,b')\n   or (id = 2 and name is null)"
+        );
     }
 
     #[test]

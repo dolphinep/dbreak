@@ -1,0 +1,790 @@
+//! X6 Structure tab: `Data | Structure` over a table opened from the
+//! explorer (like TablePlus). Columns, indexes, foreign keys and checks are
+//! edited in place on a copy of the live table ([`crate::erd::structure`]);
+//! every edit only grows the Pending DDL. Apply = the W3a path: prod guard,
+//! linter findings, confirmation, `Request::ApplyDdl`. Triggers are listed
+//! with Show DDL.
+
+use egui::{Margin, RichText};
+
+use super::*;
+use crate::erd::design::{DColumn, PType};
+use crate::erd::structure::{Structure, live_checks};
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub(super) enum View {
+    #[default]
+    Data,
+    Structure,
+}
+
+/// The Structure side of a table tab.
+pub(super) struct StructView {
+    pub s: Structure,
+    /// `schema_gen` of the source when `s` was built.
+    gen_: u64,
+    new_index: (String, String, bool),
+    new_fk: String,
+    new_check: String,
+    pub applying: Option<u64>,
+    pub error: Option<String>,
+}
+
+/// Actions collected while drawing (applied after the borrow ends).
+#[derive(Default)]
+struct Out {
+    apply: bool,
+    console: Option<String>,
+    copy: Option<String>,
+    trigger: Option<String>,
+}
+
+fn header_row(ui: &mut egui::Ui, p: &Palette, cols: &[(&str, f32)]) {
+    ui.horizontal(|ui| {
+        for (h, w) in cols {
+            ui.add_sized(
+                [*w, 18.0],
+                egui::Label::new(RichText::new(*h).size(FS_SMALL).color(p.text_faint)),
+            );
+        }
+    });
+}
+
+fn section(ui: &mut egui::Ui, p: &Palette, title: &str, n: usize) {
+    ui.add_space(S2);
+    ui.label(
+        RichText::new(format!("{title}  {n}"))
+            .family(crate::ui::tokens::semibold())
+            .color(p.text),
+    );
+    ui.separator();
+}
+
+impl DBreakApp {
+    /// The `Data | Structure` switch above a real table. Returns true when
+    /// the Structure side was drawn (the caller stops there).
+    pub(super) fn structure_switch(&mut self, ui: &mut egui::Ui, active: usize) -> bool {
+        let ci = self.active;
+        let Some((schema, name, false)) = self.consoles[ci].tabs[active]
+            .table()
+            .map(|(s, n, c)| (s.to_owned(), n.to_owned(), c))
+        else {
+            return false;
+        };
+        let Some(si) = self.csrc(ci) else {
+            return false;
+        };
+        let is_table = self.sources[si]
+            .tables
+            .iter()
+            .any(|t| t.schema == schema && t.name == name && t.view_def.is_none());
+        if !is_table {
+            return false;
+        }
+        let mut view = self.consoles[ci].tabs[active].view;
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    w::segmented(
+                        ui,
+                        &mut view,
+                        &[
+                            (View::Data, "Data", true, "rows of the table"),
+                            (
+                                View::Structure,
+                                "Structure",
+                                true,
+                                "columns, indexes, keys, checks, triggers",
+                            ),
+                        ],
+                    );
+                });
+            });
+        self.consoles[ci].tabs[active].view = view;
+        if view != View::Structure {
+            return false;
+        }
+        self.structure_view(ui, si, active, &schema, &name);
+        true
+    }
+
+    fn structure_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        si: usize,
+        active: usize,
+        schema: &str,
+        name: &str,
+    ) {
+        let ci = self.active;
+        let p = pal(ui);
+        let src = &self.sources[si];
+        let gen_ = src.schema_gen;
+        let engine = src.ds.kind;
+        // (Re)build from the live schema when it changed and nothing is pending.
+        let stale = match &self.consoles[ci].tabs[active].structure {
+            None => true,
+            Some(v) => v.gen_ != gen_ && !v.s.dirty() && v.applying.is_none(),
+        };
+        if stale {
+            self.consoles[ci].tabs[active].structure =
+                Structure::new(engine, schema, name, &src.tables).map(|s| {
+                    Box::new(StructView {
+                        s,
+                        gen_,
+                        new_index: Default::default(),
+                        new_fk: String::new(),
+                        new_check: String::new(),
+                        applying: None,
+                        error: None,
+                    })
+                });
+        }
+        let Some(mut v) = self.consoles[ci].tabs[active].structure.take() else {
+            ui.label(RichText::new("table not in the loaded schema").color(p.text_faint));
+            return;
+        };
+        let live = src
+            .tables
+            .iter()
+            .find(|t| t.schema == schema && t.name == name)
+            .cloned()
+            .unwrap_or_default();
+        let triggers: Vec<crate::driver::RoutineInfo> = src
+            .routines
+            .iter()
+            .filter(|r| r.kind == "TRIGGER" && r.schema == schema && r.table == name)
+            .cloned()
+            .collect();
+        let others: Vec<String> = src
+            .tables
+            .iter()
+            .filter(|t| t.schema == schema)
+            .map(|t| t.name.clone())
+            .collect();
+        let d = db::dialect(engine);
+        let pending = v.s.pending(d);
+        let mut out = Out::default();
+        let locked = !src.writes_open();
+        // Pending DDL on the right, always in view.
+        egui::Panel::right(ui.scope_id().with(("structure_pending", name)))
+            .resizable(true)
+            .default_size(340.0)
+            .min_size(260.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.surface)
+                    .inner_margin(Margin::symmetric(S3 as i8, S2 as i8)),
+            )
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(("structure_ddl", name))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        // Pending DDL.
+                        section(ui, p, "Pending DDL", pending.len());
+                        if let Some(e) = &v.error {
+                            ui.label(RichText::new(e).color(p.danger));
+                        }
+                        if pending.is_empty() {
+                            ui.label(
+                                RichText::new(
+                                    "nothing pending · edit a cell; nothing runs until Apply",
+                                )
+                                .size(FS_SMALL)
+                                .color(p.text_faint),
+                            );
+                        } else {
+                            let script = crate::erd::ddl_gen::script(&pending);
+                            egui::Frame::new()
+                                .fill(p.surface)
+                                .corner_radius(4)
+                                .inner_margin(Margin::same(S2 as i8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(RichText::new(&script).monospace().color(p.text));
+                                });
+                            ui.add_space(S1);
+                            ui.horizontal(|ui| {
+                                let runnable = pending.iter().any(|s| s.runnable);
+                                let label = if v.applying.is_some() {
+                                    "Applying…"
+                                } else {
+                                    "Apply…"
+                                };
+                                if w::primary_button(
+                                    ui,
+                                    runnable && v.applying.is_none(),
+                                    icon::PLAY,
+                                    label,
+                                )
+                                .on_hover_text(if locked {
+                                    "read-only source: Allow writes first"
+                                } else {
+                                    "confirm, then run in one transaction where the engine can"
+                                })
+                                .clicked()
+                                {
+                                    out.apply = true;
+                                }
+                                if ui.button("Open in console").clicked() {
+                                    out.console = Some(script.clone());
+                                }
+                                if ui.button("Copy").clicked() {
+                                    out.copy = Some(script.clone());
+                                }
+                                if ui.button("Revert").clicked() {
+                                    v.s.revert();
+                                    v.error = None;
+                                }
+                            });
+                        }
+                    });
+            });
+        egui::ScrollArea::both()
+            .id_salt(("structure", name))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(S3 as i8, S1 as i8))
+                    .show(ui, |ui| {
+                        columns_section(ui, p, &mut v);
+                        indexes_section(ui, p, &mut v);
+                        fks_section(ui, p, &mut v, &others);
+                        checks_section(ui, p, &mut v, &live_checks(&live));
+                        // Triggers: read-only, Show DDL.
+                        section(ui, p, "Triggers", triggers.len());
+                        if triggers.is_empty() {
+                            ui.label(RichText::new("none").size(FS_SMALL).color(p.text_faint));
+                        }
+                        for t in &triggers {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(icon::LIGHTNING).color(p.text_faint));
+                                ui.label(RichText::new(&t.name).monospace().color(p.text));
+                                let first = t.definition.lines().next().unwrap_or("").to_owned();
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(first).size(FS_SMALL).color(p.text_faint),
+                                    )
+                                    .truncate(),
+                                );
+                                if ui.small_button("Show DDL").clicked() {
+                                    out.trigger = Some(t.name.clone());
+                                }
+                            });
+                        }
+                    });
+            });
+        let uid = self.consoles[ci].tabs[active].uid;
+        self.consoles[ci].tabs[active].structure = Some(v);
+        if let Some(t) = out.trigger {
+            self.open_object_ddl(si, schema, &t, Some("TRIGGER"));
+        }
+        if let Some(text) = out.copy {
+            ui.ctx().copy_text(text);
+            self.notify(ToastKind::Info, "Pending DDL copied");
+        }
+        if let Some(text) = out.console {
+            let id = self.sources[si].ds.id.clone();
+            self.new_console_bound(&id);
+            let c = &mut self.consoles[self.active];
+            c.editor = text;
+        }
+        if out.apply {
+            self.apply_structure(uid, false);
+        }
+    }
+
+    /// Apply pressed (or confirmed): prod guard, linter, confirmation, then
+    /// the request on the source's console session.
+    pub(super) fn apply_structure(&mut self, uid: u64, confirmed: bool) {
+        let Some((ci, ti)) = self.find_result(uid) else {
+            return;
+        };
+        let Some(si) = self.csrc(ci) else {
+            return;
+        };
+        let src = &self.sources[si];
+        let d = db::dialect(src.ds.kind);
+        let Some(v) = self.consoles[ci].tabs[ti].structure.as_ref() else {
+            return;
+        };
+        if v.applying.is_some() {
+            return;
+        }
+        let statements: Vec<String> =
+            v.s.pending(d)
+                .into_iter()
+                .filter(|s| s.runnable)
+                .map(|s| s.sql)
+                .collect();
+        if statements.is_empty() {
+            return;
+        }
+        if src.connected.is_none() {
+            self.notify(ToastKind::Error, "connect the data source first");
+            return;
+        }
+        if !src.writes_open() {
+            let msg = format!(
+                "Refused: {} is read-only / prod. Allow writes first (palette: Allow writes for 10 minutes…).",
+                src.ds.name
+            );
+            if let Some(v) = self.consoles[ci].tabs[ti].structure.as_mut() {
+                v.error = Some(msg.clone());
+            }
+            self.log(msg, false);
+            self.notify(ToastKind::Error, "refused: read-only data source");
+            return;
+        }
+        if !confirmed {
+            let stmts: Vec<sql::Statement> = statements
+                .iter()
+                .map(|s| sql::Statement {
+                    range: 0..s.len(),
+                    text: s.clone(),
+                })
+                .collect();
+            let findings = self.lint_statements(ci, &stmts);
+            let how = if d.transactional_ddl() {
+                "in one transaction (rolled back on the first error)".to_owned()
+            } else {
+                format!(
+                    "one by one ({} commits each DDL statement)",
+                    src.ds.kind.label()
+                )
+            };
+            let reason = format!(
+                "Change table {} of {} ({}): {} statement{} {how}.",
+                self.consoles[ci].tabs[ti].title,
+                src.ds.name,
+                src.ds.group.label().to_lowercase(),
+                statements.len(),
+                if statements.len() == 1 { "" } else { "s" }
+            );
+            self.confirm = Some(Confirm {
+                what: confirm::ConfirmWhat::ApplyStructure { tab: uid },
+                title: "Apply the structure changes?".into(),
+                reason,
+                sql: statements
+                    .iter()
+                    .map(|s| format!("{s};"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                rows: None,
+                source_id: src.ds.id.clone(),
+                findings,
+                offer_skip: false,
+                skip: false,
+            });
+            return;
+        }
+        let transactional = d.transactional_ddl();
+        let sci = self.console_for_source(si);
+        self.ensure_console(sci);
+        let id = self.next_id;
+        self.next_id += 1;
+        self.log(
+            format!("> apply structure ({} statements)", statements.len()),
+            false,
+        );
+        if let Some((ci, ti)) = self.find_result(uid)
+            && let Some(v) = self.consoles[ci].tabs[ti].structure.as_mut()
+        {
+            v.applying = Some(id);
+            v.error = None;
+        }
+        self.consoles[sci].db.send(Request::ApplyDdl {
+            id,
+            statements,
+            transactional,
+        });
+    }
+
+    /// A `DdlApplied` for a Structure tab: true when it was one.
+    pub(super) fn structure_applied(&mut self, r: &Response) -> bool {
+        let Response::DdlApplied {
+            id,
+            done,
+            total,
+            failed,
+            transactional,
+            elapsed_ms,
+        } = r
+        else {
+            return false;
+        };
+        let Some((ci, ti)) = self.consoles.iter().enumerate().find_map(|(ci, c)| {
+            c.tabs
+                .iter()
+                .position(|t| {
+                    t.structure
+                        .as_ref()
+                        .is_some_and(|v| v.applying == Some(*id))
+                })
+                .map(|ti| (ci, ti))
+        }) else {
+            return false;
+        };
+        let source = self.consoles[ci].tabs[ti].source_id.clone();
+        let Some(v) = self.consoles[ci].tabs[ti].structure.as_mut() else {
+            return true;
+        };
+        v.applying = None;
+        match failed {
+            None => {
+                // Rebuilt from the reloaded schema on the next frame.
+                v.s.revert();
+                v.gen_ = 0;
+                let msg = format!("Applied {total} statements");
+                self.log(format!("{msg} in {elapsed_ms} ms"), false);
+                self.notify(ToastKind::Success, msg);
+            }
+            Some((i, e)) => {
+                let what = if *transactional {
+                    "rolled back, nothing changed".to_owned()
+                } else {
+                    format!("{done} of {total} statements ran before it")
+                };
+                let msg = format!("Statement {} failed ({what}): {e}", i + 1);
+                v.error = Some(msg.clone());
+                self.log(msg, true);
+                self.notify(ToastKind::Error, "Apply failed");
+            }
+        }
+        if let Some(si) = self.src_index(&source) {
+            self.reload_schema(si);
+        }
+        true
+    }
+}
+
+/// Demo `structure`: edits that only grow the Pending DDL.
+pub(super) fn demo_edits(v: &mut StructView) {
+    let id = v.s.add_column();
+    let tid = v.s.table;
+    if let Some(t) = v.s.doc.table_mut(tid) {
+        if let Some(c) = t.columns.iter_mut().find(|c| c.id == id) {
+            c.name = "gift_note".into();
+        }
+        if let Some(c) = t.columns.iter_mut().find(|c| c.name == "status") {
+            c.comment = Some("new / paid / shipped / cancelled".into());
+        }
+    }
+    v.s.add_index("orders_status_placed_idx", "status, placed_at", false)
+        .log_warn("demo index");
+    v.s.add_checks
+        .push("placed_at <= now() + interval '1 day'".into());
+}
+
+fn columns_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView) {
+    let tid = v.s.table;
+    let n = v.s.doc.table(tid).map_or(0, |t| t.columns.len());
+    section(ui, p, "Columns", n);
+    header_row(
+        ui,
+        p,
+        &[
+            ("name", 110.0),
+            ("type", 110.0),
+            ("null", 28.0),
+            ("default", 100.0),
+            ("pk", 24.0),
+            ("comment", 90.0),
+        ],
+    );
+    let base: Vec<DColumn> =
+        v.s.base
+            .table(tid)
+            .map(|t| t.columns.clone())
+            .unwrap_or_default();
+    let mut drop: Option<u32> = None;
+    let mut touched = false;
+    let engine = v.s.doc.engine;
+    if let Some(t) = v.s.doc.table_mut(tid) {
+        for c in &mut t.columns {
+            let was = base.iter().find(|b| b.id == c.id);
+            let changed = was != Some(c);
+            ui.horizontal(|ui| {
+                let mark = |ui: &mut egui::Ui, on: bool| {
+                    if on {
+                        ui.painter().rect_filled(
+                            ui.max_rect().shrink2(egui::vec2(0.0, 2.0)),
+                            2.0,
+                            p.accent.gamma_multiply(0.06),
+                        );
+                    }
+                };
+                mark(ui, changed);
+                touched |= ui
+                    .add_sized([110.0, 20.0], egui::TextEdit::singleline(&mut c.name))
+                    .changed();
+                let mut ty = c.type_sql(engine);
+                if ui
+                    .add_sized([110.0, 20.0], egui::TextEdit::singleline(&mut ty))
+                    .changed()
+                {
+                    c.ty = PType::parse(&ty);
+                    c.raw = ty;
+                    touched = true;
+                }
+                ui.add_sized([28.0, 20.0], egui::Checkbox::without_text(&mut c.nullable))
+                    .changed()
+                    .then(|| touched = true);
+                let mut def = c.default.clone().unwrap_or_default();
+                if ui
+                    .add_sized(
+                        [100.0, 20.0],
+                        egui::TextEdit::singleline(&mut def).hint_text("no default"),
+                    )
+                    .changed()
+                {
+                    c.default = (!def.trim().is_empty()).then_some(def);
+                    touched = true;
+                }
+                ui.add_sized([24.0, 20.0], egui::Checkbox::without_text(&mut c.pk))
+                    .changed()
+                    .then(|| touched = true);
+                let mut cm = c.comment.clone().unwrap_or_default();
+                if ui
+                    .add_sized([90.0, 20.0], egui::TextEdit::singleline(&mut cm))
+                    .changed()
+                {
+                    c.comment = (!cm.trim().is_empty()).then_some(cm);
+                    touched = true;
+                }
+                if ui
+                    .small_button(icon::TRASH)
+                    .on_hover_text("drop this column (pending)")
+                    .clicked()
+                {
+                    drop = Some(c.id);
+                }
+                if was.is_none() {
+                    ui.label(RichText::new("new").size(FS_SMALL).color(p.success));
+                }
+            });
+        }
+    }
+    if let Some(id) = drop {
+        v.s.drop_column(id);
+    }
+    if touched {
+        v.s.doc.sync_fks();
+    }
+    if ui.small_button(format!("{}  Column", icon::PLUS)).clicked() {
+        v.s.add_column();
+    }
+}
+
+fn indexes_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView) {
+    let tid = v.s.table;
+    let Some(t) = v.s.doc.table(tid) else {
+        return;
+    };
+    let names = |ids: &[u32]| {
+        ids.iter()
+            .filter_map(|i| t.col(*i).map(|c| c.name.clone()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let pk: Vec<String> = t
+        .columns
+        .iter()
+        .filter(|c| c.pk)
+        .map(|c| c.name.clone())
+        .collect();
+    let rows: Vec<(u32, String, String, bool)> = t
+        .indexes
+        .iter()
+        .map(|i| (i.id, i.name.clone(), names(&i.columns), i.unique))
+        .collect();
+    section(ui, p, "Indexes", rows.len() + usize::from(!pk.is_empty()));
+    if !pk.is_empty() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(icon::KEY).color(p.yolk_text));
+            ui.label(RichText::new("primary key").color(p.text));
+            ui.label(RichText::new(pk.join(", ")).monospace().color(p.text_dim));
+        });
+    }
+    let mut drop = None;
+    for (id, name, cols, unique) in rows {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(icon::LIST_MAGNIFYING_GLASS).color(p.text_faint));
+            ui.label(RichText::new(&name).monospace().color(p.text));
+            ui.label(RichText::new(format!("({cols})")).color(p.text_dim));
+            if unique {
+                ui.label(RichText::new("unique").size(FS_SMALL).color(p.text_faint));
+            }
+            if ui
+                .small_button(icon::TRASH)
+                .on_hover_text("drop index (pending)")
+                .clicked()
+            {
+                drop = Some(id);
+            }
+        });
+    }
+    if let Some(id) = drop {
+        v.s.drop_index(id);
+    }
+    ui.horizontal(|ui| {
+        let (n, c, u) = &mut v.new_index;
+        ui.add(
+            egui::TextEdit::singleline(n)
+                .hint_text("name (optional)")
+                .desired_width(150.0),
+        );
+        ui.add(
+            egui::TextEdit::singleline(c)
+                .hint_text("col_a, col_b")
+                .desired_width(160.0),
+        );
+        ui.checkbox(u, "unique");
+        if ui.small_button(format!("{}  Index", icon::PLUS)).clicked() {
+            let (n, c, u) = v.new_index.clone();
+            match v.s.add_index(&n, &c, u) {
+                Ok(()) => {
+                    v.new_index = Default::default();
+                    v.error = None;
+                }
+                Err(e) => v.error = Some(e),
+            }
+        }
+    });
+}
+
+fn fks_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView, others: &[String]) {
+    let tid = v.s.table;
+    let Some(t) = v.s.doc.table(tid) else {
+        return;
+    };
+    let rows: Vec<(u32, String, String)> = t
+        .fks
+        .iter()
+        .map(|f| {
+            let cols: Vec<String> = f
+                .columns
+                .iter()
+                .filter_map(|i| t.col(*i).map(|c| c.name.clone()))
+                .collect();
+            let target = v.s.doc.table(f.ref_table);
+            let rcols: Vec<String> = f
+                .ref_columns
+                .iter()
+                .filter_map(|i| target.and_then(|t| t.col(*i)).map(|c| c.name.clone()))
+                .collect();
+            (
+                f.id,
+                f.name.clone(),
+                format!(
+                    "({}) → {}({}) on delete {}",
+                    cols.join(", "),
+                    target.map_or("?", |t| t.name.as_str()),
+                    rcols.join(", "),
+                    f.on_delete.sql()
+                ),
+            )
+        })
+        .collect();
+    section(ui, p, "Foreign keys", rows.len());
+    let mut drop = None;
+    for (id, name, what) in rows {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(icon::LINK).color(p.accent_text));
+            ui.label(RichText::new(&name).monospace().color(p.text));
+            ui.label(RichText::new(what).color(p.text_dim));
+            if ui
+                .small_button(icon::TRASH)
+                .on_hover_text("drop FK (pending)")
+                .clicked()
+            {
+                drop = Some(id);
+            }
+        });
+    }
+    if let Some(id) = drop {
+        v.s.drop_fk(id);
+    }
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut v.new_fk)
+                .hint_text("customer_id > customers.id")
+                .desired_width(240.0),
+        )
+        .on_hover_text(format!("tables here: {}", others.join(", ")));
+        if ui
+            .small_button(format!("{}  Foreign key", icon::PLUS))
+            .clicked()
+        {
+            let text = v.new_fk.clone();
+            match v.s.add_fk(&text) {
+                Ok(()) => {
+                    v.new_fk.clear();
+                    v.error = None;
+                }
+                Err(e) => v.error = Some(e),
+            }
+        }
+    });
+}
+
+fn checks_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView, live: &[(String, String)]) {
+    section(ui, p, "Checks", live.len() + v.s.add_checks.len());
+    for (name, def) in live {
+        let dropped = v.s.drop_checks.contains(name);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(icon::CHECK_SQUARE).color(p.text_faint));
+            let n = RichText::new(name).monospace();
+            ui.label(if dropped {
+                n.strikethrough().color(p.danger)
+            } else {
+                n.color(p.text)
+            });
+            ui.label(RichText::new(def).color(p.text_dim));
+            if dropped {
+                if ui.small_button("Keep").clicked() {
+                    v.s.drop_checks.retain(|x| x != name);
+                }
+            } else if ui
+                .small_button(icon::TRASH)
+                .on_hover_text("drop check (pending)")
+                .clicked()
+            {
+                v.s.drop_checks.push(name.clone());
+            }
+        });
+    }
+    let mut remove = None;
+    for (i, e) in v.s.add_checks.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(icon::CHECK_SQUARE).color(p.success));
+            ui.label(
+                RichText::new(format!("check ({e})"))
+                    .monospace()
+                    .color(p.text),
+            );
+            ui.label(RichText::new("new").size(FS_SMALL).color(p.success));
+            if ui.small_button(icon::X).clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        v.s.add_checks.remove(i);
+    }
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut v.new_check)
+                .hint_text("total >= 0")
+                .desired_width(240.0),
+        );
+        if ui.small_button(format!("{}  Check", icon::PLUS)).clicked()
+            && !v.new_check.trim().is_empty()
+        {
+            v.s.add_checks.push(v.new_check.trim().to_owned());
+            v.new_check.clear();
+        }
+    });
+}

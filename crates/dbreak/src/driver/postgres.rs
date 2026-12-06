@@ -213,7 +213,9 @@ impl Driver for PgDriver {
                     kind: r.get(2),
                     args: r.get::<_, Option<String>>(3).unwrap_or_default(),
                     definition: r.get::<_, Option<String>>(4).unwrap_or_default(),
+                    table: String::new(),
                 })
+                .chain(load_triggers_sequences(&self.client).await?)
                 .collect())
         })
     }
@@ -741,6 +743,76 @@ async fn export(
         Err(e) if !own_tx => Err(e),
         other => other,
     }
+}
+
+/// X6: user triggers (`pg_get_triggerdef`) and sequences (definition
+/// built from `pg_sequences`).
+async fn load_triggers_sequences(client: &Client) -> anyhow::Result<Vec<RoutineInfo>> {
+    let skip = "n.nspname not in ('pg_catalog', 'information_schema') \
+                and n.nspname not like 'pg_toast%' and n.nspname not like 'pg_temp%'";
+    let trig = client
+        .query(
+            &format!(
+                "select n.nspname::text, t.tgname::text, c.relname::text, \
+                   pg_get_triggerdef(t.oid, true) \
+                 from pg_trigger t join pg_class c on c.oid = t.tgrelid \
+                 join pg_namespace n on n.oid = c.relnamespace \
+                 where not t.tgisinternal and {skip} order by 1, 3, 2"
+            ),
+            &[],
+        )
+        .await?;
+    let seq = client
+        .query(
+            "select schemaname::text, sequencename::text, data_type::text, \
+               start_value, min_value, max_value, increment_by, cycle, cache_size, \
+               coalesce(last_value::text, '') \
+             from pg_sequences \
+             where schemaname not in ('pg_catalog', 'information_schema') order by 1, 2",
+            &[],
+        )
+        .await?;
+    let mut out: Vec<RoutineInfo> = trig
+        .iter()
+        .map(|r| RoutineInfo {
+            schema: r.get(0),
+            name: r.get(1),
+            kind: "TRIGGER".into(),
+            args: String::new(),
+            table: r.get(2),
+            definition: format!("{};", r.get::<_, String>(3)),
+        })
+        .collect();
+    for r in &seq {
+        let (schema, name): (String, String) = (r.get(0), r.get(1));
+        let last: String = r.get(9);
+        out.push(RoutineInfo {
+            definition: format!(
+                "create sequence {}.{} as {} increment by {} minvalue {} maxvalue {} \
+                 start with {} cache {}{};{}",
+                PG.quote_ident(&schema),
+                PG.quote_ident(&name),
+                r.get::<_, String>(2),
+                r.get::<_, i64>(6),
+                r.get::<_, i64>(4),
+                r.get::<_, i64>(5),
+                r.get::<_, i64>(3),
+                r.get::<_, i64>(8),
+                if r.get::<_, bool>(7) { " cycle" } else { "" },
+                if last.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n-- last value: {last}")
+                }
+            ),
+            schema,
+            name,
+            kind: "SEQUENCE".into(),
+            args: String::new(),
+            table: String::new(),
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

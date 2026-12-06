@@ -26,4 +26,5 @@ pub mod png;
     )
 )]
 pub mod sqlimport;
+pub mod structure;
 pub mod svg;

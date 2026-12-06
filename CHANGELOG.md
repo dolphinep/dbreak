@@ -9,6 +9,29 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X6 — Structure tab + explorer extras + Copy as
+- Tables opened from the explorer get a `Data | Structure` switch
+  (`app/structure.rs` + pure `erd/structure.rs`): columns (name, type,
+  nullable, default, primary key, comment), indexes, foreign keys (add with
+  `customer_id > customers.id`), CHECK constraints and triggers. Edits work
+  on a copy of the live table; the Pending DDL pane (right) is the W3a
+  diff + DDL generator, plus `add check` / `drop constraint` (MySQL `drop
+  check`; SQLite = a rebuild note, never run). Nothing runs until Apply,
+  which goes through the prod guard, the linter (findings in the dialog)
+  and the confirmation (`ConfirmWhat::ApplyStructure`), then
+  `Request::ApplyDdl` (one transaction where the engine has transactional
+  DDL); the schema reloads afterwards. Open in console / Copy / Revert.
+- Explorer: per schema `routines`, `sequences` and `triggers` groups
+  (PostgreSQL: `pg_get_triggerdef`, sequences from `pg_sequences`; MySQL:
+  `information_schema.triggers`; SQLite: triggers from `sqlite_master`);
+  click = Show DDL tab. `RoutineInfo` gains `table`.
+- Grid cell menu: `Copy as IN (…) list` (distinct, typed, NULLs left out)
+  and `Copy as WHERE clause` (one condition per row, rows OR-ed) beside
+  TSV / CSV / JSON / INSERT / Markdown.
+- `demo/seed-x6.sql` (loaded by `up.sh`): a CHECK and a trigger on
+  `shop.orders`. Demo `structure` (four edits pending, nothing applied →
+  `x6-structure.png`).
+
 ### X6 — editor: parse errors + snippets
 - `parsecheck.rs` (pure): every finished statement of the active console
   (ended with `;`, or one the caret is not in) is parsed with `sqlparser`

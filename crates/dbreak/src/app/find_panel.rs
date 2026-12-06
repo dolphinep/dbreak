@@ -205,7 +205,11 @@ impl DBreakApp {
                     path: None,
                 });
             }
-            for r in &src.routines {
+            for r in src
+                .routines
+                .iter()
+                .filter(|r| !matches!(r.kind.as_str(), "TRIGGER" | "SEQUENCE"))
+            {
                 docs.push(Doc {
                     target: Target::Object(Obj {
                         source: src.ds.id.clone(),
@@ -403,9 +407,24 @@ impl DBreakApp {
 
     /// A DDL tab with a function / procedure's definition.
     pub(super) fn open_routine_ddl(&mut self, si: usize, schema: &str, name: &str) {
+        self.open_object_ddl(si, schema, name, None);
+    }
+
+    /// X6: a DDL tab for a routine, or (with `kind`) a trigger / sequence.
+    pub(super) fn open_object_ddl(
+        &mut self,
+        si: usize,
+        schema: &str,
+        name: &str,
+        kind: Option<&str>,
+    ) {
         let Some(r) = self.sources[si]
             .routines
             .iter()
+            .filter(|r| match kind {
+                Some(k) => r.kind == k,
+                None => !matches!(r.kind.as_str(), "TRIGGER" | "SEQUENCE"),
+            })
             .find(|r| r.schema == schema && r.name == name)
             .cloned()
         else {
@@ -430,7 +449,11 @@ impl DBreakApp {
             uid: shell::new_uid(),
             source_id,
             source_name,
-            title: format!("DDL {name}()"),
+            title: if matches!(r.kind.as_str(), "TRIGGER" | "SEQUENCE") {
+                format!("DDL {name}")
+            } else {
+                format!("DDL {name}()")
+            },
             ddl: Some(text),
             ddl_note: Some("from the server's catalog".into()),
             editor_tab: true,

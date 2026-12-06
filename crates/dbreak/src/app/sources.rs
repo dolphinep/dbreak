@@ -244,6 +244,9 @@ impl SourceEditor {
 
 /// Things the explorer asks for while it is drawn (applied afterwards).
 pub(super) enum ExplorerAct {
+    /// X6: Show DDL of a routine / trigger / sequence (source, schema,
+    /// name, kind).
+    ObjectDdl(usize, String, String, String),
     /// Source, schema, table, always a new tab (else reuse an open one).
     OpenTable(usize, String, String, bool),
     /// W1a: Truncate… (false) / Drop… (true) through the confirmation dialog.
@@ -1505,6 +1508,7 @@ impl DBreakApp {
                     self.open_table_of(si, &s, &n, new_tab);
                 }
                 ExplorerAct::TableStats(si, s, n) => self.request_table_stats(si, s, n),
+                ExplorerAct::ObjectDdl(si, s, n, k) => self.open_object_ddl(si, &s, &n, Some(&k)),
                 ExplorerAct::Copy(text, what) => {
                     ui.ctx().copy_text(text);
                     self.notify(ToastKind::Info, format!("Copied {what}"));
@@ -1817,6 +1821,8 @@ impl DBreakApp {
                     let force = demo == Some(menus::DemoMenu::Table);
                     menus::menu_on(&hr, force, |ui| self.table_menu(ui, si, t, acts));
                 }
+                // X6: routines, sequences and triggers of the schema.
+                self.object_groups(ui, si, schema, filter, acts);
             });
             let force = si == 0
                 && schema == menus::DEMO_TABLE.0
@@ -1868,5 +1874,77 @@ impl DBreakApp {
                 }
             });
         picked.filter(|id| id != current)
+    }
+
+    /// X6: `functions N` / `sequences N` / `triggers N` under a schema; a
+    /// click opens the object's DDL.
+    fn object_groups(
+        &self,
+        ui: &mut egui::Ui,
+        si: usize,
+        schema: &str,
+        filter: &str,
+        acts: &mut Vec<ExplorerAct>,
+    ) {
+        let p = pal(ui);
+        let s = &self.sources[si];
+        let groups: [(&str, &[&str], &str); 3] = [
+            (
+                "routines",
+                &["FUNCTION", "PROCEDURE", "AGGREGATE", "WINDOW"],
+                icon::FUNCTION,
+            ),
+            ("sequences", &["SEQUENCE"], icon::LIST_NUMBERS),
+            ("triggers", &["TRIGGER"], icon::LIGHTNING),
+        ];
+        for (label, kinds, glyph) in groups {
+            let objs: Vec<&crate::driver::RoutineInfo> = s
+                .routines
+                .iter()
+                .filter(|r| r.schema == schema && kinds.contains(&r.kind.as_str()))
+                .filter(|r| filter.is_empty() || r.name.to_ascii_lowercase().contains(filter))
+                .collect();
+            if objs.is_empty() {
+                continue;
+            }
+            egui::CollapsingHeader::new(
+                RichText::new(format!("{label}  {}", objs.len())).color(p.text_dim),
+            )
+            .id_salt(("objs", s.ds.id.as_str(), schema, label))
+            .show(ui, |ui| {
+                for r in objs {
+                    let r2 = ui
+                        .horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = S1 + 2.0;
+                            ui.label(RichText::new(glyph).color(p.text_faint));
+                            ui.label(RichText::new(&r.name).color(p.text));
+                            let detail = if r.kind == "TRIGGER" {
+                                format!("on {}", r.table)
+                            } else if r.kind == "SEQUENCE" {
+                                String::new()
+                            } else {
+                                format!("({})", r.args)
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(detail).size(FS_SMALL).color(p.text_faint),
+                                )
+                                .truncate(),
+                            );
+                        })
+                        .response
+                        .interact(Sense::click())
+                        .on_hover_text("click: Show DDL");
+                    if r2.clicked() {
+                        acts.push(ExplorerAct::ObjectDdl(
+                            si,
+                            r.schema.clone(),
+                            r.name.clone(),
+                            r.kind.clone(),
+                        ));
+                    }
+                }
+            });
+        }
     }
 }

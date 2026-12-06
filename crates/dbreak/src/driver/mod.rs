@@ -218,12 +218,15 @@ pub trait Driver {
 pub struct RoutineInfo {
     pub schema: String,
     pub name: String,
-    /// `FUNCTION`, `PROCEDURE`, `AGGREGATE`, `WINDOW`.
+    /// `FUNCTION`, `PROCEDURE`, `AGGREGATE`, `WINDOW`; X6: also `TRIGGER`
+    /// and `SEQUENCE` (shown in the explorer, Show DDL).
     pub kind: String,
     /// Argument list as the engine prints it (`p_id integer`).
     pub args: String,
     /// `CREATE … FUNCTION …` text, when the engine gives it.
     pub definition: String,
+    /// X6: triggers: the table they fire on.
+    pub table: String,
 }
 
 /// A whole-result export, as handed to [`Driver::export`].

@@ -718,6 +718,26 @@ impl Driver for SqliteDriver {
     fn load_schema(&mut self) -> DbFuture<'_, Vec<TableInfo>> {
         self.blocking(load_schema_blocking)
     }
+    /// X6: SQLite has no routines; its triggers come from `sqlite_master`.
+    fn load_routines(&mut self) -> DbFuture<'_, Vec<RoutineInfo>> {
+        self.blocking(|c| {
+            let mut st = c.prepare(
+                "select name, tbl_name, coalesce(sql, '') from sqlite_master \
+                 where type = 'trigger' order by tbl_name, name",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok(RoutineInfo {
+                    schema: "main".into(),
+                    name: r.get(0)?,
+                    kind: "TRIGGER".into(),
+                    args: String::new(),
+                    table: r.get(1)?,
+                    definition: format!("{};", r.get::<_, String>(2)?),
+                })
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
     fn run<'a>(
         &'a mut self,
         sql: &'a str,

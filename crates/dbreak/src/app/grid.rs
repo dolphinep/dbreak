@@ -422,16 +422,20 @@ pub(super) enum CopyAs {
     Json,
     Insert,
     Markdown,
+    InList,
+    Where,
     Names,
 }
 
 impl CopyAs {
-    pub(super) const MENU: [(CopyAs, &'static str, &'static str); 6] = [
-        (CopyAs::Tsv, "Copy", "⌘C"),
+    pub(super) const MENU: [(CopyAs, &'static str, &'static str); 8] = [
+        (CopyAs::Tsv, "Copy (TSV)", "⌘C"),
         (CopyAs::Csv, "Copy as CSV", ""),
         (CopyAs::Json, "Copy as JSON", ""),
         (CopyAs::Insert, "Copy as INSERT", ""),
         (CopyAs::Markdown, "Copy as Markdown", ""),
+        (CopyAs::InList, "Copy as IN (…) list", ""),
+        (CopyAs::Where, "Copy as WHERE clause", ""),
         (CopyAs::Names, "Copy column name(s)", ""),
     ];
 }
@@ -469,6 +473,14 @@ pub(super) fn copy_text(
         CopyAs::Markdown => (
             export::markdown(&columns, it()),
             format!("Copied {what} as Markdown"),
+        ),
+        CopyAs::InList => (
+            export::in_list(&columns, it()),
+            format!("Copied {what} as an IN list"),
+        ),
+        CopyAs::Where => (
+            export::where_clause(&columns, it()),
+            format!("Copied {what} as a WHERE clause"),
         ),
         CopyAs::Names => (
             columns
