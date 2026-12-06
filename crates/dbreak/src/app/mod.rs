@@ -620,6 +620,8 @@ pub struct DBreakApp {
     demo: Option<String>,
     demo_state: u8,
     demo_force_complete: bool,
+    /// Completion labels chosen recently, most recent first (ranking bonus).
+    recent_completions: Vec<String>,
     /// W2b: when the current demo step started (seconds, egui time).
     demo_t0: f64,
 
@@ -985,6 +987,7 @@ impl DBreakApp {
             demo_state: 0,
             demo_t0: 0.0,
             demo_force_complete: false,
+            recent_completions: Vec::new(),
             theme,
             dock: Some(dock),
             side: settings.side,
@@ -2986,7 +2989,7 @@ impl DBreakApp {
             && let Some(c) = self.consoles[self.active].completion.take()
             && let Some(item) = c.items.get(sel)
         {
-            self.accept_completion(ui.ctx(), editor_id, c.word_start, &item.label.clone());
+            self.accept_completion(ui.ctx(), editor_id, &item.clone());
         }
         // W4a: editor commands and extra carets take their keys before the
         // TextEdit sees them; ⌘-click adds a caret, a plain click drops them.
@@ -3237,14 +3240,23 @@ impl DBreakApp {
             let in_word = caret > 0
                 && (bytes[caret - 1].is_ascii_alphanumeric()
                     || matches!(bytes[caret - 1], b'_' | b'.'));
-            let completion = if in_word || forced {
-                complete::complete(
-                    &self.consoles[self.active].editor,
-                    caret,
-                    self.tables(),
-                    self.dialect().keywords(),
-                    forced,
-                )
+            let after_space = caret > 0 && matches!(bytes[caret - 1], b' ' | b'(' | b',');
+            let completion = if in_word || forced || after_space {
+                let empty = HashMap::new();
+                let enums = self
+                    .csrc(self.active)
+                    .map(|si| &self.sources[si].enums)
+                    .unwrap_or(&empty);
+                let values = |_: &str, _: &str, _: &str| Vec::new();
+                let cat = crate::suggest::Catalog {
+                    tables: self.tables(),
+                    enums,
+                    keywords: self.dialect().keywords(),
+                    flavor: self.flavor(self.active),
+                    values: &values,
+                    recent: &self.recent_completions,
+                };
+                complete::complete(&self.consoles[self.active].editor, caret, &cat, forced)
             } else {
                 None
             };
@@ -3274,12 +3286,16 @@ impl DBreakApp {
                         .show(ui, |ui| {
                             ui.set_width(340.0);
                             ui.spacing_mut().item_spacing.y = 1.0;
+                            if let Some(h) = &c.hint {
+                                ui.label(RichText::new(h).size(FS_SMALL).color(p.text_dim));
+                            }
                             for (i, item) in c.items.iter().enumerate() {
                                 let (g, col) = match item.kind {
                                     complete::Kind::Column => (icon::COLUMNS, p.accent_text),
                                     complete::Kind::Table => (icon::TABLE, p.yolk_text),
                                     complete::Kind::Schema => (icon::FOLDER_SIMPLE, p.text_dim),
                                     complete::Kind::Keyword => (icon::TEXT_AA, p.syn_keyword),
+                                    _ => (icon::TEXT_AA, p.text_dim),
                                 };
                                 let sel = i == self.consoles[self.active].completion_sel;
                                 let r = egui::Frame::new()
@@ -3325,7 +3341,7 @@ impl DBreakApp {
             if let Some(c) = self.consoles[self.active].completion.take()
                 && let Some(item) = c.items.get(i)
             {
-                self.accept_completion(ui.ctx(), editor_id, c.word_start, &item.label.clone());
+                self.accept_completion(ui.ctx(), editor_id, &item.clone());
                 ui.ctx().memory_mut(|m| m.request_focus(editor_id));
             }
         }
@@ -3345,14 +3361,16 @@ impl DBreakApp {
         has_focus
     }
 
-    /// Replace the word being typed with `label` and move both carets after it.
+    /// Write the accepted item over the word being typed and move the caret.
     fn accept_completion(
         &mut self,
         ctx: &egui::Context,
         editor_id: egui::Id,
-        word_start: usize,
-        label: &str,
+        item: &complete::Candidate,
     ) {
+        self.recent_completions.retain(|l| *l != item.label);
+        self.recent_completions.insert(0, item.label.clone());
+        self.recent_completions.truncate(20);
         let c = &mut self.consoles[self.active];
         let caret = c
             .cursor
@@ -3360,9 +3378,7 @@ impl DBreakApp {
             .map(|r| r.end)
             .unwrap_or(c.editor.len())
             .min(c.editor.len());
-        let start = word_start.min(caret);
-        c.editor.replace_range(start..caret, label);
-        let new_caret = start + label.len();
+        let new_caret = complete::apply(&mut c.editor, caret, item);
         c.cursor = Some(new_caret..new_caret);
         if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, editor_id) {
             let chars = c.editor[..new_caret].chars().count();

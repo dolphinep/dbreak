@@ -26,6 +26,7 @@ mod mcp;
 mod plan;
 mod secrets;
 mod sql;
+mod suggest;
 mod tunnel;
 mod ui;
 mod view;

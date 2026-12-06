@@ -9,6 +9,23 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X1 — suggestion engine
+- New pure `suggest.rs`: clause detection by walking tokens back from the
+  caret at the same paren depth; scope from tables, aliases, CTEs and
+  subqueries in FROM (inner query block ranked above outer ones).
+- Join conditions after ON from foreign keys, ranked first
+  (`o.customer_id = c.id`), with a name-based guess when there is no FK;
+  whole `table alias on …` items after JOIN.
+- Operators after a column (per type), real values after an operator:
+  enum labels, true / false, the column's common values, quoted per type.
+- `col = ` after SET, the missing columns in `INSERT INTO t (…)`, and the
+  column for the current `VALUES (…)` position as a hint.
+- Fuzzy ranking (prefix > word start > substring > subsequence), then
+  column in scope > table > keyword, plus a bonus for recent picks;
+  postfix `orders.sel` / `.cnt` / `.where` / `.join`.
+- `complete.rs` is now editor glue (`apply` with a `$0` caret marker).
+- Bench (`--ignored`): 500 tables × 30 columns, worst case 0.5 ms.
+
 ### X1 — UX quick wins
 - Contrast tokens raised to WCAG AA (4.5:1 for text in both themes) plus a
   `border_strong` token for input outlines; a unit test checks every pair.
