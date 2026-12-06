@@ -23,6 +23,10 @@ pub(super) enum Aux {
     StatsTop {
         uid: u64,
     },
+    /// X1: distinct values with counts for the value picker of result `uid`.
+    ValuePick {
+        uid: u64,
+    },
     /// X1: the most common values of a column, for value suggestions.
     TopValues {
         key: (String, String, String, String),
@@ -265,6 +269,38 @@ impl DBreakApp {
 
     /// A response to an `Aux` request of console `ci`.
     pub(super) fn aux_response(&mut self, ci: usize, aux: Aux, r: Response) {
+        if let Aux::ValuePick { uid } = aux {
+            let Some(vp) = self.consoles[ci]
+                .tabs
+                .iter_mut()
+                .find(|t| t.uid == uid)
+                .and_then(|t| t.value_pick.as_mut())
+            else {
+                return;
+            };
+            match r {
+                Response::Rows { page, .. } => {
+                    vp.items = Some(
+                        page.rows
+                            .iter()
+                            .map(|row| {
+                                let v = row.first().cloned().flatten();
+                                let n = row
+                                    .get(1)
+                                    .cloned()
+                                    .flatten()
+                                    .and_then(|n| n.parse().ok())
+                                    .unwrap_or(0);
+                                (v, n)
+                            })
+                            .collect(),
+                    );
+                }
+                Response::Error { message, .. } => vp.error = Some(message),
+                _ => {}
+            }
+            return;
+        }
         if let Aux::TopValues { key } = aux {
             // Best effort and quiet: a failure just leaves no values.
             let values = match r {
@@ -344,7 +380,7 @@ impl DBreakApp {
                 }
             }
             // Answered before the match above.
-            Aux::TopValues { .. } => {}
+            Aux::TopValues { .. } | Aux::ValuePick { .. } => {}
         }
     }
 

@@ -296,6 +296,9 @@ impl Dialect for Mysql {
         let not = if negate { "not " } else { "" };
         format!("cast({col} as char) {not}like {pattern}")
     }
+    fn regex_match(&self, col: &str, pattern: &str) -> Option<String> {
+        Some(format!("cast({col} as char) regexp {pattern}"))
+    }
     fn comparable(&self, type_name: &str) -> bool {
         !matches!(self.kind_of(type_name), TypeKind::Json | TypeKind::Bytes)
             || type_name.starts_with("varbinary")

@@ -9,6 +9,18 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X1 — filter row
+- Filter row under the header (⌥⌘F or the funnel toggle), also in the
+  transposed grid: `abc` contains, `=5`, `>10`, `<=2026-01-01`, `1..9`,
+  `a,b,c`, `null`, `!null`, `!x`, `~regex` (PostgreSQL / MySQL).
+- Explorer tables filter on the server 350 ms after the last key; console
+  results filter the loaded page only and say so.
+- Cells suggest values (enum labels, booleans, common values of the page).
+- The funnel in a cell opens a value picker: distinct values with counts
+  (whole table for explorer tables), search, multi-select → IN.
+- Demos `filter-row` → `x1-filter-row.png`, `filter-values` →
+  `x1-filter-values.png`.
+
 ### X1 — one suggestion popup
 - `ui/suggest_popup.rs`: one popup (max 10 rows visible, kind icons, hint
   line, ↑↓ / Tab / Enter / Esc, ⌃Space forces) used by the console editor

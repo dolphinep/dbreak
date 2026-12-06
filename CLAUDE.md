@@ -135,6 +135,12 @@ WHERE fragment) · `crates/dbreak/src/complete.rs` (editor glue: `apply`, `${1:x
 `show` after). Common values come from a quiet side query (`App::want_values`, `Aux::TopValues`, skipped while busy or in a
 transaction) into `value_cache`. Demos `suggest-join` (FK condition after ON → `x1-suggest-join.png`) and `suggest-where`
 (shop.orders, `status = ` in the WHERE bar → `x1-suggest-where.png`), both read-only.
+Filter row (⌥⌘F, `Cmd::ToggleFilterRow`): one cell per column under the header (beside the names when transposed);
+`view::parse_cell` turns the mini-language (`abc` `=5` `>10` `1..9` `a,b,c` `null` `!null` `!x` `~re`) into chips owned per
+column (`ResultTab.row_chips`); `table::apply_row_filters` runs 350 ms after the last key (server-side for explorer tables,
+page-only for console results). The funnel opens `table::ValuePick` (distinct values + counts via `Aux::ValuePick`, or
+`page_value_counts`). `Dialect::regex_match` (PG `~`, MySQL `regexp`, SQLite none). Demos `filter-row` (shop.products,
+three cells → `x1-filter-row.png`) and `filter-values` (shop.orders status picker → `x1-filter-values.png`), both read-only.
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no

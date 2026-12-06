@@ -1,5 +1,6 @@
 //! Result grid, execution-plan tree and column statistics.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 
 use super::*;
@@ -24,6 +25,28 @@ pub(super) struct GridAction {
     pub(super) go_fk: Option<(usize, usize)>,
     /// W4b: Related rows of this data row, popover at this point.
     pub(super) related: Option<(usize, egui::Pos2)>,
+    /// X1: a filter-row cell changed (`true`: apply now, no debounce).
+    pub(super) filter_dirty: Option<bool>,
+    /// X1: open the value picker of this column at this point.
+    pub(super) value_pick: Option<(usize, egui::Pos2)>,
+}
+
+/// X1: height the filter row adds under the column names.
+pub(super) const FILTER_H: f32 = 26.0;
+
+/// Id of the filter-row input of column `c` in result `uid`.
+pub(super) fn filter_cell_id(uid: u64, c: usize) -> egui::Id {
+    egui::Id::unique(("filter_cell", uid, c))
+}
+
+/// X1: what the header needs to draw the filter row.
+struct FilterCtx<'a> {
+    text: RefCell<BTreeMap<String, String>>,
+    errs: &'a BTreeMap<String, String>,
+    sug: RefCell<Option<(usize, crate::ui::suggest_popup::State)>>,
+    uid: u64,
+    /// Candidate values of a column for the cell's suggestions.
+    values: &'a dyn Fn(usize) -> Vec<(String, String)>,
 }
 
 /// Inputs of one grid frame besides the tab itself.
@@ -49,6 +72,8 @@ pub(super) struct GridOpts<'a> {
     pub(super) has_incoming: bool,
     /// W4b: enum labels per page column (PostgreSQL enum types, MySQL enum).
     pub(super) enums: &'a [Option<Vec<String>>],
+    /// X1: show the filter row under the column names.
+    pub(super) filter_row: bool,
 }
 
 /// Key role of a result column, for the header icon.
@@ -491,6 +516,10 @@ enum CellAction {
 }
 
 enum HeaderAction {
+    /// X1: the filter-row cell of a column changed (apply now?).
+    FilterEdit(bool),
+    /// X1: the funnel of a column's filter cell.
+    ValuePick(usize, egui::Pos2),
     Click(usize, bool),
     Sort(Vec<SortKey>),
     Hide(usize),
@@ -1212,10 +1241,12 @@ fn header_cell(
     freeze: bool,
     out: &mut Vec<HeaderAction>,
     mark: (f32, bool),
+    filter: Option<&FilterCtx<'_>>,
+    transposed: bool,
 ) {
     let p = pal(ui);
     let col = &page.columns[c];
-    let r = ui.vertical(|ui| {
+    let names = |ui: &mut egui::Ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = S1;
@@ -1260,8 +1291,32 @@ fn header_cell(
                     .color(p.text_faint),
             );
         }
-    });
-    let rect = r.response.rect.union(ui.max_rect());
+    };
+    // X1: the filter row sits under the names (beside them when transposed);
+    // the header's click area stops where it starts.
+    let mut filter_rect = None;
+    let r = match filter {
+        Some(f) if transposed => ui.horizontal(|ui| {
+            ui.vertical(names);
+            let w = (ui.available_width() - S1).max(60.0);
+            filter_rect = Some(filter_cell(ui, c, &col.name, f, w, out));
+        }),
+        Some(f) => ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.vertical(names);
+            let w = ui.available_width();
+            filter_rect = Some(filter_cell(ui, c, &col.name, f, w, out));
+        }),
+        None => ui.vertical(names),
+    };
+    let mut rect = r.response.rect.union(ui.max_rect());
+    if let Some(fr) = filter_rect {
+        if transposed {
+            rect.max.x = fr.min.x - 2.0;
+        } else {
+            rect.max.y = fr.min.y - 1.0;
+        }
+    }
     // W2c Go to column: scroll the header into view, flash it for a second.
     if mark.1 {
         ui.scroll_to_rect(rect, Some(egui::Align::Center));
@@ -1338,6 +1393,140 @@ fn header_cell(
     });
 }
 
+/// X1: one filter-row cell — the mini-language input (red outline and
+/// tooltip on a parse error), value suggestions in the shared popup, and a
+/// funnel that opens the value picker. Returns the cell's rectangle.
+fn filter_cell(
+    ui: &mut egui::Ui,
+    c: usize,
+    col: &str,
+    f: &FilterCtx<'_>,
+    width: f32,
+    out: &mut Vec<HeaderAction>,
+) -> egui::Rect {
+    let p = pal(ui);
+    let id = filter_cell_id(f.uid, c);
+    let ctx = ui.ctx().clone();
+    let focused = ctx.memory(|m| m.has_focus(id));
+    let mut text = f.text.borrow().get(col).cloned().unwrap_or_default();
+    let take_mine = |f: &FilterCtx<'_>| {
+        let mut s = f.sug.borrow_mut();
+        match s.take() {
+            Some((cc, st)) if cc == c => Some(st),
+            other => {
+                *s = other;
+                None
+            }
+        }
+    };
+    let mut st = take_mine(f);
+    let mut accepted = false;
+    if focused && let Some(item) = crate::ui::suggest_popup::keys(&ctx, &mut st) {
+        text.truncate(item.start.min(text.len()));
+        text.push_str(&item.insert);
+        accepted = true;
+    }
+    let forced =
+        focused && ctx.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::Complete));
+    let enter = focused && st.is_none() && !accepted && ctx.input(|i| i.key_pressed(Key::Enter));
+    let err = f.errs.get(col);
+    let stroke = if err.is_some() {
+        p.danger
+    } else if !text.trim().is_empty() {
+        p.accent_text
+    } else {
+        p.border_strong
+    };
+    let frame = egui::Frame::new()
+        .fill(p.bg)
+        .stroke(egui::Stroke::new(1.0, stroke))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(3, 0))
+        .show(ui, |ui| {
+            ui.set_width(width - 8.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let w = (ui.available_width() - 16.0).max(24.0);
+                let o = egui::TextEdit::singleline(&mut text)
+                    .id(id)
+                    .hint_text(RichText::new("filter").color(p.text_faint))
+                    .font(egui::FontId::monospace(FS_SMALL))
+                    .frame(egui::Frame::NONE)
+                    .margin(Margin::symmetric(1, 2))
+                    .align(egui::Align2::LEFT_CENTER)
+                    .min_size(egui::vec2(0.0, 20.0))
+                    .desired_width(w)
+                    .show(ui);
+                if accepted {
+                    let mut state = o.state.clone();
+                    let end = egui::text::CCursor::new(text.chars().count());
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::one(end)));
+                    state.store(&ctx, id);
+                }
+                let funnel = ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(icon::FUNNEL_SIMPLE)
+                                .size(FS_SMALL)
+                                .color(p.text_dim),
+                        )
+                        .frame(false),
+                    )
+                    .on_hover_text("pick values");
+                if funnel.clicked() {
+                    out.push(HeaderAction::ValuePick(c, funnel.rect.left_bottom()));
+                }
+                // Where the funnel is, for the `filter-values` demo.
+                ctx.data_mut(|d| d.insert_temp(id.with("funnel"), funnel.rect));
+                o.response.response
+            })
+            .inner
+        });
+    let resp = frame.inner;
+    let rect = frame.response.rect;
+    if let Some(e) = err {
+        frame.response.on_hover_text(e.as_str());
+    } else {
+        resp.clone()
+            .on_hover_text("abc contains · =5 · >10 · 1..9 · a,b,c · null · !null · !x · ^x · ~re");
+    }
+    if resp.changed() || accepted {
+        f.text.borrow_mut().insert(col.to_owned(), text.clone());
+        out.push(HeaderAction::FilterEdit(accepted));
+    }
+    if enter {
+        out.push(HeaderAction::FilterEdit(true));
+    }
+    if (resp.changed() || forced) && focused {
+        st = crate::suggest::suggest_cell(&text, &(f.values)(c), forced)
+            .map(crate::ui::suggest_popup::State::new);
+    }
+    if !ctx.memory(|m| m.has_focus(id)) && !accepted {
+        st = None;
+    }
+    if let Some(s) = st.as_mut()
+        && let Some(item) = crate::ui::suggest_popup::show(
+            &ctx,
+            id.with("suggest"),
+            rect.left_bottom() + egui::vec2(0.0, 2.0),
+            s,
+        )
+    {
+        text.truncate(item.start.min(text.len()));
+        text.push_str(&item.insert);
+        f.text.borrow_mut().insert(col.to_owned(), text);
+        out.push(HeaderAction::FilterEdit(true));
+        ctx.memory_mut(|m| m.request_focus(id));
+        st = None;
+    }
+    if let Some(s) = st {
+        *f.sug.borrow_mut() = Some((c, s));
+    }
+    rect
+}
+
 /// One TableBuilder over `cols` (a frozen part or the scrolling part).
 #[expect(
     clippy::too_many_arguments,
@@ -1357,9 +1546,10 @@ fn table_part(
     header_actions: &mut Vec<HeaderAction>,
     scroll: (Option<f32>, Option<usize>, bool),
     height: f32,
+    head_extra: f32,
 ) -> (f32, Vec<f32>) {
     let (offset, scroll_to, show_bar) = scroll;
-    let header_h = row_h + 14.0;
+    let header_h = row_h + 14.0 + head_extra;
     let mut table = TableBuilder::new(ui)
         .id_salt(salt)
         .striped(true)
@@ -1737,6 +1927,47 @@ pub(super) fn grid(
     let keys = opts.keys;
     let sort = opts.sort.clone();
     let freeze_on = opts.freeze;
+    // X1 filter row: candidate values per column for the cell suggestions
+    // (enum labels, booleans, the page's most frequent values).
+    let enums = opts.enums;
+    let cell_values = |c: usize| -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = Vec::new();
+        if let Some(Some(labels)) = enums.get(c) {
+            v.extend(labels.iter().map(|l| (l.clone(), "enum".to_owned())));
+        }
+        if page.columns[c].kind.view() == Kind::Bool {
+            v.extend(["true", "false"].map(|b| (b.to_owned(), String::new())));
+        }
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for row in &page.rows {
+            if let Some(Some(x)) = row.get(c) {
+                *counts.entry(x.as_str()).or_default() += 1;
+            }
+        }
+        let mut top: Vec<(&str, usize)> = counts.into_iter().collect();
+        top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        for (x, n) in top.into_iter().take(12) {
+            if x.chars().count() <= 80 && !v.iter().any(|(y, _)| y == x) {
+                v.push((x.to_owned(), format!("{n} on page")));
+            }
+        }
+        v
+    };
+    let errs = t.row_errs.clone();
+    let fctx = FilterCtx {
+        text: RefCell::new(t.row_text.clone()),
+        errs: &errs,
+        sug: RefCell::new(t.row_suggest.take()),
+        uid: t.uid,
+        values: &cell_values,
+    };
+    let filter = opts.filter_row.then_some(&fctx);
+    let transposed = opts.transposed;
+    let head_extra = if opts.filter_row && !transposed {
+        FILTER_H
+    } else {
+        0.0
+    };
     let header = |ui: &mut egui::Ui, c: usize, out: &mut Vec<HeaderAction>| {
         let alpha = if flash.is_some_and(|(fc, _)| fc == c) {
             flash.map(|f| f.1).unwrap_or(0.0)
@@ -1744,7 +1975,19 @@ pub(super) fn grid(
             0.0
         };
         let mark = (alpha, scroll_col == Some(c));
-        header_cell(ui, page, c, keys, &sort, hidden_count, freeze_on, out, mark);
+        header_cell(
+            ui,
+            page,
+            c,
+            keys,
+            &sort,
+            hidden_count,
+            freeze_on,
+            out,
+            mark,
+            filter,
+            transposed,
+        );
     };
     // The table state is keyed by the visible columns, so hiding one starts
     // fresh from the saved widths instead of shifting them.
@@ -1790,6 +2033,7 @@ pub(super) fn grid(
                         &mut hacts,
                         (Some(t.scroll_y), scroll_to, false),
                         height,
+                        head_extra,
                     );
                     offsets.0 = y;
                 },
@@ -1819,6 +2063,7 @@ pub(super) fn grid(
                         &mut hacts,
                         (Some(t.scroll_y), scroll_to, true),
                         height,
+                        head_extra,
                     );
                     offsets.1 = y;
                     new_widths.extend(right_cols.iter().copied().zip(ws));
@@ -1854,6 +2099,7 @@ pub(super) fn grid(
                     &mut hacts,
                     (None, scroll_to, true),
                     height,
+                    head_extra,
                 );
                 t.scroll_y = y;
                 new_widths.extend(vis.iter().copied().zip(seen));
@@ -1879,8 +2125,14 @@ pub(super) fn grid(
     let names: Vec<String> = page.columns.iter().map(|c| c.name.clone()).collect();
 
     let table_name = opts.table_name.clone();
+    let row_text = fctx.text.into_inner();
+    let row_suggest = fctx.sug.into_inner();
     for a in hacts {
         match a {
+            HeaderAction::FilterEdit(now) => {
+                out.filter_dirty = Some(out.filter_dirty.unwrap_or(false) || now);
+            }
+            HeaderAction::ValuePick(c, at) => out.value_pick = Some((c, at)),
             HeaderAction::Click(c, shift) => out.sort_click = Some((c, shift)),
             HeaderAction::Sort(k) => out.sort_set = Some(k),
             HeaderAction::Hide(c) => {
@@ -1893,6 +2145,10 @@ pub(super) fn grid(
                 out.copied = Some("Copied column name".into());
             }
         }
+    }
+    if opts.filter_row {
+        t.row_text = row_text;
+        t.row_suggest = row_suggest;
     }
     if !ui.input(|i| i.pointer.primary_down()) {
         t.dragging = false;

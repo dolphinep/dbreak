@@ -258,6 +258,8 @@ pub enum Op {
     In,
     IsNull,
     NotNull,
+    /// X1 filter row `~re` (not offered in the operator list).
+    Regex,
 }
 
 impl Op {
@@ -290,6 +292,7 @@ impl Op {
             Op::In => "in",
             Op::IsNull => "is null",
             Op::NotNull => "is not null",
+            Op::Regex => "~",
         }
     }
 
@@ -375,6 +378,9 @@ impl Chip {
             }
             Op::IsNull => format!("{c} is null"),
             Op::NotNull => format!("{c} is not null"),
+            Op::Regex => d
+                .regex_match(&c, &literal(v))
+                .unwrap_or_else(|| "false".into()),
         }
     }
 
@@ -412,8 +418,96 @@ impl Chip {
             Op::In => in_list(&self.value).into_iter().any(eq),
             Op::IsNull => false,
             Op::NotNull => true,
+            Op::Regex => regex::Regex::new(&self.value).is_ok_and(|re| re.is_match(v)),
         }
     }
+}
+
+/// X1 filter-row mini-language: what one cell under a column header means,
+/// as chips for column `col`.
+///
+/// `abc` contains · `"abc"` equals · `=5` `!=5` `>10` `>=` `<` `<=` ·
+/// `1..9` between (either side may be empty) · `a,b,c` in · `null` /
+/// `!null` · `!x` not contains · `^x` starts with · `~re` regex (only when
+/// the engine has one: `regex_ok`).
+pub fn parse_cell(col: &str, text: &str, regex_ok: bool) -> Result<Vec<Chip>, String> {
+    let t = text.trim();
+    let chip = |op: Op, v: &str| Chip {
+        col: col.to_owned(),
+        op,
+        value: v.trim().to_owned(),
+    };
+    let need = |op: Op, v: &str| {
+        if v.trim().is_empty() {
+            Err("a value is missing".to_owned())
+        } else {
+            Ok(vec![chip(op, v)])
+        }
+    };
+    if t.is_empty() {
+        return Ok(Vec::new());
+    }
+    match t.to_ascii_lowercase().as_str() {
+        "null" => return Ok(vec![chip(Op::IsNull, "")]),
+        "!null" | "not null" => return Ok(vec![chip(Op::NotNull, "")]),
+        _ => {}
+    }
+    for (prefix, op) in [
+        (">=", Op::Ge),
+        ("<=", Op::Le),
+        ("!=", Op::Ne),
+        ("<>", Op::Ne),
+        (">", Op::Gt),
+        ("<", Op::Lt),
+        ("=", Op::Eq),
+    ] {
+        if let Some(rest) = t.strip_prefix(prefix) {
+            return need(op, rest);
+        }
+    }
+    if let Some(re) = t.strip_prefix('~') {
+        if !regex_ok {
+            return Err("this engine has no regex match".into());
+        }
+        regex::Regex::new(re).map_err(|e| {
+            e.to_string()
+                .lines()
+                .last()
+                .unwrap_or("bad regex")
+                .to_owned()
+        })?;
+        return need(Op::Regex, re);
+    }
+    if let Some(rest) = t.strip_prefix('!') {
+        return need(Op::NotContains, rest);
+    }
+    if let Some(rest) = t.strip_prefix('^') {
+        return need(Op::StartsWith, rest);
+    }
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        return Ok(vec![chip(Op::Eq, &t[1..t.len() - 1])]);
+    }
+    if let Some((a, b)) = t.split_once("..") {
+        let mut out = Vec::new();
+        if !a.trim().is_empty() {
+            out.push(chip(Op::Ge, a));
+        }
+        if !b.trim().is_empty() {
+            out.push(chip(Op::Le, b));
+        }
+        if out.is_empty() {
+            return Err("a range needs a start or an end".into());
+        }
+        return Ok(out);
+    }
+    if t.contains(',') {
+        let items = in_list(t);
+        if items.is_empty() {
+            return Err("the list is empty".into());
+        }
+        return Ok(vec![chip(Op::In, &items.join(","))]);
+    }
+    Ok(vec![chip(Op::Contains, t)])
 }
 
 /// The free-text WHERE and the chips (PostgreSQL), joined with AND.
@@ -457,6 +551,56 @@ pub fn row_passes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ops(text: &str) -> Vec<(Op, String)> {
+        parse_cell("c", text, true)
+            .expect("parses")
+            .into_iter()
+            .map(|c| (c.op, c.value))
+            .collect()
+    }
+
+    #[test]
+    fn filter_row_mini_language() {
+        let v = |s: &str| s.to_owned();
+        assert_eq!(ops("abc"), [(Op::Contains, v("abc"))]);
+        assert_eq!(ops("\"abc\""), [(Op::Eq, v("abc"))]);
+        assert_eq!(ops("=5"), [(Op::Eq, v("5"))]);
+        assert_eq!(ops("!= 5"), [(Op::Ne, v("5"))]);
+        assert_eq!(ops(">10"), [(Op::Gt, v("10"))]);
+        assert_eq!(ops(">=10"), [(Op::Ge, v("10"))]);
+        assert_eq!(ops("<=2026-01-31"), [(Op::Le, v("2026-01-31"))]);
+        assert_eq!(ops("1..9"), [(Op::Ge, v("1")), (Op::Le, v("9"))]);
+        assert_eq!(ops("..9"), [(Op::Le, v("9"))]);
+        assert_eq!(ops("a, b ,c"), [(Op::In, v("a,b,c"))]);
+        assert_eq!(ops("NULL"), [(Op::IsNull, v(""))]);
+        assert_eq!(ops("!null"), [(Op::NotNull, v(""))]);
+        assert_eq!(ops("!x"), [(Op::NotContains, v("x"))]);
+        assert_eq!(ops("^x"), [(Op::StartsWith, v("x"))]);
+        assert_eq!(ops("~^a.+z$"), [(Op::Regex, v("^a.+z$"))]);
+        assert!(ops("  ").is_empty());
+    }
+
+    #[test]
+    fn filter_row_errors() {
+        assert!(parse_cell("c", ">", true).is_err());
+        assert!(parse_cell("c", "..", true).is_err());
+        assert!(parse_cell("c", "~(", true).is_err());
+        assert!(parse_cell("c", "~a", false).is_err());
+    }
+
+    #[test]
+    fn regex_chip_sql_and_match() {
+        let c = Chip {
+            col: "name".into(),
+            op: Op::Regex,
+            value: "^Pa".into(),
+        };
+        assert_eq!(c.sql(), "name::text ~ '^Pa'");
+        assert!(c.matches(Some("Pad thai"), Kind::Text));
+        assert!(!c.matches(Some("pad"), Kind::Text));
+        assert!(!c.matches(None, Kind::Text));
+    }
 
     fn s(v: &str) -> Option<String> {
         Some(v.to_owned())

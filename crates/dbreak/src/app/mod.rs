@@ -121,6 +121,8 @@ impl Pending {
 #[derive(Default)]
 struct ResultOut {
     nav: Option<Nav>,
+    /// X1: count distinct values for the value picker of result `uid`.
+    value_pick_sql: Option<(u64, String)>,
     /// X1: the WHERE popup wants this column's common values.
     value_target: Option<(String, String, String)>,
     submit: bool,
@@ -215,6 +217,14 @@ struct ResultTab {
     /// X1: the chips each filter-row cell produced (they live in `chips`
     /// too; this says which ones the cell owns).
     row_chips: BTreeMap<String, Vec<view::Chip>>,
+    /// X1: parse errors of filter-row cells, per column name.
+    row_errs: BTreeMap<String, String>,
+    /// X1: the suggestion popup of a filter-row cell (page column index).
+    row_suggest: Option<(usize, crate::ui::suggest_popup::State)>,
+    /// X1: when a filter-row cell last changed (applied 350 ms later).
+    row_dirty_at: Option<f64>,
+    /// X1: the value picker opened from a filter-row funnel.
+    value_pick: Option<table::ValuePick>,
     /// X1: the suggestion popup of the WHERE input, and the value-cache
     /// generation it was built with.
     where_suggest: Option<crate::ui::suggest_popup::State>,
@@ -1448,6 +1458,73 @@ impl DBreakApp {
             } else if self.demo_state == 1 {
                 self.demo_state = 3;
             }
+            return;
+        }
+        // X1 "filter-row": shop.products with three filter-row cells applied
+        // on the server (contains, range, comparison).
+        // X1 "filter-values": shop.orders, the value picker of `status` open
+        // with two values ticked.
+        if mode == "filter-row" || mode == "filter-values" {
+            let now = ctx.input(|i| i.time);
+            let table = if mode == "filter-row" {
+                "products"
+            } else {
+                "orders"
+            };
+            let ci = self.active;
+            if self.demo_state == 0 && !self.tables().is_empty() {
+                self.open_table("shop".into(), table.into());
+                self.demo_state = 1;
+                self.demo_t0 = now;
+            } else if self.demo_state == 1
+                && let Some(t) = self.consoles[ci]
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.page.is_some() && !t.running)
+            {
+                t.filter_row = true;
+                if mode == "filter-row" {
+                    for (c, v) in [("name", "1"), ("price", "50..100"), ("stock", ">10")] {
+                        t.row_text.insert(c.into(), v.into());
+                    }
+                    t.row_dirty_at = Some(f64::MIN);
+                }
+                self.demo_state = 2;
+                self.demo_t0 = now;
+            } else if self.demo_state == 2 && now - self.demo_t0 > 1.2 {
+                if mode == "filter-values" {
+                    let d = self.dialect();
+                    if let Some(t) = self.consoles[ci].tabs.iter_mut().find(|t| t.page.is_some()) {
+                        let c = t
+                            .page
+                            .as_ref()
+                            .and_then(|pg| pg.columns.iter().position(|x| x.name == "status"))
+                            .unwrap_or(0);
+                        let at = ctx
+                            .data(|dm| {
+                                dm.get_temp::<egui::Rect>(
+                                    grid::filter_cell_id(t.uid, c).with("funnel"),
+                                )
+                            })
+                            .map_or(egui::pos2(700.0, 200.0), |r| r.left_bottom());
+                        let mut vp = table::ValuePick::new("status".into(), at, "", false);
+                        vp.chosen.insert(Some("paid".into()));
+                        vp.chosen.insert(Some("shipped".into()));
+                        vp.age = 3;
+                        let sql = table::value_pick_sql(t, d, "status");
+                        let uid = t.uid;
+                        t.value_pick = Some(vp);
+                        if let Some(sql) = sql {
+                            self.send_aux(ci, sql, navigate::Aux::ValuePick { uid });
+                        }
+                    }
+                }
+                self.demo_state = 4;
+                self.demo_t0 = now;
+            } else if self.demo_state == 4 && now - self.demo_t0 > 1.0 {
+                self.demo_state = 3;
+            }
+            ctx.request_repaint();
             return;
         }
         // X1 "suggest-join": the FK join condition offered right after ON.
@@ -3637,6 +3714,7 @@ impl DBreakApp {
                                     fk_cols: &[],
                                     has_incoming: false,
                                     enums: &[],
+                                    filter_row: false,
                                 };
                                 let _ = grid(ui, t, opts, &view_rows);
                             },
@@ -3921,6 +3999,26 @@ impl DBreakApp {
                     .clicked()
                     {
                         t.filter_open = bar;
+                    }
+                    // X1: the filter row under the column names (⌥⌘F).
+                    let mut row = t.filter_row;
+                    let row_key = has_keys
+                        && ui.input_mut(|i| {
+                            crate::keymap::consume(i, Cmd::ToggleFilterRow)
+                        });
+                    if w::icon_toggle(
+                        ui,
+                        &mut row,
+                        icon::FUNNEL_SIMPLE,
+                        &hint(
+                            "Filter row: abc · =5 · >10 · 1..9 · a,b,c · null · ~re",
+                            Cmd::ToggleFilterRow,
+                        ),
+                    )
+                    .clicked()
+                        || row_key
+                    {
+                        t.filter_row = !t.filter_row;
                     }
                     if editable {
                         w::vsep(ui);
@@ -4281,6 +4379,7 @@ impl DBreakApp {
                                 fk_cols: &fk_cols,
                                 has_incoming,
                                 enums: &enum_labels,
+                                filter_row: t.filter_row,
                             };
                             let action = grid(ui, t, opts, &view_rows);
                             o.grid = Some(action);
@@ -4305,6 +4404,49 @@ impl DBreakApp {
                 o.count |= pg.count;
                 o.page_size = pg.page_size;
                 o.goto = pg.goto;
+                // X1 filter row: a cell changed (Enter / a picked value applies
+                // at once, typing after 350 ms), the value picker.
+                let now = ui.input(|i| i.time);
+                if let Some(g) = &mut o.grid {
+                    if let Some(at_once) = g.filter_dirty.take() {
+                        t.row_dirty_at = Some(if at_once { f64::MIN } else { now });
+                    }
+                    if let Some((c, at)) = g.value_pick.take()
+                        && let Some(col) = t.page.as_ref().and_then(|pg| pg.columns.get(c))
+                    {
+                        let name = col.name.clone();
+                        let text = t.row_text.get(&name).cloned().unwrap_or_default();
+                        let mut vp = table::ValuePick::new(name.clone(), at, &text, !server);
+                        if server {
+                            o.value_pick_sql =
+                                table::value_pick_sql(t, dialect, &name).map(|sql| (t.uid, sql));
+                        } else if let Some(pg) = &t.page {
+                            vp.items = Some(table::page_value_counts(pg, &name));
+                        }
+                        t.value_pick = Some(vp);
+                    }
+                }
+                if let Some((col, text)) = table::value_pick_popup(ui.ctx(), t) {
+                    t.filter_row = true;
+                    if text.is_empty() {
+                        t.row_text.remove(&col);
+                    } else {
+                        t.row_text.insert(col, text);
+                    }
+                    t.row_dirty_at = Some(f64::MIN);
+                }
+                if let Some(at) = t.row_dirty_at {
+                    if now - at >= 0.35 {
+                        t.row_dirty_at = None;
+                        let regex_ok = dialect.regex_match("c", "'x'").is_some();
+                        if table::apply_row_filters(t, regex_ok) && server {
+                            o.nav = Some(Nav::Offset(0));
+                        }
+                    } else {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(120));
+                    }
+                }
                 // Grid actions that only touch this tab.
                 if let Some(g) = &mut o.grid {
                     if let Some(chip) = g.chip.take() {
@@ -4502,6 +4644,9 @@ impl DBreakApp {
             }
         }
         self.want_values(o.value_target.take());
+        if let Some((uid, sql)) = o.value_pick_sql.take() {
+            self.send_aux(self.active, sql, navigate::Aux::ValuePick { uid });
+        }
         match o.nav {
             Some(Nav::Offset(off)) => self.reload_page(active, off),
             Some(Nav::Last) => self.load(active, None),
@@ -4799,6 +4944,8 @@ impl DBreakApp {
                         "goto-col",
                         "suggest-where",
                         "suggest-join",
+                        "filter-row",
+                        "filter-values",
                         "design",
                         "design-alter",
                         "compare",

@@ -186,6 +186,8 @@ const SHOTS: &[Shot] = &[
     // X1
     s("suggest-where", "x1-suggest-where", PG),
     s("suggest-join", "x1-suggest-join", PG),
+    s("filter-row", "x1-filter-row", PG),
+    s("filter-values", "x1-filter-values", PG),
 ];
 
 /// The demo PostgreSQL from `demo/up.sh` (local Docker only), used when the

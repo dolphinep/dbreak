@@ -112,7 +112,9 @@ pub(super) fn filter_bar(
         .filter(|&i| !t.filter_row || !t.row_chip(i))
         .collect();
     let focus_draft = t.chip_draft.focus_col.is_some();
-    let active = !bar_chips.is_empty() || where_set;
+    // Console results filtered from the filter row still show the
+    // "filtering this page" tag here.
+    let active = !bar_chips.is_empty() || where_set || (!server && !t.chips.is_empty());
     if !(active || t.filter_open || focus_draft) {
         return out;
     }
@@ -1706,9 +1708,294 @@ impl DBreakApp {
     }
 }
 
+// -------------------------------------------------------------- filter row
+
+/// X1: re-parse every filter-row cell into chips. Cells that do not parse
+/// keep their text, contribute no chip and get an error. Returns whether
+/// the chips changed.
+pub(super) fn apply_row_filters(t: &mut ResultTab, regex_ok: bool) -> bool {
+    let before = t.chips.clone();
+    let cols: BTreeSet<String> = t
+        .row_text
+        .keys()
+        .chain(t.row_chips.keys())
+        .cloned()
+        .collect();
+    t.row_errs.clear();
+    for col in cols {
+        let text = t.row_text.get(&col).cloned().unwrap_or_default();
+        match view::parse_cell(&col, &text, regex_ok) {
+            Ok(chips) => t.set_row_filter(&col, text, chips),
+            Err(e) => {
+                t.row_errs.insert(col.clone(), e);
+                t.set_row_filter(&col, text, Vec::new());
+            }
+        }
+    }
+    t.chips != before
+}
+
+/// X1: the value picker of one column (funnel in the filter row).
+pub(super) struct ValuePick {
+    pub col: String,
+    pub at: egui::Pos2,
+    pub search: String,
+    /// Distinct values with counts, most common first (`None` = loading).
+    pub items: Option<Vec<(Option<String>, i64)>>,
+    pub error: Option<String>,
+    pub chosen: BTreeSet<Option<String>>,
+    /// Counted on the loaded page (console results), not the whole table.
+    pub from_page: bool,
+    /// Frames since it opened (the opening click must not close it).
+    pub age: u32,
+}
+
+impl ValuePick {
+    /// A picker for `col`, pre-selecting what the cell's `text` selects.
+    pub(super) fn new(col: String, at: egui::Pos2, text: &str, from_page: bool) -> Self {
+        let mut chosen = BTreeSet::new();
+        for c in view::parse_cell(&col, text, true).unwrap_or_default() {
+            match c.op {
+                Op::IsNull => {
+                    chosen.insert(None);
+                }
+                Op::Eq => {
+                    chosen.insert(Some(c.value));
+                }
+                Op::In => chosen.extend(c.value.split(',').map(|v| Some(v.trim().to_owned()))),
+                _ => {}
+            }
+        }
+        Self {
+            col,
+            at,
+            search: String::new(),
+            items: None,
+            error: None,
+            chosen,
+            from_page,
+            age: 0,
+        }
+    }
+
+    /// The filter-row text for the chosen values: one value is matched
+    /// exactly, several become a list, NULL alone is `null`.
+    pub(super) fn cell_text(&self) -> String {
+        let values: Vec<&str> = self.chosen.iter().flatten().map(String::as_str).collect();
+        match values.as_slice() {
+            [] if self.chosen.contains(&None) => "null".into(),
+            [] => String::new(),
+            [one] => format!("\"{one}\""),
+            many => many.join(","),
+        }
+    }
+}
+
+/// Distinct values of `col` with counts, from the page rows.
+pub(super) fn page_value_counts(page: &Page, col: &str) -> Vec<(Option<String>, i64)> {
+    let Some(c) = page.columns.iter().position(|x| x.name == col) else {
+        return Vec::new();
+    };
+    let mut counts: HashMap<Option<String>, i64> = HashMap::new();
+    for row in &page.rows {
+        *counts.entry(row.get(c).cloned().flatten()).or_default() += 1;
+    }
+    let mut v: Vec<(Option<String>, i64)> = counts.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    v.truncate(200);
+    v
+}
+
+/// Distinct values of `col` with counts over the whole table, under the
+/// other active filters (the column's own filter-row chips are left out).
+pub(super) fn value_pick_sql(t: &ResultTab, d: &dyn db::Dialect, col: &str) -> Option<String> {
+    let Source::Table {
+        schema,
+        name,
+        filter,
+        from_console: false,
+        ..
+    } = &t.source
+    else {
+        return None;
+    };
+    let own: Vec<&Chip> = t
+        .row_chips
+        .get(col)
+        .map(|v| v.iter().collect())
+        .unwrap_or_default();
+    let chips: Vec<Chip> = t
+        .chips
+        .iter()
+        .filter(|c| !own.contains(c))
+        .cloned()
+        .collect();
+    let w = view::where_clause_in(d, filter, &chips);
+    let c = d.quote_ident(col);
+    Some(format!(
+        "select {c} as v, count(*) as n from {}.{} t{} group by {c} order by n desc limit 200",
+        d.quote_ident(schema),
+        d.quote_ident(name),
+        if w.is_empty() {
+            String::new()
+        } else {
+            format!(" where {w}")
+        }
+    ))
+}
+
+/// Draw the value picker. Returns `(column, cell text)` when applied.
+pub(super) fn value_pick_popup(ctx: &egui::Context, t: &mut ResultTab) -> Option<(String, String)> {
+    let uid = t.uid;
+    let vp = t.value_pick.as_mut()?;
+    vp.age = vp.age.saturating_add(1);
+    let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
+    let mut apply = None;
+    let area = egui::Area::new(egui::Id::unique(("value_pick", uid)))
+        .order(egui::Order::Foreground)
+        .fixed_pos(vp.at + egui::vec2(-200.0, 4.0))
+        .constrain(true)
+        .fade_in(false)
+        .show(ctx, |ui| {
+            let p = pal(ui);
+            egui::Frame::popup(ui.style())
+                .inner_margin(Margin::same(S2 as i8))
+                .show(ui, |ui| {
+                    ui.set_width(280.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(icon::FUNNEL_SIMPLE).color(p.accent_text));
+                        ui.label(RichText::new(&vp.col).family(semibold()).color(p.text));
+                        ui.label(
+                            RichText::new(if vp.from_page {
+                                "on this page"
+                            } else {
+                                "whole table"
+                            })
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
+                        );
+                    });
+                    ui.add_space(S1);
+                    let s = ui.add(
+                        egui::TextEdit::singleline(&mut vp.search)
+                            .hint_text("search values")
+                            .desired_width(264.0),
+                    );
+                    if vp.age == 2 {
+                        s.request_focus();
+                    }
+                    ui.add_space(S1);
+                    match (&vp.items, &vp.error) {
+                        (_, Some(e)) => {
+                            ui.label(RichText::new(e).color(p.danger));
+                        }
+                        (None, _) => {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(RichText::new("counting…").color(p.text_dim));
+                            });
+                        }
+                        (Some(items), _) => {
+                            let needle = vp.search.to_lowercase();
+                            egui::ScrollArea::vertical()
+                                .max_height(260.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    for (v, n) in items.iter().filter(|(v, _)| {
+                                        needle.is_empty()
+                                            || v.as_deref()
+                                                .unwrap_or("null")
+                                                .to_lowercase()
+                                                .contains(&needle)
+                                    }) {
+                                        ui.horizontal(|ui| {
+                                            let mut on = vp.chosen.contains(v);
+                                            let label = match v {
+                                                Some(s) => {
+                                                    RichText::new(s).monospace().color(p.text)
+                                                }
+                                                None => RichText::new("NULL")
+                                                    .italics()
+                                                    .color(p.text_faint),
+                                            };
+                                            if ui.checkbox(&mut on, label).changed() {
+                                                if on {
+                                                    vp.chosen.insert(v.clone());
+                                                } else {
+                                                    vp.chosen.remove(v);
+                                                }
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(n.to_string())
+                                                            .monospace()
+                                                            .size(FS_SMALL)
+                                                            .color(p.text_faint),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    }
+                                });
+                        }
+                    }
+                    ui.add_space(S1);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("Clear").clicked() {
+                            vp.chosen.clear();
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let n = vp.chosen.len();
+                            if crate::ui::dialog::primary(ui, &format!("Apply ({n})"), true, false)
+                                .clicked()
+                                || ui.input(|i| i.key_pressed(Key::Enter))
+                            {
+                                apply = Some((vp.col.clone(), vp.cell_text()));
+                            }
+                            if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+                });
+        });
+    let outside = ctx.input(|i| {
+        i.pointer.any_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|at| !area.response.rect.contains(at))
+    });
+    if outside && vp.age > 2 {
+        close = true;
+    }
+    if apply.is_some() || close {
+        t.value_pick = None;
+    }
+    apply
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn value_pick_round_trips_the_cell_text() {
+        let at = egui::Pos2::ZERO;
+        let p = ValuePick::new("status".into(), at, "paid,shipped", false);
+        assert_eq!(p.chosen.len(), 2);
+        assert_eq!(p.cell_text(), "paid,shipped");
+        let one = ValuePick::new("status".into(), at, "=paid", false);
+        assert_eq!(one.cell_text(), "\"paid\"");
+        let null = ValuePick::new("status".into(), at, "null", false);
+        assert_eq!(null.cell_text(), "null");
+        assert_eq!(
+            ValuePick::new("status".into(), at, ">3", false).cell_text(),
+            ""
+        );
+    }
 
     #[test]
     fn bytea_text_output_decodes_to_bytes() {

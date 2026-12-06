@@ -165,6 +165,9 @@ impl Dialect for Sqlite {
     fn distinct_from(&self, col: &str, lit: &str) -> String {
         format!("{col} is not {lit}")
     }
+    fn regex_match(&self, _col: &str, _pattern: &str) -> Option<String> {
+        None
+    }
     fn binds_parameters(&self) -> bool {
         true
     }

@@ -104,6 +104,11 @@ pub trait Dialect: Sync {
         let not = if negate { "not " } else { "" };
         format!("{col}::text {not}ilike {pattern}")
     }
+    /// X1: regular-expression match of the column's text against `pattern`
+    /// (a quoted literal); `None` when the engine has no built-in regex.
+    fn regex_match(&self, col: &str, pattern: &str) -> Option<String> {
+        Some(format!("{col}::text ~ {pattern}"))
+    }
     /// Where "Show DDL" text comes from (hint under the DDL tab).
     fn ddl_note(&self) -> &'static str;
     /// Types that cannot be compared with `=` (left out of an all-column WHERE).

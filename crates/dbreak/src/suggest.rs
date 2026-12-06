@@ -1333,6 +1333,59 @@ pub fn suggest_where(
     (!s.items.is_empty()).then_some(s)
 }
 
+/// Where the value being typed starts in a filter-row cell: after an
+/// operator prefix (`>=`, `!`, `~`, …), the last `,` of a list or the `..`
+/// of a range, and any spaces.
+pub fn cell_value_start(text: &str) -> usize {
+    let mut at = 0;
+    for p in [">=", "<=", "!=", "<>", ">", "<", "=", "!", "^", "~"] {
+        if text.starts_with(p) {
+            at = p.len();
+            break;
+        }
+    }
+    if let Some(i) = text.rfind(',') {
+        at = at.max(i + 1);
+    }
+    if let Some(i) = text.rfind("..") {
+        at = at.max(i + 2);
+    }
+    at + text[at..].len() - text[at..].trim_start().len()
+}
+
+/// Value suggestions for a filter-row cell: `values` are (value, detail)
+/// candidates for the column (enum labels, page values, …), fuzzy-matched
+/// against the value being typed. Empty input only suggests when `forced`.
+pub fn suggest_cell(text: &str, values: &[(String, String)], forced: bool) -> Option<Suggestions> {
+    let start = cell_value_start(text);
+    let part = text[start..].to_ascii_lowercase();
+    if part.is_empty() && !forced {
+        return None;
+    }
+    let mut items: Vec<Item> = values
+        .iter()
+        .enumerate()
+        .filter(|(_, (v, _))| !v.eq_ignore_ascii_case(&part))
+        .filter_map(|(i, (v, d))| {
+            fuzzy(&part, v).map(|f| Item {
+                label: v.clone(),
+                insert: v.clone(),
+                detail: d.clone(),
+                kind: Kind::Value,
+                start,
+                score: f - i as i32,
+            })
+        })
+        .collect();
+    items.sort_by_key(|i| std::cmp::Reverse(i.score));
+    items.truncate(MAX_ITEMS);
+    (!items.is_empty()).then_some(Suggestions {
+        value_target: None,
+        hint: None,
+        items,
+    })
+}
+
 fn column_items(b: &mut Builder, refs: &[Ref], set_style: bool) {
     // A column name in two references is inserted qualified.
     let mut count: HashMap<String, usize> = HashMap::new();
@@ -2353,6 +2406,30 @@ mod tests {
         let cat2 = Catalog { tables: &t2, ..cat };
         let s = suggest_where("public", "Orders", "tot", 3, &cat2, false).expect("columns");
         assert_eq!(s.items[0].label, "total");
+    }
+
+    #[test]
+    fn filter_cell_suggests_the_value_part() {
+        let vals: Vec<(String, String)> = ["paid", "shipped", "new"]
+            .iter()
+            .map(|v| ((*v).to_owned(), String::new()))
+            .collect();
+        assert_eq!(cell_value_start(">= 10"), 3);
+        assert_eq!(cell_value_start("new, pa"), 5);
+        assert_eq!(cell_value_start("1..9"), 3);
+        let s = suggest_cell("pa", &vals, false).expect("items");
+        assert_eq!(s.items[0].label, "paid");
+        assert_eq!(s.items[0].start, 0);
+        let s = suggest_cell("new,sh", &vals, false).expect("items");
+        assert_eq!(
+            (s.items[0].label.as_str(), s.items[0].start),
+            ("shipped", 4)
+        );
+        assert!(suggest_cell("", &vals, false).is_none());
+        assert_eq!(
+            suggest_cell("=", &vals, true).expect("forced").items.len(),
+            3
+        );
     }
 
     /// `cargo test --release -p dbreak suggest_bench -- --ignored --nocapture`
