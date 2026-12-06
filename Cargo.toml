@@ -101,6 +101,9 @@ opt-level = 3
 [profile.release]
 opt-level = 3
 lto = "thin"
+# X9 (2): std's precompiled debug info is not linked in (-2.5 MB); symbol
+# names stay, so backtraces and cargo-bloat still work.
+strip = "debuginfo"
 
 # Only for builds that are handed out (`cargo xtask dist`).
 [profile.dist]
@@ -108,3 +111,19 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+# X9 (2): dependencies optimised for size, our crates and egui's drawing
+# path for speed: dist 35.2 -> 31.0 MB with the same frame time
+# (BENCHMARKS.md). opt-level "z" everywhere gave 19.9 MB but 86 % slower
+# frames; "s" everywhere 25.8 MB and ~7 % slower frames.
+[profile.dist.package."*"]
+opt-level = "s"
+
+[profile.dist.package.egui]
+opt-level = 3
+
+[profile.dist.package.epaint]
+opt-level = 3
+
+[profile.dist.package.emath]
+opt-level = 3
