@@ -161,7 +161,7 @@ staging / truncate-drop / commit / linter) · `crates/dbreak/src/app/export_dial
 `crates/dbreak/src/app/titlebar.rs` (W2b title bar: env / setting rule, viewport builder, drag + window buttons) ·
 `crates/dbreak/src/app/menus.rs` (W2b explorer menus, rename / export-schema / filter-column / properties, demos) ·
 `crates/dbreak/src/app/termview.rs` (W2a Terminal tab: terminal strip, cell grid painter, keys / selection / wheel, ANSI palette, demos) ·
-`crates/dbreak/src/term/` (W2a engine, UI-free: `state.rs` vt100 hooks + `TermState` snapshot + selection text (pure, tested), `input.rs` key → bytes
+`crates/dbreak-term/src/` (W2a engine, UI-free: `state.rs` vt100 hooks + `TermState` snapshot + selection text (pure, tested), `input.rs` key → bytes
 (pure, tested), `pty.rs` `Terminal` = portable-pty shell + reader thread, write / resize / snapshot, kill on drop) · `crates/dbreak/src/app/assistant.rs` (V6 Assistant dock
 tab, quick asks, settings, demos) · `crates/dbreak/src/app/mcp.rs` (in-app MCP HTTP toggle, Settings → MCP) · `crates/dbreak/src/ai/` (V6: `mod.rs`
 `AiProvider` trait + job thread, `claude.rs` Messages API SSE, `ollama.rs`, `fake.rs` canned demo replies,

@@ -13,9 +13,9 @@ use egui::{Color32, FontId, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2, p
 
 use super::*;
 use crate::logging::LogErr;
-use crate::term::input::{self as tin, Key as TKey, Mods};
-use crate::term::{Color as TColor, SpawnOptions, TermState, Terminal};
 use crate::ui::tokens::FS_MONO;
+use dbreak_term::input::{self as tin, Key as TKey, Mods};
+use dbreak_term::{Color as TColor, SpawnOptions, TermState, Terminal};
 
 /// Two Esc presses this close (seconds) give the focus back to the app.
 const ESC_ESC: f64 = 0.4;
@@ -58,7 +58,7 @@ pub(super) struct TermSpec {
 /// Arguments that make the shell a login shell (PATH from the profile, as
 /// in a terminal app).
 fn login_args(shell: &str) -> Vec<String> {
-    let name = crate::term::pty::shell_name(shell);
+    let name = dbreak_term::pty::shell_name(shell);
     if matches!(name.as_str(), "zsh" | "bash" | "fish" | "ksh") {
         vec!["-l".into()]
     } else {
@@ -117,7 +117,7 @@ fn resolve(c: TColor, dark: bool) -> Option<Color32> {
 /// Final (fg, bg) of a cell: bold brightens the 8 basic colours, inverse
 /// swaps, dim fades the text. `bg` is `None` when it is the pane's.
 fn cell_colors(
-    cell: &crate::term::TermCell,
+    cell: &dbreak_term::TermCell,
     dark: bool,
     fg0: Color32,
     bg0: Color32,
@@ -148,7 +148,7 @@ impl DBreakApp {
         let shell = spec
             .shell
             .clone()
-            .unwrap_or_else(crate::term::pty::default_shell);
+            .unwrap_or_else(dbreak_term::pty::default_shell);
         let args = spec.args.clone().unwrap_or_else(|| login_args(&shell));
         let (rows, cols) = self.term_last_size.unwrap_or((24, 100));
         let opts = SpawnOptions {
@@ -1044,13 +1044,13 @@ mod tests {
     fn bold_brightens_and_inverse_swaps() {
         let fg0 = Color32::WHITE;
         let bg0 = Color32::BLACK;
-        let c = crate::term::TermCell {
+        let c = dbreak_term::TermCell {
             fg: TColor::Idx(1),
             bold: true,
             ..Default::default()
         };
         assert_eq!(cell_colors(&c, true, fg0, bg0), (indexed(9, true), None));
-        let inv = crate::term::TermCell {
+        let inv = dbreak_term::TermCell {
             inverse: true,
             ..Default::default()
         };

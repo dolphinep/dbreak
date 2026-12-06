@@ -1,4 +1,4 @@
-//! W2a built-in terminal engine, UI-free: a shell in a PTY (`portable-pty`)
+//! DBreak's built-in terminal engine (W2a), UI-free: a shell in a PTY (`portable-pty`)
 //! whose output feeds a `vt100` state machine on a reader thread.
 //!
 //! - [`state`]: the parser hooks, [`state::TermState`] snapshots and text of

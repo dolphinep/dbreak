@@ -1,0 +1,386 @@
+//! DBreak dev tasks (the cargo-xtask pattern): `cargo xtask <task>`.
+//!
+//! - `check`: the quality gate, one command after the other (never in
+//!   parallel): `cargo fmt --all --check`, `cargo clippy --workspace
+//!   --all-targets -- -D warnings`, `cargo test --workspace`.
+//! - `shots`: prints the demo-mode table (mode → screenshot, extra env,
+//!   what it needs). `shots --run <mode>…` builds the release binary once
+//!   and shoots the given modes one at a time; `shots --run --all` shoots
+//!   every current, side-effect-free row. `--out <dir>` writes the PNGs
+//!   somewhere other than `docs/screenshots/`.
+
+#![expect(clippy::print_stdout, reason = "a CLI that reports on stdout")]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::time::{Duration, Instant};
+
+/// One screenshot demo: `DBREAK_DEMO=<mode> DBREAK_SCREENSHOT=<shot>.png`.
+struct Shot {
+    /// `DBREAK_DEMO` value; empty = no demo (plain start).
+    mode: &'static str,
+    /// File name under `docs/screenshots/` (without `.png`).
+    shot: &'static str,
+    /// Extra environment for this shot.
+    env: &'static [(&'static str, &'static str)],
+    /// What must be running / loaded first.
+    needs: &'static str,
+    /// Writes to the demo database (re-run `demo/up.sh` afterwards).
+    writes: bool,
+    /// Superseded by a later shot of the same mode; kept for the record.
+    historical: bool,
+}
+
+const PG: &str = "demo/up.sh";
+const AUTORUN: &[(&str, &str)] = &[("DBREAK_AUTORUN", "1")];
+
+const fn s(mode: &'static str, shot: &'static str, needs: &'static str) -> Shot {
+    Shot {
+        mode,
+        shot,
+        env: &[],
+        needs,
+        writes: false,
+        historical: false,
+    }
+}
+
+const fn old(mut x: Shot) -> Shot {
+    x.historical = true;
+    x
+}
+
+const fn env(mut x: Shot, env: &'static [(&'static str, &'static str)]) -> Shot {
+    x.env = env;
+    x
+}
+
+const fn writes(mut x: Shot) -> Shot {
+    x.writes = true;
+    x
+}
+
+/// The demo modes that produce a screenshot (source of truth together with
+/// `CLAUDE.md`, which also lists the modes without one, such as `menus:schema`).
+const SHOTS: &[Shot] = &[
+    // R1–R5
+    old(writes(env(
+        s("submit", "r2-submitted", PG),
+        &[(
+            "DBREAK_EDITOR",
+            "select * from menu where id > 2490 order by id",
+        )],
+    ))),
+    old(s("stage", "r2-staged", PG)),
+    old(s("ddl:menu", "r3-ddl", PG)),
+    old(s("complete", "r3-complete", PG)),
+    old(s("history", "r4-history", PG)),
+    old(s("plan", "r5-plan", PG)),
+    old(s("chain", "r5-chain", PG)),
+    // V1
+    env(s("", "v1-shell", PG), AUTORUN),
+    s("palette", "v1-palette", PG),
+    env(
+        s("", "v1-light", PG),
+        &[("DBREAK_AUTORUN", "1"), ("DBREAK_THEME", "light")],
+    ),
+    // V2
+    s("sort", "v2-sort", PG),
+    s("newrow", "v2-newrow", PG),
+    old(s("transpose", "v2-transpose", PG)),
+    old(s("record", "v2-record", PG)),
+    s("viewer", "v2-viewer", PG),
+    s("viewer-image", "v2-viewer-image", PG),
+    s("filter", "v2-filter", PG),
+    old(s("export", "v2-export", PG)),
+    s("fk", "v2-fk", PG),
+    // V3
+    s("sources", "v3-sources", PG),
+    old(s("readonly", "v3-readonly", PG)),
+    // Runs the UPDATE after allowing writes; no published shot.
+    old(writes(s("readonly-allow", "v3-readonly-allow", PG))),
+    s("editor", "v3-editor", PG),
+    // V4 (need demo/seed-erd.sql, loaded by demo/up.sh)
+    old(s("erd", "v4-erd", PG)),
+    s("erd-light", "v4-erd-light", PG),
+    s("erd-focus", "v4-erd-focus", PG),
+    s("graph", "v4-graph", PG),
+    // V5
+    env(
+        s("sqlite", "v5-sqlite", "demo/sqlite.sh"),
+        &[
+            ("DBREAK_SQLITE", "demo/shop.sqlite"),
+            ("DBREAK_EDITOR", "select * from orders"),
+        ],
+    ),
+    env(
+        s("mysql", "v5-mysql", "demo/mysql.sh"),
+        &[(
+            "DBREAK_MYSQL",
+            "mysql://breakfast:breakfast@127.0.0.1:33069/breakfast",
+        )],
+    ),
+    env(
+        s(
+            "engines",
+            "v5-engines",
+            "demo/up.sh + demo/sqlite.sh + demo/mysql.sh",
+        ),
+        &[
+            ("DBREAK_SQLITE", "demo/shop.sqlite"),
+            (
+                "DBREAK_MYSQL",
+                "mysql://breakfast:breakfast@127.0.0.1:33069/breakfast",
+            ),
+        ],
+    ),
+    // V6 (assistant answers from FakeProvider, no network)
+    s("assistant", "v6-assistant", PG),
+    s("ai-error", "v6-ai-error", PG),
+    s("settings-ai", "v6-settings", PG),
+    // W1
+    s("highlight", "w1-highlight", PG),
+    s("confirm", "w1-confirm", PG),
+    s("about", "w1-about", PG),
+    env(
+        s("export", "w1-export", PG),
+        &[("DBREAK_EXPORT_DIR", "/tmp")],
+    ),
+    s("layout", "w1-layout", PG),
+    s("transpose", "w1-transpose", PG),
+    s("record", "w1-record", PG),
+    s("erd", "w1-erd", PG),
+    // W2
+    s(
+        "terminal",
+        "w2-terminal",
+        "demo/up.sh + psql (or Homebrew libpq)",
+    ),
+    s("terminal-colors", "w2-terminal-colors", PG),
+    env(s("", "w2-titlebar", PG), AUTORUN),
+    s("menus", "w2-menu-table", PG),
+    s("menus:source", "w2-menu-source", PG),
+    s("import", "w2-import", PG),
+    s("find", "w2-find", "demo/up.sh (seed-w2c.sql)"),
+    s("goto", "w2-goto", "demo/up.sh (seed-w2c.sql)"),
+    s("goto-col", "w2-goto-col", PG),
+    // W3
+    s("design", "w3-design", PG),
+    s("design-alter", "w3-design-alter", PG),
+    writes(s("compare", "w3-compare", PG)),
+    // W4a
+    s("format", "w4-format", PG),
+    s("multicursor", "w4-multicursor", PG),
+    s("readonly", "w4-readonly", PG),
+    s("keymap", "w4-keymap", PG),
+    s("history", "w4-history", PG),
+    // W4b (need demo/seed-w4b.sql, loaded by demo/up.sh)
+    s("fk-nav", "w4-fk-nav", PG),
+    s("related", "w4-related", PG),
+    s("colstats", "w4-colstats", PG),
+    s("editors", "w4-editors", PG),
+    s("json-tree", "w4-json-tree", PG),
+    s("pinned", "w4-pinned", PG),
+    s("chart", "w4-chart", PG),
+    s("ask-result", "w4-ask-result", PG),
+];
+
+/// The demo PostgreSQL from `demo/up.sh` (local Docker only), used when the
+/// caller has not set `PG*` itself.
+const PG_ENV: &[(&str, &str)] = &[
+    ("PGHOST", "127.0.0.1"),
+    ("PGPORT", "55439"),
+    ("PGUSER", "breakfast"),
+    ("PGPASSWORD", "breakfast"),
+    ("PGDATABASE", "breakfast"),
+];
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        Some("check") => check(),
+        Some("shots") => shots(&args[1..]),
+        _ => {
+            println!(
+                "usage: cargo xtask check\n       cargo xtask shots [--run (<mode>… | --all)] [--out <dir>]"
+            );
+            Err("unknown task".into())
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("xtask: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn root() -> PathBuf {
+    // xtask/ sits directly under the workspace root.
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn cargo() -> Command {
+    let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+    c.current_dir(root());
+    c
+}
+
+fn run(mut c: Command, what: &str) -> Result<(), String> {
+    println!("==> {what}");
+    let status = c.status().map_err(|e| format!("{what}: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{what} failed ({status})"))
+    }
+}
+
+/// The quality gate, strictly sequential.
+fn check() -> Result<(), String> {
+    let mut fmt = cargo();
+    fmt.args(["fmt", "--all", "--check"]);
+    run(fmt, "cargo fmt --all --check")?;
+    let mut clippy = cargo();
+    clippy.args([
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]);
+    run(
+        clippy,
+        "cargo clippy --workspace --all-targets -- -D warnings",
+    )?;
+    let mut test = cargo();
+    test.args(["test", "--workspace"]);
+    run(test, "cargo test --workspace")
+}
+
+fn print_table() {
+    println!(
+        "{:<16} {:<20} {:<8} needs / extra env",
+        "DBREAK_DEMO", "shot", "flags"
+    );
+    for x in SHOTS {
+        let mut flags = String::new();
+        if x.writes {
+            flags.push('W');
+        }
+        if x.historical {
+            flags.push('H');
+        }
+        let env: Vec<String> = x.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let mode = if x.mode.is_empty() { "(none)" } else { x.mode };
+        println!(
+            "{:<16} {:<20} {:<8} {}{}",
+            mode,
+            x.shot,
+            flags,
+            x.needs,
+            if env.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", env.join(" "))
+            }
+        );
+    }
+    println!(
+        "\nW = writes to the demo DB (run demo/up.sh afterwards) · H = superseded by a later shot of the same mode"
+    );
+}
+
+fn shots(args: &[String]) -> Result<(), String> {
+    let mut run_modes: Option<Vec<String>> = None;
+    let mut all = false;
+    let mut out = root().join("docs/screenshots");
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--run" => run_modes = Some(Vec::new()),
+            "--all" => all = true,
+            "--out" => out = PathBuf::from(it.next().ok_or("--out needs a directory")?),
+            m => match run_modes.as_mut() {
+                Some(v) => v.push(m.to_owned()),
+                None => return Err(format!("unexpected argument {m:?}")),
+            },
+        }
+    }
+    let Some(modes) = run_modes else {
+        print_table();
+        return Ok(());
+    };
+    let picked: Vec<&Shot> = if all {
+        SHOTS
+            .iter()
+            .filter(|x| !x.writes && !x.historical)
+            .collect()
+    } else {
+        let mut v = Vec::new();
+        for m in &modes {
+            let x = SHOTS
+                .iter()
+                .find(|x| x.mode == m.as_str() && !x.historical)
+                .or_else(|| SHOTS.iter().find(|x| x.shot == m.as_str()))
+                .ok_or_else(|| format!("no demo mode or shot named {m:?}"))?;
+            v.push(x);
+        }
+        v
+    };
+    if picked.is_empty() {
+        return Err("nothing to shoot: give modes after --run, or --all".into());
+    }
+    let mut build = cargo();
+    build.args(["build", "--release", "-p", "dbreak"]);
+    run(build, "cargo build --release -p dbreak")?;
+    let bin = root().join("target/release/dbreak");
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    // One app at a time: each run quits by itself after its screenshot.
+    for x in picked {
+        shoot(&bin, x, &out)?;
+    }
+    Ok(())
+}
+
+fn shoot(bin: &Path, x: &Shot, out: &Path) -> Result<(), String> {
+    let path = out.join(format!("{}.png", x.shot));
+    println!(
+        "==> {} -> {}",
+        if x.mode.is_empty() { "(none)" } else { x.mode },
+        path.display()
+    );
+    let mut c = Command::new(bin);
+    c.current_dir(root());
+    for (k, v) in PG_ENV {
+        if std::env::var_os(k).is_none() {
+            c.env(k, v);
+        }
+    }
+    if !x.mode.is_empty() {
+        c.env("DBREAK_DEMO", x.mode);
+    }
+    c.env("DBREAK_SCREENSHOT", &path);
+    for (k, v) in x.env {
+        c.env(k, v);
+    }
+    let mut child = c.spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("{}: exited with {status}", x.shot)),
+            Ok(None) if start.elapsed() > Duration::from_secs(120) => {
+                child.kill().map_err(|e| format!("{}: kill: {e}", x.shot))?;
+                return Err(format!("{}: no screenshot after 120 s", x.shot));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+            Err(e) => return Err(format!("{}: {e}", x.shot)),
+        }
+    }
+}
