@@ -30,6 +30,11 @@ for it too (`ASSISTANT.md`).
 
 No tool is destructive (`destructiveHint: false`). `run_query` refuses
 writes, DDL and multiple statements, and its session is read-only too.
+Review round (7 Dec 2026): on PostgreSQL the backend sets
+`default_transaction_read_only` again before every query, and `run_query` /
+`explain` also refuse `set_config`, MySQL `/*! … */` comments, functions
+that read files (`read_text`, `read_csv`, … on DuckDB; `load_file`,
+`pg_read_file`, `lo_import`, …) and DuckDB `FROM 'path'` scans.
 
 ## Proposals: `propose_change` / `get_proposal`
 
@@ -107,7 +112,13 @@ Each data source has an AI privacy level (`ASSISTANT.md`), enforced in
 |---|---|---|
 | `schema_and_samples` | all | columns + rows |
 | `schema_only` (default for prod) | all | columns + `row_count`, `rows_withheld: true` and a `privacy` note; no rows |
-| `nothing` | every call refused: "refused: this data source's AI privacy is \"nothing\" in DBreak …" | — |
+| `nothing` | every call refused: "refused: this data source's AI privacy is \"nothing\" in DBreak …"; no `schema://` resource | — |
+
+The source is found the way the backend finds it (exact name, then
+ignoring case), so another spelling gets the same policy. Under
+`schema_only` the values a database error quotes are hidden (`invalid
+input syntax …: "…"`). The in-app server restarts when a source's settings
+change, so a new policy applies at once.
 
 ## Safety
 

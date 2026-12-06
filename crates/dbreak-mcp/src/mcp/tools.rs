@@ -1084,7 +1084,7 @@ mod tests {
     fn duckdb_file_scans_are_refused() {
         let d = crate::driver::dialect(crate::workspace::Kind::Duckdb);
         for bad in [
-            "select * from '/Users/u/.aws/credentials'",
+            "select * from '/home/u/.aws/credentials'",
             "select * from \"~/secrets.csv\"",
             "from 'data.parquet'",
             "select * from t join 'x.csv' using (id)",

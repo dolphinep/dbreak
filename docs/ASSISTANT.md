@@ -54,6 +54,7 @@ in the chat runs a loop (`dbreak-ai/src/ai/agent.rs`):
 | Rounds (model calls per question) | 8 | Settings → AI → Max rounds |
 | Token budget (input + output, whole run) | 80 000 | Settings → AI → Token budget per question |
 | Stop | — | the Stop button in the chat |
+| One tool result sent to the model | 32,000 characters | — (the rest is cut with a note; the tool card keeps it all) |
 
 Agent tools are bound to the active console's data source (`source` is
 filled in, not chosen by the model): `list_tables`, `describe_table`,
@@ -99,7 +100,10 @@ the default for the group.
 The rule is applied at the tool boundary (`call_full`: `privacy_gate`, then
 `privacy_filter`), so the in-app agent, the stdio MCP server and the HTTP
 MCP server all get it. The chat chip shows the source's privacy.
-`nothing` still sends the text you type and the console text you attach.
+`nothing` still sends the text you type and the console text you attach,
+but not the last error; under `schema_only` the values an error quotes are
+hidden. Changing a source's privacy or access takes effect on the next
+question (the agent's read-only session is rebuilt).
 
 ## Inline edit (⌘I)
 

@@ -55,6 +55,10 @@ The log says which happened ("open result closed: the query was stopped on
 the server" / "… inside your transaction: the query was stopped and rolled
 back to a savepoint" / "… n more rows read and dropped").
 Writes (DML / DDL) are never cut: they run to the end, and get no savepoint.
+Only statements that return rows (`select`, `with`, `values`, `table`,
+`show`, `explain`) get it: transaction control typed by the user
+(`rollback to savepoint`, `release`, `commit`, `set`) never does (review
+#11).
 A function with side effects called from a cut `SELECT` inside a
 transaction has those effects undone by the savepoint rollback (outside a
 transaction the cancel already undoes them).
@@ -94,6 +98,12 @@ sources default to read-only.
 | DDL / admin (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `GRANT`, `SET GLOBAL`, `PRAGMA x = …`, …) | refused | refused | runs; destructive asks |
 
 Destructive = `DROP`, `TRUNCATE`, `UPDATE` / `DELETE` without `WHERE`.
+A statement that switches the server's read-only guard off (`set
+default_transaction_read_only = off`, `begin read write`, MySQL `set
+session transaction read write`, `set_config(…read_only…)`) counts as
+DML, so a read-only source refuses it; SQLite / DuckDB `pragma x(v)` is a
+setter like `pragma x = v`; MySQL `/*! … */` comment bodies and
+backslash-escaped quotes are classified as MySQL runs them.
 Read-only is enforced twice: the server session is read-only where the
 engine allows it (PostgreSQL `default_transaction_read_only`, MySQL `SET
 SESSION TRANSACTION READ ONLY`, SQLite a read-only open / `PRAGMA query_only`) and DBreak refuses the statement before it

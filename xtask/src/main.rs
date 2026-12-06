@@ -137,10 +137,19 @@ const SHOTS: &[Shot] = &[
     ),
     env(
         s("mysql", "v5-mysql", "demo/mysql.sh"),
-        &[(
-            "DBREAK_MYSQL",
-            "mysql://breakfast:breakfast@127.0.0.1:33069/breakfast",
-        )],
+        &[
+            (
+                "DBREAK_MYSQL",
+                "mysql://breakfast:breakfast@127.0.0.1:33069/breakfast",
+            ),
+            // The demo explains the console text; the default
+            // `select * from menu` has no table in the MySQL demo, so the
+            // plan never came and the shot timed out.
+            (
+                "DBREAK_EDITOR",
+                "select o.id, c.email, o.status from orders o join customers c on c.id = o.customer_id where o.status = 'paid' order by o.placed_at desc",
+            ),
+        ],
     ),
     env(
         s(

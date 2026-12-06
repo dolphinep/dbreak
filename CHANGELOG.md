@@ -9,6 +9,50 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### Review round: X8 – X9 (7 Dec 2026)
+
+A cold review of X8 – X9; 39 findings, 21 fixed, the rest listed with a
+suggested fix in `docs/REVIEW-X9.md`.
+
+Security / privacy fixed:
+* MCP / agent: a source's AI privacy is found ignoring case, as the backend
+  finds the source (`PROD` no longer skips `nothing` / `schema_only`);
+  `schema://` resources go through the privacy gate; a privacy or access
+  change rebuilds the agent's read-only session and restarts the in-app
+  MCP server.
+* MCP read-only: PostgreSQL `default_transaction_read_only` is set again
+  before every query; `set_config`, MySQL `/*! */`, file-reading functions
+  (`read_text`, `read_csv`, `load_file`, `pg_read_file`, `lo_import`, …) and
+  DuckDB `FROM 'path'` are refused.
+* `schema_only` hides values quoted in database errors; the chat context
+  drops the last error under `nothing`.
+* AI streams: tool-call index ≤ 256; one tool result sent to the model ≤
+  32,000 characters. Proposal files whose id is not a plain name are
+  ignored.
+* Access modes: statements that turn the read-only guard off are DML;
+  `pragma x(v)` is a setter; MySQL `/*!NNNNN */` bodies and `\'` escapes are
+  classified as MySQL runs them.
+* Password command: stderr lines naming a secret are hidden. `secrets.enc`:
+  KDF parameters bounded before use; unique temp file with `create_new`.
+
+Data fixed:
+* Explorer keyset Fetch more parenthesises the filter (`a or b` re-read
+  rows).
+* The stream-cut savepoint is taken only for statements that return rows
+  (`rollback to savepoint` in a user transaction aborted it).
+* After a partial submit, Fetch more reloads from the top.
+* SQLite file sources: closing a write window inside a transaction uses
+  `pragma query_only` instead of reopening (lost uncommitted work).
+* NaN sorts with `total_cmp`; JDBC MySQL SSL keys import correctly.
+* Shot `v5-mysql` renders again (its console text named a PostgreSQL
+  table).
+
+Verification: `cargo xtask check` 600 passed / 23 ignored (was 587 / 22),
+`crate-graph` and `cargo deny` ok; `cargo xtask live` sqlite 1, duckdb 1,
+pg 7, mysql 4 passed; all shots render; `cargo xtask bench --debug` bytes
+per row 45 / 53 B as before; release binary 120.1 MB (61.3 MB at X9 (2),
+growth likely DuckDB from X9 (3)). Details in `docs/REVIEW-X9.md`.
+
 ### X9 (4): AI (7 Dec 2026)
 
 Invariant: AI never executes writes; only a click in the app applies. `docs/ASSISTANT.md`,
