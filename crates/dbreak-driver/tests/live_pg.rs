@@ -278,4 +278,17 @@ fn ssh_system_tunnel_live() {
     // The throw-away session dropped its tunnel: no ssh child is left.
     assert_eq!(ssh_system::running(), 0);
     eprintln!("through system ssh: {version} in {connect_ms} ms");
+    // X9 (3): the staged test names every step and leaves no child behind.
+    let report = test_connection_stages(&info);
+    let names: Vec<&str> = report.stages.iter().map(|s| s.name).collect();
+    assert_eq!(
+        names,
+        ["tunnel", "tcp", "auth", "read-only session"],
+        "{report:?}"
+    );
+    assert!(report.ok(), "{report:?}");
+    for s in &report.stages {
+        eprintln!("  {:<18} {:>5} ms  {:?}", s.name, s.ms, s.result);
+    }
+    assert_eq!(ssh_system::running(), 0);
 }

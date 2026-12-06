@@ -39,6 +39,8 @@ impl DBreakApp {
                         "source-new",
                         "password-prompt",
                         "source-command",
+                        "source-ssh",
+                        "duckdb-file",
                         "import-preview",
                         "settings-security",
                         "erd",

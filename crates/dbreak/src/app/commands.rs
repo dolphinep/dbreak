@@ -785,5 +785,9 @@ pub(super) fn cancel_note(engine: db::Engine, in_tx: bool) -> &'static str {
         (db::Engine::Sqlite, true) => {
             "SQLite interrupts the statement; an interrupted write rolls the transaction back"
         }
+        (db::Engine::Duckdb, false) => "DuckDB interrupts the statement",
+        (db::Engine::Duckdb, true) => {
+            "DuckDB interrupts the statement and aborts your open transaction (DBreak rolls it back)"
+        }
     }
 }

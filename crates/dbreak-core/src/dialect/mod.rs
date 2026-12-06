@@ -2,6 +2,7 @@
 //! quoting, literals, placeholders, paging, type kinds, keywords, EXPLAIN.
 //! No I/O; every method is unit-tested.
 
+pub mod duckdb;
 pub mod mysql;
 pub mod postgres;
 pub mod sqlite;
@@ -157,6 +158,7 @@ pub fn dialect(engine: Engine) -> &'static dyn Dialect {
         Engine::Postgres => &postgres::PG,
         Engine::Sqlite => &sqlite::SQLITE,
         Engine::Mysql => &mysql::MYSQL,
+        Engine::Duckdb => &duckdb::DUCKDB,
     }
 }
 

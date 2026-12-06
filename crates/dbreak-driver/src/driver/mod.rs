@@ -18,6 +18,8 @@ use std::time::Instant;
 use crate::logging::LogErr;
 use crate::workspace::{DataSource, SshTunnel, SslMode};
 
+#[cfg(feature = "duckdb")]
+pub mod duckdb;
 #[cfg(feature = "mysql")]
 pub mod mysql;
 #[cfg(feature = "postgres")]
@@ -199,7 +201,14 @@ async fn connect(info: &ConnectionInfo) -> anyhow::Result<Box<dyn Driver>> {
         Engine::Sqlite => Ok(Box::new(sqlite::SqliteDriver::connect(info).await?)),
         #[cfg(feature = "mysql")]
         Engine::Mysql => Ok(Box::new(mysql::MysqlDriver::connect(info).await?)),
-        #[cfg(not(all(feature = "postgres", feature = "sqlite", feature = "mysql")))]
+        #[cfg(feature = "duckdb")]
+        Engine::Duckdb => Ok(Box::new(duckdb::DuckDriver::connect(info).await?)),
+        #[cfg(not(all(
+            feature = "postgres",
+            feature = "sqlite",
+            feature = "mysql",
+            feature = "duckdb"
+        )))]
         other => Err(not_built(other)),
     }
 }
@@ -217,9 +226,145 @@ pub fn test_connection(info: &ConnectionInfo) -> Result<(String, u128, u128), St
         Engine::Sqlite => sqlite::test_connection(info),
         #[cfg(feature = "mysql")]
         Engine::Mysql => mysql::test_connection(info),
-        #[cfg(not(all(feature = "postgres", feature = "sqlite", feature = "mysql")))]
+        #[cfg(feature = "duckdb")]
+        Engine::Duckdb => duckdb::test_connection(info),
+        #[cfg(not(all(
+            feature = "postgres",
+            feature = "sqlite",
+            feature = "mysql",
+            feature = "duckdb"
+        )))]
         other => Err(not_built(other).to_string()),
     }
+}
+
+/// X9 (3): one step of "Test connection" and how long it took.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestStage {
+    /// `password`, `tunnel`, `tcp`, `auth`, `read-only session`.
+    pub name: &'static str,
+    pub ms: u128,
+    /// What it found (`ok` text) or why it failed.
+    pub result: Result<String, String>,
+}
+
+/// X9 (3): "Test connection" step by step; stops at the first failure.
+#[derive(Debug, Clone, Default)]
+pub struct TestReport {
+    /// Server / engine version once `auth` passed.
+    pub version: Option<String>,
+    pub stages: Vec<TestStage>,
+}
+
+impl TestReport {
+    pub fn ok(&self) -> bool {
+        !self.stages.is_empty() && self.stages.iter().all(|s| s.result.is_ok())
+    }
+    /// The failed stage, if any.
+    pub fn failed(&self) -> Option<&TestStage> {
+        self.stages.iter().find(|s| s.result.is_err())
+    }
+}
+
+/// X9 (3): "Test connection" as separate stages so a failure says where:
+/// `password` (command, when set) → `tunnel` (SSH, when set: opened on its
+/// own, then closed) → `tcp` (the database port, through the tunnel when
+/// there is one) → `auth` (TLS + login + `select version()`, the engine's
+/// own test; with SSH it opens a tunnel of its own again) → `read-only
+/// session` (a session opened as the app opens one, read-only, running
+/// `select 1`). File engines have no tunnel / tcp. Blocking; call it off
+/// the UI thread.
+pub fn test_connection_stages(info: &ConnectionInfo) -> TestReport {
+    let mut report = TestReport::default();
+    let push = |report: &mut TestReport, name, t: Instant, result: Result<String, String>| {
+        let failed = result.is_err();
+        report.stages.push(TestStage {
+            name,
+            ms: t.elapsed().as_millis(),
+            result,
+        });
+        !failed
+    };
+    let mut resolved = info.clone();
+    if resolved.password_command.is_some() {
+        let t = Instant::now();
+        let r = resolved
+            .resolve_password()
+            .map(|()| "command ran".to_owned());
+        if !push(&mut report, "password", t, r) {
+            return report;
+        }
+    }
+    let info = &resolved;
+    if info.engine.networked() {
+        let mut target = (info.host.clone(), info.port);
+        let mut _tunnel = None;
+        if let Some(ssh) = info.ssh.as_ref() {
+            let t = Instant::now();
+            let r = crate::runtime().block_on(crate::tunnel::open(ssh, &info.host, info.port));
+            let r = match r {
+                Ok(tun) => {
+                    target = ("127.0.0.1".into(), tun.local_port);
+                    let note = format!("{} ssh → 127.0.0.1:{}", tun.mode.label(), tun.local_port);
+                    _tunnel = Some(tun);
+                    Ok(note)
+                }
+                Err(e) => Err(describe(&e)),
+            };
+            if !push(&mut report, "tunnel", t, r) {
+                return report;
+            }
+        }
+        let t = Instant::now();
+        let r = tcp_probe(&target.0, target.1);
+        drop(_tunnel);
+        if !push(&mut report, "tcp", t, r) {
+            return report;
+        }
+    }
+    let t = Instant::now();
+    let mut auth = info.clone();
+    auth.password_command = None;
+    let r = match test_connection(&auth) {
+        Ok((version, _, ping)) => {
+            report.version = Some(version.clone());
+            Ok(format!("{version} · round trip {ping} ms"))
+        }
+        Err(e) => Err(e),
+    };
+    if !push(&mut report, "auth", t, r) {
+        return report;
+    }
+    let t = Instant::now();
+    let mut ro = auth;
+    ro.read_only = true;
+    let r = crate::runtime().block_on(async {
+        let mut d = connect(&ro).await.map_err(|e| describe(&e))?;
+        d.set_read_only(true).await.map_err(|e| describe(&e))?;
+        d.run("select 1", &[], 0, 1, RunMode::Console)
+            .await
+            .map_err(|e| describe(&e))?;
+        Ok::<_, String>("read-only, select 1 ok".to_owned())
+    });
+    push(&mut report, "read-only session", t, r);
+    report
+}
+
+/// Can a TCP connection reach `host:port` (10 s)?
+fn tcp_probe(host: &str, port: u16) -> Result<String, String> {
+    use std::net::ToSocketAddrs;
+    let addrs: Vec<std::net::SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("could not resolve {host}: {e}"))?
+        .collect();
+    let mut last = format!("{host} has no address");
+    for a in &addrs {
+        match std::net::TcpStream::connect_timeout(a, std::time::Duration::from_secs(10)) {
+            Ok(_) => return Ok(format!("{a} reachable")),
+            Err(e) => last = format!("{a}: {e}"),
+        }
+    }
+    Err(last)
 }
 
 // ------------------------------------------------------------------ protocol
@@ -243,6 +388,8 @@ pub struct ConnectionInfo {
     /// X8: run this password command when the session connects and use its
     /// first stdout line as the password (never stored).
     pub password_command: Option<String>,
+    /// X9 (3) DuckDB: data files opened as views.
+    pub data_files: Vec<String>,
 }
 
 // Never print the password (logs, panics, debug output).
@@ -276,6 +423,7 @@ impl Default for ConnectionInfo {
             path: String::new(),
             key: String::new(),
             password_command: None,
+            data_files: Vec::new(),
         }
     }
 }
@@ -321,6 +469,7 @@ impl ConnectionInfo {
             path: ds.path.clone(),
             key: ds.id.clone(),
             password_command: ds.password_mode.command().map(str::to_owned),
+            data_files: ds.data_files.clone(),
         }
     }
 
@@ -1277,11 +1426,18 @@ pub fn describe(e: &anyhow::Error) -> String {
     let found = found.or_else(|| sqlite::describe(e));
     #[cfg(feature = "mysql")]
     let found = found.or_else(|| mysql::describe(e));
+    #[cfg(feature = "duckdb")]
+    let found = found.or_else(|| duckdb::describe(e));
     found.unwrap_or_else(|| e.to_string())
 }
 
 /// X7: the engine's cargo feature is off in this build.
-#[cfg(not(all(feature = "postgres", feature = "sqlite", feature = "mysql")))]
+#[cfg(not(all(
+    feature = "postgres",
+    feature = "sqlite",
+    feature = "mysql",
+    feature = "duckdb"
+)))]
 fn not_built(engine: Engine) -> anyhow::Error {
     anyhow::anyhow!(
         "this build of DBreak has no {} support (cargo feature `{}`)",
@@ -1290,6 +1446,7 @@ fn not_built(engine: Engine) -> anyhow::Error {
             Engine::Postgres => "postgres",
             Engine::Sqlite => "sqlite",
             Engine::Mysql => "mysql",
+            Engine::Duckdb => "duckdb",
         }
     )
 }

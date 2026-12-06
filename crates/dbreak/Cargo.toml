@@ -9,10 +9,13 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-default = ["demo"]
+default = ["demo", "duckdb"]
 # Demo / screenshot mode (`DBREAK_DEMO`, `cargo xtask shots`). Off in a
 # build that should not carry it: `--no-default-features`.
 demo = []
+# X9 (3): the DuckDB engine and "Open data file" (CSV / Parquet / JSON).
+# Compiles DuckDB's C++ once (~2 min); `--no-default-features` leaves it out.
+duckdb = ["dbreak-driver/duckdb"]
 
 [dependencies]
 dbreak-ai.workspace = true

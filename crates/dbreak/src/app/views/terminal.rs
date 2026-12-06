@@ -51,6 +51,7 @@ pub(super) fn env_vars(ds: &DataSource) -> Vec<(String, String)> {
             put("MYSQL_DATABASE", ds.database.clone());
         }
         Kind::Sqlite => put("DBREAK_SQLITE", ds.path.clone()),
+        Kind::Duckdb => put("DBREAK_DUCKDB", ds.path.clone()),
     }
     v
 }
@@ -109,6 +110,15 @@ pub(super) fn connection_command(ds: &DataSource) -> String {
                 "sqlite3".to_owned()
             } else {
                 format!("sqlite3 {}", q(&ds.path))
+            }
+        }
+        // The CLI opens the file in its own process; DuckDB lets one process
+        // write a file at a time, so `-readonly` while DBreak holds it.
+        Kind::Duckdb => {
+            if ds.path == ":memory:" || ds.path.is_empty() {
+                "duckdb".to_owned()
+            } else {
+                format!("duckdb -readonly {}", q(&ds.path))
             }
         }
     }

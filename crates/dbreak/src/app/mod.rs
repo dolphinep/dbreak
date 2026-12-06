@@ -39,6 +39,8 @@ mod commit_preview;
 mod compare;
 #[path = "views/confirm.rs"]
 mod confirm;
+#[path = "views/datafiles.rs"]
+mod datafiles;
 #[path = "views/datagen_win.rs"]
 mod datagen_win;
 #[path = "views/design.rs"]

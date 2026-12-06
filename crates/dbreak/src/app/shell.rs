@@ -1861,6 +1861,12 @@ impl DBreakApp {
                 Action::CompareSchemas,
             ));
         }
+        v.push(cmd(
+            icon::FILE_CSV,
+            "Open data file… (CSV, Parquet, JSON as tables)",
+            "",
+            Action::OpenDataFile,
+        ));
         if si.is_some() {
             v.push(cmd(
                 icon::UPLOAD_SIMPLE,
@@ -2247,6 +2253,7 @@ impl DBreakApp {
             Action::FindInFiles => self.open_find(None, None),
             Action::CompareSchemas => self.open_compare(None),
             Action::Editor(cmd) => self.editor_command(ctx, cmd),
+            Action::OpenDataFile => self.pick_data_files(),
             Action::ImportCsv => {
                 if let Some(si) = self.csrc(self.active) {
                     let schema = self.default_schema(si);
@@ -2293,6 +2300,8 @@ pub(super) enum Action {
     FocusTerminal,
     /// W2c: the Import from CSV window (new table in the default schema).
     ImportCsv,
+    /// X9 (3): CSV / Parquet / JSON files as tables of a DuckDB source.
+    OpenDataFile,
     /// W2c Go to anything: schema, table, column.
     GotoColumn(String, String, String),
     /// W2c: a function / procedure's DDL (schema, name).

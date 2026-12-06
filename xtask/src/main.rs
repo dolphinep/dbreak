@@ -245,6 +245,10 @@ const SHOTS: &[Shot] = &[
     s("access-modes", "x9-access-modes", PG),
     s("export-ask", "x9-export-ask", PG),
     s("more-available", "x9-more-available", PG),
+    // X9 (3): SSH client choice in the source editor (nothing connects);
+    // CSV + Parquet opened as DuckDB tables (files only read)
+    s("source-ssh", "x9-source-ssh", PG),
+    s("duckdb-file", "x9-duckdb-file", "demo/data (in the repo)"),
     // X6b: the three UI fonts on the same table
     env(
         s("table:menu", "x6b-font-inter", PG),

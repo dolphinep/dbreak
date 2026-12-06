@@ -59,7 +59,7 @@ pub(super) fn rename_sql(kind: Kind, schema: &str, old: &str, new: &str) -> Stri
     let d = db::dialect(kind);
     let target = match kind {
         Kind::Mysql => qualified(d, schema, new),
-        Kind::Postgres | Kind::Sqlite => d.quote_ident(new),
+        Kind::Postgres | Kind::Sqlite | Kind::Duckdb => d.quote_ident(new),
     };
     format!(
         "alter table {} rename to {target}",
@@ -74,6 +74,7 @@ pub(super) fn schema_console_text(kind: Kind, schema: &str) -> String {
     match kind {
         Kind::Postgres => format!("set search_path to {}, public;\n\n", d.quote_ident(schema)),
         Kind::Mysql => format!("use {};\n\n", d.quote_ident(schema)),
+        Kind::Duckdb => format!("set schema = {};\n\n", d.literal(Some(schema))),
         Kind::Sqlite => String::new(),
     }
 }

@@ -16,6 +16,7 @@ tokio.workspace = true
 tracing.workspace = true
 # Engines and the SSH tunnel, one cargo feature each.
 bytes = { workspace = true, optional = true }
+duckdb = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 mysql_async = { workspace = true, optional = true }
 native-tls = { workspace = true, optional = true }
@@ -30,6 +31,8 @@ postgres = ["dep:tokio-postgres", "dep:postgres-native-tls", "dep:native-tls", "
 mysql = ["dep:mysql_async"]
 sqlite = ["dep:rusqlite"]
 ssh = ["dep:russh"]
+# X9 (3): DuckDB (a .duckdb file, in-memory, or data files opened as tables).
+duckdb = ["dep:duckdb"]
 
 [lints]
 workspace = true

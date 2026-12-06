@@ -17,16 +17,25 @@ pub enum Engine {
     Sqlite,
     /// MySQL and MariaDB (same wire protocol).
     Mysql,
+    /// X9 (3): DuckDB, in process: a `.duckdb` file, in-memory, or data
+    /// files (CSV / Parquet / JSON) opened as views.
+    Duckdb,
 }
 
 impl Engine {
-    pub const ALL: [Engine; 3] = [Engine::Postgres, Engine::Sqlite, Engine::Mysql];
+    pub const ALL: [Engine; 4] = [
+        Engine::Postgres,
+        Engine::Sqlite,
+        Engine::Mysql,
+        Engine::Duckdb,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Engine::Postgres => "PostgreSQL",
             Engine::Sqlite => "SQLite",
             Engine::Mysql => "MySQL",
+            Engine::Duckdb => "DuckDB",
         }
     }
 
@@ -36,12 +45,13 @@ impl Engine {
             Engine::Postgres => "pg",
             Engine::Sqlite => "sqlite",
             Engine::Mysql => "mysql",
+            Engine::Duckdb => "duckdb",
         }
     }
 
     /// The engine talks to a server (host, port, user, TLS, SSH).
     pub fn networked(self) -> bool {
-        !matches!(self, Engine::Sqlite)
+        !matches!(self, Engine::Sqlite | Engine::Duckdb)
     }
 
     pub fn default_port(self) -> u16 {
@@ -49,6 +59,7 @@ impl Engine {
             Engine::Postgres => 5432,
             Engine::Sqlite => 0,
             Engine::Mysql => 3306,
+            Engine::Duckdb => 0,
         }
     }
 }

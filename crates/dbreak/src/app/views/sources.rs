@@ -106,6 +106,7 @@ pub(super) fn engine_icon(k: wsp::Kind) -> &'static str {
         wsp::Kind::Postgres => icon::DATABASE,
         wsp::Kind::Sqlite => icon::FEATHER,
         wsp::Kind::Mysql => icon::FISH_SIMPLE,
+        wsp::Kind::Duckdb => icon::BIRD,
     }
 }
 
@@ -130,8 +131,9 @@ pub(super) fn source_job(ds: &DataSource, text: Color32, size: f32) -> LayoutJob
 /// Result of "Test connection", filled in by a background thread.
 pub(super) enum TestState {
     Idle,
-    Running(Receiver<Result<(String, u128, u128), String>>),
-    Done(Result<(String, u128, u128), String>),
+    Running(Receiver<db::TestReport>),
+    /// X9 (3): stage by stage (tunnel → tcp → auth → read-only session).
+    Done(db::TestReport),
 }
 
 /// X6b: the password prompt of a source in "Ask each time" / "This
@@ -1786,7 +1788,11 @@ impl DBreakApp {
                             label(ui, "File");
                             ui.add(
                                 egui::TextEdit::singleline(&mut e.draft.path)
-                                    .hint_text("~/data/shop.sqlite  or  :memory:")
+                                    .hint_text(if e.draft.kind == wsp::Kind::Duckdb {
+                                        "~/data/shop.duckdb  or  :memory:"
+                                    } else {
+                                        "~/data/shop.sqlite  or  :memory:"
+                                    })
                                     .desired_width(300.0),
                             );
                             ui.end_row();
@@ -1796,10 +1802,16 @@ impl DBreakApp {
                                     .button(format!("{}  Choose…", icon::FOLDER_OPEN))
                                     .on_hover_text("pick an existing database file")
                                     .clicked()
-                                    && let Some(f) = rfd::FileDialog::new()
-                                        .add_filter("SQLite", &["sqlite", "sqlite3", "db", "db3"])
-                                        .add_filter("All files", &["*"])
-                                        .pick_file()
+                                    && let Some(f) = match e.draft.kind {
+                                        wsp::Kind::Duckdb => rfd::FileDialog::new()
+                                            .add_filter("DuckDB", &["duckdb", "ddb", "db"]),
+                                        _ => rfd::FileDialog::new().add_filter(
+                                            "SQLite",
+                                            &["sqlite", "sqlite3", "db", "db3"],
+                                        ),
+                                    }
+                                    .add_filter("All files", &["*"])
+                                    .pick_file()
                                 {
                                     e.draft.path = f.to_string_lossy().into_owned();
                                     if e.draft.name.trim().is_empty() {
@@ -1811,13 +1823,22 @@ impl DBreakApp {
                                     .on_hover_text("create an empty database file")
                                     .clicked()
                                     && let Some(f) = rfd::FileDialog::new()
-                                        .set_file_name("new.sqlite")
+                                        .set_file_name(if e.draft.kind == wsp::Kind::Duckdb {
+                                            "new.duckdb"
+                                        } else {
+                                            "new.sqlite"
+                                        })
                                         .save_file()
                                 {
                                     let path = f.to_string_lossy().into_owned();
-                                    e.note = Some(match db::sqlite::create_file(&path) {
-                                        Ok(()) => (true, format!("created {path}")),
-                                        Err(err) => (false, err.to_string()),
+                                    e.note = Some(if e.draft.kind == wsp::Kind::Duckdb {
+                                        // DuckDB creates the file when it first opens it.
+                                        (true, format!("{path} is created on Connect"))
+                                    } else {
+                                        match db::sqlite::create_file(&path) {
+                                            Ok(()) => (true, format!("created {path}")),
+                                            Err(err) => (false, err.to_string()),
+                                        }
                                     });
                                     e.draft.path = path;
                                     if e.draft.name.trim().is_empty() {
@@ -2004,26 +2025,58 @@ impl DBreakApp {
                             ui.label(RichText::new("testing…").color(p.text_dim));
                         });
                     }
-                    TestState::Done(Ok((version, connect_ms, ping_ms))) => {
-                        w::callout(ui, p.success, p.row_inserted, |ui| {
+                    TestState::Done(report) => {
+                        let ok = report.ok();
+                        let (fg, bg) = if ok {
+                            (p.success, p.row_inserted)
+                        } else {
+                            (p.danger, p.danger_bg)
+                        };
+                        w::callout(ui, fg, bg, |ui| {
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(icon::CHECK_CIRCLE).color(p.success));
-                                ui.label(RichText::new(format!("Connected · {version}")).strong());
-                                ui.label(
-                                    RichText::new(format!(
-                                        "connect {connect_ms} ms · round trip {ping_ms} ms"
-                                    ))
-                                    .color(p.text_dim),
-                                );
+                                let (ic, head) = match (ok, &report.version, report.failed()) {
+                                    (true, Some(v), _) => {
+                                        (icon::CHECK_CIRCLE, format!("Connected · {v}"))
+                                    }
+                                    (_, _, Some(f)) => {
+                                        (icon::WARNING_CIRCLE, format!("Failed at {}", f.name))
+                                    }
+                                    _ => (icon::CHECK_CIRCLE, "Connected".to_owned()),
+                                };
+                                ui.label(RichText::new(ic).color(fg));
+                                ui.label(RichText::new(head).strong());
                             });
-                        });
-                    }
-                    TestState::Done(Err(err)) => {
-                        w::callout(ui, p.danger, p.danger_bg, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(icon::WARNING_CIRCLE).color(p.danger));
-                                ui.label(clip_error(err));
-                            });
+                            egui::Grid::new("test-stages")
+                                .num_columns(3)
+                                .spacing([S2, 2.0])
+                                .show(ui, |ui| {
+                                    for st in &report.stages {
+                                        let (ic, c) = match st.result {
+                                            Ok(_) => (icon::CHECK, p.success),
+                                            Err(_) => (icon::X, p.danger),
+                                        };
+                                        ui.label(
+                                            RichText::new(format!("{ic}  {}", st.name)).color(c),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!("{} ms", st.ms))
+                                                .color(p.text_dim)
+                                                .size(FS_SMALL),
+                                        );
+                                        let text = match &st.result {
+                                            Ok(t) => t.clone(),
+                                            Err(e) => clip_error(e),
+                                        };
+                                        ui.label(RichText::new(text).size(FS_SMALL).color(
+                                            if st.result.is_ok() {
+                                                p.text_dim
+                                            } else {
+                                                p.text
+                                            },
+                                        ));
+                                        ui.end_row();
+                                    }
+                                });
                         });
                     }
                 }
@@ -2129,7 +2182,14 @@ impl DBreakApp {
             Ok(d) => d,
             Err(err) => {
                 if let Some(e) = self.source_editor.as_mut() {
-                    e.test = TestState::Done(Err(err));
+                    e.test = TestState::Done(db::TestReport {
+                        version: None,
+                        stages: vec![db::TestStage {
+                            name: "settings",
+                            ms: 0,
+                            result: Err(err),
+                        }],
+                    });
                 }
                 return;
             }
@@ -2147,7 +2207,8 @@ impl DBreakApp {
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.ctx.clone();
         crate::logging::spawn("test-connection", move || {
-            let _ = tx.send(db::test_connection(&info));
+            tx.send(db::test_connection_stages(&info))
+                .log_debug("connection test: editor closed");
             ctx.request_repaint();
         });
         if let Some(e) = self.source_editor.as_mut() {
@@ -2161,24 +2222,45 @@ impl DBreakApp {
         let p = pal(ui);
         let mut acts: Vec<ExplorerAct> = Vec::new();
         let mut new_source = false;
+        let mut open_files = false;
         let total: usize = self.sources.iter().map(|s| s.tables.len()).sum();
         w::panel_header(ui, "Explorer", |ui| {
             if w::icon_button(ui, icon::PLUS, "New data source").clicked() {
                 new_source = true;
+            }
+            if w::icon_button(
+                ui,
+                icon::FILE_CSV,
+                "Open data file: CSV, TSV, Parquet or JSON as tables (DuckDB, in memory)",
+            )
+            .clicked()
+            {
+                open_files = true;
             }
             if total > 0 {
                 w::badge(ui, &total.to_string(), p.text_dim, p.surface2);
             }
         });
         search_box(ui, &mut self.explorer_filter, "Filter tables…");
-        // W2c: a .csv dropped on the window while the explorer is open.
-        let hovering = ui.ctx().input(|i| {
+        // W2c: a .csv dropped on the window while the explorer is open
+        // imports into the connected source; X9 (3): other data files (and
+        // a .csv with nothing connected) open as tables of a DuckDB source.
+        let can_import = self.sources.iter().any(|s| s.connected.is_some());
+        let import_csv = |p: &std::path::Path| {
+            can_import
+                && import_dialog::is_csv_path(p)
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("csv"))
+        };
+        let hovering: Vec<std::path::PathBuf> = ui.ctx().input(|i| {
             i.raw
                 .hovered_files
                 .iter()
-                .any(|f| f.path.as_deref().is_some_and(import_dialog::is_csv_path))
+                .filter_map(|f| f.path.clone())
+                .collect()
         });
-        if hovering {
+        if hovering.iter().any(|p| import_csv(p)) {
             ui.label(
                 RichText::new(format!(
                     "{}  Drop to import into a new table",
@@ -2186,16 +2268,27 @@ impl DBreakApp {
                 ))
                 .color(p.accent_text),
             );
+        } else if hovering.iter().any(|p| datafiles::is_data_path(p)) {
+            ui.label(
+                RichText::new(format!(
+                    "{}  Drop to open as tables (DuckDB)",
+                    icon::FILE_CSV
+                ))
+                .color(p.accent_text),
+            );
         }
-        let dropped = ui.ctx().input(|i| {
+        let dropped: Vec<std::path::PathBuf> = ui.ctx().input(|i| {
             i.raw
                 .dropped_files
                 .iter()
                 .map(|f| f.path().to_path_buf())
-                .find(|p| import_dialog::is_csv_path(p))
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
         });
-        if let Some(path) = dropped {
-            self.import_dropped(path);
+        if let Some(path) = dropped.iter().find(|p| import_csv(p)) {
+            self.import_dropped(path.clone());
+        } else if dropped.iter().any(|p| datafiles::is_data_path(p)) {
+            self.open_data_files(dropped);
         }
         ui.add_space(S1);
         if self.sources.is_empty() {
@@ -2223,6 +2316,9 @@ impl DBreakApp {
         }
         if new_source {
             self.open_editor_new();
+        }
+        if open_files {
+            self.pick_data_files();
         }
         for a in acts {
             match a {
@@ -2337,7 +2433,12 @@ impl DBreakApp {
                 if s.ds.group != Group::None {
                     w::badge(ui, s.ds.group.label(), col, p.surface2);
                 }
-                if !s.saved {
+                if !s.saved && !s.ds.data_files.is_empty() {
+                    w::badge(ui, "files", p.text_faint, p.surface2).on_hover_text(format!(
+                        "data files opened as views (this session only):\n{}",
+                        s.ds.data_files.join("\n")
+                    ));
+                } else if !s.saved {
                     w::badge(ui, "env", p.text_faint, p.surface2)
                         .on_hover_text("from environment variables; Edit → Save to keep it");
                 }

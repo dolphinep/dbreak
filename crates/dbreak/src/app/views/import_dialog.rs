@@ -329,7 +329,7 @@ impl DBreakApp {
             Some(x) => (*x).to_owned(),
             None => match s.ds.kind {
                 Kind::Postgres => "public".into(),
-                Kind::Sqlite => "main".into(),
+                Kind::Sqlite | Kind::Duckdb => "main".into(),
                 Kind::Mysql => s.ds.database.clone(),
             },
         }
@@ -775,7 +775,7 @@ impl DBreakApp {
                                 Kind::Mysql => {
                                     "one transaction (CREATE commits on MySQL) · INSERT × 500"
                                 }
-                                Kind::Sqlite => "one transaction · INSERT × 500",
+                                Kind::Sqlite | Kind::Duckdb => "one transaction · INSERT × 500",
                             })
                             .size(FS_SMALL)
                             .color(p.text_faint),

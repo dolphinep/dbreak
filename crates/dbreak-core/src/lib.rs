@@ -5,6 +5,7 @@
 pub mod celledit;
 pub mod chartspec;
 pub mod complete;
+pub mod datafile;
 pub mod datanav;
 pub mod ddl;
 pub mod dialect;

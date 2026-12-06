@@ -36,6 +36,13 @@ const ENGINES: &[Engine] = &[
         features: "",
     },
     Engine {
+        name: "duckdb",
+        filters: &["conformance_duckdb"],
+        port: None,
+        env: &[],
+        features: "duckdb",
+    },
+    Engine {
         name: "pg",
         filters: &["conformance_pg", "pg_live"],
         port: Some((55439, "demo/up.sh")),

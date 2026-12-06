@@ -431,6 +431,13 @@ pub fn sql_type(engine: Engine, g: &ColumnGuess) -> String {
         (Engine::Sqlite, Guess::Date) => "DATE",
         (Engine::Sqlite, Guess::Timestamp) => "TIMESTAMP",
         (Engine::Sqlite, Guess::Text) => "TEXT",
+        (Engine::Duckdb, Guess::Bool) => "BOOLEAN",
+        (Engine::Duckdb, Guess::Int) => "INTEGER",
+        (Engine::Duckdb, Guess::BigInt) => "BIGINT",
+        (Engine::Duckdb, Guess::Float) => "DOUBLE",
+        (Engine::Duckdb, Guess::Date) => "DATE",
+        (Engine::Duckdb, Guess::Timestamp) => "TIMESTAMP",
+        (Engine::Duckdb, Guess::Text) => "VARCHAR",
     };
     s.to_owned()
 }
@@ -471,6 +478,17 @@ pub fn type_choices(engine: Engine) -> &'static [&'static str] {
             "TIMESTAMP",
             "TEXT",
             "BLOB",
+        ],
+        Engine::Duckdb => &[
+            "INTEGER",
+            "BIGINT",
+            "DECIMAL(18,4)",
+            "DOUBLE",
+            "BOOLEAN",
+            "DATE",
+            "TIMESTAMP",
+            "VARCHAR",
+            "JSON",
         ],
     }
 }
@@ -570,6 +588,8 @@ pub fn batch_size(engine: Engine, cols: usize, want: usize) -> usize {
         Engine::Postgres | Engine::Mysql => 65_000,
         // SQLITE_MAX_VARIABLE_NUMBER (32766 since 3.32).
         Engine::Sqlite => 32_000,
+        // DuckDB has no hard limit; big statements only bind slowly.
+        Engine::Duckdb => 32_000,
     };
     (limit / cols.max(1)).clamp(1, want.max(1))
 }

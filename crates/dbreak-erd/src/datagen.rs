@@ -783,7 +783,7 @@ pub fn script(p: &GenPlan, d: &dyn Dialect) -> Vec<Insert> {
         let conflict = may_conflict(t);
         let (head, tail) = match (conflict, d.engine()) {
             (false, _) => ("insert into", ""),
-            (true, Engine::Postgres) => ("insert into", " on conflict do nothing"),
+            (true, Engine::Postgres | Engine::Duckdb) => ("insert into", " on conflict do nothing"),
             (true, Engine::Mysql) => ("insert ignore into", ""),
             (true, Engine::Sqlite) => ("insert or ignore into", ""),
         };

@@ -26,6 +26,7 @@ pub(super) const MODES: &[&str] = &[
     "design-groups",
     "design-nm",
     "design-relation",
+    "duckdb-file",
     "editor",
     "editors",
     "engines",
@@ -80,6 +81,7 @@ pub(super) const MODES: &[&str] = &[
     "sort",
     "source-command",
     "source-new",
+    "source-ssh",
     "sources",
     "sqlite",
     "stage",
@@ -998,6 +1000,67 @@ impl DBreakApp {
                 }
                 self.demo_state = 3;
             }
+            return;
+        }
+        // X9 "source-ssh": the New data source window with an SSH tunnel
+        // through the system ssh client (an ~/.ssh/config alias). Nothing
+        // connects or is saved.
+        if mode == "source-ssh" {
+            if self.demo_state == 0 {
+                self.open_editor_new();
+                if let Some(e) = self.source_editor.as_mut() {
+                    e.draft.name = "orders-prod".into();
+                    e.draft.host = "10.0.4.12".into();
+                    e.draft.user = "app".into();
+                    e.draft.database = "orders".into();
+                    e.use_ssh = true;
+                    e.ssh.mode = crate::workspace::SshMode::System;
+                    e.ssh.host = "bastion".into();
+                    e.ssh.user = String::new();
+                }
+                self.demo_state = 3;
+            }
+            return;
+        }
+        // X9 "duckdb-file": demo/data/cafe-sales.csv + cafe-menu.parquet
+        // opened as tables of an in-memory DuckDB source, a join run on
+        // them (read-only; the files are only read).
+        if mode == "duckdb-file" {
+            match self.demo_state {
+                0 => {
+                    let dir = std::env::current_dir()
+                        .unwrap_or_default()
+                        .join("demo/data");
+                    self.open_data_files(vec![
+                        dir.join("cafe-sales.csv"),
+                        dir.join("cafe-menu.parquet"),
+                    ]);
+                    self.demo_state = 1;
+                }
+                1 => {
+                    let Some(si) = self.csrc(self.active) else {
+                        return;
+                    };
+                    if self.sources[si].tables.len() >= 2 && self.consoles[self.active].connected {
+                        self.show_log = false;
+                        let c = &mut self.consoles[self.active];
+                        c.editor = "-- two files, one query: no import, no server\n\
+                                    select m.name, m.kind, sum(s.qty) as sold,\n       \
+                                    sum(s.qty * s.unit_price) as revenue\n\
+                                    from cafe_sales s\n\
+                                    join cafe_menu m on m.id = s.menu_id\n\
+                                    group by all\n\
+                                    order by revenue desc;\n"
+                            .into();
+                        c.cursor = Some(60..60);
+                        self.execute_at_caret();
+                        self.demo_state = 2;
+                    }
+                }
+                2 if self.demo_ready_tab().is_some() => self.demo_state = 3,
+                _ => {}
+            }
+            ctx.request_repaint();
             return;
         }
         // X8 "source-command": the New data source window with the

@@ -12,7 +12,8 @@
 //! conformance mysql   error-position SKIP …
 //! ```
 //!
-//! SQLite (temp file) always runs. PostgreSQL and MySQL are `#[ignore]`d
+//! SQLite (temp file) always runs; DuckDB (temp file) whenever the
+//! `duckdb` feature is on. PostgreSQL and MySQL are `#[ignore]`d
 //! and need the demo databases (`demo/up.sh`) plus `DBREAK_TEST_PG` /
 //! `DBREAK_TEST_MYSQL`; `cargo xtask live` runs them one engine at a time.
 //! Scratch objects: PostgreSQL schema `x9_conf`, MySQL tables `x9_conf_*`
@@ -991,6 +992,116 @@ const SQLITE_SPEC: EngineSpec = EngineSpec {
     ],
 };
 
+#[cfg(feature = "duckdb")]
+const DUCKDB_SPEC: EngineSpec = EngineSpec {
+    name: "duckdb",
+    engine: Engine::Duckdb,
+    prefix: "",
+    schema: Some("main"),
+    table_prefix: "",
+    setup: &[],
+    teardown: &[],
+    analyze: &["checkpoint"],
+    typed: &[
+        Typed {
+            label: "c_int",
+            expr: "42::integer",
+            want: Some("42"),
+        },
+        Typed {
+            label: "c_big",
+            expr: "9007199254740993::bigint",
+            want: Some("9007199254740993"),
+        },
+        Typed {
+            label: "c_float",
+            expr: "1.5::double",
+            want: Some("1.5"),
+        },
+        Typed {
+            label: "c_dec",
+            expr: "12.340::decimal(6,3)",
+            want: Some("12.340"),
+        },
+        Typed {
+            label: "c_bool",
+            expr: "true",
+            want: Some("true"),
+        },
+        Typed {
+            label: "c_text",
+            expr: "'กาแฟ'",
+            want: Some("กาแฟ"),
+        },
+        Typed {
+            label: "c_bytes",
+            expr: "'\\x01\\x02\\xFF'::blob",
+            want: Some("\\x0102ff"),
+        },
+        Typed {
+            label: "c_date",
+            expr: "date '2026-12-07'",
+            want: Some("2026-12-07"),
+        },
+        Typed {
+            label: "c_time",
+            expr: "time '08:30:05'",
+            want: Some("08:30:05"),
+        },
+        Typed {
+            label: "c_ts",
+            expr: "timestamp '2026-12-07 08:30:05'",
+            want: Some("2026-12-07 08:30:05"),
+        },
+        Typed {
+            label: "c_tz",
+            expr: "'2026-12-07 08:30:05+07'::timestamptz",
+            want: Some("2026-12-07 01:30:05+00"),
+        },
+        Typed {
+            label: "c_uuid",
+            expr: "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid",
+            want: Some("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
+        },
+        Typed {
+            label: "c_json",
+            expr: "'{\"a\": 1}'::json",
+            want: Some("{\"a\": 1}"),
+        },
+        Typed {
+            label: "c_array",
+            expr: "[1, 2, 3]",
+            want: Some("[1, 2, 3]"),
+        },
+        Typed {
+            label: "c_null",
+            expr: "null::integer",
+            want: None,
+        },
+    ],
+    type_skips: &[],
+    big_sql: "select range as n from range(10000)",
+    slow_sql: "select sum(a.range * b.range) from range(200000) a, range(200000) b",
+    error_marker: "at or near",
+    caps: &[
+        (Cap::Connect, Support::Yes),
+        (Cap::Schema, Support::Yes),
+        (Cap::ForeignKeys, Support::Yes),
+        (Cap::Indexes, Support::Yes),
+        (Cap::TypedDecode, Support::Yes),
+        (Cap::Params, Support::Yes),
+        (Cap::StreamCut, Support::Yes),
+        (Cap::Cancel, Support::Yes),
+        (Cap::Transactions, Support::Yes),
+        (Cap::ReadOnly, Support::Yes),
+        (Cap::PendingDdl, Support::Yes),
+        (Cap::Explain, Support::Yes),
+        (Cap::RowEstimate, Support::Yes),
+        (Cap::KeysetPage, Support::Yes),
+        (Cap::ErrorPosition, Support::Yes),
+    ],
+};
+
 #[cfg(feature = "postgres")]
 #[test]
 #[ignore = "needs DBREAK_TEST_PG (demo/up.sh); cargo xtask live"]
@@ -1026,6 +1137,27 @@ fn conformance_sqlite() {
             engine: Engine::Sqlite,
             path: db.to_string_lossy().into_owned(),
             key: "conformance".into(),
+            ..Default::default()
+        },
+    );
+    if let Err(e) = std::fs::remove_dir_all(&dir) {
+        eprintln!("cleanup {}: {e}", dir.display());
+    }
+}
+
+/// A temp `.duckdb` file (no server): runs whenever the feature is on.
+#[cfg(feature = "duckdb")]
+#[test]
+fn conformance_duckdb() {
+    let dir = std::env::temp_dir().join(format!("dbreak-conf-duckdb-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let db = dir.join("conf.duckdb");
+    conform(
+        &DUCKDB_SPEC,
+        ConnectionInfo {
+            engine: Engine::Duckdb,
+            path: db.to_string_lossy().into_owned(),
+            key: "conformance-duckdb".into(),
             ..Default::default()
         },
     );

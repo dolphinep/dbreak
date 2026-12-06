@@ -491,6 +491,132 @@ pub fn parse_mysql_tree(text: &str) -> Option<Plan> {
 /// A plan drawn from a result page, if the page is one: PostgreSQL's single
 /// `QUERY PLAN` cell in JSON, SQLite's plan rows, or MySQL's single
 /// `EXPLAIN` cell (JSON or tree).
+/// One operator of DuckDB's JSON plan (`explain (format json)` /
+/// `explain (analyze, format json)`).
+fn duck_node(v: &Value) -> PlanNode {
+    let name = v
+        .get("name")
+        .or_else(|| v.get("operator_name"))
+        .and_then(Value::as_str)
+        .unwrap_or("?")
+        .trim()
+        .to_owned();
+    let mut extras = Vec::new();
+    let mut detail = String::new();
+    let mut est = 0.0;
+    if let Some(info) = v.get("extra_info").and_then(Value::as_object) {
+        for (k, val) in info {
+            let text = match val {
+                Value::String(s) => s.clone(),
+                Value::Array(a) => a
+                    .iter()
+                    .map(|x| {
+                        x.as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| x.to_string())
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                other => other.to_string(),
+            };
+            match k.as_str() {
+                "Estimated Cardinality" => est = text.trim().parse().unwrap_or(0.0),
+                "Table" => detail = text,
+                _ if !text.is_empty() => extras.push((k.clone(), text)),
+                _ => {}
+            }
+        }
+    }
+    let actual_rows = v
+        .get("operator_cardinality")
+        .or_else(|| v.get("intermediate_rows"))
+        .and_then(Value::as_f64);
+    let actual_ms = v
+        .get("operator_timing")
+        .or_else(|| v.get("timing"))
+        .and_then(Value::as_f64)
+        .map(|s| s * 1000.0);
+    let children = v
+        .get("children")
+        .and_then(Value::as_array)
+        .map(|c| c.iter().map(duck_node).collect())
+        .unwrap_or_default();
+    PlanNode {
+        full_scan: name == "SEQ_SCAN" || name == "TABLE_SCAN",
+        node_type: name,
+        detail,
+        startup_cost: 0.0,
+        total_cost: 0.0,
+        plan_rows: est,
+        plan_width: 0.0,
+        actual_rows,
+        actual_ms,
+        loops: None,
+        extras,
+        children,
+    }
+}
+
+/// DuckDB's JSON plan: an array of operators (`physical_plan`) or, with
+/// ANALYZE, a profile object whose children are the operators under
+/// RESULT_COLLECTOR / EXPLAIN_ANALYZE wrappers (skipped).
+pub fn parse_duckdb_json(json: &str) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let (mut root, analyzed, total_ms) = match &v {
+        Value::Array(a) => {
+            let mut top: Vec<PlanNode> = a.iter().map(duck_node).collect();
+            let root = if top.len() == 1 {
+                top.remove(0)
+            } else {
+                let mut r = step("QUERY PLAN");
+                r.full_scan = false;
+                r.children = top;
+                r
+            };
+            (root, false, None)
+        }
+        Value::Object(o) => {
+            let kids = o
+                .get("children")
+                .or_else(|| o.get("operator"))
+                .map(|k| match k {
+                    Value::Array(a) => a.iter().map(duck_node).collect(),
+                    other => vec![duck_node(other)],
+                })
+                .unwrap_or_default();
+            let mut r = step("QUERY");
+            r.full_scan = false;
+            r.children = kids;
+            let ms = o.get("latency").and_then(Value::as_f64).map(|s| s * 1000.0);
+            (r, true, ms)
+        }
+        _ => return None,
+    };
+    // Unwrap the profiler's own single-child wrappers.
+    while root.children.len() == 1
+        && matches!(
+            root.node_type.as_str(),
+            "QUERY" | "QUERY PLAN" | "RESULT_COLLECTOR" | "EXECUTE" | "EXPLAIN_ANALYZE"
+        )
+    {
+        root = root.children.remove(0);
+    }
+    Some(Plan {
+        root,
+        planning_ms: None,
+        execution_ms: total_ms,
+        costs: false,
+        widths: false,
+        note: Some(if analyzed {
+            "DuckDB EXPLAIN ANALYZE: rows and time per operator, no costs".into()
+        } else {
+            "DuckDB EXPLAIN: operators with estimated rows, no costs".into()
+        }),
+        raw: json.to_owned(),
+        raw_label: "Copy JSON",
+    })
+}
+
 pub fn from_page(page: &crate::model::Page) -> Option<Plan> {
     let first = page.columns.first()?;
     if page.columns.len() == 1 && first.name == "QUERY PLAN" && page.rows.len() == 1 {
@@ -507,6 +633,9 @@ pub fn from_page(page: &crate::model::Page) -> Option<Plan> {
         };
     }
     let names: Vec<&str> = page.columns.iter().map(|c| c.name.as_str()).collect();
+    if names == ["explain_key", "explain_value"] && page.rows.len() == 1 {
+        return parse_duckdb_json(&page.rows.text(0, 1)?);
+    }
     if names == ["id", "parent", "notused", "detail"] {
         let rows: Vec<(i64, i64, String)> = page
             .rows
@@ -698,5 +827,33 @@ mod tests {
     #[test]
     fn plain_text_plan_is_none() {
         assert!(parse("Seq Scan on menu  (cost=0.00..45.00 rows=2500 width=20)").is_none());
+    }
+
+    #[test]
+    fn duckdb_json_plans() {
+        let plain = r#"[{"name": "PROJECTION", "children": [{"name": "SEQ_SCAN", "children": [],
+            "extra_info": {"Table": "memory.main.t", "Type": "Sequential Scan",
+            "Projections": ["n", "id"], "Filters": "(n > 5)", "Estimated Cardinality": "20"}}],
+            "extra_info": {"Projections": ["id"], "Estimated Cardinality": "20"}}]"#;
+        let p = parse_duckdb_json(plain).expect("plan");
+        assert_eq!(p.root.node_type, "PROJECTION");
+        let scan = &p.root.children[0];
+        assert_eq!(scan.detail, "memory.main.t");
+        assert_eq!(scan.plan_rows, 20.0);
+        assert!(scan.full_scan);
+        assert!(
+            scan.extras
+                .iter()
+                .any(|(k, v)| k == "Filters" && v == "(n > 5)")
+        );
+        let analyzed = r#"{"latency": 0.002, "children": [{"name": "RESULT_COLLECTOR", "timing": 0.0,
+            "children": [{"name": "EXPLAIN_ANALYZE", "children": [{"name": "UNGROUPED_AGGREGATE",
+            "operator_cardinality": 1, "operator_timing": 0.00001, "extra_info": {},
+            "children": [{"name": "SEQ_SCAN", "operator_cardinality": 94, "operator_timing": 0.00003,
+            "extra_info": {"Table": "memory.main.t"}, "children": []}]}]}]}]}"#;
+        let p = parse_duckdb_json(analyzed).expect("analyzed plan");
+        assert_eq!(p.root.node_type, "UNGROUPED_AGGREGATE");
+        assert_eq!(p.root.children[0].actual_rows, Some(94.0));
+        assert_eq!(p.execution_ms, Some(2.0));
     }
 }

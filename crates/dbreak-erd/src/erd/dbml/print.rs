@@ -35,6 +35,7 @@ fn engine_name(e: Engine) -> &'static str {
         Engine::Postgres => "PostgreSQL",
         Engine::Mysql => "MySQL",
         Engine::Sqlite => "SQLite",
+        Engine::Duckdb => "DuckDB",
     }
 }
 

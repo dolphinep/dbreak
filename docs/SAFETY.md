@@ -31,6 +31,9 @@ that builds or changes a statement:
 | Data generator | app | INSERT script | preview, Open in console / Save .sql, Apply = confirm |
 | Structure tab / ERD Design Apply | app | DDL diff | Pending DDL pane, confirm |
 | DDL viewer | app | catalog queries | read-only tab |
+| Open data file (X9 (3), DuckDB) | app | per file, once when the in-memory source opens: `create or replace view <name> as select * from read_csv_auto('<path>')` (`read_parquet` / `read_json_auto` / `read_xlsx`; Excel first `load excel`, never `INSTALL`) — `dbreak_core::datafile::views` | each view's SQL in Output before connecting; the source's "files" badge lists the files |
+| DuckDB read-only session (X9 (3)) | — | nothing: DuckDB has no per-connection read-only switch, so the driver refuses a non-read statement (`Dialect::class_of`) before it runs | error "read-only session: DBreak refused this statement" |
+| Test connection stages (X9 (3)) | app | `select version()` (auth) and `select 1` on a read-only session | stage table in the source editor |
 
 ## 2. Row limit = stream cut
 

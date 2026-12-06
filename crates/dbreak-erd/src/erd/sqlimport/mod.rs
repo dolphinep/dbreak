@@ -18,7 +18,7 @@ pub mod timeline;
 
 use std::ops::Range;
 
-use sqlparser::dialect::{Dialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
+use sqlparser::dialect::{Dialect, DuckDbDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 use sqlparser::parser::Parser;
 
 use self::apply::{Applier, Outcome};
@@ -100,6 +100,7 @@ pub fn default_schema(engine: Engine) -> &'static str {
         Engine::Postgres => "public",
         Engine::Sqlite => "main",
         Engine::Mysql => "breakfast",
+        Engine::Duckdb => "main",
     }
 }
 
@@ -108,6 +109,7 @@ fn dialect(engine: Engine) -> Box<dyn Dialect> {
         Engine::Postgres => Box::new(PostgreSqlDialect {}),
         Engine::Mysql => Box::new(MySqlDialect {}),
         Engine::Sqlite => Box::new(SQLiteDialect {}),
+        Engine::Duckdb => Box::new(DuckDbDialect {}),
     }
 }
 

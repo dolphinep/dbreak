@@ -173,6 +173,10 @@ pub fn table_stats_sql(d: &dyn Dialect, schema: &str, name: &str) -> Option<Stri
             "select table_rows, data_length + index_length, null, null \
              from information_schema.tables where table_schema = {s} and table_name = {n}"
         )),
+        Engine::Duckdb => Some(format!(
+            "select estimated_size, null, null, null from duckdb_tables() \
+             where schema_name = {s} and table_name = {n}"
+        )),
         Engine::Sqlite => None,
     }
 }
@@ -269,6 +273,7 @@ pub fn text_cast(d: &dyn Dialect, expr: &str) -> String {
         Engine::Postgres => format!("({expr})::text"),
         Engine::Mysql => format!("cast({expr} as char)"),
         Engine::Sqlite => format!("cast({expr} as text)"),
+        Engine::Duckdb => format!("cast({expr} as varchar)"),
     }
 }
 

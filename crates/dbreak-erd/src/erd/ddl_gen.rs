@@ -227,7 +227,7 @@ fn alter_column(d: &dyn Dialect, t: &TableRef, old: &DColumn, new: &DColumn) -> 
     let default_changed = old_eff.1 != new_eff.1;
     let comment_changed = norm(&old.comment) != norm(&new.comment);
     match e {
-        Engine::Postgres => {
+        Engine::Postgres | Engine::Duckdb => {
             let mut parts = Vec::new();
             if type_changed {
                 parts.push(format!("alter column {col} type {}", new.type_sql(e)));
@@ -304,7 +304,7 @@ fn alter_column(d: &dyn Dialect, t: &TableRef, old: &DColumn, new: &DColumn) -> 
                     "drop the unique constraint on {}.{} by hand (name unknown)",
                     t.name, new.name
                 )]),
-                (Engine::Postgres, Some(n)) => {
+                (Engine::Postgres | Engine::Duckdb, Some(n)) => {
                     Statement::run(format!("alter table {full} drop constraint {}", q(d, n)))
                 }
                 (Engine::Mysql, Some(n)) => {
@@ -432,7 +432,10 @@ pub fn ddl_for(changes: &[Change], d: &dyn Dialect) -> Vec<Statement> {
             } => {
                 let full = table(d, t);
                 match e {
-                    Engine::Sqlite => out.push(rebuild(t, "change the primary key")),
+                    // DuckDB cannot alter a primary key either.
+                    Engine::Sqlite | Engine::Duckdb => {
+                        out.push(rebuild(t, "change the primary key"))
+                    }
                     Engine::Mysql => {
                         let mut parts = Vec::new();
                         if !old.is_empty() {
@@ -476,12 +479,12 @@ pub fn ddl_for(changes: &[Change], d: &dyn Dialect) -> Vec<Statement> {
                 name,
                 constraint,
             } => out.push(match (e, constraint) {
-                (Engine::Postgres, true) => Statement::run(format!(
+                (Engine::Postgres | Engine::Duckdb, true) => Statement::run(format!(
                     "alter table {} drop constraint {}",
                     table(d, t),
                     q(d, name)
                 )),
-                (Engine::Postgres, false) => {
+                (Engine::Postgres | Engine::Duckdb, false) => {
                     let idx = if t.schema.is_empty() {
                         q(d, name)
                     } else {
@@ -504,7 +507,7 @@ pub fn ddl_for(changes: &[Change], d: &dyn Dialect) -> Vec<Statement> {
                 )),
             }),
             Change::DropFk { table: t, name } => out.push(match e {
-                Engine::Postgres => Statement::run(format!(
+                Engine::Postgres | Engine::Duckdb => Statement::run(format!(
                     "alter table {} drop constraint {}",
                     table(d, t),
                     q(d, name)
@@ -517,7 +520,7 @@ pub fn ddl_for(changes: &[Change], d: &dyn Dialect) -> Vec<Statement> {
                 Engine::Sqlite => rebuild(t, &format!("drop the foreign key {name}")),
             }),
             Change::TableComment { table: t, comment } => match e {
-                Engine::Postgres => out.push(Statement::run(format!(
+                Engine::Postgres | Engine::Duckdb => out.push(Statement::run(format!(
                     "comment on table {} is {}",
                     table(d, t),
                     comment

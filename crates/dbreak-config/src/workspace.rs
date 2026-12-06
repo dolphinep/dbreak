@@ -187,9 +187,13 @@ pub struct DataSource {
     pub skip_commit_preview: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<SshTunnel>,
-    /// File-based engines (SQLite): the database file, or `:memory:`.
+    /// File-based engines (SQLite, DuckDB): the database file, or `:memory:`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
+    /// X9 (3) DuckDB: data files (CSV / TSV / Parquet / JSON) that every
+    /// session sees as one view each ("Open data file").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_files: Vec<String>,
     /// Shell command the "Open terminal" button starts first, in the
     /// background (V6), e.g. `cloud-sql-proxy my-project:asia-southeast1:db`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -409,6 +413,7 @@ impl Default for DataSource {
             pre_connect: String::new(),
             no_confirm: false,
             password_mode: PasswordMode::Keychain,
+            data_files: Vec::new(),
         }
     }
 }
@@ -464,6 +469,7 @@ impl DataSource {
     pub fn url(&self) -> String {
         match self.kind {
             Kind::Sqlite => format!("sqlite://{}", self.path),
+            Kind::Duckdb => format!("duckdb://{}", self.path),
             Kind::Postgres | Kind::Mysql => {
                 let scheme = if self.kind == Kind::Mysql {
                     "mysql"
