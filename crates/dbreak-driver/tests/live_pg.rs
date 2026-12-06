@@ -1,0 +1,241 @@
+//! Live PostgreSQL tests through the worker (X7: moved out of
+//! `src/driver/postgres.rs`). All `#[ignore]`d: they need the demo database
+//! (`demo/up.sh`) and `DBREAK_TEST_PG` (and `DBREAK_TEST_SSH*` for the tunnel).
+#![cfg(feature = "postgres")]
+
+use std::thread;
+
+use std::time::Instant;
+
+use dbreak_config::workspace::{SshTunnel, SslMode};
+use dbreak_driver::postgres::PG;
+use dbreak_driver::*;
+
+/// The worker against the demo PostgreSQL: `demo/up.sh`, then
+/// `DBREAK_TEST_PG=postgres://breakfast:breakfast@127.0.0.1:55439/breakfast
+/// cargo test pg_live -- --ignored`. Read-only: touches no rows.
+/// W2c: COPY FROM STDIN through the worker against the demo database.
+/// Writes: creates and drops `public.w2c_live_import` (nothing else).
+#[test]
+#[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
+fn pg_live_import_uses_copy() {
+    use dbreak_core::import::{CsvOptions, Guess, Job, Target, create_table_sql};
+    let Some(url) = dbreak_config::env::var("TEST_PG") else {
+        eprintln!("DBREAK_TEST_PG not set; skipped");
+        return;
+    };
+    let u = dbreak_config::workspace::parse_url(&url).expect("DBREAK_TEST_PG");
+    let info = ConnectionInfo {
+        host: u.host.unwrap_or_else(|| "127.0.0.1".into()),
+        port: u.port.unwrap_or(5432),
+        user: u.user.unwrap_or_default(),
+        password: u.password.unwrap_or_default(),
+        database: u.database.unwrap_or_default(),
+        ssl: SslMode::Disable,
+        ..Default::default()
+    };
+    let h = DbHandle::spawn(|| {});
+    let wait = |h: &DbHandle| {
+        for _ in 0..3000 {
+            if let Some(r) = h.try_recv() {
+                return r;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no response")
+    };
+    h.send(Request::Connect(info));
+    assert!(matches!(wait(&h), Response::Connected(_)));
+    let dir = std::env::temp_dir().join(format!("dbreak-pg-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let csv = dir.join("x.csv");
+    let mut text = String::from("id,name,spicy,price\n");
+    for i in 1..=12_000 {
+        text.push_str(&format!("{i},\"เมนู, {i}\",{},{}.5\n", i % 2 == 0, i));
+    }
+    text.push_str("12001,\\N,,\n");
+    std::fs::write(&csv, text).unwrap();
+    let t = |i, n: &str, ty: &str, guess| Target {
+        file_col: i,
+        name: n.into(),
+        type_name: ty.into(),
+        guess,
+        nullable: true,
+    };
+    let columns = vec![
+        t(0, "id", "integer", Guess::Int),
+        t(1, "name", "text", Guess::Text),
+        t(2, "spicy", "boolean", Guess::Bool),
+        t(3, "price", "numeric", Guess::Float),
+    ];
+    let table = "public.w2c_live_import";
+    let job = Job {
+        path: csv,
+        csv: CsvOptions::default(),
+        engine: Engine::Postgres,
+        table: table.into(),
+        prelude: vec![
+            format!("drop table if exists {table}"),
+            create_table_sql(&PG, table, &columns),
+        ],
+        columns,
+        copy: true,
+        batch_rows: 500,
+    };
+    let started = Instant::now();
+    h.send(Request::Import {
+        id: 1,
+        job,
+        cancel: Default::default(),
+    });
+    loop {
+        match wait(&h) {
+            Response::ImportProgress { .. } => {}
+            Response::Imported {
+                rows,
+                error,
+                method,
+                ..
+            } => {
+                assert_eq!((rows, error, method), (12_001, None, "COPY"));
+                break;
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    eprintln!("COPY 12001 rows in {} ms", started.elapsed().as_millis());
+    h.send(Request::Run {
+        id: 2,
+        sql: format!(
+            "select count(*), count(*) filter (where spicy), sum(price), \
+             (select name from {table} where id = 12001) from {table}"
+        ),
+        params: Vec::new(),
+        offset: 0,
+        page_size: 10,
+        mode: RunMode::Console,
+    });
+    match wait(&h) {
+        Response::Rows { page, .. } => assert_eq!(
+            page.rows[0],
+            vec![
+                Some("12001".into()),
+                Some("6000".into()),
+                Some("72012000.0".into()),
+                Some("\\N".into())
+            ]
+        ),
+        other => panic!("{other:?}"),
+    }
+    h.send(Request::Run {
+        id: 3,
+        sql: format!("drop table {table}"),
+        params: Vec::new(),
+        offset: 0,
+        page_size: 10,
+        mode: RunMode::Console,
+    });
+    let _ = wait(&h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
+fn pg_live_paging_plan_and_read_only() {
+    let Some(url) = dbreak_config::env::var("TEST_PG") else {
+        eprintln!("DBREAK_TEST_PG not set; skipped");
+        return;
+    };
+    let u = dbreak_config::workspace::parse_url(&url).expect("DBREAK_TEST_PG");
+    let info = ConnectionInfo {
+        host: u.host.unwrap_or_else(|| "127.0.0.1".into()),
+        port: u.port.unwrap_or(5432),
+        user: u.user.unwrap_or_default(),
+        password: u.password.unwrap_or_default(),
+        database: u.database.unwrap_or_default(),
+        ssl: SslMode::Disable,
+        read_only: true,
+        ..Default::default()
+    };
+    let h = DbHandle::spawn(|| {});
+    let wait = |h: &DbHandle| {
+        for _ in 0..1000 {
+            if let Some(r) = h.try_recv() {
+                return r;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no response")
+    };
+    h.send(Request::Connect(info));
+    assert!(matches!(wait(&h), Response::Connected(_)));
+    let d = PG.paging(0, 501);
+    h.send(Request::Run {
+        id: 1,
+        sql: format!("select m.* from menu m order by id{d}"),
+        params: Vec::new(),
+        offset: 0,
+        page_size: 500,
+        mode: RunMode::Table,
+    });
+    match wait(&h) {
+        Response::Rows { page, .. } => {
+            assert_eq!(
+                (page.rows.len(), page.total, page.precise),
+                (500, 501, false)
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+    h.send(Request::Run {
+        id: 2,
+        sql: PG
+            .explain("select * from menu where id = 1", false)
+            .unwrap(),
+        params: Vec::new(),
+        offset: 0,
+        page_size: 500,
+        mode: RunMode::Console,
+    });
+    match wait(&h) {
+        Response::Rows { page, .. } => assert!(dbreak_core::plan::from_page(&page).is_some()),
+        other => panic!("{other:?}"),
+    }
+    h.send(Request::Run {
+        id: 3,
+        sql: "update menu set price = price where id = -1".into(),
+        params: Vec::new(),
+        offset: 0,
+        page_size: 500,
+        mode: RunMode::Console,
+    });
+    match wait(&h) {
+        Response::Error { message, .. } => assert!(message.contains("25006"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Manual check of the SSH tunnel against a real server (needs a network,
+/// so it is ignored by default). `DBREAK_TEST_SSH=user@host:port`,
+/// `DBREAK_TEST_SSH_KEY=<key file>` (empty: ssh-agent), the `PG*`
+/// variables describe the database as seen from the SSH server, and
+/// `DBREAK_KNOWN_HOSTS` may point at a known_hosts file. Run with
+/// `cargo test ssh_tunnel_live -- --ignored`.
+#[test]
+#[ignore]
+fn ssh_tunnel_live() {
+    let target = dbreak_config::env::var("TEST_SSH").expect("DBREAK_TEST_SSH");
+    let (user, hostport) = target.split_once('@').expect("user@host:port");
+    let (host, port) = hostport.rsplit_once(':').unwrap_or((hostport, "22"));
+    let mut info = ConnectionInfo::from_env();
+    info.ssl = SslMode::Disable;
+    info.ssh = Some(SshTunnel {
+        host: host.into(),
+        port: port.parse().expect("ssh port"),
+        user: user.into(),
+        key_path: dbreak_config::env::var("TEST_SSH_KEY").unwrap_or_default(),
+    });
+    let (version, connect_ms, _) = test_connection(&info).expect("tunnel");
+    assert!(version.starts_with("PostgreSQL"), "{version}");
+    eprintln!("through the tunnel: {version} in {connect_ms} ms");
+}

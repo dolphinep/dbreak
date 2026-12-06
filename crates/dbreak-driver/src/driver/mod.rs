@@ -17,8 +17,11 @@ use std::time::Instant;
 use crate::logging::LogErr;
 use crate::workspace::{DataSource, SshTunnel, SslMode};
 
+#[cfg(feature = "mysql")]
 pub mod mysql;
+#[cfg(feature = "postgres")]
 pub mod postgres;
+#[cfg(feature = "sqlite")]
 pub mod sqlite;
 
 pub use crate::dialect::{Dialect, dialect};
@@ -103,9 +106,14 @@ pub struct ExportJob {
 /// Open a session for `info` on its engine.
 async fn connect(info: &ConnectionInfo) -> anyhow::Result<Box<dyn Driver>> {
     match info.engine {
+        #[cfg(feature = "postgres")]
         Engine::Postgres => Ok(Box::new(postgres::PgDriver::connect(info).await?)),
+        #[cfg(feature = "sqlite")]
         Engine::Sqlite => Ok(Box::new(sqlite::SqliteDriver::connect(info).await?)),
+        #[cfg(feature = "mysql")]
         Engine::Mysql => Ok(Box::new(mysql::MysqlDriver::connect(info).await?)),
+        #[cfg(not(all(feature = "postgres", feature = "sqlite", feature = "mysql")))]
+        other => Err(not_built(other)),
     }
 }
 
@@ -113,9 +121,14 @@ async fn connect(info: &ConnectionInfo) -> anyhow::Result<Box<dyn Driver>> {
 /// and the round trip of one query. Blocking; call it off the UI thread.
 pub fn test_connection(info: &ConnectionInfo) -> Result<(String, u128, u128), String> {
     match info.engine {
+        #[cfg(feature = "postgres")]
         Engine::Postgres => postgres::test_connection(info),
+        #[cfg(feature = "sqlite")]
         Engine::Sqlite => sqlite::test_connection(info),
+        #[cfg(feature = "mysql")]
         Engine::Mysql => mysql::test_connection(info),
+        #[cfg(not(all(feature = "postgres", feature = "sqlite", feature = "mysql")))]
+        other => Err(not_built(other).to_string()),
     }
 }
 
@@ -937,13 +950,28 @@ fn error(id: Option<u64>, e: anyhow::Error) -> Response {
 
 /// "db error" alone helps nobody: each engine adds its own detail.
 pub fn describe(e: &anyhow::Error) -> String {
-    if let Some(s) = postgres::describe(e)
-        .or_else(|| sqlite::describe(e))
-        .or_else(|| mysql::describe(e))
-    {
-        return s;
-    }
-    e.to_string()
+    let found: Option<String> = None;
+    #[cfg(feature = "postgres")]
+    let found = found.or_else(|| postgres::describe(e));
+    #[cfg(feature = "sqlite")]
+    let found = found.or_else(|| sqlite::describe(e));
+    #[cfg(feature = "mysql")]
+    let found = found.or_else(|| mysql::describe(e));
+    found.unwrap_or_else(|| e.to_string())
+}
+
+/// X7: the engine's cargo feature is off in this build.
+#[cfg(not(all(feature = "postgres", feature = "sqlite", feature = "mysql")))]
+fn not_built(engine: Engine) -> anyhow::Error {
+    anyhow::anyhow!(
+        "this build of DBreak has no {} support (cargo feature `{}`)",
+        engine.label(),
+        match engine {
+            Engine::Postgres => "postgres",
+            Engine::Sqlite => "sqlite",
+            Engine::Mysql => "mysql",
+        }
+    )
 }
 
 fn not_connected(id: Option<u64>) -> Response {

@@ -64,6 +64,27 @@ jobs:
       - name: doc tests
         run: cargo test --workspace --doc
 
+  # X7: the driver builds with any one engine (cargo features per engine).
+  driver-features:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["sqlite", "postgres", "mysql", "sqlite,ssh"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1" # keep in sync with rust-toolchain.toml
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux packages (openssl)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
+      - name: clippy (dbreak-driver, ${{ matrix.features }})
+        run: cargo clippy -p dbreak-driver --no-default-features --features ${{ matrix.features }} --all-targets -- -D warnings
+      - name: test (dbreak-driver, ${{ matrix.features }})
+        run: cargo test -p dbreak-driver --no-default-features --features ${{ matrix.features }}
+
   deny:
     runs-on: ubuntu-latest
     steps:
