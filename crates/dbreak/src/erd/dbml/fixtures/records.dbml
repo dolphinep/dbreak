@@ -1,0 +1,28 @@
+// Records (DBML docs): kept as text, not part of the design.
+enum Status {
+  active
+  inactive
+  pending
+}
+
+Table users {
+  id int [pk]
+  name varchar
+  email varchar
+  status Status
+}
+
+records users(id, name, email) {
+  1, 'Alice', 'alice@example.com'
+  2, 'Bob', 'bob@example.com'
+}
+
+Table posts {
+  id int [pk]
+  title varchar
+  published boolean
+  records (id, title, published) {
+    1, 'First Post', true
+    2, 'Second Post', false
+  }
+}

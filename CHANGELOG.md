@@ -9,6 +9,35 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X4 — DBML parser + printer (ERD as code, pure)
+- `erd/dbml/`: a `logos` lexer with spans (`//` and `/* */` comments,
+  `'…'` / `'''…'''` strings, backtick expressions, colours), a
+  recursive-descent parser with error recovery (one error per bad statement,
+  one per bad column / index line, the rest of the file still loads) and a
+  syntax tree that covers Project, Table (alias, settings, columns, inline
+  `ref:`, `indexes`, `checks`, `Note`, `records`, `~partial`), TablePartial,
+  Ref (short / long form, composite, `<` `>` `-` `<>`, `?`, `delete:` /
+  `update:`), Enum, TableGroup, sticky Note and records. Grammar from the
+  public DBML docs; no third-party DBML code.
+- Mapping DBML ⇄ design both ways: ids, positions and live origins come
+  from the previous document; a table that vanished while one with ≥ 80 %
+  of its columns appeared is a rename (so the diff says RENAME, not drop +
+  create), the same for a column of the same type at the same place. `-`
+  makes the FK columns unique (X3 1:1), `<>` makes a junction table written
+  back as one `<>` line, `not null` = parent required. Unknown tables /
+  columns are errors with "did you mean".
+- Printer: `print` (canonical file) and `patch` (span-patching: an
+  unchanged design keeps every byte; a change rewrites only that statement
+  or column line / block and appends what is new, so comments survive).
+- `.design.json` v2: enums, table groups, sticky notes, header colours,
+  CHECK constraints, junction flag; v1 files load as v2.
+- DDL: enums per dialect (PostgreSQL `create type … as enum` / `add value`,
+  MySQL inline `enum(…)`, SQLite `text` + CHECK), CHECK constraints in new
+  tables. Mermaid `erDiagram` text for the export (next steps).
+- Tests: every DBML-docs fixture parses and round-trips, patch keeps bytes,
+  `shop` → DBML → design diffs empty (SQLite seed, always; PG `#[ignore]`),
+  rename in code = RENAME. New crate: `logos` 0.16 (MIT OR Apache-2.0).
+
 ### X2 — docs
 - `docs/THEMES.md`: file format, every token, contrast rules, VS Code
   mapping table, preset list with licences and AA adjustments.

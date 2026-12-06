@@ -155,6 +155,14 @@ fn create_table(d: &dyn Dialect, n: &NewTable) -> Vec<Statement> {
     for f in &n.fks {
         lines.push(format!("    {}", fk_clause(d, f)));
     }
+    for c in &n.checks {
+        let name = c
+            .name
+            .as_ref()
+            .map(|n| format!("constraint {} ", q(d, n)))
+            .unwrap_or_default();
+        lines.push(format!("    {name}check ({})", c.expr.trim()));
+    }
     let mut head = format!("create table {full}\n(\n{}\n)", lines.join(",\n"));
     if e == Engine::Mysql
         && let Some(c) = &n.comment
@@ -523,6 +531,19 @@ pub fn ddl_for(changes: &[Change], d: &dyn Dialect) -> Vec<Statement> {
                 ))),
                 Engine::Sqlite => {}
             },
+            Change::CreateEnum { table: t, values } => {
+                let v: Vec<String> = values.iter().map(|v| text(d, v)).collect();
+                out.push(Statement::run(format!(
+                    "create type {} as enum ({})",
+                    table(d, t),
+                    v.join(", ")
+                )));
+            }
+            Change::AddEnumValue { table: t, value } => out.push(Statement::run(format!(
+                "alter type {} add value {}",
+                table(d, t),
+                text(d, value)
+            ))),
         }
     }
     out
@@ -530,12 +551,79 @@ pub fn ddl_for(changes: &[Change], d: &dyn Dialect) -> Vec<Statement> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::design::{Design, PType, diff};
+    use super::super::design::{DEnum, DEnumValue, Design, PType, diff};
     use super::*;
     use crate::driver::{dialect, mysql::MYSQL, postgres::PG, sqlite::SQLITE};
 
     fn sql(stmts: &[Statement]) -> Vec<String> {
         stmts.iter().map(|s| s.sql.clone()).collect()
+    }
+
+    /// X4: an enum column per engine: PG type, MySQL inline, SQLite CHECK.
+    #[test]
+    fn enum_columns_per_dialect() {
+        for (engine, want) in [
+            (
+                Engine::Postgres,
+                vec![
+                    "create type app.mood as enum ('ok', 'it''s')",
+                    "create table app.new_table\n(\n    id serial not null,\n    m mood,\n    primary key (id)\n)",
+                ],
+            ),
+            (
+                Engine::Mysql,
+                vec![
+                    "create table app.new_table\n(\n    id int not null auto_increment,\n    m enum('ok','it''s'),\n    primary key (id)\n)",
+                ],
+            ),
+            (
+                Engine::Sqlite,
+                vec![
+                    "create table new_table\n(\n    id integer primary key,\n    m text,\n    check (\"m\" in ('ok', 'it''s'))\n)",
+                ],
+            ),
+        ] {
+            let mut d = Design::new("x", engine, "app");
+            let t = d.add_table([0.0, 0.0]);
+            let c = d.add_column(t).unwrap();
+            let col = d.table_mut(t).unwrap().col_mut(c).unwrap();
+            col.name = "m".into();
+            col.ty = PType::Custom;
+            col.raw = "mood".into();
+            d.enums.push(DEnum {
+                id: 99,
+                schema: "app".into(),
+                name: "mood".into(),
+                values: vec![
+                    DEnumValue {
+                        name: "ok".into(),
+                        note: None,
+                    },
+                    DEnumValue {
+                        name: "it's".into(),
+                        note: None,
+                    },
+                ],
+                pos: [0.0, 0.0],
+            });
+            let empty = Design::new("now", engine, "app");
+            let got = sql(&ddl_for(&diff(&empty, &d), dialect(engine)));
+            assert_eq!(got, want, "{engine:?}");
+            // Known enum with a new value: ADD VALUE only (PostgreSQL).
+            if engine == Engine::Postgres {
+                let mut cur = d.clone();
+                cur.enums[0].values.pop();
+                let mut cur_t = cur.clone();
+                cur_t.enums = cur.enums.clone();
+                let ch = diff(&cur_t, &d);
+                assert!(
+                    ch.iter().any(
+                        |c| matches!(c, Change::AddEnumValue { value, .. } if value == "it's")
+                    ),
+                    "{ch:#?}"
+                );
+            }
+        }
     }
 
     /// Three tables `a ← b ← c` from blank, plus a reserved-word column.
@@ -981,6 +1069,83 @@ mod tests {
             .unwrap();
         assert_eq!(r.cardinality, Cardinality::OneToOne);
         assert!(!r.optional);
+
+        // X4: the applied schema → DBML → parse → design: nothing to do.
+        assert_dbml_round_trip(&live, engine, schema);
+    }
+
+    /// X4: `live` printed as DBML and read back (as a fresh import, no ids
+    /// to lean on) diffs empty against `live`.
+    fn assert_dbml_round_trip(live: &Design, engine: Engine, schema: &str) {
+        let text = super::super::dbml::print::print(live);
+        let (doc, m) = super::super::dbml::load(&text, &Design::new("dbml", engine, schema));
+        let errs: Vec<_> = doc
+            .errors
+            .iter()
+            .chain(&m.problems)
+            .filter(|p| p.error)
+            .collect();
+        assert!(errs.is_empty(), "{engine:?}: {errs:#?}\n{text}");
+        let left = diff(live, &m.design);
+        assert!(
+            left.is_empty(),
+            "{engine:?} DBML round trip:\n{text}\n{left:#?}"
+        );
+    }
+
+    /// X4 acceptance: the demo `shop` schema (SQLite seed, 12 tables) →
+    /// DBML → design → diff against the live schema is empty.
+    #[test]
+    fn sqlite_live_dbml_round_trip_of_shop() {
+        let dir = std::env::temp_dir().join(format!("dbreak-x4-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shop.sqlite");
+        let _ = std::fs::remove_file(&path);
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute_batch(include_str!("../../../../demo/seed-sqlite.sql"))
+                .unwrap();
+        }
+        let h = DbHandle::spawn(|| {});
+        h.send(Request::Connect(ConnectionInfo {
+            engine: Engine::Sqlite,
+            path: path.to_string_lossy().into_owned(),
+            key: "x4".into(),
+            ..Default::default()
+        }));
+        assert!(matches!(wait(&h), Response::Connected(_)));
+        let live = Design::from_schema("live", Engine::Sqlite, "main", &schema_of(&h, "main"));
+        assert!(live.tables.len() >= 12, "{}", live.tables.len());
+        assert_dbml_round_trip(&live, Engine::Sqlite, "main");
+        drop(h);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// X4 acceptance against the demo PostgreSQL `shop` schema (read only):
+    /// `DBREAK_TEST_PG=postgres://breakfast:breakfast@127.0.0.1:55439/breakfast
+    /// cargo test pg_live_dbml -- --ignored`.
+    #[test]
+    #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
+    fn pg_live_dbml_round_trip_of_shop() {
+        let Some(url) = crate::env::var("TEST_PG") else {
+            eprintln!("DBREAK_TEST_PG not set; skipped");
+            return;
+        };
+        let u = crate::workspace::parse_url(&url).expect("DBREAK_TEST_PG");
+        let h = DbHandle::spawn(|| {});
+        h.send(Request::Connect(ConnectionInfo {
+            host: u.host.unwrap_or_else(|| "127.0.0.1".into()),
+            port: u.port.unwrap_or(5432),
+            user: u.user.unwrap_or_default(),
+            password: u.password.unwrap_or_default(),
+            database: u.database.unwrap_or_default(),
+            ssl: crate::workspace::SslMode::Disable,
+            ..Default::default()
+        }));
+        assert!(matches!(wait(&h), Response::Connected(_)));
+        let live = Design::from_schema("live", Engine::Postgres, "shop", &schema_of(&h, "shop"));
+        assert_eq!(live.tables.len(), 12);
+        assert_dbml_round_trip(&live, Engine::Postgres, "shop");
     }
 
     fn schema_of(h: &DbHandle, schema: &str) -> Vec<TableInfo> {

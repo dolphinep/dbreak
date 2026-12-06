@@ -1,0 +1,26 @@
+// Enums (DBML docs).
+enum job_status {
+  created [note: 'Waiting to be processed']
+  running
+  done
+  failure
+}
+
+enum v2.job_status {
+  created
+  running
+}
+
+enum grade {
+  "A+"
+  "A"
+  "A-"
+  "Not Yet Set"
+}
+
+Table jobs {
+  id integer [pk]
+  status job_status
+  status_v2 v2.job_status
+  grade grade [default: 'A']
+}

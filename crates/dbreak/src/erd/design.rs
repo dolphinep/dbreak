@@ -10,7 +10,9 @@
 //! not by name, so engines that invent names (SQLite) do not churn.
 //!
 //! Saved as `<workspace>/erd/<name>.design.json`: versioned, plain structs
-//! in declaration order (stable keys), vectors in user order.
+//! in declaration order (stable keys), vectors in user order. X4 (v2): enums,
+//! table groups, sticky notes, header colours and CHECK constraints, so a
+//! DBML file round-trips; v1 files load (the new parts start empty).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -20,7 +22,7 @@ use super::model::{Cardinality, Col, Model, Relation, Table};
 use crate::driver::{Engine, TableInfo};
 
 /// File format version of `.design.json`.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// A portable column type; rendered per engine by [`PType::sql`]. A column's
 /// `raw` text, when set, wins (types seeded from a database keep the
@@ -453,6 +455,80 @@ pub struct DTable {
     /// Live schema only: name of the primary key constraint.
     #[serde(skip)]
     pub pk_name: Option<String>,
+    /// X4: card header colour (`#rrggbb`, DBML `headercolor`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// X4: CHECK constraints (SQL text, written as is).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<DCheck>,
+    /// X4: a junction table written in DBML as one `a.x <> b.y` line.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub nm: bool,
+}
+
+/// X4: `CHECK (expr)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct DCheck {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub expr: String,
+}
+
+/// X4: an enum type (PostgreSQL `CREATE TYPE … AS ENUM`, MySQL inline
+/// `enum(…)`, SQLite `text` + CHECK). Columns use it by name (`raw`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct DEnum {
+    pub id: u32,
+    pub schema: String,
+    pub name: String,
+    pub values: Vec<DEnumValue>,
+    /// Node position on the canvas (top-left, world units).
+    #[serde(default)]
+    pub pos: [f32; 2],
+}
+
+impl DEnum {
+    pub fn qualified(&self) -> String {
+        format!("{}.{}", self.schema, self.name)
+    }
+
+    /// Does a column type name this enum (`status` or `shop.status`)?
+    pub fn named_by(&self, ty: &str, default_schema: &str) -> bool {
+        let ty = ty.trim().trim_matches('"');
+        ty == self.qualified() || (ty == self.name && self.schema == default_schema)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct DEnumValue {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// X4: a table group (DBML `TableGroup`): a labelled region on the canvas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct DGroup {
+    pub id: u32,
+    pub name: String,
+    /// Table ids, in the order written.
+    pub tables: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// X4: a sticky note on the canvas (DBML `Note name { '…' }`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct DNote {
+    pub id: u32,
+    pub name: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub pos: [f32; 2],
 }
 
 impl DTable {
@@ -497,6 +573,13 @@ pub struct Design {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tracked: Vec<String>,
     pub next_id: u32,
+    /// X4 (v2): enums, table groups, sticky notes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enums: Vec<DEnum>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<DGroup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<DNote>,
 }
 
 impl Design {
@@ -509,6 +592,9 @@ impl Design {
             tables: Vec::new(),
             tracked: Vec::new(),
             next_id: 1,
+            enums: Vec::new(),
+            groups: Vec::new(),
+            notes: Vec::new(),
         }
     }
 
@@ -532,6 +618,8 @@ impl Design {
                 d.version
             ));
         }
+        // v1 → v2: the new parts default to empty; saved as v2 from now on.
+        d.version = VERSION;
         Ok(d)
     }
 
@@ -762,6 +850,9 @@ impl Design {
     /// Remove a table and every FK pointing at it.
     pub fn remove_table(&mut self, tid: u32) {
         self.tables.retain(|t| t.id != tid);
+        for g in &mut self.groups {
+            g.tables.retain(|t| *t != tid);
+        }
         for t in &mut self.tables {
             t.fks.retain(|f| f.ref_table != tid);
         }
@@ -1329,6 +1420,8 @@ pub struct NewTable {
     pub fks: Vec<FkDef>,
     pub indexes: Vec<IndexDef>,
     pub comment: Option<String>,
+    /// X4: CHECK constraints (SQLite enum columns add `col in (…)`).
+    pub checks: Vec<DCheck>,
 }
 
 /// One schema change, in the order the statements must run.
@@ -1388,6 +1481,16 @@ pub enum Change {
         table: TableRef,
         comment: Option<String>,
     },
+    /// X4 (PostgreSQL): `create type … as enum (…)`.
+    CreateEnum {
+        table: TableRef,
+        values: Vec<String>,
+    },
+    /// X4 (PostgreSQL): `alter type … add value …`.
+    AddEnumValue {
+        table: TableRef,
+        value: String,
+    },
 }
 
 impl Change {
@@ -1409,6 +1512,8 @@ impl Change {
             Change::AddFk { fk, .. } => format!("+ fk {}", fk.name),
             Change::DropFk { name, .. } => format!("− fk {name}"),
             Change::TableComment { table, .. } => format!("~ {} comment", table.name),
+            Change::CreateEnum { table, .. } => format!("+ enum {}", table.name),
+            Change::AddEnumValue { table, value } => format!("~ enum {} + {value}", table.name),
         }
     }
 }
@@ -1418,6 +1523,76 @@ impl Change {
 /// FK / index drops, table drops (children first), renames, column changes,
 /// new tables (parents first), new indexes, new FKs.
 pub fn diff(current: &Design, design: &Design) -> Vec<Change> {
+    let (design, enum_changes) = &resolve_enums(current, design);
+    let mut out = enum_changes.clone();
+    out.extend(diff_tables(current, design));
+    out
+}
+
+/// X4: enum columns per engine. PostgreSQL keeps the type name and gets
+/// CREATE TYPE / ADD VALUE for enums the live schema (`current.enums`)
+/// lacks; MySQL spells the column `enum('a', 'b')`; SQLite stores `text`
+/// and new tables get a `col in (…)` CHECK.
+fn resolve_enums(current: &Design, design: &Design) -> (Design, Vec<Change>) {
+    let mut d = design.clone();
+    let mut changes = Vec::new();
+    if d.enums.is_empty() {
+        return (d, changes);
+    }
+    let lit = |v: &str| format!("'{}'", v.replace('\'', "''"));
+    match d.engine {
+        Engine::Postgres => {
+            for e in &design.enums {
+                let r = TableRef {
+                    schema: e.schema.clone(),
+                    name: e.name.clone(),
+                };
+                let values: Vec<String> = e.values.iter().map(|v| v.name.clone()).collect();
+                match current
+                    .enums
+                    .iter()
+                    .find(|c| c.qualified() == e.qualified())
+                {
+                    None => changes.push(Change::CreateEnum { table: r, values }),
+                    Some(c) => {
+                        for v in values {
+                            if !c.values.iter().any(|x| x.name == v) {
+                                changes.push(Change::AddEnumValue {
+                                    table: r.clone(),
+                                    value: v,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        engine => {
+            let enums = design.enums.clone();
+            for t in &mut d.tables {
+                for c in &mut t.columns {
+                    let Some(e) = enums.iter().find(|e| e.named_by(&c.raw, &design.schema)) else {
+                        continue;
+                    };
+                    let values: Vec<String> = e.values.iter().map(|v| lit(&v.name)).collect();
+                    if engine == Engine::Mysql {
+                        c.raw = format!("enum({})", values.join(","));
+                    } else {
+                        c.raw = "text".into();
+                        t.checks.push(DCheck {
+                            name: None,
+                            expr: format!("\"{}\" in ({})", c.name, values.join(", ")),
+                        });
+                    }
+                    c.ty = PType::Custom;
+                }
+            }
+        }
+    }
+    (d, changes)
+}
+
+fn diff_tables(current: &Design, design: &Design) -> Vec<Change> {
     // ---- match tables: origin first, then the same name
     let mut t_match: HashMap<u32, usize> = HashMap::new(); // design id → current index
     let mut claimed: BTreeSet<usize> = BTreeSet::new();
@@ -1722,6 +1897,7 @@ pub fn diff(current: &Design, design: &Design) -> Vec<Change> {
                 })
                 .collect(),
             comment: t.comment.clone().filter(|s| !s.trim().is_empty()),
+            checks: t.checks.clone(),
         }));
     }
 
@@ -2086,7 +2262,7 @@ pub(crate) mod tests {
         let (mut d, _) = seeded();
         d.tables[0].pos = [40.0, 80.0];
         let text = d.to_json();
-        assert!(text.contains("\"version\": 1"));
+        assert!(text.contains("\"version\": 2"));
         let back = Design::from_json(&text).unwrap();
         // Live-only fields (`pk_name`, `unique_name`) are not saved.
         let mut expect = d.clone();
@@ -2103,8 +2279,35 @@ pub(crate) mod tests {
         let n = text.find("\"name\"").unwrap();
         let t = text.find("\"tables\"").unwrap();
         assert!(v < n && n < t);
-        let newer = text.replacen("\"version\": 1", "\"version\": 99", 1);
+        let newer = text.replacen("\"version\": 2", "\"version\": 99", 1);
         assert!(Design::from_json(&newer).is_err());
+    }
+
+    #[test]
+    fn v1_files_load_as_v2_with_empty_new_parts() {
+        let v1 = r#"{"version": 1, "name": "old", "engine": "postgres", "schema": "app",
+            "tables": [{"id": 1, "schema": "app", "name": "t",
+              "columns": [{"id": 2, "name": "id", "type": "serial", "nullable": false, "pk": true}]}],
+            "next_id": 3}"#;
+        let d = Design::from_json(v1).unwrap();
+        assert_eq!(d.version, VERSION);
+        assert!(d.enums.is_empty() && d.groups.is_empty() && d.notes.is_empty());
+        assert!(d.tables[0].color.is_none() && d.tables[0].checks.is_empty());
+        let mut d2 = d.clone();
+        d2.enums.push(DEnum {
+            id: 3,
+            schema: "app".into(),
+            name: "mood".into(),
+            values: vec![DEnumValue {
+                name: "ok".into(),
+                note: None,
+            }],
+            pos: [1.0, 2.0],
+        });
+        d2.tables[0].color = Some("#3498db".into());
+        let back = Design::from_json(&d2.to_json()).unwrap();
+        assert_eq!(back, d2);
+        assert!(d2.to_json().contains("\"version\": 2"));
     }
 
     #[test]

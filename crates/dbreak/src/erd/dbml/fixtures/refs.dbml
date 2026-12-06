@@ -1,0 +1,61 @@
+// Relationships in all three forms (DBML docs).
+Table users {
+  id integer [pk]
+}
+
+Table posts {
+  id integer [primary key]
+  user_id integer [ref: > users.id] // many-to-one
+}
+
+Table reviews {
+  id integer [pk]
+  user_id integer
+}
+
+Table user_infos {
+  user_id integer [ref: - users.id]
+}
+
+Table merchants {
+  id integer
+  country_code varchar(2)
+  indexes {
+    (id, country_code) [pk]
+  }
+}
+
+Table merchant_periods {
+  id integer [pk]
+  merchant_id integer
+  country_code varchar(2)
+}
+
+Table products {
+  id integer [pk]
+  merchant_id integer
+}
+
+Table core.people {
+  id integer [pk]
+}
+
+Table blogging.articles {
+  id integer [pk]
+  person_id integer [ref: > core.people.id]
+}
+
+Table tags {
+  id integer [pk]
+}
+
+// Long form
+Ref reviews_user {
+  reviews.user_id > users.id
+}
+// Composite foreign key
+Ref: merchant_periods.(merchant_id, country_code) > merchants.(id, country_code)
+// Settings
+Ref: products.merchant_id > merchants.id [delete: cascade, update: no action]
+// Many-to-many
+Ref: posts.id <> tags.id

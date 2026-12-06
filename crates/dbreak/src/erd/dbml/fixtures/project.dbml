@@ -1,0 +1,20 @@
+// From the DBML docs: Project, schemas, aliases.
+Project project_name {
+  database_type: 'PostgreSQL'
+  Note: 'Description of the project'
+}
+
+Table core.user {
+  id integer [pk]
+}
+
+Table very_long_user_table as U {
+  id integer [pk]
+}
+
+Table posts {
+  id integer [primary key]
+  user_id integer
+}
+
+Ref: U.id < posts.user_id

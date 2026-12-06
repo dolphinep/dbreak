@@ -53,6 +53,8 @@ vt100 = "0.18.1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 bytes = "1"
 regex = "1"
+# X4: DBML lexer (ERD as code).
+logos = "0.16"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -1,0 +1,42 @@
+// Notes, sticky notes, table groups, colours, checks (DBML docs).
+Table merchants [headercolor: #3498DB] {
+  id int [pk]
+  name varchar
+  Note {
+    'Merchant accounts'
+  }
+}
+
+Table countries {
+  code int [pk]
+  name varchar [note: '''
+    Official name,
+    in English
+  ''']
+}
+
+Table wallets {
+  id integer [pk]
+  wealth integer
+  debt integer [check: `debt >= 0`]
+  checks {
+    `debt + wealth >= 0` [name: 'chk_positive_money']
+  }
+}
+
+TableGroup e_commerce [color: #345] {
+  merchants
+  countries
+  Note: 'Contains tables that are related to e-commerce system'
+}
+
+Note single_line_note {
+  'This is a single line note'
+}
+
+Note multiple_lines_note [color: #f0c] {
+'''
+  This is a multiple lines note
+  This string can spans over multiple lines.
+'''
+}

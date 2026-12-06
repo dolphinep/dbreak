@@ -1,0 +1,17 @@
+// Column settings and default values (DBML docs).
+Table buildings {
+  id integer [ pk, unique, default: 123, note: 'Number' ]
+  address varchar(255) [unique, not null, note: 'to include unit number']
+}
+
+Table users {
+  id integer [primary key]
+  username varchar(255) [not null, unique]
+  full_name varchar(255) [not null]
+  gender varchar(1) [not null]
+  source varchar(255) [default: 'direct']
+  created_at timestamp [default: `now()`]
+  rating integer [default: 10]
+  balance "double precision" [null]
+  Note: 'Stores user data'
+}
