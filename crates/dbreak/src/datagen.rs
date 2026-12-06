@@ -712,7 +712,11 @@ fn value(c: &ColPlan, i: usize, r: &mut Rng, d: &dyn Dialect) -> String {
                 rand_fn(d.engine())
             )
         }
-        Gen::IntRange { min, max } => r.range(*min, *max).to_string(),
+        Gen::IntRange { min, max } => {
+            let v = r.range(*min, *max).to_string();
+            // A number for a text column (postcodes) is written as text.
+            if textual(&c.ty) { text(v) } else { v }
+        }
         Gen::DecRange { min, max, scale } => {
             let v = min + (max - min) * r.unit();
             format!("{v:.*}", *scale as usize)
@@ -726,6 +730,14 @@ fn value(c: &ColPlan, i: usize, r: &mut Rng, d: &dyn Dialect) -> String {
         }
         Gen::Const(v) => text(v.clone()),
     }
+}
+
+/// A text-like column type (`text`, `varchar(…)`, `char(2)`, `clob` …).
+fn textual(ty: &str) -> bool {
+    let t = ty.to_ascii_lowercase();
+    ["char", "text", "clob", "string"]
+        .iter()
+        .any(|w| t.contains(w))
 }
 
 /// Rows of this table may collide on a key built from picked values.
@@ -1240,6 +1252,19 @@ mod tests {
         // Junction / composite-key tables skip conflicting rows.
         assert!(s.contains("insert into shop.product_categories (product_id, category_id) values"));
         assert!(s.contains("'cancelled'") || s.contains("'shipped'") || s.contains("'new'"));
+        // postcode is text: its number is quoted.
+        let addr = s
+            .lines()
+            .skip_while(|l| !l.starts_with("insert into shop.addresses"))
+            .nth(1)
+            .expect("row");
+        assert!(
+            addr.trim_end_matches([',', ')'])
+                .split(", ")
+                .nth(3)
+                .is_some_and(|v| v.starts_with('\'')),
+            "{addr}"
+        );
         if let Ok(path) = std::env::var("DBREAK_GEN_OUT") {
             std::fs::write(path, &s).expect("write script");
         }

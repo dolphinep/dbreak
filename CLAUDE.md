@@ -194,6 +194,29 @@ hard-code a colour: add a role to the theme tables (and every preset via the gen
 `theme-editor` (nothing saved), `welcome` (ignores PG*), `cheat-sheet` → `x2-*.png`; `v1-shell-light`, `x2-catppuccin`,
 `x2-dracula` = `DBREAK_AUTORUN=1` + `DBREAK_THEME=dbreak-light|catppuccin-mocha|dracula`. Demo / screenshot runs never read
 or write `~/.config/dbreak/themes`.
+X6 (editor + data 2): `crates/dbreak/src/parsecheck.rs` (pure: `sqlparser` per console dialect on every finished statement,
+`:name` params masked, the statement under the caret skipped until it ends with `;`; non-core statements = "unsupported
+by parser" notes) + `crates/dbreak/src/app/parse_check.rs` (debounced 400 ms background pass via `logging::spawn`,
+squiggles / gutter dots / message after the line, Problems rows; advisory only — never consulted before Run) ·
+`crates/dbreak/src/snippets.rs` (pure: built-ins, `~/.config/dbreak/snippets.toml` (written from `TEMPLATE` when missing,
+only in persist mode) + the workspace `snippets.toml`, merged by prefix + scope `sql` / `dbml`; items in the X1 popup as
+`Kind::Snippet`; format in `docs/SNIPPETS.md`) · postfix completions in `suggest.rs` (`.count` / `.ins` / `.desc` on
+tables, `.in` / `.null` / `.notnull` / `.like` on columns) · `crates/dbreak/src/erd/structure.rs` (pure: live table as a
+W3a design, edits, pending DDL + CHECK add / drop) + `crates/dbreak/src/app/structure.rs` (Data | Structure switch on
+explorer tables, Apply = guard + lint + `ConfirmWhat::ApplyStructure` + `Request::ApplyDdl`) · explorer groups routines /
+sequences / triggers (`RoutineInfo.table`, Show DDL) · grid Copy as IN list / WHERE (`export::in_list`, `where_clause`) ·
+`crates/dbreak/src/plangraph.rs` (pure: left-to-right plan layout sized by own cost / time, hot path, `diff` of two plans)
++ `crates/dbreak/src/app/plan_graph.rs` (Tree | Graph | Compare, camera = `erd::canvas::Canvas` via `set_view`, pinned
+plan per console in `Console.pinned_plan`) · pager `Nav::More` (Fetch more appends the next page, `ResultTab.append_next`)
++ catalog row estimate · header menu Load distinct values (`distinct_cache`, 5 min) · `crates/dbreak/src/datagen.rs`
+(pure: `GenPlan` / `Gen`, `auto` from names / types / enums / CHECKs, seeded SplitMix64, FK picks as `(select … order by
+random() limit 1)`, conflict-skipping insert forms, `script` in FK order, `ai_prompt` / `from_reply` / `apply_choices`)
++ `crates/dbreak/src/app/datagen_win.rs` (Generate data window: explorer table menu + ERD Design menu, preview from 3 rows
+per table, Open in console / Save .sql / Apply = guard + lint + `ConfirmWhat::ApplyGenerated` + one `ApplyDdl`
+transaction; the Assistant's `{"generators": …}` reply only gets an "Apply generators" button). Demos `structure`
+(→ `x6-structure.png`, nothing applied), `explain-graph` / `explain-compare` (EXPLAIN ANALYZE of SELECTs →
+`x6-explain.png`, `x6-explain-compare.png`), `generator` (window only → `x6-generator.png`), `fetch-more` (→
+`x6-fetch-more.png`); all read-only. `demo/seed-x6.sql` (a CHECK + trigger on `shop.orders`) is loaded by `up.sh`.
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
@@ -252,7 +275,7 @@ tab, quick asks, settings, demos) · `crates/dbreak/src/app/mcp.rs` (in-app MCP 
 `AiProvider` trait + job thread, `claude.rs` Messages API SSE, `ollama.rs`, `fake.rs` canned demo replies,
 `context.rs` schema summary under a token budget) · `crates/dbreak/src/mcp/` (V6: `tools.rs` pure tool layer + read-only check,
 `backend.rs` read-only driver sessions, `server.rs` rmcp handler + stdio + HTTP) ·
-`crates/dbreak/src/view.rs` (sort comparator, filter chips → WHERE) · `crates/dbreak/src/driver/` (V5: `mod.rs` = the `Driver` /
+`crates/dbreak/src/view.rs` (sort comparator, filter chips → WHERE) · X6: `parsecheck.rs`, `snippets.rs`, `plangraph.rs`, `datagen.rs` (pure) + `app/parse_check.rs`, `app/structure.rs`, `app/plan_graph.rs`, `app/datagen_win.rs` · `crates/dbreak/src/driver/` (V5: `mod.rs` = the `Driver` /
 `Dialect` traits, request/response protocol, worker thread, `PageBuilder`, generic submit; `postgres.rs`
 tokio-postgres; `sqlite.rs` rusqlite on spawn_blocking; `mysql.rs` mysql_async — each: dialect, connect,
 introspection, run, export, cancel, read-only; new engine = a new `Kind` + one file here) · `crates/dbreak/src/workspace.rs` (DataSource, workspace.toml,

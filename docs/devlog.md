@@ -1,5 +1,152 @@
 # DBreak devlog (DataFastz until 5 Dec 2026)
 
+## X6 — editor + data, round 2 (Dec 2026)
+
+Goal: the daily-use gaps left after X1 — see a typo before running it,
+type less, read a plan without squinting at a table, and fill a fresh
+schema with believable rows.
+
+Commits (code repo):
+- parse errors + snippets: `1a76a72`
+- Structure tab, explorer extras, Copy as: `cc7be39`
+- explain graph + compare plans: `847c7fc`
+- fetch more, distinct values, data generator: `659081f`
+- docs: this one
+
+### Parse check: advisory, never a gate
+
+`sqlparser` 0.64 (already in the tree since X5) parses every *finished*
+statement: one followed by `;`, or one the caret is not in. The statement
+being typed is skipped, otherwise the line you are writing is red all the
+time. The pass runs 400 ms after the last edit on a `logging::spawn`
+thread; a result whose key (text + dialect + caret line) is stale is
+dropped. Errors map sqlparser's `Line / Column` (1-based, in chars) back to
+byte offsets, which matters for Thai string literals.
+
+`:name` parameters are masked as `0` padded to the same length before
+parsing, so offsets stay put.
+
+**Dialect gaps seen on the demo SQL** (all 7 seed files run through the
+checker; every gap shows as a faint "unsupported by parser" note, none as
+an error):
+- `seed.sql` (a `pg_dump`): psql meta-commands `\restrict` / `\unrestrict`,
+  `ALTER SEQUENCE … OWNED BY` ("expected one of VIEW or … TABLE"), and the
+  data lines of `COPY … FROM stdin` (the splitter hands them over as
+  statements). 7 notes in 30 statements.
+- `seed-mysql.sql`: `analyze table a, b, c` — the MySQL dialect takes one
+  table only.
+- `seed-sqlite.sql`: `pragma foreign_keys = on` ("expected a concrete
+  value, found: on").
+- `seed-erd.sql`, `seed-w2c.sql`, `seed-w4b.sql`, `seed-x6.sql`: clean
+  (the plpgsql function body in `seed-x6.sql` parses as a dollar string).
+- Not a gap but a surprise: `select * fro` is valid SQL (`fro` is an
+  alias), so the tests use `select * from where`.
+
+Hence the rule: only select / with / insert / update / delete / values /
+truncate and create / drop / alter of table / index / view / schema can be
+*errors*; a failure anywhere else is the parser's problem, not yours.
+
+### Snippets
+
+Built-ins + `~/.config/dbreak/snippets.toml` + the old workspace file,
+merged by prefix and scope (`sql` / `dbml`). They ride the X1 popup
+(`Kind::Snippet`, weight 840, exact prefix +2000) instead of a second
+popup, and reuse the X1 placeholder engine (`${1:x}`, `$0`, Tab stops).
+Postfix words (`orders.count`, `o.status.in`) are suggestions too, so they
+need no new key handling. Format: `docs/SNIPPETS.md`.
+
+### Plan graph
+
+First try was top-down (like most plan viewers). In the result pane —
+wide and about 450 px tall — a 6-node plan fitted at 44 % zoom and every
+label was too small to draw. Left-to-right (depth = column) fits the same
+plan at 62 % with readable text, so the layout turned 90°: leaves stack
+down, a parent is centred on its children, box *height* grows with
+`sqrt(share)` where share = the node's own time (ANALYZE) or own cost.
+
+The camera is the ERD canvas's (`zoom_by`, `fit`, `world_to_screen`); the
+only change there is `Canvas::set_view(rect)`, so the camera works without
+the ERD painter. MySQL's ANALYZE tree reports time per loop: the hot path
+multiplies by `loops` (400 loops × 0.002 ms beats one 0.4 ms scan, which
+a test pins). SQLite's `EXPLAIN QUERY PLAN` has no costs, so Graph is
+disabled there with a tooltip instead of drawing equal boxes.
+
+Compare matches nodes by child position, not by label: a Seq Scan that
+became an Index Scan is one "changed" row, which is the thing you want to
+see. The first table overflowed the pane (11 columns); deltas now sit in
+the same cell as the value.
+
+### Data generator design
+
+- **Pure core, design as input.** `datagen.rs` takes a W3a `Design`, so
+  "from a real table" (live schema → `Design::from_schema` + live CHECKs)
+  and "from an ERD design" are the same code. Nothing in it touches a
+  database.
+- **Generators chosen by rules**, in order: identity / serial / `nextval`
+  default → skip; single-column FK → FK pick; enum type, MySQL `enum(…)`,
+  or a CHECK list (`in (…)`, PostgreSQL's rewritten `= any (array[…])`) →
+  enum pick; then type (uuid, bool, date, timestamp, json); then name
+  (`email`, `phone`, `first_name`, `city`, `price`, `qty`, `postcode` …);
+  then lorem. Number ranges are clamped to CHECK bounds (`between`, `>=`,
+  `<=`, `>`).
+- **FK picks are subqueries**, `(select id from shop.customers order by
+  random() limit 1)`, not values we remember. Parents inserted earlier in
+  the same transaction count, and serial keys need no guessing. Cost:
+  one sort of the parent per row — fine for test data sizes, slow on a
+  million-row parent (noted, not solved).
+- **Collisions** (junction tables, unique FKs) use the engine's
+  skip-conflicts form instead of retry logic.
+- **Determinism:** SplitMix64 seeded from the window (default 42), so a
+  script can be regenerated exactly. Unique text columns get the row number
+  appended; e-mails always carry it.
+- **AI is optional and passive:** the prompt lists columns, types, FKs and
+  the allowed generator names; the reply's `{"generators": {…}}` block is
+  parsed and offered as "Apply generators". Unknown names and FK picks on
+  non-FK columns are dropped. Demo runs answer from `FakeProvider`.
+- **Apply** = prod guard → linter findings in the confirmation →
+  `Request::ApplyDdl` with `transactional: true` (also on MySQL: these are
+  INSERTs, not DDL), so a failure rolls everything back.
+
+### Timings (debug build, M-series Mac)
+
+- Parse check of the 14,700-line `pg_dump` seed: ~0.15 s (off the UI
+  thread); a normal console is a few ms.
+- Script for the whole demo `shop` schema, 12 tables × 10,000 rows:
+  ~0.36 s, 13.6 MB of SQL. The window therefore previews from 3 rows per
+  table and counts the rest arithmetically; the full script is built only
+  for Open in console / Save / Apply.
+- The 12-table × 20-row script, run inside `BEGIN … ROLLBACK` on the demo
+  PostgreSQL: all statements pass (420 orders, 270 reviews, 79 of 80
+  product_categories rows after conflicts).
+
+### What broke
+
+- `gen` is a reserved word in edition 2024: the column field is `how`.
+- The first CHECK-list match used `contains("paid")` on the expression, so
+  a boolean column `paid` became an enum pick of the status values. The
+  column must now appear as a word outside the quoted literals.
+- The live run failed twice before passing: `orders_status_known`
+  (the test design had no CHECKs until `seed-x6.sql` was added) and
+  `reviews.stars between 1 and 5` (fixed by clamping ranges to CHECKs).
+- A number generated for a text column (`postcode`) was written bare; the
+  database cast it, but the script read wrong. Textual columns now get
+  quoted numbers.
+- The Structure tab's columns ran under the Pending DDL pane until the
+  pane moved into a right side panel.
+- `ai_send_as` was private to the assistant module; the generator needed
+  it, so it is `pub(super)` now.
+
+### Not done
+
+- PlantUML export (Mermaid exists since X4).
+- Triggers are read-only (Show DDL); SQLite CHECK changes need a table
+  rebuild and are shown, not run.
+- Fetch more re-runs the paged query (`offset`) rather than keeping a
+  server cursor open between clicks; a cursor would hold a transaction
+  open on the console session.
+- Generator: no per-row correlation (an order's `placed_at` after its
+  customer's `created_at`), no composite FKs (left to lorem / ranges).
+
 ## X5 — ERD E3: migration folders + schema timeline (Dec 2026)
 
 Goal (owner, 6 Dec: "ERD design: support import by SQL file (migration

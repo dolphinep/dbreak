@@ -9,6 +9,13 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X6 — docs
+- `docs/SNIPPETS.md` (snippet files, placeholders, built-ins, postfix
+  completions); README features + X6 screenshots; `docs/PLAN.md` X6 row;
+  devlog (parser gaps on the demo SQL, generator design, timings).
+- Generator: numbers for text columns (postcodes) are quoted; the preview
+  is built from 3 rows per table (a 120k-row plan took ~0.36 s per edit).
+
 ### X6 — data: fetch more, distinct values, data generator
 - Pager: `Fetch N more` appends the next page under the loaded rows (the
   grid is row-virtualised, so a few thousand rows stay smooth); off while

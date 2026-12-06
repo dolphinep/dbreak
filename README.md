@@ -22,16 +22,29 @@ at a time.
   workspaces.
 - **Console:** context-aware suggestions (scope with aliases / CTEs /
   subqueries, join conditions from foreign keys, real column values),
-  snippets with `${1:x}` placeholders, SQL formatter, multi-caret, editing
-  commands, `:name` parameters, history with favorites, a keymap you can
-  change.
+  snippets with `${1:x}` placeholders and postfix completions
+  (`orders.count`, `status.in`; your own in `snippets.toml`,
+  `docs/SNIPPETS.md`), parse errors underlined as you type (advice only,
+  Run is never blocked), SQL formatter, multi-caret, editing commands,
+  `:name` parameters, history with favorites, a keymap you can change.
+- **Plans:** Explain / Explain analyze as a tree or a graph (boxes sized by
+  cost or time, hot path in red, zoom and pan), pin a plan and compare the
+  next run node by node (PostgreSQL, MySQL; SQLite as a tree).
 - **Data grid:** staged edits submitted in one transaction, sort, a filter
   row with a small mini-language and a value picker, filter chips and a
   WHERE bar with the same suggestions, transpose and Record view, editors by
   column type, JSON tree, foreign-key navigation, pinned columns, selection
   aggregates, paste from a spreadsheet, column statistics, charts, export
-  (CSV, JSON, Excel, SQL …) and import from CSV.
-- **Schema:** explorer with right-click menus, DDL view, ER diagram and
+  (CSV, JSON, Excel, SQL …) and import from CSV, Copy as `IN (…)` / WHERE,
+  Fetch more (append the next page) with the catalog's row estimate,
+  cached distinct values per column. **Data generator:** test rows for a
+  table or a whole ERD design, generators picked from names, types, enums
+  and CHECKs (or by the assistant), INSERT batches in foreign-key order,
+  previewed before anything runs.
+- **Schema:** explorer with right-click menus (routines, sequences and
+  triggers per schema), a Data | Structure switch on tables (columns,
+  indexes, foreign keys, checks, triggers; edits become pending DDL applied
+  through the confirmation), DDL view, ER diagram and
   relationship graph, ERD Design mode with DDL per dialect (click a line's
   `1:N` label to change cardinality, required, on delete, columns, or make
   it many-to-many), find the join path between two tables, design lint,
@@ -61,6 +74,14 @@ at a time.
 ![The theme editor: a copy of DBreak Dark previewing live, with contrast badges](docs/screenshots/x2-theme-editor.png)
 
 ![Results with a chart view](docs/screenshots/w4-chart.png)
+
+![An Explain analyze plan as a graph: the hot path in red, a full scan in yellow](docs/screenshots/x6-explain.png)
+
+![Compare plans: the pinned plan beside the latest run, changes per node in %](docs/screenshots/x6-explain-compare.png)
+
+![Generate data for shop.orders and its parents: generators per column and the script preview](docs/screenshots/x6-generator.png)
+
+![The Structure tab of shop.orders with four pending changes](docs/screenshots/x6-structure.png)
 
 ![The filter row: contains, a range and a comparison, applied on the server](docs/screenshots/x1-filter-row.png)
 
@@ -156,6 +177,7 @@ and `docs/PLAN.md` for what is next.
 - `docs/THEMES.md` — theme file format, tokens, VS Code import, preset licences.
 - `docs/DBML.md` — ERD as code: supported DBML, mapping to SQL per dialect.
 - `docs/MIGRATIONS.md` — migration folders, timeline, export, what is ignored.
+- `docs/SNIPPETS.md` — snippet files, placeholders, built-ins, postfix completions.
 - `docs/devlog.md` — the build diary behind the videos.
 
 ## Fonts

@@ -17,6 +17,8 @@ use crate::ui::tokens::semibold;
 
 /// Lines of the script shown in the preview.
 const PREVIEW_LINES: usize = 60;
+/// Rows per table in the preview.
+const PREVIEW_ROWS: usize = 3;
 
 pub(super) struct GenWin {
     pub plan: GenPlan,
@@ -225,17 +227,31 @@ impl DBreakApp {
         };
         let d = self.generator_dialect(&g.source_id);
         if g.dirty {
-            let text = datagen::script_text(&g.plan, d);
-            let stmts = datagen::script(&g.plan, d);
-            g.stats = (stmts.iter().map(|s| s.rows).sum(), stmts.len());
-            g.preview = text
+            // The preview is built from a few rows per table only (a 100k-row
+            // plan takes ~0.3 s to write in a debug build); the counts are
+            // arithmetic.
+            let batch = g.plan.batch.max(1);
+            g.stats = g
+                .plan
+                .tables
+                .iter()
+                .filter(|t| t.include)
+                .fold((0, 0), |(r, s), t| (r + t.rows, s + t.rows.div_ceil(batch)));
+            let mut head = g.plan.clone();
+            for t in &mut head.tables {
+                t.rows = t.rows.min(PREVIEW_ROWS);
+            }
+            head.batch = PREVIEW_ROWS;
+            let body: String = datagen::script(&head, d)
+                .iter()
+                .map(|s| format!("{};\n", s.sql))
+                .collect();
+            g.preview = body
                 .lines()
                 .take(PREVIEW_LINES)
                 .collect::<Vec<_>>()
                 .join("\n");
-            if text.lines().count() > PREVIEW_LINES {
-                g.preview.push_str("\n-- …");
-            }
+            g.preview.push_str("\n-- … (the first rows of each table)");
             g.dirty = false;
         }
         let p = crate::ui::tokens::pal_ctx(ctx);
