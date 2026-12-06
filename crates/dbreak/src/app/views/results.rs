@@ -357,7 +357,12 @@ impl DBreakApp {
                 } else {
                     table::ViewMode::Grid
                 };
-                let page_for_export = t.page.clone().expect("checked");
+                // X9 (2): only the columns (this cloned the whole page, every frame).
+                let page_columns = t
+                    .page
+                    .as_ref()
+                    .map(|pg| pg.columns.clone())
+                    .unwrap_or_default();
                 let view_rows = grid::display_rows(t, !server);
                 let filters_active = !t.chips.is_empty()
                     || matches!(&t.source, Source::Table { filter, .. } if !filter.trim().is_empty());
@@ -631,7 +636,7 @@ impl DBreakApp {
                         ui.menu_button(w::icon_text(icon::COLUMNS), |ui| {
                             ui.label(RichText::new("columns").size(FS_SMALL).color(p.text_faint));
                             let hidden = t.hidden_col();
-                            for (i, c) in page_for_export.columns.iter().enumerate() {
+                            for (i, c) in page_columns.iter().enumerate() {
                                 if Some(i) == hidden {
                                     continue;
                                 }
@@ -726,8 +731,10 @@ impl DBreakApp {
                 t.show_stats = stats_open;
                 match mode {
                     table::ViewMode::Chart => {
-                        if t.chart.is_none() {
-                            t.chart = Some(chart::ChartView::guess(&page_for_export));
+                        if t.chart.is_none()
+                            && let Some(pg) = t.page.as_ref()
+                        {
+                            t.chart = Some(chart::ChartView::guess(pg));
                         }
                         t.record_view = false;
                         t.transpose = false;

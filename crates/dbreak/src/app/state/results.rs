@@ -114,6 +114,18 @@ pub(super) struct Editing {
     pub(super) popup: Option<egui::Rect>,
 }
 
+/// X9 (2): what `grid::display_rows` depends on.
+#[derive(PartialEq)]
+pub(super) struct ViewKey {
+    pub(super) generation: u64,
+    pub(super) rows: usize,
+    pub(super) client: bool,
+    pub(super) sort: Vec<view::SortKey>,
+    pub(super) chips: Vec<view::Chip>,
+    pub(super) inserted_after: Vec<Option<usize>>,
+    pub(super) inserted: usize,
+}
+
 #[derive(Default)]
 pub(super) struct ResultTab {
     /// X6: Data / Structure side of a table opened from the explorer.
@@ -201,6 +213,10 @@ pub(super) struct ResultTab {
     /// X1: aggregates of the selected cells (more than one) for the status
     /// bar, and the hash of what they were computed from.
     pub(super) sel_stats: Option<(u64, view::SelStats)>,
+    /// X9 (2): display order of the rows (client sort / filter / staged
+    /// inserts), rebuilt only when one of its inputs changes; see
+    /// `grid::display_rows`.
+    pub(super) view_cache: std::cell::RefCell<Option<(ViewKey, std::rc::Rc<Vec<usize>>)>>,
     /// X1: the next clipboard paste becomes new rows (⌘⇧V asked for it).
     pub(super) paste_new_rows: bool,
     /// X1: the suggestion popup of the WHERE input, and the value-cache

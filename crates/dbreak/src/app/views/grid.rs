@@ -289,10 +289,33 @@ pub(super) fn plan_view(ui: &mut egui::Ui, t: &ResultTab, compact: bool) {
 /// added under. Indices are *data* rows (`page.rows` index, then
 /// `n_db + k` for the k-th staged insert), so staged edits keyed by data row
 /// survive any sort.
-pub(super) fn display_rows(t: &ResultTab, client: bool) -> Vec<usize> {
+/// X9 (2): cached per tab: the order is rebuilt only when the rows, the
+/// sort, the chips or the staged inserts change (it used to be rebuilt every
+/// frame, O(rows) with a hash set).
+pub(super) fn display_rows(t: &ResultTab, client: bool) -> std::rc::Rc<Vec<usize>> {
     let Some(page) = &t.page else {
-        return Vec::new();
+        return std::rc::Rc::new(Vec::new());
     };
+    let key = ViewKey {
+        generation: page.rows.generation(),
+        rows: page.rows.len(),
+        client,
+        sort: t.sort.clone(),
+        chips: t.chips.clone(),
+        inserted_after: t.pending.inserted_after.clone(),
+        inserted: t.pending.inserted.len(),
+    };
+    if let Some((k, v)) = t.view_cache.borrow().as_ref()
+        && *k == key
+    {
+        return v.clone();
+    }
+    let v = std::rc::Rc::new(build_display_rows(t, page, client));
+    *t.view_cache.borrow_mut() = Some((key, v.clone()));
+    v
+}
+
+fn build_display_rows(t: &ResultTab, page: &Page, client: bool) -> Vec<usize> {
     let n_db = page.rows.len();
     let kinds: Vec<Kind> = page.columns.iter().map(|c| Kind::from(c.kind)).collect();
     let mut base: Vec<usize> = if client && !t.sort.is_empty() {
@@ -304,6 +327,10 @@ pub(super) fn display_rows(t: &ResultTab, client: bool) -> Vec<usize> {
         let idx = |name: &str| page.columns.iter().position(|c| c.name == name);
         base.retain(|&r| view::row_passes(page.rows.row(r), &t.chips, idx, &kinds));
     }
+    let n_ins = t.pending.inserted.len();
+    if n_ins == 0 {
+        return base;
+    }
     let anchors = &t.pending.inserted_after;
     let shown: HashSet<usize> = base.iter().copied().collect();
     let anchor_of = |k: usize| {
@@ -313,7 +340,6 @@ pub(super) fn display_rows(t: &ResultTab, client: bool) -> Vec<usize> {
             .flatten()
             .filter(|a| shown.contains(a))
     };
-    let n_ins = t.pending.inserted.len();
     let mut out = Vec::with_capacity(base.len() + n_ins);
     out.extend(
         (0..n_ins)
@@ -2385,7 +2411,16 @@ fn sel_stats(
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (rows.clone(), cols.clone(), view, vis).hash(&mut h);
+        // X9 (2): the display order is cached (same allocation while it is
+        // unchanged), so its address stands for it; hashing it was O(rows).
+        (
+            rows.clone(),
+            cols.clone(),
+            view.as_ptr() as usize,
+            view.len(),
+            vis,
+        )
+            .hash(&mut h);
         (&t.pending.cells, &t.pending.inserted).hash(&mut h);
         (page.rows.generation(), page.rows.len()).hash(&mut h);
         h.finish()

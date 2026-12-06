@@ -15,8 +15,13 @@
 //!   the owner is running it). `--bin <path>` shoots with an existing
 //!   binary (no build), `--timeout <secs>` (default 120) per shot; a failed
 //!   shot is reported and the rest still run.
+//! - `bench [--bin <path> | --debug] [--quick] [--runs <n>]`: the
+//!   `BENCHMARKS.md` numbers (launch, idle RSS, 100k / 1M rows, frame CPU,
+//!   sizes) as a table; see `bench.rs`.
 
 #![expect(clippy::print_stdout, reason = "a CLI that reports on stdout")]
+
+mod bench;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -276,9 +281,10 @@ fn main() -> ExitCode {
         Some("shots") => shots(&args[1..]),
         Some("dist") => dist(&args[1..]),
         Some("crate-graph") => crate_graph(),
+        Some("bench") => bench::bench(&args[1..]),
         _ => {
             println!(
-                "usage: cargo xtask check\n       cargo xtask shots [--run (<mode>… | --all)] [--out <dir>] [--debug | --bin <path>] [--timeout <secs>]\n       cargo xtask dist [--bin <path>]\n       cargo xtask crate-graph"
+                "usage: cargo xtask check\n       cargo xtask shots [--run (<mode>… | --all)] [--out <dir>] [--debug | --bin <path>] [--timeout <secs>]\n       cargo xtask dist [--bin <path>]\n       cargo xtask crate-graph\n       cargo xtask bench [--bin <path> | --debug] [--quick] [--runs <n>]"
             );
             Err("unknown task".into())
         }

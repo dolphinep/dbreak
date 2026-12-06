@@ -47,6 +47,9 @@ pub(super) struct Bench {
     frames: u32,
     opened: bool,
     first_result: bool,
+    /// X9 (2): `BENCH_FETCH` reached; `BENCH_FRAMES` then samples frames
+    /// with that many rows loaded.
+    fetched: bool,
     next_report: usize,
     done: bool,
 }
@@ -86,7 +89,9 @@ impl DBreakApp {
         }
         self.bench.frames += 1;
         ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        let waiting_for_rows = self.bench.fetch.is_some() && !self.bench.fetched;
         if let Some(n) = self.bench.frame_target
+            && !waiting_for_rows
             && (self.bench.first_result || (self.bench.table.is_none() && self.bench.frames > 30))
         {
             self.frame_sample(ctx, n, cpu);
@@ -144,11 +149,18 @@ impl DBreakApp {
             self.bench.next_report += 100_000;
         }
         if loaded >= target || !more {
+            let bytes = page.rows.heap_bytes();
             eprintln!(
                 "dbreak bench: done, {loaded} rows loaded {} ms after start (idle now; read the RSS and kill me)",
                 since_start_ms()
             );
-            self.bench.done = true;
+            eprintln!(
+                "dbreak bench: row store {bytes} bytes on the heap = {} bytes per row (lanes {:?})",
+                bytes / page.rows.len().max(1),
+                page.rows.lane_kinds()
+            );
+            self.bench.fetched = true;
+            self.bench.done = self.bench.frame_target.is_none();
             return;
         }
         self.consoles[ci].tabs[i].append_next = true;
