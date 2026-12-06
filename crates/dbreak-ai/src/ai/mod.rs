@@ -23,11 +23,15 @@ pub mod fake;
 pub mod index_advice;
 pub mod inline;
 pub mod ollama;
+pub mod openai;
 
 /// Keychain account of the Anthropic API key (service `dbreak`).
 pub const ANTHROPIC_KEY_ID: &str = "ai-anthropic-api-key";
 pub const DEFAULT_CLAUDE_MODEL: &str = "claude-sonnet-5-5";
 pub const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
+/// X9 (4): keychain account of the OpenAI-compatible server's key (same
+/// rules as the Anthropic key: never in settings.json).
+pub const OPENAI_KEY_ID: &str = "ai-openai-compatible-api-key";
 
 /// Which backend answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -36,6 +40,9 @@ pub enum ProviderKind {
     #[default]
     Claude,
     Ollama,
+    /// X9 (4): any `/v1/chat/completions` server (`"openai"` in settings).
+    #[serde(rename = "openai")]
+    OpenAi,
 }
 
 /// Assistant settings, saved in the workspace's `settings.json` (never the key).
@@ -56,6 +63,11 @@ pub struct AiSettings {
     pub max_rounds: usize,
     /// X9 (4): tokens (input + output, all rounds) per question.
     pub token_budget: u64,
+    /// X9 (4): OpenAI-compatible server: base URL (`…/v1` or the host).
+    pub openai_url: String,
+    pub openai_model: String,
+    /// X9 (4): try tool calling there; turned off by a 400 about tools.
+    pub openai_tools: bool,
 }
 
 impl Default for AiSettings {
@@ -70,6 +82,9 @@ impl Default for AiSettings {
             agent_tools: true,
             max_rounds: agent::MAX_ROUNDS,
             token_budget: agent::TOKEN_BUDGET,
+            openai_url: String::new(),
+            openai_model: String::new(),
+            openai_tools: true,
         }
     }
 }

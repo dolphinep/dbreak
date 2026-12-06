@@ -146,6 +146,19 @@ impl DBreakApp {
                 url: self.ai.ollama_url.trim().to_owned(),
                 model: self.ai.ollama_model.trim().to_owned(),
             })),
+            ProviderKind::OpenAi => {
+                if self.ai.openai_url.trim().is_empty() || self.ai.openai_model.trim().is_empty() {
+                    return Err(
+                        "OpenAI-compatible: set the base URL and the model in Settings → AI".into(),
+                    );
+                }
+                Ok(Box::new(ai::openai::OpenAi {
+                    base_url: self.ai.openai_url.trim().to_owned(),
+                    model: self.ai.openai_model.trim().to_owned(),
+                    key: self.secrets.get(ai::OPENAI_KEY_ID).unwrap_or_default(),
+                    tools: self.ai.openai_tools,
+                }))
+            }
         }
     }
 
@@ -157,6 +170,7 @@ impl DBreakApp {
         match self.ai.provider {
             ProviderKind::Claude => self.ai.claude_model.clone(),
             ProviderKind::Ollama => format!("ollama · {}", self.ai.ollama_model),
+            ProviderKind::OpenAi => format!("openai-compatible · {}", self.ai.openai_model),
         }
     }
 
@@ -412,6 +426,7 @@ impl DBreakApp {
             return;
         };
         let mut finished = false;
+        let mut tools_off = false;
         let mut tool_log: Vec<String> = Vec::new();
         let demo_open = self.demo.as_deref() == Some("assistant-tools");
         let mut events = Vec::new();
@@ -451,7 +466,14 @@ impl DBreakApp {
                         c.out = Some(out);
                     }
                 }
-                AiEvent::Note(n) => m.notes.push(n),
+                AiEvent::Note(n) => {
+                    // X9 (4): a 400 about tools from an OpenAI-compatible
+                    // server turns its tool calling off (Settings shows it).
+                    if n.starts_with("tools off") && self.ai.provider == ProviderKind::OpenAi {
+                        tools_off = true;
+                    }
+                    m.notes.push(n);
+                }
                 AiEvent::Done { usage, ms } => {
                     m.usage = Some(usage);
                     m.ms = Some(ms);
@@ -484,6 +506,13 @@ impl DBreakApp {
         // Every tool call shows in Output too.
         for l in tool_log {
             self.log(l, false);
+        }
+        if tools_off && self.ai.openai_tools {
+            self.ai.openai_tools = false;
+            self.log(
+                "assistant: this OpenAI-compatible server has no tool calling: turned off (Settings → AI)",
+                false,
+            );
         }
         if let Some((line, is_err)) = last {
             self.log(line, is_err);
@@ -976,6 +1005,11 @@ impl DBreakApp {
                 ProviderKind::Ollama,
                 format!("{}  Ollama (local)", icon::ROBOT),
             );
+            ui.selectable_value(
+                &mut self.ai.provider,
+                ProviderKind::OpenAi,
+                format!("{}  OpenAI-compatible", icon::PLUGS_CONNECTED),
+            );
         });
         ui.add_space(S1);
         match self.ai.provider {
@@ -1005,20 +1039,7 @@ impl DBreakApp {
                     {
                         let key = std::mem::take(&mut self.assistant.key_draft);
                         let where_ = self.secrets.set(ai::ANTHROPIC_KEY_ID, key.trim());
-                        self.assistant.key_note = Some(match where_ {
-                            crate::secrets::Stored::Keychain => "saved in the OS keychain".into(),
-                            crate::secrets::Stored::File => {
-                                "saved in the master password file".into()
-                            }
-                            crate::secrets::Stored::Pending => {
-                                "kept in memory; saved once the master password file is unlocked"
-                                    .into()
-                            }
-                            crate::secrets::Stored::Session => {
-                                "kept for this session only (no keychain)".into()
-                            }
-                            crate::secrets::Stored::Nothing => "removed".into(),
-                        });
+                        self.assistant.key_note = Some(stored_note(where_));
                     }
                 });
                 ui.horizontal(|ui| {
@@ -1081,6 +1102,62 @@ impl DBreakApp {
                         .as_deref()
                         .unwrap_or("runs on this machine; works offline"),
                 ));
+            }
+            ProviderKind::OpenAi => {
+                ui.label(dim("Base URL"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.ai.openai_url)
+                        .hint_text("http://127.0.0.1:1234/v1  (…/v1/chat/completions is called)")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label(dim("Model"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.ai.openai_model)
+                        .hint_text("the model name the server expects")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label(dim("API key (optional)"));
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.assistant.key_draft)
+                            .password(true)
+                            .hint_text(
+                                "bearer key, if the server wants one (stored in the keychain)",
+                            )
+                            .desired_width(ui.available_width() - 60.0),
+                    );
+                    if ui
+                        .add_enabled(
+                            !self.assistant.key_draft.trim().is_empty(),
+                            egui::Button::new("Save"),
+                        )
+                        .clicked()
+                    {
+                        let key = std::mem::take(&mut self.assistant.key_draft);
+                        let where_ = self.secrets.set(ai::OPENAI_KEY_ID, key.trim());
+                        self.assistant.key_note = Some(stored_note(where_));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(small(
+                        self.assistant
+                            .key_note
+                            .as_deref()
+                            .unwrap_or("never written to settings; local servers need none"),
+                    ));
+                    if ui
+                        .add(egui::Button::new(small("remove")).frame(false))
+                        .on_hover_text("delete the stored key")
+                        .clicked()
+                    {
+                        self.secrets.delete(ai::OPENAI_KEY_ID);
+                        self.assistant.key_note = Some("removed".into());
+                    }
+                });
+                ui.checkbox(
+                    &mut self.ai.openai_tools,
+                    "tool calling (turned off automatically when the server answers 400 about tools)",
+                );
             }
         }
         ui.add_space(S1);
@@ -1151,6 +1228,19 @@ impl DBreakApp {
                     ui.end_row();
                 }
             });
+    }
+}
+
+/// Where a saved key went (same rules for every provider key).
+fn stored_note(where_: crate::secrets::Stored) -> String {
+    match where_ {
+        crate::secrets::Stored::Keychain => "saved in the OS keychain".into(),
+        crate::secrets::Stored::File => "saved in the master password file".into(),
+        crate::secrets::Stored::Pending => {
+            "kept in memory; saved once the master password file is unlocked".into()
+        }
+        crate::secrets::Stored::Session => "kept for this session only (no keychain)".into(),
+        crate::secrets::Stored::Nothing => "removed".into(),
     }
 }
 
