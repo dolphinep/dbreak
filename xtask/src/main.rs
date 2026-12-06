@@ -7,7 +7,11 @@
 //!   what it needs). `shots --run <mode>…` builds the release binary once
 //!   and shoots the given modes one at a time; `shots --run --all` shoots
 //!   every current, side-effect-free row. `--out <dir>` writes the PNGs
-//!   somewhere other than `docs/screenshots/`.
+//!   somewhere other than `docs/screenshots/`. `--debug` shoots with the
+//!   debug build instead (leaves `target/release/dbreak` alone, e.g. while
+//!   the owner is running it). `--bin <path>` shoots with an existing
+//!   binary (no build), `--timeout <secs>` (default 120) per shot; a failed
+//!   shot is reported and the rest still run.
 
 #![expect(clippy::print_stdout, reason = "a CLI that reports on stdout")]
 
@@ -256,7 +260,7 @@ fn main() -> ExitCode {
         Some("shots") => shots(&args[1..]),
         _ => {
             println!(
-                "usage: cargo xtask check\n       cargo xtask shots [--run (<mode>… | --all)] [--out <dir>]"
+                "usage: cargo xtask check\n       cargo xtask shots [--run (<mode>… | --all)] [--out <dir>] [--debug | --bin <path>] [--timeout <secs>]"
             );
             Err("unknown task".into())
         }
@@ -354,11 +358,22 @@ fn shots(args: &[String]) -> Result<(), String> {
     let mut run_modes: Option<Vec<String>> = None;
     let mut all = false;
     let mut out = root().join("docs/screenshots");
+    let mut debug = false;
+    let mut bin_arg: Option<PathBuf> = None;
+    let mut timeout = 120u64;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--run" => run_modes = Some(Vec::new()),
             "--all" => all = true,
+            "--debug" => debug = true,
+            "--bin" => bin_arg = Some(PathBuf::from(it.next().ok_or("--bin needs a path")?)),
+            "--timeout" => {
+                timeout = it
+                    .next()
+                    .and_then(|t| t.parse().ok())
+                    .ok_or("--timeout needs seconds")?;
+            }
             "--out" => out = PathBuf::from(it.next().ok_or("--out needs a directory")?),
             m => match run_modes.as_mut() {
                 Some(v) => v.push(m.to_owned()),
@@ -391,18 +406,38 @@ fn shots(args: &[String]) -> Result<(), String> {
         return Err("nothing to shoot: give modes after --run, or --all".into());
     }
     let mut build = cargo();
-    build.args(["build", "--release", "-p", "dbreak"]);
-    run(build, "cargo build --release -p dbreak")?;
-    let bin = root().join("target/release/dbreak");
+    let bin = if let Some(b) = bin_arg {
+        b
+    } else if debug {
+        build.args(["build", "-p", "dbreak"]);
+        run(build, "cargo build -p dbreak")?;
+        root().join("target/debug/dbreak")
+    } else {
+        build.args(["build", "--release", "-p", "dbreak"]);
+        run(build, "cargo build --release -p dbreak")?;
+        root().join("target/release/dbreak")
+    };
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     // One app at a time: each run quits by itself after its screenshot.
+    let mut failed = Vec::new();
     for x in picked {
-        shoot(&bin, x, &out)?;
+        if let Err(e) = shoot(&bin, x, &out, Duration::from_secs(timeout)) {
+            eprintln!("xtask: {e}");
+            failed.push(x.shot);
+        }
     }
-    Ok(())
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} shot(s) failed: {}",
+            failed.len(),
+            failed.join(", ")
+        ))
+    }
 }
 
-fn shoot(bin: &Path, x: &Shot, out: &Path) -> Result<(), String> {
+fn shoot(bin: &Path, x: &Shot, out: &Path, timeout: Duration) -> Result<(), String> {
     let path = out.join(format!("{}.png", x.shot));
     println!(
         "==> {} -> {}",
@@ -429,9 +464,15 @@ fn shoot(bin: &Path, x: &Shot, out: &Path) -> Result<(), String> {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => return Err(format!("{}: exited with {status}", x.shot)),
-            Ok(None) if start.elapsed() > Duration::from_secs(120) => {
+            Ok(None) if start.elapsed() > timeout => {
                 child.kill().map_err(|e| format!("{}: kill: {e}", x.shot))?;
-                return Err(format!("{}: no screenshot after 120 s", x.shot));
+                // Reap it so no zombie is left behind.
+                child.wait().map_err(|e| format!("{}: wait: {e}", x.shot))?;
+                return Err(format!(
+                    "{}: no screenshot after {} s",
+                    x.shot,
+                    timeout.as_secs()
+                ));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
             Err(e) => return Err(format!("{}: {e}", x.shot)),
