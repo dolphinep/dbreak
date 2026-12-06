@@ -5,7 +5,7 @@
 //!
 //! Never connection details: no host, user or password.
 
-use crate::driver::TableInfo;
+use crate::model::TableInfo;
 
 /// Rough token count (≈ 4 characters per token), enough for budgeting.
 pub fn approx_tokens(s: &str) -> usize {
@@ -239,7 +239,7 @@ pub fn build(input: &Input<'_>) -> Built {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::{ColumnInfo, ConstraintInfo};
+    use crate::model::{ColumnInfo, ConstraintInfo};
 
     fn table(i: usize, wide: usize) -> TableInfo {
         let mut columns = vec![

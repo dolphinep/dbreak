@@ -7,9 +7,10 @@
 use chrono::NaiveDateTime;
 
 use super::layouts::{Migration, Tool};
-use crate::driver::{self, Engine};
+
 use crate::erd::ddl_gen::{self, Statement};
 use crate::erd::design::{self, DTable, Design};
+use crate::model::Engine;
 
 /// A migration ready to write: paths relative to the folder root.
 #[derive(Debug, Clone, PartialEq)]
@@ -24,7 +25,7 @@ pub struct NewMigration {
 
 /// Up and down scripts of `doc` against `head` for `engine`.
 pub fn up_down(head: &Design, doc: &Design, engine: Engine) -> (Vec<Statement>, Vec<Statement>) {
-    let d = driver::dialect(engine);
+    let d = crate::dialect::dialect(engine);
     let up = ddl_gen::ddl_for(&design::diff(head, doc), d);
     let down = ddl_gen::ddl_for(&design::diff(&applied(doc), &reverse_target(head, doc)), d);
     (up, down)

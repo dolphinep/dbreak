@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde::{Deserialize, Serialize};
 
 use super::model::{Cardinality, Col, Model, Relation, Table};
-use crate::driver::{Engine, TableInfo};
+use crate::model::{Engine, TableInfo};
 
 /// File format version of `.design.json`.
 pub const VERSION: u32 = 2;
@@ -2131,7 +2131,7 @@ pub fn lint(d: &Design) -> Vec<Issue> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::driver::{ColumnInfo, ConstraintInfo, IndexInfo};
+    use crate::model::{ColumnInfo, ConstraintInfo, IndexInfo};
 
     fn col(name: &str, ty: &str, nullable: bool, pk: bool) -> ColumnInfo {
         ColumnInfo {
@@ -2504,7 +2504,7 @@ pub(crate) mod tests {
     }
 
     fn pg(ch: &[Change]) -> Vec<String> {
-        super::super::ddl_gen::ddl_for(ch, crate::driver::dialect(Engine::Postgres))
+        super::super::ddl_gen::ddl_for(ch, crate::dialect::dialect(Engine::Postgres))
             .into_iter()
             .map(|s| s.sql)
             .collect()
@@ -2658,12 +2658,12 @@ pub(crate) mod tests {
             pg(&ch),
             vec!["alter table shop.orders\n    alter column customer_id drop not null"]
         );
-        let my = super::super::ddl_gen::ddl_for(&ch, crate::driver::dialect(Engine::Mysql));
+        let my = super::super::ddl_gen::ddl_for(&ch, crate::dialect::dialect(Engine::Mysql));
         assert!(
             my[0].sql.contains("modify column customer_id integer"),
             "{my:?}"
         );
-        let lite = super::super::ddl_gen::ddl_for(&ch, crate::driver::dialect(Engine::Sqlite));
+        let lite = super::super::ddl_gen::ddl_for(&ch, crate::dialect::dialect(Engine::Sqlite));
         assert!(
             !lite[0].runnable && lite[0].sql.contains("rebuild"),
             "{lite:?}"

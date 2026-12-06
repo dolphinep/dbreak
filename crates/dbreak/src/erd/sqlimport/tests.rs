@@ -1,8 +1,9 @@
 use super::*;
-use crate::driver::{ConnectionInfo, DbHandle, Request, Response, TableInfo};
+use crate::driver::{ConnectionInfo, DbHandle, Request, Response};
 use crate::erd::compare::{self, Options, SideInfo};
 use crate::erd::design::{FkAction, PType};
 use crate::erd::model::Cardinality;
+use crate::model::TableInfo;
 
 fn pg(text: &str) -> (Design, Report) {
     design_from_sql("t", Engine::Postgres, "public", text)
@@ -117,7 +118,7 @@ fn every_auto_increment_flavour_is_auto() {
 #[test]
 fn auto_columns_round_trip_through_compare() {
     // Imported auto columns compare equal to what each engine reports.
-    use crate::driver::ColumnInfo;
+    use crate::model::ColumnInfo;
     let live = |engine, ty: &str, identity: &str, default: Option<&str>| {
         let t = TableInfo {
             schema: default_schema(engine).into(),
@@ -132,7 +133,7 @@ fn auto_columns_round_trip_through_compare() {
                 default: default.map(str::to_owned),
                 ..Default::default()
             }],
-            constraints: vec![crate::driver::ConstraintInfo {
+            constraints: vec![crate::model::ConstraintInfo {
                 name: "t_pkey".into(),
                 kind: "p".into(),
                 columns: vec!["id".into()],

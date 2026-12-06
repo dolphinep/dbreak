@@ -91,8 +91,8 @@ pub fn mermaid(d: &Design) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::Engine;
     use crate::erd::design::tests::shop;
+    use crate::model::Engine;
 
     #[test]
     fn shop_as_mermaid() {

@@ -21,7 +21,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::driver::Engine;
+use crate::model::Engine;
 
 /// The migration tool a folder belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

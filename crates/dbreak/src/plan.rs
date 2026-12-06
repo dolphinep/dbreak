@@ -491,7 +491,7 @@ pub fn parse_mysql_tree(text: &str) -> Option<Plan> {
 /// A plan drawn from a result page, if the page is one: PostgreSQL's single
 /// `QUERY PLAN` cell in JSON, SQLite's plan rows, or MySQL's single
 /// `EXPLAIN` cell (JSON or tree).
-pub fn from_page(page: &crate::driver::Page) -> Option<Plan> {
+pub fn from_page(page: &crate::model::Page) -> Option<Plan> {
     let first = page.columns.first()?;
     if page.columns.len() == 1 && first.name == "QUERY PLAN" && page.rows.len() == 1 {
         let json = page.rows[0].first()?.as_deref()?;

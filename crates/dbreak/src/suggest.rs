@@ -21,76 +21,11 @@
 
 use std::collections::HashMap;
 
-use crate::driver::TableInfo;
 use crate::format::{self, Flavor};
+use crate::model::TableInfo;
 
-/// Keywords common to the SQL engines we support (PostgreSQL's list; each
-/// dialect may pass its own).
-pub const KEYWORDS: &[&str] = &[
-    "select",
-    "from",
-    "where",
-    "and",
-    "or",
-    "not",
-    "in",
-    "is",
-    "null",
-    "as",
-    "join",
-    "left join",
-    "right join",
-    "inner join",
-    "full join",
-    "cross join",
-    "on",
-    "using",
-    "group by",
-    "order by",
-    "limit",
-    "offset",
-    "insert into",
-    "values",
-    "update",
-    "set",
-    "delete from",
-    "create table",
-    "drop table",
-    "alter table",
-    "truncate",
-    "with",
-    "returning",
-    "distinct",
-    "having",
-    "union",
-    "union all",
-    "case",
-    "when",
-    "then",
-    "else",
-    "end",
-    "like",
-    "ilike",
-    "between",
-    "exists",
-    "true",
-    "false",
-    "asc",
-    "desc",
-    "nulls last",
-    "begin",
-    "commit",
-    "rollback",
-    "explain",
-    "analyze",
-    "primary key",
-    "references",
-    "default",
-    "index",
-    "view",
-    "count(*)",
-];
-
+#[cfg(test)]
+use crate::dialect::postgres::KEYWORDS;
 /// Which clause the caret is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Clause {
@@ -1948,7 +1883,7 @@ fn qualified_items(
         // `insert into t (a, b) values (${1:a}, ${2:b})`: columns the
         // database fills by itself (identity, generated, defaulted keys) are
         // left out.
-        let cols: Vec<&crate::driver::ColumnInfo> = t
+        let cols: Vec<&crate::model::ColumnInfo> = t
             .columns
             .iter()
             .filter(|c| {
@@ -2056,7 +1991,7 @@ fn qualified_items(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::{ColumnInfo, ConstraintInfo};
+    use crate::model::{ColumnInfo, ConstraintInfo};
 
     fn col(name: &str, ty: &str) -> ColumnInfo {
         ColumnInfo {

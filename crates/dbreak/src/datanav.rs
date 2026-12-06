@@ -3,7 +3,8 @@
 //! the explorer tooltip, and the whole-table column statistics queries.
 //! No I/O; the app sends the SQL text and parses the pages it gets back.
 
-use crate::driver::{Dialect, Engine, Page, TableInfo, TypeKind};
+use crate::dialect::Dialect;
+use crate::model::{Engine, Page, TableInfo, TypeKind};
 use crate::view::{Chip, Op};
 
 // ------------------------------------------------------------ foreign keys
@@ -389,7 +390,8 @@ pub fn limit_note(st: &ColStats) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::{Column, ConstraintInfo, mysql::MYSQL, postgres::PG, sqlite::SQLITE};
+    use crate::dialect::{mysql::MYSQL, postgres::PG, sqlite::SQLITE};
+    use crate::model::{Column, ConstraintInfo};
 
     /// (columns, (referenced schema, referenced table), referenced columns).
     type FkSpec<'a> = (&'a [&'a str], (&'a str, &'a str), &'a [&'a str]);

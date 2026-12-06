@@ -5,7 +5,7 @@
 //! indexes and comments; `CREATE OR REPLACE VIEW … AS` for views. SQLite and
 //! MySQL hand us their own text (`TableInfo::ddl`), shown unchanged.
 
-use crate::driver::TableInfo;
+use crate::model::TableInfo;
 use crate::sql::quote_ident;
 
 pub fn generate(t: &TableInfo) -> String {
@@ -103,7 +103,7 @@ fn push_comments(out: &mut String, t: &TableInfo, full: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::{ColumnInfo, ConstraintInfo, IndexInfo};
+    use crate::model::{ColumnInfo, ConstraintInfo, IndexInfo};
 
     fn col(name: &str, ty: &str, nullable: bool, default: Option<&str>) -> ColumnInfo {
         ColumnInfo {

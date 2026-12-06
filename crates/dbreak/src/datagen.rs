@@ -20,8 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Duration, NaiveDate};
 
-use crate::driver::{Dialect, Engine};
+use crate::dialect::Dialect;
 use crate::erd::design::{DColumn, DTable, Design, PType};
+use crate::model::Engine;
 
 /// One column's value source.
 #[derive(Debug, Clone, PartialEq)]
@@ -956,7 +957,7 @@ pub fn apply_choices(p: &mut GenPlan, map: &BTreeMap<String, String>, today: Nai
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::{ColumnInfo, ConstraintInfo, TableInfo};
+    use crate::model::{ColumnInfo, ConstraintInfo, TableInfo};
 
     fn col(name: &str, ty: &str, pk: bool, nullable: bool) -> ColumnInfo {
         ColumnInfo {
@@ -1044,7 +1045,7 @@ mod tests {
     }
 
     fn pg() -> &'static dyn Dialect {
-        &crate::driver::postgres::PG
+        &crate::dialect::postgres::PG
     }
 
     fn gen_of<'a>(p: &'a GenPlan, t: &str, c: &str) -> &'a Gen {
@@ -1146,10 +1147,10 @@ mod tests {
             table: "shop.customers".into(),
             column: "id".into(),
         };
-        let my = script(&p, &crate::driver::mysql::MYSQL);
+        let my = script(&p, &crate::dialect::mysql::MYSQL);
         assert!(my[1].sql.starts_with("insert ignore into"), "{}", my[1].sql);
         assert!(my[1].sql.contains("order by rand() limit 1"));
-        let lite = script(&p, &crate::driver::sqlite::SQLITE);
+        let lite = script(&p, &crate::dialect::sqlite::SQLITE);
         assert!(
             lite[1].sql.starts_with("insert or ignore into orders"),
             "{}",

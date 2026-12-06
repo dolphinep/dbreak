@@ -24,7 +24,7 @@ use sqlparser::parser::Parser;
 use self::apply::{Applier, Outcome};
 use super::design::Design;
 use super::layout::{LayoutOpts, layout};
-use crate::driver::Engine;
+use crate::model::Engine;
 
 /// How bad a [`Warning`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -12,8 +12,8 @@ use std::fmt::Write as _;
 use super::ast::Span;
 use super::lexer::{ident, quote};
 use super::map::{RefAt, SourceMap, default_fk_name, names, nm_pair};
-use crate::driver::Engine;
 use crate::erd::design::{DColumn, DEnum, DFk, DGroup, DNote, DTable, Design, FkAction, PType};
+use crate::model::Engine;
 
 const IND: &str = "  ";
 

@@ -851,7 +851,7 @@ pub fn to_design(doc: &Document, prev: &Design) -> Mapped {
 }
 
 /// One DBML column → a design column (id 0).
-fn column(c: &Column, engine: crate::driver::Engine) -> DColumn {
+fn column(c: &Column, engine: crate::model::Engine) -> DColumn {
     let s = &c.settings;
     let has = |k: &str| setting(s, k).is_some();
     let pk = has("pk") || has("primary key");

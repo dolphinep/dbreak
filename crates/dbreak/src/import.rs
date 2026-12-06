@@ -8,7 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::driver::{Dialect, Engine};
+use crate::dialect::Dialect;
+use crate::model::Engine;
 
 // ------------------------------------------------------------------ text
 
@@ -692,7 +693,7 @@ pub fn preview_sql(d: &dyn Dialect, job: &Job, rows: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::dialect;
+    use crate::dialect::dialect;
 
     const SAMPLE: &str = "id,name,price,in_stock,added\n\
                           1,ข้าวไข่เจียว,45.5,true,2026-12-01\n\

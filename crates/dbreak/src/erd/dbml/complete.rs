@@ -194,7 +194,7 @@ pub fn suggest(text: &str, caret: usize, d: &Design, forced: bool) -> Option<Sug
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::Engine;
+    use crate::model::Engine;
 
     fn d() -> Design {
         let src = "Table customers {\n  id integer [pk]\n}\nTable orders {\n  id integer [pk]\n  customer_id integer\n}\nenum mood {\n ok\n}\n";

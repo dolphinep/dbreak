@@ -6,7 +6,7 @@
 use chrono::{Datelike, NaiveDate};
 use serde_json::Value;
 
-use crate::driver::TypeKind;
+use crate::model::TypeKind;
 
 // ------------------------------------------------------------ editor choice
 

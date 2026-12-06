@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::layouts::{Migration, Tool};
 use super::{Report, Severity, Warning, apply_sql, arrange};
-use crate::driver::Engine;
 use crate::erd::design::{self, DColumn, DTable, Design};
+use crate::model::Engine;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {

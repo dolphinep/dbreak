@@ -1,9 +1,9 @@
 //! Editor glue for [`crate::suggest`]: the console's completion state and
 //! how an accepted item is written into the text.
 
+pub use crate::suggest::Item as Candidate;
 #[cfg(test)]
 use crate::suggest::Kind;
-pub use crate::suggest::{Item as Candidate, KEYWORDS};
 
 /// Snippet text with its placeholders resolved: `${1:table}` keeps its
 /// default text, `$1` is empty, `$0` is the final caret. `stops` holds the

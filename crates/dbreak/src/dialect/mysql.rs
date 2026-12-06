@@ -1,0 +1,349 @@
+//! MySQL / MariaDB SQL text rules.
+
+use super::Dialect;
+use crate::model::{Engine, TypeKind};
+
+pub struct Mysql;
+pub static MYSQL: Mysql = Mysql;
+
+/// MySQL keywords for completion (the common list plus its own words).
+const KEYWORDS: &[&str] = &[
+    "select",
+    "from",
+    "where",
+    "and",
+    "or",
+    "not",
+    "in",
+    "is",
+    "null",
+    "as",
+    "join",
+    "left",
+    "right",
+    "inner",
+    "cross",
+    "straight_join",
+    "on",
+    "using",
+    "group by",
+    "order by",
+    "limit",
+    "offset",
+    "insert into",
+    "insert ignore into",
+    "replace into",
+    "on duplicate key update",
+    "values",
+    "update",
+    "set",
+    "delete from",
+    "create table",
+    "create index",
+    "drop table",
+    "alter table",
+    "truncate table",
+    "with",
+    "recursive",
+    "distinct",
+    "having",
+    "union",
+    "case",
+    "when",
+    "then",
+    "else",
+    "end",
+    "like",
+    "regexp",
+    "between",
+    "exists",
+    "true",
+    "false",
+    "begin",
+    "start transaction",
+    "commit",
+    "rollback",
+    "explain",
+    "explain format=json",
+    "explain analyze",
+    "show tables",
+    "show create table",
+    "show processlist",
+    "show variables like",
+    "describe",
+    "use",
+    "auto_increment",
+    "primary key",
+    "foreign key",
+    "references",
+    "default",
+    "engine=InnoDB",
+    "unsigned",
+    "count(*)",
+    "ifnull",
+    "coalesce",
+    "now()",
+    "date_format",
+    "json_extract",
+    "json_object",
+    "group_concat",
+];
+
+/// Reserved words that are likely column / table names and must be quoted.
+const RESERVED: &[&str] = &[
+    "add",
+    "all",
+    "alter",
+    "and",
+    "as",
+    "asc",
+    "between",
+    "by",
+    "case",
+    "change",
+    "check",
+    "column",
+    "condition",
+    "constraint",
+    "create",
+    "cross",
+    "database",
+    "default",
+    "delete",
+    "desc",
+    "describe",
+    "distinct",
+    "drop",
+    "else",
+    "exists",
+    "explain",
+    "fetch",
+    "for",
+    "foreign",
+    "from",
+    "function",
+    "generated",
+    "grant",
+    "group",
+    "groups",
+    "having",
+    "in",
+    "index",
+    "inner",
+    "insert",
+    "interval",
+    "into",
+    "is",
+    "join",
+    "key",
+    "keys",
+    "kill",
+    "lead",
+    "left",
+    "like",
+    "limit",
+    "lines",
+    "load",
+    "lock",
+    "match",
+    "not",
+    "null",
+    "of",
+    "on",
+    "option",
+    "or",
+    "order",
+    "outer",
+    "partition",
+    "primary",
+    "range",
+    "rank",
+    "read",
+    "references",
+    "rename",
+    "repeat",
+    "replace",
+    "require",
+    "right",
+    "row",
+    "rows",
+    "schema",
+    "select",
+    "set",
+    "show",
+    "signal",
+    "table",
+    "then",
+    "to",
+    "trigger",
+    "union",
+    "unique",
+    "update",
+    "usage",
+    "use",
+    "using",
+    "values",
+    "when",
+    "where",
+    "window",
+    "with",
+    "write",
+];
+
+impl Dialect for Mysql {
+    fn engine(&self) -> Engine {
+        Engine::Mysql
+    }
+    fn name(&self) -> &'static str {
+        "MySQL"
+    }
+    /// Backticks, only when needed: other characters than `[a-z0-9_$]`, a
+    /// leading digit, or a reserved word.
+    fn quote_ident(&self, s: &str) -> String {
+        let plain = !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '$')
+            && !s.starts_with(|c: char| c.is_ascii_digit())
+            && !RESERVED.contains(&s);
+        if plain {
+            s.to_owned()
+        } else {
+            format!("`{}`", s.replace('`', "``"))
+        }
+    }
+    fn quote_name(&self, s: &str) -> String {
+        let q = self.quote_ident(s);
+        if q == s && crate::sql::is_reserved(s) {
+            format!("`{s}`")
+        } else {
+            q
+        }
+    }
+    fn transactional_ddl(&self) -> bool {
+        false
+    }
+    /// MySQL treats `\` as an escape in string literals (unless
+    /// NO_BACKSLASH_ESCAPES), so both the quote and the backslash are doubled.
+    fn literal(&self, v: Option<&str>) -> String {
+        match v {
+            None => "null".into(),
+            Some(s) => format!("'{}'", s.replace('\\', "\\\\").replace('\'', "''")),
+        }
+    }
+    fn placeholder(&self, _n: usize) -> String {
+        "?".into()
+    }
+    fn kind_of(&self, type_name: &str) -> TypeKind {
+        let t = type_name.to_ascii_lowercase();
+        let base = t.split(['(', ' ']).next().unwrap_or("");
+        match base {
+            "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "decimal"
+            | "numeric" | "float" | "double" | "real" | "year" | "bit" => TypeKind::Number,
+            "date" | "datetime" | "timestamp" | "time" => TypeKind::Date,
+            "json" => TypeKind::Json,
+            "bool" | "boolean" => TypeKind::Bool,
+            "binary" | "varbinary" | "blob" | "tinyblob" | "mediumblob" | "longblob"
+            | "geometry" | "point" | "linestring" | "polygon" | "vector" => TypeKind::Bytes,
+            _ => TypeKind::Text,
+        }
+    }
+    fn keywords(&self) -> &'static [&'static str] {
+        KEYWORDS
+    }
+    fn is_read(&self, sql: &str) -> bool {
+        let lower = sql.trim_start().to_ascii_lowercase();
+        let first = lower.split_whitespace().next().unwrap_or("");
+        if matches!(first, "describe" | "desc" | "use" | "help") {
+            return true;
+        }
+        // SET GLOBAL / PERSIST change the server for everyone.
+        if first == "set" {
+            let second = lower.split_whitespace().nth(1).unwrap_or("");
+            return !matches!(second, "global" | "persist" | "persist_only" | "password")
+                && !lower.contains("@@global");
+        }
+        crate::sql::classify(sql) == crate::sql::Access::Read
+    }
+    /// FORMAT=JSON for the estimate; ANALYZE (8.0.18+) runs the statement and
+    /// returns the indented tree with actual rows and times.
+    fn explain(&self, sql: &str, analyze: bool) -> Option<String> {
+        Some(if analyze {
+            format!("explain analyze {sql}")
+        } else {
+            format!("explain format=json {sql}")
+        })
+    }
+    fn distinct_from(&self, col: &str, lit: &str) -> String {
+        format!("not ({col} <=> {lit})")
+    }
+    fn text_like(&self, col: &str, pattern: &str, negate: bool) -> String {
+        let not = if negate { "not " } else { "" };
+        format!("cast({col} as char) {not}like {pattern}")
+    }
+    fn regex_match(&self, col: &str, pattern: &str) -> Option<String> {
+        Some(format!("cast({col} as char) regexp {pattern}"))
+    }
+    fn comparable(&self, type_name: &str) -> bool {
+        !matches!(self.kind_of(type_name), TypeKind::Json | TypeKind::Bytes)
+            || type_name.starts_with("varbinary")
+            || type_name.starts_with("binary")
+    }
+    fn binds_parameters(&self) -> bool {
+        true
+    }
+    fn ddl_note(&self) -> &'static str {
+        "as returned by MySQL (SHOW CREATE TABLE / SHOW CREATE VIEW)"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::dialect::dialect;
+    use crate::model::{Engine, TypeKind};
+
+    #[test]
+    fn mysql_dialect() {
+        let d = dialect(Engine::Mysql);
+        assert_eq!(d.engine(), Engine::Mysql);
+        assert_eq!(d.quote_ident("orders"), "orders");
+        assert_eq!(d.quote_ident("order"), "`order`");
+        assert_eq!(d.quote_ident("Order Items"), "`Order Items`");
+        assert_eq!(d.quote_ident("a`b"), "`a``b`");
+        assert_eq!(d.quote_ident("1st"), "`1st`");
+        assert_eq!(d.literal(Some("it's a \\ path")), "'it''s a \\\\ path'");
+        assert_eq!(d.literal(None), "null");
+        assert_eq!(d.placeholder(3), "?");
+        assert_eq!(d.paging(500, 501), " limit 501 offset 500");
+        assert_eq!(d.kind_of("int unsigned"), TypeKind::Number);
+        assert_eq!(d.kind_of("decimal(10,2)"), TypeKind::Number);
+        assert_eq!(d.kind_of("varchar(120)"), TypeKind::Text);
+        assert_eq!(d.kind_of("enum('new','paid')"), TypeKind::Text);
+        assert_eq!(d.kind_of("datetime"), TypeKind::Date);
+        assert_eq!(d.kind_of("json"), TypeKind::Json);
+        assert_eq!(d.kind_of("longblob"), TypeKind::Bytes);
+        assert!(d.is_read("show create table orders"));
+        assert!(d.is_read("describe orders"));
+        assert!(d.is_read("select * from orders"));
+        assert!(!d.is_read("replace into t values (1)"));
+        assert!(!d.is_read("set global max_connections = 10"));
+        assert_eq!(
+            d.explain("select 1", false).as_deref(),
+            Some("explain format=json select 1")
+        );
+        assert_eq!(
+            d.explain("select 1", true).as_deref(),
+            Some("explain analyze select 1")
+        );
+        assert_eq!(d.row_id(), None);
+        assert!(d.default_keyword());
+        assert!(d.binds_parameters());
+        assert!(!d.error_aborts_tx());
+        assert_eq!(d.distinct_from("a", "'x'"), "not (a <=> 'x')");
+        // Positional `?`: a repeated name is bound again.
+        let (sql, names) = d.placeholders("select * from t where a = :a and b = `:b` or a = :a");
+        assert_eq!(sql, "select * from t where a = ? and b = `:b` or a = ?");
+        assert_eq!(names, vec!["a", "a"]);
+        assert!(!d.comparable("json"));
+        assert!(d.comparable("varchar(10)"));
+    }
+}

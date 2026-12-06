@@ -6,7 +6,8 @@
 
 use super::ddl_gen::{self, Statement};
 use super::design::{DColumn, DIndex, Design, PType, diff};
-use crate::driver::{Dialect, Engine, TableInfo};
+use crate::dialect::Dialect;
+use crate::model::{Engine, TableInfo};
 
 /// The edited copy of one table and its CHECK edits.
 #[derive(Debug, Clone)]
@@ -195,7 +196,7 @@ impl Structure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::{ColumnInfo, ConstraintInfo, IndexInfo};
+    use crate::model::{ColumnInfo, ConstraintInfo, IndexInfo};
 
     fn col(name: &str, ty: &str, pk: bool) -> ColumnInfo {
         ColumnInfo {
@@ -257,7 +258,7 @@ mod tests {
     }
 
     fn pg() -> &'static dyn Dialect {
-        &crate::driver::postgres::PG
+        &crate::dialect::postgres::PG
     }
 
     fn sqls(s: &Structure, d: &dyn Dialect) -> Vec<String> {
@@ -327,13 +328,13 @@ mod tests {
                 "alter table shop.orders add check (total < 1000000)"
             ]
         );
-        let my = sqls(&s, &crate::driver::mysql::MYSQL);
+        let my = sqls(&s, &crate::dialect::mysql::MYSQL);
         assert!(
             my[0].starts_with("alter table `shop`.`orders` drop check")
                 || my[0].contains("drop check"),
             "{my:?}"
         );
-        let lite = s.pending(&crate::driver::sqlite::SQLITE);
+        let lite = s.pending(&crate::dialect::sqlite::SQLITE);
         assert!(lite.iter().all(|x| !x.runnable));
     }
 }

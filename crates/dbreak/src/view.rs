@@ -4,7 +4,7 @@
 
 use std::cmp::Ordering;
 
-use crate::driver::Dialect;
+use crate::dialect::Dialect;
 
 /// How a column's text values compare.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -20,8 +20,21 @@ pub enum Kind {
 /// their own type names through their dialect (`Column::kind`).
 #[cfg(test)]
 pub fn kind_of(type_name: &str) -> Kind {
-    use crate::driver::Dialect;
-    crate::driver::postgres::PG.kind_of(type_name).view()
+    use crate::dialect::Dialect;
+    Kind::from(crate::dialect::postgres::PG.kind_of(type_name))
+}
+
+/// The coarser kind the grid's sort / filter code compares by.
+impl From<crate::model::TypeKind> for Kind {
+    fn from(t: crate::model::TypeKind) -> Self {
+        use crate::model::TypeKind;
+        match t {
+            TypeKind::Number => Kind::Number,
+            TypeKind::Date => Kind::Time,
+            TypeKind::Bool => Kind::Bool,
+            TypeKind::Text | TypeKind::Json | TypeKind::Bytes => Kind::Text,
+        }
+    }
 }
 
 fn parse_number(v: &str) -> Option<f64> {
@@ -334,7 +347,7 @@ impl Chip {
     /// The chip as one PostgreSQL predicate.
     #[cfg(test)]
     pub fn sql(&self) -> String {
-        self.sql_in(&crate::driver::postgres::PG)
+        self.sql_in(&crate::dialect::postgres::PG)
     }
 
     /// The chip as one SQL predicate of dialect `d` (values are always quoted
@@ -513,7 +526,7 @@ pub fn parse_cell(col: &str, text: &str, regex_ok: bool) -> Result<Vec<Chip>, St
 /// The free-text WHERE and the chips (PostgreSQL), joined with AND.
 #[cfg(test)]
 pub fn where_clause(free: &str, chips: &[Chip]) -> String {
-    where_clause_in(&crate::driver::postgres::PG, free, chips)
+    where_clause_in(&crate::dialect::postgres::PG, free, chips)
 }
 
 /// The free-text WHERE and the chips in dialect `d`, joined with AND; empty

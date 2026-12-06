@@ -428,10 +428,10 @@ impl DBreakApp {
             return;
         }
         let dir = if self.demo.is_some() || self.screenshot_path.is_some() {
-            export::save_dir()
+            crate::env::export_dir()
         } else {
             let start = if self.export_dir.is_empty() {
-                export::save_dir()
+                crate::env::export_dir()
             } else {
                 std::path::PathBuf::from(&self.export_dir)
             };

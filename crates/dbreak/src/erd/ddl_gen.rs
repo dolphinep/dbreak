@@ -8,7 +8,8 @@
 //! commented block (not run by Apply).
 
 use super::design::{Change, DColumn, FkAction, FkDef, NewTable, TableRef};
-use crate::driver::{Dialect, Engine};
+use crate::dialect::Dialect;
+use crate::model::Engine;
 
 /// One statement of the pending DDL.
 #[derive(Debug, Clone, PartialEq)]
@@ -553,7 +554,7 @@ pub fn ddl_for(changes: &[Change], d: &dyn Dialect) -> Vec<Statement> {
 mod tests {
     use super::super::design::{DEnum, DEnumValue, Design, PType, diff};
     use super::*;
-    use crate::driver::{dialect, mysql::MYSQL, postgres::PG, sqlite::SQLITE};
+    use crate::dialect::{dialect, mysql::MYSQL, postgres::PG, sqlite::SQLITE};
 
     fn sql(stmts: &[Statement]) -> Vec<String> {
         stmts.iter().map(|s| s.sql.clone()).collect()
@@ -871,7 +872,8 @@ mod tests {
 
     // ------------------------------------------------------------ acceptance
 
-    use crate::driver::{ConnectionInfo, DbHandle, Request, Response, TableInfo};
+    use crate::driver::{ConnectionInfo, DbHandle, Request, Response};
+    use crate::model::TableInfo;
 
     fn wait(h: &DbHandle) -> Response {
         for _ in 0..3000 {

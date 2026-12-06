@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
-use crate::driver::TableInfo;
+use crate::model::TableInfo;
 
 #[derive(Debug, Clone, Default)]
 pub struct Model {
@@ -207,8 +207,8 @@ impl Model {
                         Cardinality::OneToMany
                     },
                     optional,
-                    on_delete: crate::driver::fk_action(&k.on_delete).to_owned(),
-                    on_update: crate::driver::fk_action(&k.on_update).to_owned(),
+                    on_delete: crate::model::fk_action(&k.on_delete).to_owned(),
+                    on_update: crate::model::fk_action(&k.on_update).to_owned(),
                     fk_id: None,
                     child_required: false,
                     hidden: false,
@@ -519,7 +519,7 @@ fn table_of(t: &TableInfo) -> Table {
 /// Fake introspection results for tests (here and in the other ERD modules).
 #[cfg(test)]
 pub mod fixture {
-    use crate::driver::{ColumnInfo, ConstraintInfo, IndexInfo, TableInfo};
+    use crate::model::{ColumnInfo, ConstraintInfo, IndexInfo, TableInfo};
 
     pub fn col(name: &str, ty: &str, nullable: bool, pk: bool) -> ColumnInfo {
         ColumnInfo {

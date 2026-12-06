@@ -22,50 +22,8 @@ pub const DEFAULT_WORKSPACE: &str = "default";
 
 // ------------------------------------------------------------------ model
 
-/// Database engine of a data source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
-    #[default]
-    Postgres,
-    Sqlite,
-    /// MySQL and MariaDB (same wire protocol).
-    Mysql,
-}
-
-impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::Postgres, Kind::Sqlite, Kind::Mysql];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Kind::Postgres => "PostgreSQL",
-            Kind::Sqlite => "SQLite",
-            Kind::Mysql => "MySQL",
-        }
-    }
-
-    /// Short tag for the explorer root.
-    pub fn short(self) -> &'static str {
-        match self {
-            Kind::Postgres => "pg",
-            Kind::Sqlite => "sqlite",
-            Kind::Mysql => "mysql",
-        }
-    }
-
-    /// The engine talks to a server (host, port, user, TLS, SSH).
-    pub fn networked(self) -> bool {
-        !matches!(self, Kind::Sqlite)
-    }
-
-    pub fn default_port(self) -> u16 {
-        match self {
-            Kind::Postgres => 5432,
-            Kind::Sqlite => 0,
-            Kind::Mysql => 3306,
-        }
-    }
-}
+/// Database engine of a data source (X7: [`crate::model::Engine`]).
+pub use crate::model::Engine as Kind;
 
 /// Environment group shown in the explorer; `prod` turns the guard on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

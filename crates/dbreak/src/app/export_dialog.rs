@@ -136,13 +136,13 @@ impl DBreakApp {
     /// of the chosen file is remembered (settings.json). None = cancelled.
     /// Demo / screenshot runs never open it: they get the default file.
     pub(super) fn pick_save_path(&mut self, name: &str, ext: &str) -> Option<PathBuf> {
-        let default = export::file_path(name, ext);
+        let default = export::file_path(&crate::env::export_dir(), name, ext);
         if self.demo.is_some() || self.screenshot_path.is_some() {
             return Some(default);
         }
         let file_name = default.file_name()?.to_string_lossy().into_owned();
         let dir = if self.export_dir.is_empty() {
-            export::save_dir()
+            crate::env::export_dir()
         } else {
             PathBuf::from(&self.export_dir)
         };
@@ -355,7 +355,10 @@ impl DBreakApp {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         if ui
                             .button(format!("{}  Save to Downloads", icon::DOWNLOAD_SIMPLE))
-                            .on_hover_text(format!("save straight to {}", export::save_dir_label()))
+                            .on_hover_text(format!(
+                                "save straight to {}",
+                                crate::env::export_dir_label()
+                            ))
                             .clicked()
                         {
                             go = Some(Go::Downloads);
@@ -381,7 +384,11 @@ impl DBreakApp {
         let dest = if downloads { Dest::File } else { dlg.dest };
         let path = if dest == Dest::File {
             if downloads {
-                Some(export::file_path(&title, format.ext()))
+                Some(export::file_path(
+                    &crate::env::export_dir(),
+                    &title,
+                    format.ext(),
+                ))
             } else {
                 match self.pick_save_path(&title, format.ext()) {
                     Some(p) => Some(p),

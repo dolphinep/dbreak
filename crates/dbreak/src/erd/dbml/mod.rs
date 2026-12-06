@@ -48,9 +48,9 @@ pub fn line_col(text: &str, at: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::Engine;
     use crate::erd::design::{Change, diff, tests::shop};
     use crate::erd::model::Cardinality;
+    use crate::model::Engine;
 
     const FIXTURES: &[(&str, &str)] = &[
         ("project", include_str!("fixtures/project.dbml")),

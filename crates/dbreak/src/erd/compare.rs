@@ -19,7 +19,8 @@ use std::collections::BTreeSet;
 
 use super::ddl_gen::{self, Statement};
 use super::design::{self, Change, DColumn, DTable, Design, IndexDef, PType, TableRef};
-use crate::driver::{self, Engine, TableInfo};
+
+use crate::model::{Engine, TableInfo};
 
 /// What the user ticked in the Compare window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,7 +245,7 @@ pub fn compare(
         });
     }
     let drops_left_out = all - changes.len();
-    let dialect = driver::dialect(engine);
+    let dialect = crate::dialect::dialect(engine);
     let mut stmts = ddl_gen::ddl_for(&changes, dialect);
     stmts.extend(notes(&s, &t, engine, opt));
 
@@ -1063,7 +1064,7 @@ fn plural(n: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::{ColumnInfo, ConstraintInfo, IndexInfo};
+    use crate::model::{ColumnInfo, ConstraintInfo, IndexInfo};
 
     struct C {
         name: String,

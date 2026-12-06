@@ -109,6 +109,23 @@ pub fn migrate_config_dir() {
     }
 }
 
+/// Folder for saved exports: `$DBREAK_EXPORT_DIR`, else `~/Downloads`
+/// (X7: moved here from `export.rs`, which stays free of environment reads).
+pub fn export_dir() -> std::path::PathBuf {
+    if let Some(d) = var_os("EXPORT_DIR") {
+        return d.into();
+    }
+    std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default()
+        .join("Downloads")
+}
+
+/// The export folder for display, with the home folder as `~`.
+pub fn export_dir_label() -> String {
+    crate::export::home_label(&export_dir())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

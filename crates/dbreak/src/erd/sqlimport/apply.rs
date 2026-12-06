@@ -16,10 +16,10 @@ use sqlparser::ast::{
     RenameTableNameKind, Statement, TableConstraint, UserDefinedTypeRepresentation,
 };
 
-use crate::driver::Engine;
 use crate::erd::design::{
     DCheck, DColumn, DEnum, DEnumValue, DFk, DIndex, DTable, Design, FkAction, PType,
 };
+use crate::model::Engine;
 
 /// What became of one statement.
 #[derive(Debug, Clone, PartialEq, Eq)]

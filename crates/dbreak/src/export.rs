@@ -3,8 +3,8 @@
 //! SQL INSERT, SQL UPDATE) written page by page by the db worker.
 
 #[cfg(test)]
-use crate::driver::Page;
-use crate::driver::{Column, TypeKind};
+use crate::model::Page;
+use crate::model::{Column, TypeKind};
 use crate::sql::quote_ident;
 
 type Row = [Option<String>];
@@ -664,22 +664,6 @@ fn xlsx(
     book.save_to_buffer().map_err(err)
 }
 
-/// Folder for saved files: `$DBREAK_EXPORT_DIR`, else `~/Downloads`.
-pub fn save_dir() -> std::path::PathBuf {
-    if let Some(d) = crate::env::var_os("EXPORT_DIR") {
-        return d.into();
-    }
-    std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_default()
-        .join("Downloads")
-}
-
-/// The save folder for display, with the home folder as `~`.
-pub fn save_dir_label() -> String {
-    home_label(&save_dir())
-}
-
 /// A path for display, with the home folder as `~`.
 pub fn home_label(path: &std::path::Path) -> String {
     let dir = path.display().to_string();
@@ -691,15 +675,16 @@ pub fn home_label(path: &std::path::Path) -> String {
     }
 }
 
-/// `<dir>/<name>-<timestamp>.<ext>` for a new export file.
-pub fn file_path(name: &str, ext: &str) -> std::path::PathBuf {
+/// `<dir>/<name>-<timestamp>.<ext>` for a new export file (`dir`: the save
+/// folder, `crate::env::export_dir()` in the app).
+pub fn file_path(dir: &std::path::Path, name: &str, ext: &str) -> std::path::PathBuf {
     let safe: String = name
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { '_' })
         .take(40)
         .collect();
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    save_dir().join(format!("{safe}-{stamp}.{ext}"))
+    dir.join(format!("{safe}-{stamp}.{ext}"))
 }
 
 /// Write an export file, creating its folder first.
@@ -713,14 +698,14 @@ pub fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::Column;
+    use crate::model::Column;
 
     fn page() -> Page {
         Page {
             columns: vec![
-                Column::new("id", "int4", &crate::driver::postgres::PG),
-                Column::new("name", "text", &crate::driver::postgres::PG),
-                Column::new("tags", "jsonb", &crate::driver::postgres::PG),
+                Column::new("id", "int4", &crate::dialect::postgres::PG),
+                Column::new("name", "text", &crate::dialect::postgres::PG),
+                Column::new("tags", "jsonb", &crate::dialect::postgres::PG),
             ],
             rows: vec![
                 vec![

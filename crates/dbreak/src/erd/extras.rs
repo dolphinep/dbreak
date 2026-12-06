@@ -244,8 +244,8 @@ pub fn link_ends(x: &Extras, l: &XLink, rects: &[Rect]) -> Option<(Pos2, Pos2)> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::Engine;
     use crate::erd::dbml;
+    use crate::model::Engine;
 
     fn design() -> Design {
         let src = "Enum status { new\n paid }\nTable a { id int [pk]\n s status }\nTable b { id int [pk] }\nTableGroup g [color: #3498db] { a\n b }\nNote n [color: #f1c40f] { 'hello world, this is a sticky note on the canvas' }\n";

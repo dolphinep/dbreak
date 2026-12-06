@@ -294,7 +294,7 @@ pub(super) fn display_rows(t: &ResultTab, client: bool) -> Vec<usize> {
         return Vec::new();
     };
     let n_db = page.rows.len();
-    let kinds: Vec<Kind> = page.columns.iter().map(|c| c.kind.view()).collect();
+    let kinds: Vec<Kind> = page.columns.iter().map(|c| Kind::from(c.kind)).collect();
     let mut base: Vec<usize> = if client && !t.sort.is_empty() {
         view::sorted_indices(&page.rows, &t.sort, &kinds)
     } else {
@@ -2009,7 +2009,7 @@ pub(super) fn grid(
         if let Some(Some(labels)) = enums.get(c) {
             v.extend(labels.iter().map(|l| (l.clone(), "enum".to_owned())));
         }
-        if page.columns[c].kind.view() == Kind::Bool {
+        if Kind::from(page.columns[c].kind) == Kind::Bool {
             v.extend(["true", "false"].map(|b| (b.to_owned(), String::new())));
         }
         let mut counts: HashMap<&str, usize> = HashMap::new();
@@ -2396,7 +2396,7 @@ fn sel_stats(
     let number: Vec<bool> = page
         .columns
         .iter()
-        .map(|c| c.kind.view() == Kind::Number)
+        .map(|c| Kind::from(c.kind) == Kind::Number)
         .collect();
     let number = &number;
     let stats = view::SelStats::of(rows.flat_map(|d| {
