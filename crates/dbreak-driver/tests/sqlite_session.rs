@@ -244,6 +244,69 @@ fn sqlite_read_only_session_refuses_writes() {
         run(&h, "insert into t values (2)", 0, RunMode::Console),
         Response::Affected { count: 1, .. }
     ));
+    // Review #16: closing the write window inside a transaction keeps it
+    // (no reopen): its rows stay, new writes are refused.
+    let until = |h: &DbHandle, f: &dyn Fn(&Response) -> bool| loop {
+        let r = wait(h);
+        if f(&r) {
+            return r;
+        }
+    };
+    h.send(Request::Run {
+        id: 9,
+        sql: "begin".into(),
+        params: Vec::new(),
+        offset: 0,
+        page_size: 500,
+        mode: RunMode::Console,
+    });
+    until(&h, &|r| matches!(r, Response::Affected { id: 9, .. }));
+    h.send(Request::Run {
+        id: 10,
+        sql: "insert into t values (3)".into(),
+        params: Vec::new(),
+        offset: 0,
+        page_size: 500,
+        mode: RunMode::Console,
+    });
+    until(&h, &|r| matches!(r, Response::Affected { id: 10, .. }));
+    h.send(Request::SetReadOnly(true));
+    until(&h, &|r| matches!(r, Response::Tx { .. }));
+    h.send(Request::Run {
+        id: 11,
+        sql: "select count(*) from t".into(),
+        params: Vec::new(),
+        offset: 0,
+        page_size: 500,
+        mode: RunMode::Console,
+    });
+    match until(&h, &|r| {
+        matches!(r, Response::Rows { id: 11, .. } | Response::Error { .. })
+    }) {
+        Response::Rows { page, .. } => {
+            assert_eq!(
+                page.rows.text(0, 0).as_deref(),
+                Some("3"),
+                "uncommitted row kept"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    h.send(Request::Run {
+        id: 12,
+        sql: "insert into t values (4)".into(),
+        params: Vec::new(),
+        offset: 0,
+        page_size: 500,
+        mode: RunMode::Console,
+    });
+    assert!(matches!(
+        until(&h, &|r| matches!(
+            r,
+            Response::Error { .. } | Response::Affected { id: 12, .. }
+        )),
+        Response::Error { .. }
+    ));
     // A shared memory database uses query_only.
     let m = session("ro-memory", true);
     assert!(matches!(

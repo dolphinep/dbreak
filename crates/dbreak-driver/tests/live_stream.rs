@@ -258,6 +258,46 @@ fn pg_live_stream_cut_rolls_back_to_a_savepoint_inside_a_transaction() {
     assert_eq!(scalar(&h, 8, "select 1").as_deref(), Some("1"));
 }
 
+/// Review #11: `rollback to savepoint` typed inside a transaction must not
+/// get DBreak's cut savepoint (its RELEASE would fail and abort the
+/// transaction).
+#[cfg(feature = "postgres")]
+#[test]
+#[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
+fn pg_live_user_savepoints_inside_a_transaction_keep_it_usable() {
+    let Some(url) = dbreak_config::env::var("TEST_PG") else {
+        eprintln!("DBREAK_TEST_PG not set; skipped");
+        return;
+    };
+    let h = spawn(info_from(&url, Engine::Postgres));
+    let mut id = 0;
+    let mut exec = |sql: &str| {
+        id += 1;
+        stream(&h, id, sql, 0);
+        loop {
+            match next(&h) {
+                Response::Affected { id: i, .. } | Response::Rows { id: i, .. } if i == id => {
+                    break;
+                }
+                Response::Error { message, .. } => panic!("{sql}: {message}"),
+                _ => {}
+            }
+        }
+    };
+    exec("begin");
+    exec("select set_config('dbreak.review', 'kept', true)");
+    exec("savepoint sp1");
+    exec("select 1");
+    exec("rollback to savepoint sp1");
+    exec("release savepoint sp1");
+    // The transaction is still usable and holds the earlier work.
+    assert_eq!(
+        scalar(&h, 100, "select current_setting('dbreak.review')").as_deref(),
+        Some("kept")
+    );
+    exec("rollback");
+}
+
 #[cfg(feature = "mysql")]
 #[test]
 #[ignore = "needs DBREAK_TEST_MYSQL (demo/mysql.sh)"]

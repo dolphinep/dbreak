@@ -923,6 +923,7 @@ fn worker(
                         && mode == RunMode::Stream
                         && s.in_tx
                         && s.driver.dialect().is_read(&sql)
+                        && returns_rows(&sql)
                     {
                         savepoint = rt
                             .block_on(s.driver.cut_savepoint())
@@ -1219,6 +1220,18 @@ fn worker(
 /// W3a: run DDL statements in order; in one transaction when asked (the
 /// first error rolls everything back), else one by one (MySQL commits each
 /// DDL statement implicitly). Returns how many are in effect and the failure.
+/// Review #11: only a statement that returns rows can be cut, so only it
+/// gets the `dbreak_cut` savepoint. The classifier counts transaction
+/// control (`rollback to savepoint x`, `release x`, `commit`, `set …`) as
+/// reads; a savepoint around those is destroyed by them, and the RELEASE
+/// after it fails and aborts the user's transaction.
+fn returns_rows(sql: &str) -> bool {
+    matches!(
+        crate::sql::words(sql).first().map(String::as_str),
+        Some("select" | "with" | "values" | "table" | "show" | "explain")
+    )
+}
+
 async fn apply_ddl(
     s: &mut Session,
     statements: &[String],

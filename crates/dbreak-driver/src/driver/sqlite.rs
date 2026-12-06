@@ -812,6 +812,19 @@ impl Driver for SqliteDriver {
                     .lock()
                     .map_err(|_| anyhow::anyhow!("connection lock poisoned"))?;
                 match &target {
+                    // Review #16: reopening would drop an open transaction
+                    // (its writes rolled back, temp tables / ATTACHes gone);
+                    // inside one, `query_only` stops writes instead, and
+                    // writes cannot be turned on until it ends.
+                    Target::File(_) if !c.is_autocommit() => {
+                        if on {
+                            c.pragma_update(None, "query_only", true)?;
+                        } else {
+                            anyhow::bail!(
+                                "a transaction is open: commit or roll back first, then allow writes"
+                            );
+                        }
+                    }
                     Target::File(_) => *c = open(&target, on)?,
                     Target::Memory(_) => c.pragma_update(None, "query_only", on)?,
                 }
