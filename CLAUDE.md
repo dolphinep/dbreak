@@ -6,8 +6,8 @@ was called DataFastz until 5 Dec 2026: the binary is `dbreak`, switches are
 `DBREAK_*` (old `DATAFASTZ_*` names are a deprecated fallback in `crates/dbreak/src/env.rs`,
 remove them next release), config is `~/.config/dbreak` (moved once from
 `~/.config/datafastz`), keychain service `dbreak` (old `datafastz` entries move
-lazily). Read `README.md` (status per release) and `docs/PLAN.md` (v2 roadmap +
-the v3 row) before changing anything.
+lazily). Read `README.md`, `CHANGELOG.md` (what each phase added), `ARCHITECTURE.md` and `docs/PLAN.md`
+(v2 roadmap + the v3 / v4 rows; the v4 plan is in the channel repo) before changing anything.
 
 ## Rules
 - **Clean-room.** Never open, copy, quote or commit decompiled JetBrains code; use
@@ -21,8 +21,11 @@ the v3 row) before changing anything.
   are local Docker only.
 - **One build at a time.** Never run `cargo build`/`cargo test`/the app in
   parallel (it froze the owner's machine).
-- **Quality gate** before every commit: `cargo fmt`, `cargo clippy -- -D warnings`,
-  `cargo test`. Public code: English comments and test names.
+- **Quality gate** before every commit: `cargo xtask check` = `cargo fmt --all --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, one after the
+  other. `cargo deny check` (licences / advisories) when dependencies change. Public code: English
+  comments and test names.
+- **Moves** use `git mv` in a commit of their own (no content edits), so `git log --follow` works.
 - **Reply to the owner in Thai**; code, comments and commit messages in English.
 
 ## Running
@@ -133,6 +136,20 @@ workspace (`~/.config/dbreak/workspaces/<ws>/`).
 Headless (VPS, no display): `sudo apt install xvfb mesa-utils libgl1-mesa-dri` then
 `xvfb-run -a -s "-screen 0 2560x1640x24" env LIBGL_ALWAYS_SOFTWARE=1 ./target/release/dbreak`.
 eframe needs a GL context; without Xvfb it exits at start.
+
+## Workspace (X0, 6 Dec 2026)
+Virtual Cargo workspace (resolver 3; tag `pre-workspace` = the single-crate state): `crates/dbreak` (the app,
+binary `dbreak`; `cargo run` from the root), `crates/dbreak-term` (terminal engine, no egui), `xtask`
+(`cargo xtask check`, `cargo xtask shots` = demo-mode → screenshot table, `--run <mode>…` / `--run --all` shoots
+one at a time; alias in `.cargo/config.toml`). Every dependency is declared once in the root
+`[workspace.dependencies]`; members say `x.workspace = true`. Lints live in `[workspace.lints]` (no `unsafe`, no
+`dbg!` / `todo!`, `print_stdout` — stdout is the MCP protocol, `unwrap_used`, `unused_qualifications`) +
+`clippy.toml` (msrv 1.95, `std::thread::spawn` disallowed: use `logging::spawn(name, f)`). Silence a lint with
+`#[expect(…, reason = "…")]`, never `#[allow]`. Logging is `tracing` to stderr (`DBREAK_LOG` / `RUST_LOG`); a
+best-effort side effect whose error you would drop goes through `logging::LogErr` (`.log_warn("what")`), not
+`let _ =`. Toolchain pinned in `rust-toolchain.toml`; licence MIT OR Apache-2.0; `deny.toml` for cargo-deny.
+CI: `.github/workflows/ci.yml` (3 OS, Windows may fail); `release.yml` is a draft. A new demo mode goes into
+`xtask/src/main.rs` `SHOTS` as well as below. Paths below are relative to the repo root.
 
 ## Layout
 `crates/dbreak/src/main.rs` (window, icon) · `crates/dbreak/src/ui/` (design system: `tokens.rs` colours/spacing/themes,

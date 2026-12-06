@@ -1,5 +1,47 @@
 # DBreak devlog (DataFastz until 5 Dec 2026)
 
+## X0 — tooling + workspace shell (Dec 2026)
+
+First phase of v4 (`planning/dbreak-v4.md`, steps 0–2 of the code-structure
+report): no feature changes, only the scaffolding a public repo needs.
+Tag `pre-workspace` marks the commit before it.
+
+- **Lints.** Before: 6 clippy warnings with `--all-targets` (test code only).
+  Turning on the new `[workspace.lints]` + `clippy.toml` surfaced 89 more
+  (83 `unused_qualifications`, 5 bare `std::thread::spawn`, 1 `println!`
+  for `--help`). After: 0, under `-D warnings`. `unwrap_used` found nothing
+  outside tests. 12 `#[allow(clippy::too_many_arguments)]` became
+  `#[expect(…, reason)]`; the stale `dead_code` allow on
+  `sql::looks_like_query` and on `Writer::finish` went away (both used),
+  `Writer::start` keeps a `cfg_attr(not(test), expect(dead_code))`.
+- **Swallowed errors.** 104 `let _ =` before, 65 after: 39 file / IO /
+  ROLLBACK / keychain results now go through `logging::LogErr`
+  (`tracing::warn!`, debug for normal hang-ups); closing a console whose file
+  cannot be written also says so in Output. What is left is channel sends to a
+  closed UI, `write!` into a `String`, test clean-up, unused-binding markers
+  and egui_dock `set_active_tab`.
+- **Logging.** `tracing` + `tracing-subscriber` (env filter, stderr only)
+  replace `log` + `env_logger`; `DBREAK_LOG` / `RUST_LOG`, default
+  `error,dbreak=warn,dbreak_term=warn`. A screenshot run printed nothing.
+- **cargo-deny.** Needed two scoped licence exceptions (epaint's bundled
+  fonts: OFL-1.1 + Ubuntu-font-1.0; webpki-roots: CDLA-Permissive-2.0) and one
+  advisory ignore (RUSTSEC-2026-0543, chrono unmaintained — a jiff move is its
+  own task). 33 duplicate-version warnings stay warnings.
+- **Workspace.** `git mv src crates/dbreak/src`, then `term/` →
+  `crates/dbreak-term` (its 16 tests + 2 ignored moved with it), each move in
+  its own commit. Only the `include_bytes!` paths needed fixing; test fixture
+  paths are plain strings and demo paths are relative to the repo root, where
+  `cargo run` still starts the app. `cargo test --workspace`: 279 + 16 passed,
+  9 ignored (= 295 / 9 before).
+- **Build + size.** `cargo build --release --timings` after the move, deps
+  cached: 40.5 s (only the two workspace crates and the new logging deps
+  rebuilt; a clean build was not measured). Binary 39,761,968 → 40,194,656
+  bytes (+0.4 MB, tracing-subscriber with env-filter instead of env_logger).
+- **Check.** `DBREAK_DEMO=layout` shot after the move, compared by eye with
+  `w1-layout.png`: same layout and data; the differences (two more demo
+  schemas, the W4b result-toolbar buttons, the W2b stand-in traffic lights,
+  the retina size) come from later phases, not the move.
+
 ## W4b — data: FK navigation, cell editors, charts (Dec 2026)
 
 The data half of W4 (plan §2/§3). Three code commits: FK navigation +
