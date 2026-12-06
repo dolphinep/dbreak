@@ -17,7 +17,10 @@ at a time.
 
 - **Engines:** PostgreSQL, MySQL / MariaDB, SQLite (bundled), behind one
   `Driver` / `Dialect` layer; TLS and SSH tunnels.
-- **Workspace:** many data sources, passwords in the OS keychain, prod guard
+- **Workspace:** many data sources; per source, the password is saved in
+  the OS keychain, asked for on each connect, or kept for the session only
+  (the keychain is never touched at start, only when a keychain source
+  connects); prod guard
   and read-only sources, consoles saved as `.sql` files, snippets, several
   workspaces.
 - **Console:** context-aware suggestions (scope with aliases / CTEs /
@@ -61,8 +64,9 @@ at a time.
 - **Themes:** 11 presets (DBreak Dark / Light, High Contrast, Catppuccin
   ×4, Dracula, Solarized ×2), your own TOML themes hot-reloaded without a
   restart, VS Code / TextMate theme import, a theme editor with live preview
-  and WCAG contrast badges, Follow the OS, density and font sizes
-  (`docs/THEMES.md`).
+  and WCAG contrast badges, Follow the OS, a top bar toggle between your
+  dark and light picks, density, font sizes and the UI font (IBM Plex Sans,
+  Inter or Source Sans 3) (`docs/THEMES.md`).
 - **Shell:** Settings as a tab (⌘,), a slim top bar (Run / Explain in the
   console toolbar; `classic` keeps the old layout), keyboard focus rings, a
   Welcome tab on first run and a ⌘? shortcut cheat sheet.
@@ -140,6 +144,7 @@ V2 adds `sort|newrow|transpose|record|viewer|viewer-image|filter|export|fk` (the
 and `DBREAK_EXPORT_DIR=dir` changes the Downloads folder of the Export window's one-click button.
 V3 adds `sources` (a dev and a prod copy of the env source), `readonly` (an UPDATE refused on prod), `readonly-allow` (the same, then writes allowed and the statement rerun) and `editor` (the connection editor after Test connection) — the `v3-*.png` shots.
 V4 adds `erd` (the `shop` schema with `shop.orders` selected), `erd-light`, `erd-focus` (orders + 1 hop), `graph` and `erd-export` (writes `$DBREAK_ERD_OUT`, default `docs/screenshots/v4-erd.svg`, plus a PNG when `DBREAK_ERD_PNG=path` is set, then quits) — the `v4-*` shots; they need `demo/seed-erd.sql`, which `demo/up.sh` loads.
+X6b adds `source-new` (the New data source window with the password choice) and `password-prompt` (the prompt over the env source); nothing is saved. `DBREAK_UI_FONT=inter|plex-sans|source-sans` overrides the UI font and `DBREAK_WINDOW=1180x820` the first window size for one run; `DBREAK_NO_KEYCHAIN=1` keeps passwords in memory in the app as well as in `--mcp`.
 Demo and screenshot runs never read or write the saved workspace and never touch the keychain (passwords stay in memory);
 `DBREAK_KEEP_STATE=1` makes them persist anyway (use it with a throwaway `HOME`).
 `DBREAK_KNOWN_HOSTS=file` checks SSH host keys against another known_hosts file.
@@ -184,11 +189,18 @@ and `docs/PLAN.md` for what is next.
 
 All under the SIL Open Font License 1.1, licence files next to the fonts:
 
-- Inter 4.1 Regular and SemiBold (`assets/fonts/OFL-Inter.txt`), UI text.
-  Subset with fontTools to drop its private-use glyphs (U+E000–F8FF), which
-  would otherwise shadow the icon font; no other change.
+- IBM Plex Sans Regular and SemiBold (`assets/fonts/OFL-IBM-Plex.txt`),
+  the default UI font (Settings → Appearance → UI font), unmodified.
+- Inter 4.1 Regular and SemiBold (`assets/fonts/OFL-Inter.txt`), UI font
+  choice and the fallback for key symbols. Subset with fontTools to drop
+  its private-use glyphs (U+E000–F8FF), which would otherwise shadow the
+  icon font; no other change.
+- Source Sans 3 Regular and Semibold (`assets/fonts/OFL-Source-Sans-3.txt`),
+  UI font choice, unmodified.
 - IBM Plex Mono Regular and IBM Plex Sans Thai Looped
   (`assets/fonts/OFL-IBM-Plex.txt`), code / data and the Thai fallback.
+
+Sources and details: `assets/fonts/README.md`.
 
 Icons: Phosphor (regular) via the `egui-phosphor` crate, MIT.
 

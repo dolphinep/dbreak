@@ -217,6 +217,22 @@ transaction; the Assistant's `{"generators": …}` reply only gets an "Apply gen
 (→ `x6-structure.png`, nothing applied), `explain-graph` / `explain-compare` (EXPLAIN ANALYZE of SELECTs →
 `x6-explain.png`, `x6-explain-compare.png`), `generator` (window only → `x6-generator.png`), `fetch-more` (→
 `x6-fetch-more.png`); all read-only. `demo/seed-x6.sql` (a CHECK + trigger on `shop.orders`) is loaded by `up.sh`.
+X6b (owner's hand test, 6 Dec): `Data | Structure` is `structure::view_toggle` at the left of the table toolbar row
+(`structure_target` decides which tabs get it; the Structure side draws the same toggle in its own toolbar row,
+`TOOLBAR_ROW_H`) · pager = fixed `PAGER_H` strip with borders, parts drop in `table::pager_fit` order, both sides
+clipped; dock split handle 5 px (`dock_style`) · UI font: `ui::fonts::UiFace` (`plex-sans` default / `inter` /
+`source-sans`) in settings.json `appearance.ui_face`, `DBREAK_UI_FONT` for one run; fonts reinstall only when the face
+changes (`fonts::ensure`); Inter stays as the fallback for key symbols; never use a Phosphor icon on a codepoint a UI
+face maps (`DOT_OUTLINE`; test `no_icon_in_use_collides_with_a_ui_face`); grid row = max(mono, body line box) + density
+pad · activity bar icons only via `w::activity_icon` · theme picks always set `theme_dark` / `theme_light` by kind;
+the toggle flips between them (`appearance::toggle_target` / `os_step`, Follow OS override not saved) · passwords:
+`workspace::PasswordMode` (`password_mode` in workspace.toml: missing = `keychain`, new sources `ask`, `session`);
+`secrets::lookup` decides per connect, `Secrets::get` asks the keychain at most once per id per session, `set` (keychain
+write) only on Save with keychain; `App::known_password` never prompts, `connect_source` opens `PwPrompt` when it
+returns None; the in-app MCP server uses memory only (`mcp.missing_pw` → restart on connect). **Nothing may read the
+keychain at start.** `DBREAK_NO_KEYCHAIN=1` also applies to the app; `DBREAK_WINDOW=WxH` first window size. Demos
+`source-new` (→ `x6b-source-password.png`), `password-prompt` (→ `x6b-password-prompt.png`), `table:menu` with
+`DBREAK_UI_FONT=inter|plex-sans|source-sans` (→ `x6b-font-inter|plex|source.png`); nothing saved.
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
@@ -281,7 +297,7 @@ tokio-postgres; `sqlite.rs` rusqlite on spawn_blocking; `mysql.rs` mysql_async �
 introspection, run, export, cancel, read-only; new engine = a new `Kind` + one file here) · `crates/dbreak/src/workspace.rs` (DataSource, workspace.toml,
 URL parser, paths, snippets) · `crates/dbreak/src/secrets.rs` (keychain + session memory) · `crates/dbreak/src/tunnel.rs` (russh port forward) · `crates/dbreak/src/sql.rs` (split, select-to-run, identifiers, `:name`
 parameters, read/write classifier) · `crates/dbreak/src/complete.rs` · `crates/dbreak/src/ddl.rs` · `crates/dbreak/src/export.rs` · `crates/dbreak/src/plan.rs` ·
-`assets/fonts/` (Inter subset without PUA, IBM Plex Mono, IBM Plex Sans Thai Looped; OFL) · `docs/` (logo, screenshots, plan, devlog) ·
+`assets/fonts/` (IBM Plex Sans, Inter subset without PUA, Source Sans 3, IBM Plex Mono, IBM Plex Sans Thai Looped; OFL; `README.md` = sources) · `docs/` (logo, screenshots, plan, devlog) ·
 `demo/` (seed, `seed-erd.sql` shop schema, `seed-w2c.sql` reports schema, `import-sample.csv`, up script; V5: `sqlite.sh` → `demo/shop.sqlite` (git-ignored)
 from `seed-sqlite.sql`, `mysql.sh` → `bfz-datagrip-mysql` (mysql:8, 127.0.0.1:33069, breakfast/breakfast) +
 `seed-mysql.sql`). MongoDB is out of scope.

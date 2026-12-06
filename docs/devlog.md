@@ -1,5 +1,84 @@
 # DBreak devlog (DataFastz until 5 Dec 2026)
 
+## X6b — the owner's hand test (Dec 2026)
+
+The owner used X6 for an afternoon and came back with six things, with a
+screenshot of an explorer table tab (`menu`) and the console's Results pane
+under it.
+
+### What the owner saw, and what changed
+
+1. **"Does Data | Structure deserve a whole row?"** No. It is now a compact
+   icon + label toggle at the left of the grid toolbar row, before Reload;
+   the Structure side draws the same toggle at the same spot in its own
+   toolbar row, so it does not jump. Moving it in made the toolbar too wide
+   at 1280 px (the `⋯` menu was cut off): the Grid / Record / Transposed /
+   Chart labels now drop to icons when the labelled group does not fit next
+   to the left group (measured, two widths remembered so it cannot flicker).
+   ERD, Compare and Settings have no such extra row (checked).
+2. **"The pager looks like it overlaps the panel below."** The body frame had
+   no bottom margin and the dock split was a 1 px line, so the pager sat on
+   the tool window's tab strip with no edge. The pager is now a fixed 34 px
+   strip (surface fill, border above and below), 4 px above a visible 5 px
+   split handle. At 1280 px `1–500 of 500+ ≈ 2,502 est.` and the `# count`
+   chip ran into each other: the parts now give up space in a fixed order
+   (estimate, page n of m, count label, chip labels, captions, Fetch more's
+   label) computed from measured text widths (`pager_fit`, pure + tested),
+   and the left and right sides are clipped to their own rects. Checked at
+   1180 px with the new `DBREAK_WINDOW` switch.
+3. **"Is there a better font? This one looks tall and squashed."** Inter has
+   a big x-height and a tight 1.21 em line box; the grid mixes it with Plex
+   Mono (1.3 em) and Thai from Plex Sans Thai Looped. egui 0.38 already puts
+   fallback glyphs on the primary face's baseline, and the Thai ink fits
+   every density (measured: about 0.15 em above and below the box), so the
+   metric fix is small: grid rows are sized from the taller of the mono and
+   UI line boxes, so text and number cells share one baseline, and a test
+   lays out `ปั้นสิบนึ่ง ญู ปู่ กุ้ง` for every face × size 12–14 × density.
+   The real fix is the face. Settings → Appearance → UI font: **IBM Plex
+   Sans** (new default), Inter, Source Sans 3. Comparison on the same `menu`
+   table (`x6b-font-inter.png`, `x6b-font-plex.png`, `x6b-font-source.png`):
+   Plex Sans is drawn by the same hands as the Thai fallback and the mono
+   face, so `เมนู 1100` reads as one word in one voice and the grid's text
+   and number columns match; Inter looks taller and tighter next to Plex
+   Mono; Source Sans 3 is lighter and smaller (scaled 1.06 to match) and reads
+   well, but it is a different design from the Thai and mono faces. IBM Plex and Source Sans 3
+   carry Reserved Font Names, so they ship as the upstream files, unmodified
+   (no subsetting like Inter). Plex Sans maps four private-use codepoints;
+   one is Phosphor's `DOT_OUTLINE`, which would have drawn Plex's glyph: the
+   two status dots moved to `CIRCLE_DASHED` and a test scans the sources for
+   icons on those codepoints. Inter stays last in each family because the
+   other faces have no ⌘ ⌥ ⇧ ↵.
+4. **"The SQL icon looks short and odd."** Phosphor's `FILE_SQL` writes
+   "SQL" in small letters inside a page, so it reads shorter than the
+   others. Queries is now `FILE_CODE`, and every activity bar icon goes
+   through one helper that draws 20 px from a Phosphor-only family, centred
+   by its ink rather than by the line box.
+5. **"After choosing a theme, switching light/dark loses it."** Picks set
+   `theme_dark` / `theme_light` only with Follow OS on, so the toggle went
+   to the default pair. Every pick now sets the slot of its kind; the
+   toggle flips between the two, and with Follow OS on it overrides the OS
+   until the OS switches again (toast both ways). Pure transitions
+   (`toggle_target`, `os_step`) are unit-tested.
+6. **"The app asks for the keychain right at startup."** Sources
+   auto-connect at start and `conn_info` read every password from the
+   keychain; macOS asks again for every rebuilt binary. Now nothing reads the
+   keychain at start. Each source has `Save in keychain | Ask each time |
+   This session only`; older sources keep the keychain but it is read only
+   when that source connects, once per session (a miss is not retried). Ask
+   and session sources get a prompt on connect with "Remember for this
+   session"; a rejected password is dropped. The keychain is written only on
+   Save with "Save in keychain". The in-app MCP server used to read every
+   password when it started (with the app): it now starts from memory and
+   restarts when a source it lacked connects.
+
+### Decisions
+
+- The font is an Appearance setting, not part of a theme file: themes are
+  colours, and a theme from VS Code has no say in our Thai fallback.
+- `password_mode` missing = keychain, so no existing workspace changes
+  behaviour, only timing; new sources default to Ask.
+- The Follow OS override is not saved: after a restart the OS wins again.
+
 ## X6 — editor + data, round 2 (Dec 2026)
 
 Goal: the daily-use gaps left after X1 — see a typo before running it,
