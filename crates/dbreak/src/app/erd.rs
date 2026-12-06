@@ -97,6 +97,8 @@ pub(super) struct ErdView {
     pub design: Option<Box<design::DesignState>>,
     /// X3: draw junction tables as one N:M line.
     pub collapse_nm: bool,
+    /// X4: the DBML code pane is shown (Design mode).
+    pub code_on: bool,
     /// X3: read-only relation popover (view mode): relation index.
     pub rel_pop: Option<usize>,
     rel_pop_fresh: bool,
@@ -378,6 +380,7 @@ impl DBreakApp {
             design_on: false,
             design: None,
             collapse_nm: false,
+            code_on: false,
             rel_pop: None,
             rel_pop_fresh: false,
             present: None,
@@ -539,6 +542,22 @@ impl DBreakApp {
             return;
         };
         self.erds[vi].canvas.design = self.erds[vi].design_on;
+        // X4: a `.dbml` dropped on the tab opens in Design mode.
+        let over = ui.rect_contains_pointer(ui.max_rect());
+        let dropped = ui.ctx().input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .find(|p| {
+                    p.extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("dbml"))
+                })
+        });
+        if let Some(path) = dropped.filter(|_| over) {
+            self.erds[vi].design_on = true;
+            self.import_dbml(vi, Some(path));
+        }
         if self.erds[vi].design_on {
             if self.sources[si].connected.is_none()
                 && !self.sources[si].connecting
@@ -1904,6 +1923,57 @@ fn design_tools(
     } {
         acts.push(ErdAct::Design(DesignAct::Compare));
     }
+    // X4: the DBML code pane + the file / export overflow.
+    let code_tip = crate::keymap::hint(
+        "DBML code beside the diagram",
+        crate::keymap::Cmd::ErdCodePane,
+    );
+    let t = RichText::new(format!("{} Code", icon::CODE))
+        .size(12.0)
+        .color(if v.code_on { p.on_accent } else { p.text });
+    if ui
+        .add(
+            egui::Button::new(t)
+                .fill(if v.code_on { p.accent } else { p.bg })
+                .min_size(vec2(0.0, 22.0)),
+        )
+        .on_hover_text(code_tip)
+        .clicked()
+    {
+        acts.push(ErdAct::Design(DesignAct::ToggleCode));
+    }
+    let r = w::icon_button(ui, icon::DOTS_THREE, "DBML / Mermaid import and export");
+    egui::Popup::menu(&r).show(|ui| {
+        let items: [(&str, &str, DesignAct); 5] = [
+            (
+                icon::FILE_ARROW_UP,
+                "Import .dbml…",
+                DesignAct::ImportDbml(None),
+            ),
+            (
+                icon::FILE_ARROW_DOWN,
+                "Export .dbml…",
+                DesignAct::ExportDbml,
+            ),
+            (icon::COPY, "Copy as DBML", DesignAct::CopyDbml),
+            (
+                icon::COPY,
+                "Copy as Mermaid erDiagram",
+                DesignAct::CopyMermaid,
+            ),
+            (
+                icon::DOWNLOAD_SIMPLE,
+                "Save Mermaid .mmd…",
+                DesignAct::SaveMermaid,
+            ),
+        ];
+        for (glyph, label, act) in items {
+            if ui.button(format!("{glyph}  {label}")).clicked() {
+                acts.push(ErdAct::Design(act));
+                ui.close();
+            }
+        }
+    });
     w::vsep(ui);
     let armed = ds.placing;
     let t = RichText::new(format!("{} Table", icon::PLUS))

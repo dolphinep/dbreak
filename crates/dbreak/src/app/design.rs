@@ -65,6 +65,9 @@ pub(super) struct DesignState {
     model: crate::erd::model::Model,
     rects: Vec<Rect>,
     pub frames: u32,
+    /// X4: the DBML text of this design (made when the pane first opens
+    /// or a `.dbml` file is read; it follows the diagram from then on).
+    pub code: Option<design_code::CodePane>,
 }
 
 impl DesignState {
@@ -97,6 +100,7 @@ impl DesignState {
             model: Default::default(),
             rects: Vec::new(),
             frames: 0,
+            code: None,
         }
     }
 
@@ -232,6 +236,25 @@ pub(super) fn design_path(ws: &std::path::Path, name: &str) -> std::path::PathBu
     ws.join("erd").join(format!("{safe}.design.json"))
 }
 
+/// X4: `<name>.dbml` next to `<name>.design.json`.
+pub(super) fn dbml_path(json: &std::path::Path) -> std::path::PathBuf {
+    let name = json
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem = name.strip_suffix(".design.json").unwrap_or(&name);
+    json.with_file_name(format!("{stem}.dbml"))
+}
+
+/// X4: the design as DBML: the code pane's text when it is in sync,
+/// else freshly printed.
+fn design_dbml(ds: &DesignState) -> String {
+    match &ds.code {
+        Some(cp) if !cp.has_errors() && !cp.dirty() && !cp.stale => cp.text.clone(),
+        _ => crate::erd::dbml::print::print(&ds.doc),
+    }
+}
+
 /// Saved designs of the workspace (names, sorted).
 pub(super) fn list_designs(ws: Option<&std::path::Path>) -> Vec<String> {
     let Some(dir) = ws.map(|w| w.join("erd")) else {
@@ -264,6 +287,14 @@ pub(super) enum DesignAct {
     /// W3b: compare this design with a schema (the design is A).
     Compare,
     Close,
+    /// X4: show / hide the DBML code pane.
+    ToggleCode,
+    /// X4: read a `.dbml` file into this design (None = pick one).
+    ImportDbml(Option<std::path::PathBuf>),
+    ExportDbml,
+    CopyDbml,
+    CopyMermaid,
+    SaveMermaid,
 }
 
 impl DBreakApp {
@@ -355,7 +386,16 @@ impl DBreakApp {
         {
             Ok(doc) => {
                 let v = &mut self.erds[vi];
-                v.design = Some(Box::new(DesignState::new(doc)));
+                let mut ds = DesignState::new(doc);
+                // X4: the .dbml beside it is the source when present.
+                if let Ok(text) = std::fs::read_to_string(dbml_path(&path)) {
+                    let (cp, d) = design_code::CodePane::from_text(text, &ds.doc);
+                    if let Some(d) = d {
+                        ds.doc = d;
+                    }
+                    ds.code = Some(cp);
+                }
+                v.design = Some(Box::new(ds));
                 v.design_on = true;
                 v.canvas.selected.clear();
                 v.canvas.fit_pending = true;
@@ -370,6 +410,13 @@ impl DBreakApp {
             return;
         };
         let body = ds.doc.to_json();
+        // The user's text as it stands (errors and all); the JSON keeps
+        // the last good document.
+        let dbml = ds
+            .code
+            .as_ref()
+            .map(|c| c.text.clone())
+            .unwrap_or_else(|| crate::erd::dbml::print::print(&ds.doc));
         let name = ds.doc.name.clone();
         let path = match self.ws_dir.clone() {
             Some(ws) => design_path(&ws, &name),
@@ -382,7 +429,8 @@ impl DBreakApp {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d).log_warn("create the design dir");
         }
-        match std::fs::write(&path, body) {
+        let dbml_path = dbml_path(&path);
+        match std::fs::write(&path, body).and_then(|()| std::fs::write(&dbml_path, dbml)) {
             Ok(()) => {
                 if let Some(ds) = self.erds[vi].design.as_mut() {
                     ds.saved_rev = ds.rev;
@@ -429,6 +477,38 @@ impl DBreakApp {
             ds.current = Design::from_schema("live", engine, &ds.doc.schema, tables);
             ds.current_key = Some(key.clone());
         }
+        // X4: live enum types (loaded after the schema), so a DBML `Enum`
+        // that exists is not created again.
+        if let Some(i) = si {
+            let live: Vec<(&String, &Vec<String>)> = self.sources[i]
+                .enums
+                .iter()
+                .filter(|(k, _)| k.contains('.'))
+                .collect();
+            if live.len() != ds.current.enums.len() {
+                ds.current.enums = live
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, (k, vals))| {
+                        let (schema, name) = k.split_once('.').unwrap_or(("", k));
+                        crate::erd::design::DEnum {
+                            id: n as u32 + 1,
+                            schema: schema.to_owned(),
+                            name: name.to_owned(),
+                            values: vals
+                                .iter()
+                                .map(|v| crate::erd::design::DEnumValue {
+                                    name: v.clone(),
+                                    note: None,
+                                })
+                                .collect(),
+                            pos: [0.0, 0.0],
+                        }
+                    })
+                    .collect();
+                ds.stmts_for = None;
+            }
+        }
         if ds.stmts_for.as_ref() != Some(&(ds.rev, key.clone())) {
             ds.changes = diff(&ds.current, &ds.doc);
             ds.stmts = ddl_gen::ddl_for(&ds.changes, db::dialect(engine));
@@ -456,6 +536,21 @@ impl DBreakApp {
         // Keys only act on the tab under the pointer, never while typing.
         let typing =
             ui.ctx().memory(|m| m.focused().is_some()) || !ui.rect_contains_pointer(ui.max_rect());
+        let code_default_w = if self.code_pane_w > 0.0 {
+            self.code_pane_w
+        } else {
+            420.0
+        };
+        let mut code_w: Option<f32> = None;
+        // X4: ⌥⌘E over the tab (or from inside the code pane).
+        let code_focused = ui
+            .ctx()
+            .memory(|m| m.has_focus(design_code::editor_id(uid)));
+        if (code_focused || ui.rect_contains_pointer(ui.max_rect()))
+            && ui.input_mut(|i| crate::keymap::consume(i, crate::keymap::Cmd::ErdCodePane))
+        {
+            acts.push(DesignAct::ToggleCode);
+        }
 
         let v = &mut self.erds[vi];
         let ds = v.design.as_mut().expect("design");
@@ -567,6 +662,65 @@ impl DBreakApp {
                 });
         }
 
+        // ---- X4: DBML code pane (left of the canvas)
+        if v.code_on {
+            if ds.code.is_none() {
+                ds.code = Some(design_code::CodePane::from_design(&ds.doc));
+            }
+            let cp = ds.code.as_mut().expect("code pane");
+            let single = v
+                .canvas
+                .selected
+                .iter()
+                .next()
+                .copied()
+                .filter(|_| v.canvas.selected.len() == 1);
+            let hl = match ds.sel_fk {
+                Some((_, f)) => cp.fk_span(f),
+                None => single
+                    .and_then(|i| ds.doc.tables.get(i))
+                    .and_then(|t| cp.table_span(t.id)),
+            };
+            let r = egui::Panel::left(ui.scope_id().with(("erd_design_code", uid)))
+                .resizable(true)
+                .default_size(code_default_w)
+                .min_size(260.0)
+                .frame(
+                    Frame::new()
+                        .fill(p.surface)
+                        .inner_margin(Margin::symmetric(S2 as i8, S2 as i8)),
+                )
+                .show(ui, |ui| {
+                    design_code::code_pane(ui, cp, &ds.doc, uid, hl, now)
+                });
+            code_w = Some(r.response.rect.width().round());
+            let po = r.inner;
+            if po.replace {
+                cp.replace_with(&ds.doc);
+            }
+            if let Some(fk) = po.fk {
+                ds.sel_fk = Some(fk);
+                v.canvas.selected.clear();
+            } else if let Some(t) = po.table
+                && let Some(i) = ds.doc.index_of(t)
+            {
+                v.canvas.selected = BTreeSet::from([i]);
+                ds.sel_fk = None;
+                if let Some(r) = ds.rects.get(i) {
+                    v.canvas.center_on(r.center());
+                }
+            }
+        }
+        if let Some(cp) = ds.code.as_mut()
+            && cp.due(now)
+            && let Some(d) = cp.reparse(&ds.doc)
+            && d != ds.doc
+        {
+            ds.doc = d;
+            edit_key = Some(egui::Id::unique(("dbml_code_edit", uid)));
+            v.canvas.selected.retain(|&i| i < ds.doc.tables.len());
+        }
+
         // ---- canvas
         ds.model = ds.doc.to_model();
         if v.collapse_nm {
@@ -638,6 +792,26 @@ impl DBreakApp {
         } else if out.selection_changed && !v.canvas.selected.is_empty() {
             ds.sel_fk = None;
             v.side = true;
+        }
+        // X4: a click on the canvas moves the code pane to that block.
+        if v.code_on
+            && let Some(cp) = ds.code.as_mut()
+        {
+            let span = if out.edge_clicked.is_some() {
+                ds.sel_fk.and_then(|(_, f)| cp.fk_span(f))
+            } else if out.selection_changed && v.canvas.selected.len() == 1 {
+                v.canvas
+                    .selected
+                    .iter()
+                    .next()
+                    .and_then(|&i| ds.doc.tables.get(i))
+                    .and_then(|t| cp.table_span(t.id))
+            } else {
+                None
+            };
+            if let Some(s) = span {
+                cp.goto = Some((s.start..s.start, false));
+            }
         }
         if let Some(((ti, ci), (tj, cj))) = out.link {
             let ids = (|| {
@@ -733,6 +907,13 @@ impl DBreakApp {
             ds.changed(before, edit_key, now);
         }
         v.canvas.selected.retain(|&i| i < ds.doc.tables.len());
+        // X4: the code follows every change made outside it.
+        if let Some(cp) = ds.code.as_mut() {
+            cp.follow(&ds.doc);
+        }
+        if let Some(w) = code_w {
+            self.code_pane_w = w;
+        }
 
         for a in acts {
             self.design_act(vi, a);
@@ -781,6 +962,124 @@ impl DBreakApp {
                 v.canvas.selected.clear();
                 v.canvas.fit_pending = true;
             }
+            DesignAct::ToggleCode => {
+                let v = &mut self.erds[vi];
+                v.code_on = !v.code_on;
+                if v.code_on
+                    && let Some(ds) = v.design.as_mut()
+                    && ds.code.is_none()
+                {
+                    ds.code = Some(design_code::CodePane::from_design(&ds.doc));
+                }
+            }
+            DesignAct::ImportDbml(path) => self.import_dbml(vi, path),
+            DesignAct::ExportDbml => {
+                let Some(ds) = &self.erds[vi].design else {
+                    return;
+                };
+                let text = design_dbml(ds);
+                let name = ds.doc.name.clone();
+                if let Some(path) = self.pick_save_path(&name, "dbml") {
+                    self.write_export(&path, text.as_bytes());
+                }
+            }
+            DesignAct::CopyDbml => {
+                if let Some(ds) = &self.erds[vi].design {
+                    self.ctx.copy_text(design_dbml(ds));
+                    self.notify(ToastKind::Success, "Copied the design as DBML");
+                }
+            }
+            DesignAct::CopyMermaid => {
+                if let Some(ds) = &self.erds[vi].design {
+                    self.ctx
+                        .copy_text(crate::erd::dbml::mermaid::mermaid(&ds.doc));
+                    self.notify(ToastKind::Success, "Copied a Mermaid erDiagram");
+                }
+            }
+            DesignAct::SaveMermaid => {
+                let Some(ds) = &self.erds[vi].design else {
+                    return;
+                };
+                let text = crate::erd::dbml::mermaid::mermaid(&ds.doc);
+                let name = ds.doc.name.clone();
+                if let Some(path) = self.pick_save_path(&name, "mmd") {
+                    self.write_export(&path, text.as_bytes());
+                }
+            }
+        }
+    }
+
+    /// Write an export file and say so.
+    fn write_export(&mut self, path: &std::path::Path, body: &[u8]) {
+        match export::write_file(path, body) {
+            Ok(()) => self.notify(
+                ToastKind::Success,
+                format!(
+                    "Saved {}",
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                ),
+            ),
+            Err(e) => self.notify(ToastKind::Error, format!("not saved: {e}")),
+        }
+    }
+
+    /// X4: read a `.dbml` file into view `vi`'s design (a new one when
+    /// none is open). A clean file replaces the document (one undo step);
+    /// with errors the text opens in the code pane and the diagram waits.
+    pub(super) fn import_dbml(&mut self, vi: usize, path: Option<std::path::PathBuf>) {
+        let path = match path {
+            Some(p) => p,
+            None if self.demo.is_some() || self.screenshot_path.is_some() => return,
+            None => match rfd::FileDialog::new()
+                .add_filter("DBML", &["dbml"])
+                .pick_file()
+            {
+                Some(p) => p,
+                None => return,
+            },
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                self.notify(ToastKind::Error, format!("not read: {e}"));
+                return;
+            }
+        };
+        if self.erds[vi].design.is_none() {
+            let name = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            self.new_design(vi, &name, false);
+        }
+        let now = self.ctx.input(|i| i.time);
+        let v = &mut self.erds[vi];
+        let Some(ds) = v.design.as_mut() else {
+            return;
+        };
+        let (cp, doc) = design_code::CodePane::from_text(text, &ds.doc);
+        let errors = cp.problems.iter().filter(|p| p.error).count();
+        ds.code = Some(cp);
+        v.code_on = true;
+        if let Some(doc) = doc {
+            let before = std::mem::replace(&mut ds.doc, doc);
+            ds.changed(before, None, now);
+            v.canvas.selected.clear();
+            v.canvas.fit_pending = true;
+        }
+        let file = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if errors > 0 {
+            self.notify(
+                ToastKind::Error,
+                format!("{file}: {errors} error(s), see the code pane"),
+            );
+        } else {
+            self.notify(ToastKind::Success, format!("Imported {file}"));
         }
     }
 
@@ -1089,6 +1388,35 @@ impl DBreakApp {
                             nm: None,
                         });
                     }
+                } else if mode == "design-code" {
+                    // X4: the code pane beside the diagram, caret in
+                    // `orders`, one broken line further down.
+                    self.new_design(vi, "shop", true);
+                    self.tool_collapse = Some(Some(false));
+                    self.focus_tool = Some(Tab::Problems);
+                    let v = &mut self.erds[vi];
+                    v.side = false;
+                    v.code_on = true;
+                    let ds = v.design.as_mut().expect("design");
+                    let mut cp = design_code::CodePane::from_design(&ds.doc);
+                    let last = ds.doc.tables.iter().rev().find(|t| t.name != "orders");
+                    if let Some(span) = last.and_then(|t| cp.table_span(t.id))
+                        && let Some(nl) = cp.text[span.clone()].find('\n')
+                    {
+                        cp.text
+                            .insert_str(span.start + nl + 1, "  discount_pct [not null]\n");
+                    }
+                    cp.reparse(&ds.doc);
+                    if let Some(o) = ds.doc.tables.iter().find(|t| t.name == "orders") {
+                        if let Some(s) = cp.table_span(o.id) {
+                            let at = s.start + cp.text[s.clone()].find('\n').map_or(0, |n| n + 3);
+                            cp.goto = Some((at..at, true));
+                        }
+                        if let Some(i) = ds.doc.index_of(o.id) {
+                            v.canvas.selected = BTreeSet::from([i]);
+                        }
+                    }
+                    ds.code = Some(cp);
                 } else if mode == "design-alter" {
                     self.new_design(vi, "shop", true);
                     let ds = self.erds[vi].design.as_mut().expect("design");

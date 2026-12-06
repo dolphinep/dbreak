@@ -199,6 +199,7 @@ const SHOTS: &[Shot] = &[
     // X3
     s("design-relation", "x3-relation", PG),
     s("design-nm", "x3-nm", PG),
+    s("design-code", "x4-code", PG),
     s("erd-path", "x3-path", PG),
     s("erd-present", "x3-present", PG),
     // X2

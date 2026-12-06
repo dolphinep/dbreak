@@ -9,6 +9,31 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X4 — DBML code pane (live, two-way)
+- Design mode gets a `</> Code` toggle (⌥⌘E, `erd.code_pane`) that opens a
+  DBML editor left of the canvas; its width is remembered (`code_pane_w` in
+  settings.json). Highlighting from the DBML lexer (statements, types,
+  settings, strings, expressions, comments).
+- Typing re-parses 150 ms after the last key; a clean parse replaces the
+  design (one undo step) and the diagram, Pending DDL and lint follow.
+  Canvas edits, side-pane edits, undo / redo patch only the statements they
+  touched, so comments and the layout of the rest stay.
+- Errors: red squiggle under the span, a dot in the gutter, the message
+  faint at the line end, and a `DBML Ln N` row in the Problems tab (click =
+  caret on the line). While the code has errors the diagram keeps the last
+  good document; canvas edits made meanwhile show a "Replace code with the
+  diagram" banner.
+- Cursor sync: the caret in a `Table` block selects and centres its card,
+  in a `Ref` selects the line; clicking a card or line moves the code to its
+  block (tinted). ⌃Space / typing suggests statements, settings, types,
+  enum names and `table.column` targets (the X1 popup).
+- Files: `<ws>/erd/<name>.dbml` is saved next to `.design.json` and wins
+  when a design is opened (the JSON keeps positions). `⋯` menu: Import
+  .dbml…, Export .dbml…, Copy as DBML, Copy as Mermaid erDiagram, Save
+  Mermaid .mmd…; dropping a `.dbml` on the ERD tab imports it.
+- PostgreSQL enum types already in the database are not created again.
+- Demo `design-code` → `docs/screenshots/x4-code.png`.
+
 ### X4 — DBML parser + printer (ERD as code, pure)
 - `erd/dbml/`: a `logos` lexer with spans (`//` and `/* */` comments,
   `'…'` / `'''…'''` strings, backtick expressions, colours), a

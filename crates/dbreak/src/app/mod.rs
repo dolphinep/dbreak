@@ -29,6 +29,7 @@ mod chart;
 mod compare;
 mod confirm;
 mod design;
+mod design_code;
 mod editor;
 mod editors;
 mod erd;
@@ -621,6 +622,8 @@ pub struct DBreakApp {
     keymap_page: keymap_page::KeymapPage,
     /// W4a: keyword case used by Format (settings.json).
     keyword_case: crate::format::KeywordCase,
+    /// X4: DBML code pane width (remembered in settings).
+    code_pane_w: f32,
     /// W4a: ⇧F6 rename popup.
     rename: Option<editor::RenameState>,
     /// Statements waiting for `:name` values, and the remembered values.
@@ -1012,6 +1015,7 @@ impl DBreakApp {
             recent: None,
             keymap_page: Default::default(),
             keyword_case: settings.keyword_case,
+            code_pane_w: settings.code_pane_w,
             rename: None,
             param_prompt: None,
             param_values: BTreeMap::new(),
@@ -1250,7 +1254,7 @@ impl DBreakApp {
         }
         if matches!(
             mode.as_str(),
-            "design" | "design-alter" | "design-relation" | "design-nm"
+            "design" | "design-alter" | "design-relation" | "design-nm" | "design-code"
         ) {
             self.design_demo(ctx, &mode);
             return;
@@ -5208,6 +5212,7 @@ impl DBreakApp {
                         "design-alter",
                         "design-relation",
                         "design-nm",
+                        "design-code",
                         "compare",
                         "compare-window",
                         "format",

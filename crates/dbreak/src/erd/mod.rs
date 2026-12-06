@@ -8,13 +8,6 @@
 
 pub mod canvas;
 pub mod compare;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the code pane (next X4 step) wires the DBML module into the app"
-    )
-)]
 pub mod dbml;
 pub mod ddl_gen;
 pub mod design;

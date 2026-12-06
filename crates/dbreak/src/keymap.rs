@@ -118,6 +118,7 @@ pub enum Cmd {
     ErdPresent,
     ErdPresentNext,
     ErdPresentPrev,
+    ErdCodePane,
     // Terminal
     FocusTerminal,
     TermCopy,
@@ -540,6 +541,13 @@ pub static DEFS: &[Def] = &[
         "Present mode: previous table",
         A::Erd,
         &["ArrowLeft"],
+    ),
+    d(
+        Cmd::ErdCodePane,
+        "erd.code_pane",
+        "Design mode: show / hide the DBML code pane",
+        A::Erd,
+        &["cmd+alt+E"],
     ),
     d(
         Cmd::FocusTerminal,

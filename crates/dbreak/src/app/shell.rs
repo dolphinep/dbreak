@@ -107,6 +107,13 @@ pub(super) struct Settings {
     /// W4a: keyword case for Format SQL.
     #[serde(default)]
     pub keyword_case: crate::format::KeywordCase,
+    /// X4: width of the Design-mode DBML code pane (0 = default).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub code_pane_w: f32,
+}
+
+fn is_zero(x: &f32) -> bool {
+    *x == 0.0
 }
 
 /// Where a console's results show (W1b; DataGrip offers both).
@@ -154,6 +161,7 @@ impl Default for Settings {
             results_placement: ResultsPlacement::Bottom,
             native_title_bar: false,
             keyword_case: Default::default(),
+            code_pane_w: 0.0,
         }
     }
 }
@@ -771,6 +779,7 @@ impl DBreakApp {
             results_placement: self.results_placement,
             native_title_bar: self.native_title_bar,
             keyword_case: self.keyword_case,
+            code_pane_w: self.code_pane_w,
         };
         let ws_changed = self.workspace_file().to_toml() != self.ws_saved;
         if json == self.layout_saved && settings == self.settings_saved && !ws_changed {

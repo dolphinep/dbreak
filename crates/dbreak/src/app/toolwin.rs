@@ -211,7 +211,29 @@ impl DBreakApp {
     /// Findings in the active console (the `Problems` tab title, status bar)
     /// plus X3 design lint of the open ERD designs.
     pub(super) fn problem_count(&self) -> usize {
-        self.problems(self.active).len() + self.design_issues().len()
+        self.problems(self.active).len() + self.design_issues().len() + self.dbml_problems().len()
+    }
+
+    /// X4: problems of the DBML code panes: (tab uid, design name, line,
+    /// problem).
+    pub(super) fn dbml_problems(&self) -> Vec<(u64, String, usize, crate::erd::dbml::Problem)> {
+        self.erds
+            .iter()
+            .filter(|v| v.design_on)
+            .filter_map(|v| v.design.as_ref().map(|d| (v.uid, d)))
+            .flat_map(|(uid, d)| {
+                d.code.iter().flat_map(move |cp| {
+                    cp.problems.iter().map(move |x| {
+                        (
+                            uid,
+                            d.doc.name.clone(),
+                            crate::erd::dbml::line_col(&cp.text, x.span.start).0,
+                            x.clone(),
+                        )
+                    })
+                })
+            })
+            .collect()
     }
 
     /// X3: design lint of every ERD tab in Design mode: (tab uid, design
@@ -235,8 +257,10 @@ impl DBreakApp {
         let ci = self.active;
         let list = self.problems(ci);
         let issues = self.design_issues();
+        let code = self.dbml_problems();
         let mut goto: Option<(u64, crate::erd::design::Issue)> = None;
-        if list.is_empty() && issues.is_empty() {
+        let mut goto_code: Option<(u64, Range<usize>)> = None;
+        if list.is_empty() && issues.is_empty() && code.is_empty() {
             w::empty_state(
                 ui,
                 icon::CHECK_CIRCLE,
@@ -254,6 +278,10 @@ impl DBreakApp {
                 egui::Frame::new()
                     .inner_margin(Margin::same(S2 as i8))
                     .show(ui, |ui| {
+                        if !code.is_empty() {
+                            dbml_rows(ui, &code, &mut goto_code);
+                            ui.add_space(S2);
+                        }
                         if !issues.is_empty() {
                             design_issue_rows(ui, &issues, &mut goto);
                             ui.add_space(S2);
@@ -313,6 +341,15 @@ impl DBreakApp {
         }
         if let Some((uid, x)) = goto {
             self.goto_design_issue(uid, &x);
+        }
+        if let Some((uid, span)) = goto_code {
+            self.focus_erd = Some(uid);
+            if let Some(v) = self.erds.iter_mut().find(|v| v.uid == uid) {
+                v.code_on = true;
+                if let Some(cp) = v.design.as_mut().and_then(|d| d.code.as_mut()) {
+                    cp.goto = Some((span, true));
+                }
+            }
         }
     }
 
@@ -398,6 +435,56 @@ fn design_issue_rows(
             .on_hover_text("show it on the diagram");
         if r.clicked() {
             *goto = Some((*uid, x.clone()));
+        }
+    }
+}
+
+/// X4: DBML code-pane problems in the Problems tab (click = the line).
+fn dbml_rows(
+    ui: &mut egui::Ui,
+    rows: &[(u64, String, usize, crate::erd::dbml::Problem)],
+    goto: &mut Option<(u64, Range<usize>)>,
+) {
+    let p = pal(ui);
+    ui.label(
+        RichText::new(format!(
+            "{} in DBML{}",
+            if rows.len() == 1 {
+                "1 problem".to_owned()
+            } else {
+                format!("{} problems", rows.len())
+            },
+            rows.first()
+                .map(|(_, n, _, _)| format!(" of {n}"))
+                .unwrap_or_default()
+        ))
+        .size(FS_SMALL)
+        .color(p.text_faint),
+    );
+    ui.add_space(S1);
+    for (uid, _, line, x) in rows {
+        let (glyph, col) = if x.error {
+            (icon::WARNING_CIRCLE, p.danger)
+        } else {
+            (icon::WARNING, p.yolk_text)
+        };
+        let r = ui
+            .horizontal(|ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(glyph).color(col));
+                ui.label(
+                    RichText::new(format!("DBML Ln {line}"))
+                        .monospace()
+                        .color(p.text_faint),
+                );
+                ui.label(RichText::new(&x.message).color(p.text));
+            })
+            .response
+            .interact(Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("go to the line in the code pane");
+        if r.clicked() {
+            *goto = Some((*uid, x.span.clone()));
         }
     }
 }
