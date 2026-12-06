@@ -9,6 +9,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -24,7 +25,7 @@ pub mod postgres;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 
-pub use crate::dialect::{Dialect, dialect};
+pub use crate::dialect::{Dialect, KeysetKey, dialect};
 pub use crate::model::{
     Column, ColumnInfo, ConstraintInfo, DEFAULT_PAGE_SIZE, Dml, Engine, IndexInfo, Page,
     PageBuilder, RoutineInfo, Rows, RunMode, TableInfo, TypeKind, Value, cut_page, fk_action,
@@ -106,6 +107,19 @@ pub trait Driver {
     fn has_cursor(&self) -> bool {
         false
     }
+    /// X9 (2): inside the user's transaction, before a read that may be
+    /// cut: mark a savepoint so closing the open result can cancel it and
+    /// roll back to here instead of reading the rest (PostgreSQL). `false`
+    /// = not supported; closing then drains.
+    fn cut_savepoint(&mut self) -> DbFuture<'_, bool> {
+        Box::pin(async { Ok(false) })
+    }
+    /// X9 (2): the run left nothing open: let go of the savepoint of
+    /// [`Driver::cut_savepoint`] (`ok == false`: the statement failed and
+    /// the transaction is gone or aborted; just forget it).
+    fn release_cut_savepoint(&mut self, _ok: bool) -> DbFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
     /// X9: the engine's own answer to "is a transaction open?", where it
     /// has one (SQLite: not in autocommit); `None` = only the statements
     /// tell ([`crate::sql::tx_effect`]).
@@ -125,6 +139,10 @@ pub enum CursorEnd {
     /// Inside the user's PostgreSQL transaction, where a cancel would abort
     /// it: the rest was read and thrown away (this many rows).
     Drained(u64),
+    /// X9 (2): inside the user's PostgreSQL transaction: cancelled, then
+    /// `ROLLBACK TO SAVEPOINT` (set just before the statement) undid only
+    /// the cancelled read; the transaction goes on.
+    CancelledToSavepoint,
     /// Let go without more work on the server (SQLite: the statement is
     /// finalized, nothing more is stepped).
     Closed,
@@ -144,6 +162,11 @@ impl CursorEnd {
                 "open result closed inside your transaction: {n} more rows read and dropped \
                  (a cancel would have aborted the transaction)"
             ),
+            CursorEnd::CancelledToSavepoint => {
+                "open result closed inside your transaction: the query was stopped and \
+                 rolled back to a savepoint set just before it (the transaction goes on)"
+                    .into()
+            }
             CursorEnd::Closed => "open result closed".into(),
             CursorEnd::Finished => "open result closed (it had ended)".into(),
         }
@@ -436,6 +459,12 @@ pub enum Response {
     /// X9: the result a `Stream` run left open is closed now (before the
     /// next request, or on `CloseCursor`); `Fetch more` re-runs it.
     CursorClosed(CursorEnd),
+    /// X9 (2): the open result sat unread for `idle` and was closed (its
+    /// portal / stream and snapshot freed); `Fetch more` re-runs it.
+    CursorIdle {
+        end: CursorEnd,
+        idle: std::time::Duration,
+    },
     /// W2c: an import wrote this many rows so far (of `total`).
     ImportProgress {
         id: u64,
@@ -483,7 +512,12 @@ pub struct DbHandle {
     rx: Receiver<Response>,
     /// Set by the worker while a session is open.
     cancel: Arc<Mutex<Option<Canceller>>>,
+    /// X9 (2): close an open result after this many ms unread (0 = never).
+    idle_ms: Arc<AtomicU64>,
 }
+
+/// X9 (2): default for [`DbHandle::set_cursor_idle`]: 5 minutes.
+pub const DEFAULT_CURSOR_IDLE: std::time::Duration = std::time::Duration::from_secs(300);
 
 impl DbHandle {
     pub fn spawn(repaint: impl Fn() + Send + 'static) -> Self {
@@ -491,15 +525,26 @@ impl DbHandle {
         let (res_tx, res_rx) = mpsc::channel::<Response>();
         let cancel: Arc<Mutex<Option<Canceller>>> = Arc::new(Mutex::new(None));
         let slot = cancel.clone();
+        let idle_ms = Arc::new(AtomicU64::new(DEFAULT_CURSOR_IDLE.as_millis() as u64));
+        let idle = idle_ms.clone();
         thread::Builder::new()
             .name("dbreak-db".into())
-            .spawn(move || worker(req_rx, res_tx, slot, repaint))
+            .spawn(move || worker(req_rx, res_tx, slot, idle, repaint))
             .expect("spawn db worker");
         Self {
             tx: req_tx,
             rx: res_rx,
             cancel,
+            idle_ms,
         }
+    }
+
+    /// X9 (2): close a result left open by a stream cut once it has sat
+    /// unread this long (`None` = keep it until the next statement). Takes
+    /// effect the next time the worker waits for a request.
+    pub fn set_cursor_idle(&self, after: Option<std::time::Duration>) {
+        let ms = after.map_or(0, |d| (d.as_millis() as u64).max(1));
+        self.idle_ms.store(ms, Ordering::Relaxed);
     }
 
     pub fn send(&self, req: Request) {
@@ -614,6 +659,7 @@ fn worker(
     rx: Receiver<Request>,
     tx: Sender<Response>,
     cancel: Arc<Mutex<Option<Canceller>>>,
+    idle_ms: Arc<AtomicU64>,
     repaint: impl Fn(),
 ) {
     let rt = crate::runtime();
@@ -624,7 +670,30 @@ fn worker(
         }
     };
 
-    while let Ok(req) = rx.recv() {
+    loop {
+        // X9 (2): an open result holds a snapshot (and locks) on the
+        // server; one nobody reads for `idle_ms` is closed.
+        let idle = match idle_ms.load(Ordering::Relaxed) {
+            0 => None,
+            ms => Some(std::time::Duration::from_millis(ms)),
+        };
+        let req = match (idle, session.as_mut().filter(|s| s.cursor.is_some())) {
+            (Some(idle), Some(s)) => match rx.recv_timeout(idle) {
+                Ok(r) => r,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Some(end) = s.close_cursor(rt) {
+                        let _ = tx.send(Response::CursorIdle { end, idle });
+                        repaint();
+                    }
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+            _ => match rx.recv() {
+                Ok(r) => r,
+                Err(_) => break,
+            },
+        };
         // X9: a request that does not continue the open result closes it
         // first (transaction-aware, see `Driver::close_cursor`).
         if let Some(s) = &mut session {
@@ -697,12 +766,30 @@ fn worker(
                     // X9: the open result of this very statement, at this
                     // offset: continue it instead of running it again.
                     let continues = s.cursor.is_some();
+                    // X9 (2): a read that may be cut inside the user's
+                    // transaction gets a savepoint first, so closing it can
+                    // cancel instead of reading every remaining row.
+                    let mut savepoint = false;
+                    if !continues
+                        && mode == RunMode::Stream
+                        && s.in_tx
+                        && s.driver.dialect().is_read(&sql)
+                    {
+                        savepoint = rt
+                            .block_on(s.driver.cut_savepoint())
+                            .log_warn("SAVEPOINT before a cut read")
+                            .unwrap_or(false);
+                    }
                     let result = if continues {
                         rt.block_on(s.driver.fetch_more(offset, page_size))
                             .map(RunOutcome::Rows)
                     } else {
                         rt.block_on(s.driver.run(&sql, &params, offset, page_size, mode))
                     };
+                    if (savepoint || continues) && !s.driver.has_cursor() {
+                        rt.block_on(s.driver.release_cut_savepoint(result.is_ok()))
+                            .log_warn("RELEASE SAVEPOINT after a read");
+                    }
                     if mode == RunMode::Stream
                         && s.driver.has_cursor()
                         && let Ok(RunOutcome::Rows(page)) = &result

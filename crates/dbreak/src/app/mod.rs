@@ -163,6 +163,8 @@ pub struct DBreakApp {
     keyword_case: crate::format::KeywordCase,
     /// X4: DBML code pane width (remembered in settings).
     code_pane_w: f32,
+    /// X9 (2): Settings → Editor → close an unread open result after (min).
+    cursor_idle_min: u32,
     /// W4a: ⇧F6 rename popup.
     rename: Option<editor::RenameState>,
     /// Statements waiting for `:name` values, and the remembered values.
@@ -603,6 +605,7 @@ impl DBreakApp {
             keymap_page: Default::default(),
             keyword_case: settings.keyword_case,
             code_pane_w: settings.code_pane_w,
+            cursor_idle_min: settings.cursor_idle_min,
             rename: None,
             param_prompt: None,
             param_values: BTreeMap::new(),
@@ -891,6 +894,12 @@ impl eframe::App for DBreakApp {
             self.log(line, false);
         }
         self.drain_responses();
+        // X9 (2): an atomic store per console; cheap enough every frame.
+        let idle = (self.cursor_idle_min > 0)
+            .then(|| std::time::Duration::from_secs(u64::from(self.cursor_idle_min) * 60));
+        for c in &self.consoles {
+            c.db.set_cursor_idle(idle);
+        }
         self.poll_find();
         // A chord being recorded on the Keymap page takes every key.
         self.keymap_capture(ui.ctx());
@@ -1249,6 +1258,44 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn keyset_needs_the_primary_key_leading_the_order() {
+        let d = db::dialect(db::Engine::Postgres);
+        let page = Page {
+            columns: vec![
+                db::Column::new("id", "int4", d),
+                db::Column::new("name", "text", d),
+            ],
+            rows: vec![
+                vec![Some("1".to_owned()), Some("a".to_owned())],
+                vec![Some("9".to_owned()), None],
+            ]
+            .into(),
+            offset: 0,
+            page_size: 2,
+            total: 3,
+            precise: false,
+        };
+        let pk = vec!["id".to_owned()];
+        let by = |cols: &[(&str, bool)]| -> Vec<(String, bool)> {
+            cols.iter().map(|(c, a)| (c.to_string(), *a)).collect()
+        };
+        assert_eq!(
+            keyset_keys(&by(&[("id", false), ("name", true)]), &pk, &page),
+            Some(vec![("id".to_owned(), false, "9".to_owned(), true)])
+        );
+        // Not sorted, sorted by something else first, or no primary key.
+        assert_eq!(keyset_keys(&[], &pk, &page), None);
+        assert_eq!(
+            keyset_keys(&by(&[("name", true), ("id", true)]), &pk, &page),
+            None
+        );
+        assert_eq!(keyset_keys(&by(&[("id", true)]), &[], &page), None);
+        // A NULL in the boundary row cannot be a keyset boundary.
+        let pk2 = vec!["name".to_owned()];
+        assert_eq!(keyset_keys(&by(&[("name", true)]), &pk2, &page), None);
     }
 
     #[test]

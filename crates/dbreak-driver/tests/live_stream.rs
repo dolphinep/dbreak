@@ -164,7 +164,7 @@ fn pg_live_stream_cut_cancels_outside_a_transaction() {
 #[cfg(feature = "postgres")]
 #[test]
 #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
-fn pg_live_stream_cut_drains_inside_a_transaction() {
+fn pg_live_stream_cut_rolls_back_to_a_savepoint_inside_a_transaction() {
     let Some(url) = dbreak_config::env::var("TEST_PG") else {
         eprintln!("DBREAK_TEST_PG not set; skipped");
         return;
@@ -187,28 +187,72 @@ fn pg_live_stream_cut_drains_inside_a_transaction() {
         }
     };
     assert!(tx_open, "BEGIN must open the transaction");
-    stream(&h, 2, "select * from generate_series(1, 200000)", 0);
-    let (p, _) = answer(&h, 2);
+    // Work done in the transaction before the cut read must survive.
+    assert_eq!(
+        scalar(&h, 2, "select set_config('dbreak.x9', 'kept', true)").as_deref(),
+        Some("kept")
+    );
+    let sql = "select * from generate_series(1, 10000000)";
+    stream(&h, 3, sql, 0);
+    let (p, _) = answer(&h, 3);
     assert!(!p.precise);
-    // A cancel would abort the transaction: the rest is drained instead.
-    stream(&h, 3, "select txid_current_if_assigned() is null, 1", 0);
-    let (p, seen) = answer(&h, 3);
+    // Fetch more still continues it (the savepoint does not get in the way).
+    stream(&h, 4, sql, PAGE);
+    let (p, _) = answer(&h, 4);
+    assert_eq!(firsts(&p)[0], "501");
+    // X9 (2): cancelled and rolled back to the savepoint, not drained: the
+    // close takes far less than reading ten million rows would.
+    let t = Instant::now();
+    stream(&h, 5, "select current_setting('dbreak.x9'), 1", 0);
+    let (p, seen) = answer(&h, 5);
+    let close_ms = t.elapsed().as_millis();
     assert_eq!(
         closed(&seen),
-        Some(CursorEnd::Drained(200_000 - PAGE as u64 - 1)),
+        Some(CursorEnd::CancelledToSavepoint),
         "{seen:?}"
+    );
+    assert_eq!(
+        p.rows.text(0, 0).as_deref(),
+        Some("kept"),
+        "earlier work kept"
     );
     assert_eq!(
         p.rows.text(0, 1).as_deref(),
         Some("1"),
-        "transaction still usable"
+        "transaction usable"
     );
-    // Still in the transaction; ROLLBACK ends it.
-    h.send(Request::Rollback);
-    match next(&h) {
-        Response::Tx { in_tx, note } => assert!(!in_tx, "{note}"),
-        other => panic!("{other:?}"),
+    eprintln!("PG close inside a transaction in {close_ms} ms");
+    assert!(close_ms < 5_000, "close took {close_ms} ms");
+    // A short read in the transaction leaves no savepoint behind: ROLLBACK
+    // TO it now fails.
+    stream(&h, 6, "select 1", 0);
+    answer(&h, 6);
+    h.send(Request::Run {
+        id: 7,
+        sql: "rollback to savepoint dbreak_cut".into(),
+        params: Vec::new(),
+        offset: 0,
+        page_size: PAGE,
+        mode: RunMode::Console,
+    });
+    loop {
+        match next(&h) {
+            Response::Error {
+                id: Some(7),
+                message,
+                ..
+            } => {
+                assert!(message.contains("dbreak_cut"), "{message}");
+                break;
+            }
+            Response::Affected { id: 7, .. } | Response::Rows { id: 7, .. } => {
+                panic!("a savepoint was left behind")
+            }
+            _ => {}
+        }
     }
+    // That error aborted the transaction; DBreak rolled it back.
+    assert_eq!(scalar(&h, 8, "select 1").as_deref(), Some("1"));
 }
 
 #[cfg(feature = "mysql")]
@@ -321,6 +365,55 @@ fn sqlite_stream_cut_steps_on_and_closes() {
         Some("2000")
     );
     thread::sleep(Duration::from_millis(10));
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// X9 (2): an open result nobody reads is closed after the idle timeout;
+/// a Fetch more before it continues the same result.
+#[cfg(feature = "sqlite")]
+#[test]
+fn sqlite_open_result_closes_after_idle_timeout() {
+    let dir = std::env::temp_dir().join(format!("dbreak-x9-idle-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("i.sqlite");
+    sqlite::create_file(&path.to_string_lossy()).unwrap();
+    let h = spawn(ConnectionInfo {
+        engine: Engine::Sqlite,
+        path: path.to_string_lossy().into_owned(),
+        ..Default::default()
+    });
+    h.set_cursor_idle(Some(Duration::from_millis(400)));
+    let sql = "with recursive n(i) as (select 1 union all select i + 1 from n where i < 100000) \
+               select i from n";
+    stream(&h, 1, sql, 0);
+    let (p, _) = answer(&h, 1);
+    assert!(!p.precise);
+    // Within the timeout: still open, Fetch more continues it.
+    thread::sleep(Duration::from_millis(100));
+    stream(&h, 2, sql, PAGE);
+    let (p, seen) = answer(&h, 2);
+    assert_eq!(firsts(&p)[0], "501");
+    assert_eq!(closed(&seen), None, "{seen:?}");
+    // Then nobody reads it: closed by the worker on its own.
+    let t = Instant::now();
+    let end = match next(&h) {
+        Response::CursorIdle { end, idle } => {
+            assert_eq!(idle, Duration::from_millis(400));
+            end
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(end, CursorEnd::Closed);
+    assert!(t.elapsed() < Duration::from_secs(5));
+    // Off (takes effect from the next request on): nothing closes it.
+    h.set_cursor_idle(None);
+    // Fetch more now runs the statement again and skips to the offset.
+    stream(&h, 3, sql, 2 * PAGE);
+    let (p, seen) = answer(&h, 3);
+    assert_eq!(firsts(&p)[0], "1001");
+    assert_eq!(closed(&seen), None, "{seen:?}");
+    assert!(h.recv_timeout(Duration::from_millis(800)).is_none());
     drop(h);
     let _ = std::fs::remove_dir_all(&dir);
 }

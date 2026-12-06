@@ -527,6 +527,31 @@ impl DBreakApp {
                                 "DBreak pages explorer tables {n} rows at a time (Settings → Editor → Page size); click for the statement sent"
                             ));
                             ui.add_space(S2);
+                            // X9 (2): how this page was found on the server.
+                            match t.paging {
+                                Paging::First => {}
+                                Paging::Keyset => {
+                                    ui.label(RichText::new("keyset").size(FS_SMALL).color(p.text_faint))
+                                        .on_hover_text(
+                                            "Sorted by the primary key, so the next rows are asked for as \
+                                             \"after the last row loaded\": every page costs the same.",
+                                        );
+                                    ui.add_space(S2);
+                                }
+                                Paging::Offset(o) => {
+                                    ui.label(
+                                        RichText::new(format!("OFFSET {}", with_commas(o)))
+                                            .size(FS_SMALL)
+                                            .color(p.text_faint),
+                                    )
+                                    .on_hover_text(format!(
+                                        "The server reads and throws away {} rows before this page, so each \
+                                         page gets slower. Sort by the primary key to page by key instead.",
+                                        with_commas(o)
+                                    ));
+                                    ui.add_space(S2);
+                                }
+                            }
                         }
                         // X9: a console result cut by DBreak (the SQL went
                         // out as typed): say so, and whether the rest is

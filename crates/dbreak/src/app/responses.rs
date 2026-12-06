@@ -228,6 +228,31 @@ impl DBreakApp {
                     self.log(format!("{name}: {note}"), false);
                 }
             }
+            Response::CursorIdle { end, idle } => {
+                for t in &mut self.consoles[ci].tabs {
+                    t.cursor_open = false;
+                }
+                let mins = idle.as_secs() / 60;
+                let after = if mins > 0 {
+                    format!("{mins} min")
+                } else {
+                    format!("{} s", idle.as_secs())
+                };
+                self.log(
+                    format!(
+                        "{name}: open result closed after {after} unread ({}); Fetch more runs the statement again",
+                        match end {
+                            db::CursorEnd::Drained(n) => format!("{n} rows read and dropped inside your transaction"),
+                            db::CursorEnd::Cancelled => "stopped on the server".into(),
+                            db::CursorEnd::CancelledToSavepoint => {
+                                "stopped and rolled back to a savepoint; your transaction goes on".into()
+                            }
+                            _ => "snapshot freed".into(),
+                        }
+                    ),
+                    false,
+                );
+            }
             Response::Tx { in_tx, note } => {
                 self.consoles[ci].in_tx = in_tx;
                 if !in_tx {

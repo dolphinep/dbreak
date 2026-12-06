@@ -8,6 +8,26 @@ pub mod sqlite;
 
 use crate::model::{Engine, TypeKind};
 
+/// One ORDER BY column of a keyset page boundary ([`Dialect::keyset_after`]).
+#[derive(Debug, Clone, Copy)]
+pub struct KeysetKey<'a> {
+    pub column: &'a str,
+    pub asc: bool,
+    /// The last loaded row's value (never NULL: keyset needs NOT NULL keys).
+    pub value: &'a str,
+    /// The column is numeric: the value may go out unquoted.
+    pub number: bool,
+}
+
+/// `-12`, `3.5`, `1e9`: safe to send as a bare numeric literal.
+fn is_plain_number(v: &str) -> bool {
+    let digits = v.strip_prefix('-').unwrap_or(v);
+    digits.starts_with(|c: char| c.is_ascii_digit())
+        && v.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E'))
+        && v.parse::<f64>().is_ok_and(f64::is_finite)
+}
+
 /// Pure, engine-specific SQL text rules. No I/O; every method is unit-tested.
 pub trait Dialect: Sync {
     fn engine(&self) -> Engine;
@@ -27,6 +47,31 @@ pub trait Dialect: Sync {
     /// The paging tail of a SELECT: ` offset 0 limit 501` / ` limit 501 offset 0`.
     fn paging(&self, offset: usize, limit: usize) -> String {
         format!(" limit {limit} offset {offset}")
+    }
+    /// X9 (2) keyset paging: the WHERE predicate that selects the rows after
+    /// `keys` (the last loaded row's values of the ORDER BY columns, which
+    /// together are unique and NOT NULL, e.g. the primary key). Expanded
+    /// `(a > x) or (a = x and b > y)` form so mixed directions work on every
+    /// engine; numbers go unquoted so MySQL compares them exactly.
+    fn keyset_after(&self, keys: &[KeysetKey<'_>]) -> String {
+        let lit = |k: &KeysetKey<'_>| {
+            if k.number && is_plain_number(k.value) {
+                k.value.to_owned()
+            } else {
+                self.literal(Some(k.value))
+            }
+        };
+        let mut ors = Vec::with_capacity(keys.len());
+        for (i, k) in keys.iter().enumerate() {
+            let mut ands: Vec<String> = keys[..i]
+                .iter()
+                .map(|e| format!("{} = {}", self.quote_ident(e.column), lit(e)))
+                .collect();
+            let op = if k.asc { ">" } else { "<" };
+            ands.push(format!("{} {op} {}", self.quote_ident(k.column), lit(k)));
+            ors.push(format!("({})", ands.join(" and ")));
+        }
+        format!("({})", ors.join(" or "))
     }
     /// Kind of a type name as the driver reports it.
     fn kind_of(&self, type_name: &str) -> TypeKind;
@@ -310,5 +355,53 @@ mod tests {
                 assert_eq!(dialect(*e).is_read(sql), *want == "R", "{e:?}: {sql}");
             }
         }
+    }
+
+    #[test]
+    fn keyset_predicates_per_dialect() {
+        let k = |column, asc, value, number| KeysetKey {
+            column,
+            asc,
+            value,
+            number,
+        };
+        let one = [k("id", true, "1000", true)];
+        let two = [k("Group", false, "it's", false), k("id", true, "7", true)];
+        let cases = [
+            (
+                Engine::Postgres,
+                "((id > 1000))",
+                "((\"Group\" < 'it''s') or (\"Group\" = 'it''s' and id > 7))",
+            ),
+            (
+                Engine::Mysql,
+                "((id > 1000))",
+                "((`Group` < 'it''s') or (`Group` = 'it''s' and id > 7))",
+            ),
+            (
+                Engine::Sqlite,
+                "((id > 1000))",
+                "((\"Group\" < 'it''s') or (\"Group\" = 'it''s' and id > 7))",
+            ),
+        ];
+        for (e, want_one, want_two) in cases {
+            let d = dialect(e);
+            assert_eq!(d.keyset_after(&one), want_one, "{e:?}");
+            assert_eq!(d.keyset_after(&two), want_two, "{e:?}");
+        }
+        // Not a plain number: quoted even in a numeric column.
+        let d = dialect(Engine::Postgres);
+        assert_eq!(
+            d.keyset_after(&[k("n", true, "NaN", true)]),
+            "((n > 'NaN'))"
+        );
+        assert_eq!(
+            d.keyset_after(&[k("n", true, "1;drop", true)]),
+            "((n > '1;drop'))"
+        );
+        assert_eq!(
+            d.keyset_after(&[k("n", false, "-2.5e3", true)]),
+            "((n < -2.5e3))"
+        );
     }
 }

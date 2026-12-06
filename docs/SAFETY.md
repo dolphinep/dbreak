@@ -19,8 +19,10 @@ that builds or changes a statement:
 | Count (`# count`) | app wraps user | `select count(*) from (<sql>) t` (explorer table: `select count(*) from <table> t where …`) | logged `> …` |
 | Explain / Explain analyze | app wraps user | `explain (format json) <sql>` · `explain format=json <sql>` / `explain analyze` · `explain query plan <sql>` | plan tab, logged |
 | Column statistics | app wraps user | `select … from (select * from (<sql>) s0 limit 10000) s` (tables: `tablesample` or `limit`) | "first 10,000 rows" / "~x% sample" note |
-| Explorer table open, filter, sort, pager | app | `select t.* from s.t t [where …] [order by …] offset o limit n+1` (+ `ctid` / `rowid` when there is no PK) | **"LIMIT n added by DBreak"** (click = statement sent + Copy) |
-| `Dialect::paging` | app | only the explorer table path above | same label |
+| Explorer table open, filter, sort, pager | app | `select t.* from s.t t [where …] [order by …] offset o limit n+1` (+ `ctid` / `rowid` when there is no PK) | **"LIMIT n added by DBreak"** (click = statement sent + Copy) + "OFFSET n" (tooltip: what it costs) |
+| Explorer table Fetch more, sorted by the PK (X9 (2)) | app | the select above with `and ((pk > last) or …)` after the last loaded row's key, `limit n+1`, no offset | "keyset" next to the LIMIT label |
+| `Dialect::paging` / `Dialect::keyset_after` | app | only the explorer table paths above | same labels |
+| Cut read inside your PostgreSQL transaction (X9 (2)) | app | `SAVEPOINT dbreak_cut` before the statement; `RELEASE SAVEPOINT dbreak_cut` when nothing was left open; on close: cancel + `ROLLBACK TO SAVEPOINT dbreak_cut; RELEASE SAVEPOINT dbreak_cut` | log line on close |
 | Grid Submit | app | one `UPDATE` / `INSERT` / `DELETE` per staged change, keyed by PK / row id, each must affect exactly 1 row | **commit preview** (every statement, rows, checkboxes, Copy all) |
 | Whole-result export | user (console) / app (explorer table) | console: the statement as written; table: the select above without `LIMIT` | export dialog; asks with an estimate when more rows exist than are loaded |
 | Export schema (explorer menu) | app | `select * from s.t` per table | logged |
@@ -39,13 +41,22 @@ other request on that session first closes it, transaction-aware:
 
 | Engine | Outside a transaction | Inside a transaction |
 |---|---|---|
-| PostgreSQL | cancel request (`57014`), the rest is never computed | drain: read and drop the remaining rows (a cancel would abort your transaction) |
+| PostgreSQL | cancel request (`57014`), the rest is never computed | X9 (2): a `SAVEPOINT dbreak_cut` is set before the read; close = cancel + `ROLLBACK TO SAVEPOINT` (undoes only the cancelled read; earlier work in the transaction stays). Without the savepoint (it failed): drain, read and drop the remaining rows |
 | MySQL | `KILL QUERY` from a second connection (error 1317), then drop the result | same (KILL QUERY ends the statement, not the transaction) |
 | SQLite | the cursor thread stops stepping and finalizes | same |
 
 The log says which happened ("open result closed: the query was stopped on
-the server" / "… inside your transaction: n more rows read and dropped").
-Writes (DML / DDL) are never cut: they run to the end.
+the server" / "… inside your transaction: the query was stopped and rolled
+back to a savepoint" / "… n more rows read and dropped").
+Writes (DML / DDL) are never cut: they run to the end, and get no savepoint.
+A function with side effects called from a cut `SELECT` inside a
+transaction has those effects undone by the savepoint rollback (outside a
+transaction the cancel already undoes them).
+
+**Idle timeout (X9 (2)).** An open result holds a snapshot and locks on the
+server. When nobody presses Fetch more for 5 minutes (Settings → Editor →
+Close open result: 1 / 5 / 15 / 60 min or never) the session closes it the
+same way and the log says so; Fetch more then runs the statement again.
 
 The **Cancel** button (stop icon after Run) cancels a running statement the
 same way; its tooltip and the log say what that means for the session
@@ -55,8 +66,10 @@ Live evidence (`crates/dbreak-driver/tests/live_stream.rs`, `#[ignore]`,
 demo DBs): `select * from generate_series(1, 10000000)` on PostgreSQL returns
 the first 500 rows in ~0.4 s, Fetch more in 0 ms, cut + next statement in
 ~75 ms, and `pg_stat_activity` shows the backend `idle` running the next
-query afterwards. In a transaction the cut drains 199,499 rows and the
-transaction stays usable. MySQL: first 500 rows ~1.5 s, the query is in the
+query afterwards. In a transaction (X9 (2)) closing a cut 10,000,000-row
+read takes ~40 ms (cancel + rollback to the savepoint), a setting made
+earlier in the same transaction is still there, and no savepoint is left
+behind after a short read. MySQL: first 500 rows ~1.5 s, the query is in the
 processlist before the cut and gone after. SQLite runs in the normal test
 suite.
 

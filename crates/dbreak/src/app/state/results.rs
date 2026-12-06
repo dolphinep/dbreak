@@ -182,6 +182,9 @@ pub(super) struct ResultTab {
     pub(super) plan_ui: plan_graph::PlanUi,
     /// X6: the next page arriving is appended (Fetch more).
     pub(super) append_next: bool,
+    /// X9 (2): how the last explorer-table page was asked for (keyset after
+    /// the last row, or OFFSET and what it costs the server).
+    pub(super) paging: Paging,
     /// Hidden from the in-editor results list (the tab stays).
     pub(super) inline_hidden: bool,
     /// Column statistics panel open.
@@ -436,6 +439,44 @@ impl ResultTab {
 }
 
 /// ` order by a asc, b desc` (empty without keys).
+/// X9 (2): how an explorer-table page was asked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Paging {
+    #[default]
+    First,
+    /// `where (key) > (last row's key)`: the server seeks, cost independent
+    /// of how many rows are already loaded.
+    Keyset,
+    /// `offset n`: the server reads and throws away `n` rows first.
+    Offset(usize),
+}
+
+/// X9 (2): the keyset boundary after the last loaded row of a table tab, when
+/// the ORDER BY makes one: its leading columns are exactly the primary key
+/// (unique and NOT NULL; columns after it never decide). `None` = OFFSET.
+pub(super) fn keyset_keys(
+    order: &[(String, bool)],
+    pk: &[String],
+    page: &Page,
+) -> Option<Vec<(String, bool, String, bool)>> {
+    if pk.is_empty() || order.len() < pk.len() {
+        return None;
+    }
+    let lead = &order[..pk.len()];
+    if !pk.iter().all(|k| lead.iter().any(|(c, _)| c == k)) {
+        return None;
+    }
+    let last = page.rows.len().checked_sub(1)?;
+    lead.iter()
+        .map(|(c, asc)| {
+            let i = page.columns.iter().position(|col| &col.name == c)?;
+            let v = page.rows.text(last, i)?;
+            let number = page.columns[i].kind == TypeKind::Number;
+            Some((c.clone(), *asc, v.into_owned(), number))
+        })
+        .collect()
+}
+
 pub(super) fn order_by(order: &[(String, bool)], d: &dyn db::Dialect) -> String {
     if order.is_empty() {
         return String::new();

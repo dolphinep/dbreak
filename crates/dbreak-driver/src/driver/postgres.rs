@@ -22,7 +22,12 @@ pub struct PgDriver {
     /// X9: the rest of a stream-cut result. The server waits on the socket
     /// (tokio-postgres reads no further than we ask), so nothing piles up.
     cursor: Option<PgCursor>,
+    /// X9 (2): `SAVEPOINT dbreak_cut` is set (see `Driver::cut_savepoint`).
+    savepoint: bool,
 }
+
+/// X9 (2): the savepoint name DBreak sets before a cut read in a transaction.
+const CUT_SAVEPOINT: &str = "dbreak_cut";
 
 /// X9: an open simple-query stream and the look-ahead row already read.
 struct PgCursor {
@@ -39,6 +44,7 @@ impl PgDriver {
             _tunnel: tunnel,
             tls,
             cursor: None,
+            savepoint: false,
         })
     }
 
@@ -128,15 +134,18 @@ impl Driver for PgDriver {
     }
     /// Outside a transaction: the cancel request stops the statement (it
     /// only reads, so nothing is lost), then the stream is read to its end.
-    /// Inside the user's transaction a cancel would abort the transaction,
-    /// so the rest is read and dropped instead.
+    /// Inside the user's transaction a cancel would abort the transaction:
+    /// with the savepoint set before the statement (X9 (2)) it is cancelled
+    /// and rolled back to that savepoint; without one the rest is read and
+    /// dropped instead.
     fn close_cursor(&mut self, in_tx: bool) -> DbFuture<'_, CursorEnd> {
         Box::pin(async move {
             use futures_util::StreamExt;
             let Some(mut c) = self.cursor.take() else {
                 return Ok(CursorEnd::None);
             };
-            if !in_tx {
+            let to_savepoint = in_tx && std::mem::take(&mut self.savepoint);
+            if !in_tx || to_savepoint {
                 self.cancel_now().await?;
             }
             let mut dropped = 0u64;
@@ -156,6 +165,20 @@ impl Driver for PgDriver {
                     }
                 }
             }
+            if to_savepoint {
+                // Cancelled (aborted) or finished first: either way back to
+                // the savepoint, which only undoes this read, then drop it.
+                self.client
+                    .simple_query(&format!(
+                        "ROLLBACK TO SAVEPOINT {CUT_SAVEPOINT}; RELEASE SAVEPOINT {CUT_SAVEPOINT}"
+                    ))
+                    .await?;
+                return Ok(if cancelled {
+                    CursorEnd::CancelledToSavepoint
+                } else {
+                    CursorEnd::Finished
+                });
+            }
             Ok(if cancelled {
                 CursorEnd::Cancelled
             } else if in_tx {
@@ -167,6 +190,25 @@ impl Driver for PgDriver {
     }
     fn has_cursor(&self) -> bool {
         self.cursor.is_some()
+    }
+    fn cut_savepoint(&mut self) -> DbFuture<'_, bool> {
+        Box::pin(async move {
+            self.client
+                .simple_query(&format!("SAVEPOINT {CUT_SAVEPOINT}"))
+                .await?;
+            self.savepoint = true;
+            Ok(true)
+        })
+    }
+    fn release_cut_savepoint(&mut self, ok: bool) -> DbFuture<'_, ()> {
+        Box::pin(async move {
+            if std::mem::take(&mut self.savepoint) && ok {
+                self.client
+                    .simple_query(&format!("RELEASE SAVEPOINT {CUT_SAVEPOINT}"))
+                    .await?;
+            }
+            Ok(())
+        })
     }
     fn batch<'a>(&'a mut self, sql: &'a str) -> DbFuture<'a, ()> {
         Box::pin(async move {

@@ -320,6 +320,7 @@ impl DBreakApp {
         };
         let page_size = self.page_size;
         let d = self.dialect();
+        let mut paging = Paging::First;
         let (sql_text, mode) = match &t.source {
             Source::Table {
                 schema,
@@ -339,13 +340,45 @@ impl DBreakApp {
                     d.quote_ident(schema),
                     d.quote_ident(name)
                 );
-                let w = view::where_clause_in(d, filter, &t.chips);
-                if !w.is_empty() {
+                let mut wheres = vec![view::where_clause_in(d, filter, &t.chips)];
+                // X9 (2): Fetch more on a table sorted by its primary key
+                // seeks past the last loaded row instead of OFFSET, so the
+                // millionth row costs what the first did.
+                let keyset = match (offset, &t.pk, &t.page) {
+                    (Some(o), Some(pk), Some(pg))
+                        if o > 0 && t.append_next && o == pg.offset + pg.rows.len() =>
+                    {
+                        keyset_keys(order, pk, pg)
+                    }
+                    _ => None,
+                };
+                if let Some(keys) = &keyset {
+                    let keys: Vec<db::KeysetKey<'_>> = keys
+                        .iter()
+                        .map(|(column, asc, value, number)| db::KeysetKey {
+                            column,
+                            asc: *asc,
+                            value,
+                            number: *number,
+                        })
+                        .collect();
+                    wheres.push(d.keyset_after(&keys));
+                }
+                wheres.retain(|w| !w.is_empty());
+                if !wheres.is_empty() {
                     s.push_str(" where ");
-                    s.push_str(&w);
+                    s.push_str(&wheres.join(" and "));
                 }
                 s.push_str(&order_by(order, d));
+                paging = match offset {
+                    _ if keyset.is_some() => Paging::Keyset,
+                    Some(0) | None => Paging::First,
+                    Some(o) => Paging::Offset(o),
+                };
                 match offset {
+                    Some(_) if keyset.is_some() => {
+                        (format!("{s}{}", d.paging(0, page_size + 1)), RunMode::Table)
+                    }
                     Some(o) => (format!("{s}{}", d.paging(o, page_size + 1)), RunMode::Table),
                     None => (s, RunMode::LastPage),
                 }
@@ -370,6 +403,7 @@ impl DBreakApp {
         t.sql = sql_text.clone();
         t.limit_added = limit_added;
         t.streamed = mode == RunMode::Stream;
+        t.paging = paging;
         t.editing = None;
         self.consoles[self.active].db.send(Request::Run {
             id,

@@ -6,6 +6,8 @@
 //! - `DBREAK_BENCH_TABLE=schema.table`: open that table once the schema is
 //!   loaded (explorer paging, `LIMIT page + 1`).
 //! - `DBREAK_BENCH_PAGE=n`: page size for the run.
+//! - `DBREAK_BENCH_ORDER=column`: sort that table by `column` ascending
+//!   (with the primary key, Fetch more pages by key instead of OFFSET).
 //! - `DBREAK_BENCH_FETCH=n`: press Fetch more on the first result until `n`
 //!   rows are loaded (or there are no more), then stay open idle so the
 //!   caller can read the process RSS and kill it.
@@ -40,6 +42,7 @@ pub(super) struct Bench {
     on: bool,
     exit_after_first_frame: bool,
     table: Option<(String, String)>,
+    order: Option<String>,
     fetch: Option<usize>,
     frame_target: Option<usize>,
     samples: Vec<f32>,
@@ -70,6 +73,7 @@ impl Bench {
                 || frame_target.is_some(),
             exit_after_first_frame,
             table,
+            order: crate::env::var("BENCH_ORDER"),
             fetch,
             frame_target,
             next_report: 100_000,
@@ -113,6 +117,15 @@ impl DBreakApp {
         {
             self.bench.opened = true;
             self.open_table(schema, name);
+            if let Some(col) = self.bench.order.clone()
+                && let Some(i) = self.consoles[self.active].tabs.len().checked_sub(1)
+            {
+                if let Source::Table { order, .. } = &mut self.consoles[self.active].tabs[i].source
+                {
+                    *order = vec![(col, true)];
+                }
+                self.reload_page(i, 0);
+            }
         }
         let ci = self.active;
         let Some(i) = self.consoles[ci].tabs.len().checked_sub(1) else {
@@ -151,8 +164,9 @@ impl DBreakApp {
         if loaded >= target || !more {
             let bytes = page.rows.heap_bytes();
             eprintln!(
-                "dbreak bench: done, {loaded} rows loaded {} ms after start (idle now; read the RSS and kill me)",
-                since_start_ms()
+                "dbreak bench: done, {loaded} rows loaded {} ms after start (last page {:?}; idle now, read the RSS and kill me)",
+                since_start_ms(),
+                t.paging
             );
             eprintln!(
                 "dbreak bench: row store {bytes} bytes on the heap = {} bytes per row (lanes {:?})",

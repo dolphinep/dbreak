@@ -110,10 +110,18 @@ pub(super) struct Settings {
     /// X4: width of the Design-mode DBML code pane (0 = default).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub code_pane_w: f32,
+    /// X9 (2): minutes an open result may sit unread before it is closed
+    /// (0 = until the next statement).
+    #[serde(default = "default_cursor_idle_min")]
+    pub cursor_idle_min: u32,
 }
 
 fn is_zero(x: &f32) -> bool {
     *x == 0.0
+}
+
+pub(super) fn default_cursor_idle_min() -> u32 {
+    (db::DEFAULT_CURSOR_IDLE.as_secs() / 60) as u32
 }
 
 /// Where a console's results show (W1b; DataGrip offers both).
@@ -162,6 +170,7 @@ impl Default for Settings {
             native_title_bar: false,
             keyword_case: Default::default(),
             code_pane_w: 0.0,
+            cursor_idle_min: default_cursor_idle_min(),
         }
     }
 }
@@ -781,6 +790,7 @@ impl DBreakApp {
             native_title_bar: self.native_title_bar,
             keyword_case: self.keyword_case,
             code_pane_w: self.code_pane_w,
+            cursor_idle_min: self.cursor_idle_min,
         };
         let ws_changed = self.workspace_file().to_toml() != self.ws_saved;
         if json == self.layout_saved && settings == self.settings_saved && !ws_changed {

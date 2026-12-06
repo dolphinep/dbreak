@@ -400,6 +400,25 @@ impl DBreakApp {
                         }
                     });
                 ui.end_row();
+                label(ui, "Close open result");
+                let idle_text = |m: u32| match m {
+                    0 => "never (until the next statement)".to_owned(),
+                    m => format!("after {m} min unread"),
+                };
+                egui::ComboBox::from_id_salt("cursor_idle")
+                    .selected_text(idle_text(self.cursor_idle_min))
+                    .show_ui(ui, |ui| {
+                        for m in [1u32, 5, 15, 60, 0] {
+                            ui.selectable_value(&mut self.cursor_idle_min, m, idle_text(m));
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "A console result cut after the first page stays open on the server \
+                         (it holds a snapshot and locks) so Fetch more can continue it. \
+                         After this long without Fetch more it is closed.",
+                    );
+                ui.end_row();
                 label(ui, "External terminal");
                 let choices = terminal::terminal_choices();
                 let shown = choices

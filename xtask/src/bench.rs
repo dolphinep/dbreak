@@ -297,22 +297,41 @@ pub fn bench(args: &[String]) -> Result<(), String> {
         psql("drop table if exists public.bench_1m")?;
         psql(
             "create table public.bench_1m as select g as id, md5(g::text) as hash, \
-             now() - g * interval '1 second' as at from generate_series(1,1000000) g",
+             now() - g * interval '1 second' as at from generate_series(1,1000000) g; \
+             alter table public.bench_1m add primary key (id)",
         )?;
         let table = [
             ("DBREAK_BENCH_TABLE", "public.bench_1m"),
             ("DBREAK_BENCH_PAGE", "1000"),
         ];
         let result = (|| -> Result<(), String> {
+            // Unsorted: OFFSET paging (what the X8 numbers measured).
             let mut env = table.to_vec();
             env.push(("DBREAK_BENCH_FETCH", "1000000"));
             let mut app = App::start(&bin, &env, true)?;
             let l = app.wait_for("done,", Duration::from_secs(900))?;
             push(
-                "1M: all rows loaded",
+                "1M: all rows loaded, OFFSET paging",
                 format!(
                     "{:.1} s after start",
                     num_after(&l, "loaded").unwrap_or(0.0) / 1000.0
+                ),
+            );
+            app.stop();
+            // Sorted by the primary key: keyset paging.
+            env.push(("DBREAK_BENCH_ORDER", "id"));
+            let mut app = App::start(&bin, &env, true)?;
+            let l = app.wait_for("done,", Duration::from_secs(900))?;
+            push(
+                "1M: all rows loaded, keyset paging (sorted by PK)",
+                format!(
+                    "{:.1} s after start{}",
+                    num_after(&l, "loaded").unwrap_or(0.0) / 1000.0,
+                    if l.contains("Keyset") {
+                        ""
+                    } else {
+                        " (keyset NOT used)"
+                    }
                 ),
             );
             if let Ok(l) = app.wait_for("row store", Duration::from_secs(5)) {
