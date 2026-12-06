@@ -18,10 +18,14 @@
 //! - `bench [--bin <path> | --debug] [--quick] [--runs <n>]`: the
 //!   `BENCHMARKS.md` numbers (launch, idle RSS, 100k / 1M rows, frame CPU,
 //!   sizes) as a table; see `bench.rs`.
+//! - `live [--engine <name>…] [--no-start]`: the live database tests one
+//!   engine at a time (conformance spec + `#[ignore]`d live tests), starting
+//!   the demo databases when their ports are closed; see `live.rs`.
 
 #![expect(clippy::print_stdout, reason = "a CLI that reports on stdout")]
 
 mod bench;
+mod live;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -282,9 +286,10 @@ fn main() -> ExitCode {
         Some("dist") => dist(&args[1..]),
         Some("crate-graph") => crate_graph(),
         Some("bench") => bench::bench(&args[1..]),
+        Some("live") => live::live(&args[1..]),
         _ => {
             println!(
-                "usage: cargo xtask check\n       cargo xtask shots [--run (<mode>… | --all)] [--out <dir>] [--debug | --bin <path>] [--timeout <secs>]\n       cargo xtask dist [--bin <path>]\n       cargo xtask crate-graph\n       cargo xtask bench [--bin <path> | --debug] [--quick] [--runs <n>]"
+                "usage: cargo xtask check\n       cargo xtask shots [--run (<mode>… | --all)] [--out <dir>] [--debug | --bin <path>] [--timeout <secs>]\n       cargo xtask dist [--bin <path>]\n       cargo xtask crate-graph\n       cargo xtask bench [--bin <path> | --debug] [--quick] [--runs <n>]\n       cargo xtask live [--engine <name>…] [--no-start]"
             );
             Err("unknown task".into())
         }

@@ -8,7 +8,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   # Live database / PTY tests are #[ignore]d and need DBREAK_TEST_* URLs;
-  # CI runs the default (offline) set only.
+  # the `live` job runs the database ones against service containers.
 
 jobs:
   check:
@@ -109,6 +109,59 @@ jobs:
         run: cargo clippy -p dbreak-driver --no-default-features --features ${{ matrix.features }} --all-targets -- -D warnings
       - name: test (dbreak-driver, ${{ matrix.features }})
         run: cargo test -p dbreak-driver --no-default-features --features ${{ matrix.features }}
+
+  # X9 (3): the conformance spec + live tests against real PostgreSQL and
+  # MySQL (service containers, the same creds and ports as demo/up.sh and
+  # demo/mysql.sh). Linux only (service containers need a Linux runner).
+  live:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: breakfast
+          POSTGRES_PASSWORD: breakfast
+          POSTGRES_DB: breakfast
+        ports: ["55439:5432"]
+        options: >-
+          --health-cmd "pg_isready -U breakfast"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: breakfast
+          MYSQL_USER: breakfast
+          MYSQL_PASSWORD: breakfast
+          MYSQL_DATABASE: breakfast
+        ports: ["33069:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -ubreakfast -pbreakfast"
+          --health-interval 3s --health-timeout 5s --health-retries 40
+    env:
+      DBREAK_TEST_PG: postgres://breakfast:breakfast@127.0.0.1:55439/breakfast
+      DBREAK_TEST_MYSQL: mysql://breakfast:breakfast@127.0.0.1:33069/breakfast
+      DBREAK_NO_KEYCHAIN: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1" # keep in sync with rust-toolchain.toml
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux packages (openssl, database clients)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev postgresql-client mysql-client
+      - name: load demo fixtures
+        env:
+          PGPASSWORD: breakfast
+        run: |
+          psql -h 127.0.0.1 -p 55439 -U breakfast -d breakfast -q -f demo/seed.sql
+          for f in seed-erd seed-w2c seed-w4b seed-x6; do
+            psql -h 127.0.0.1 -p 55439 -U breakfast -d breakfast -q -v ON_ERROR_STOP=1 -f demo/$f.sql
+          done
+          mysql -h 127.0.0.1 -P 33069 -ubreakfast -pbreakfast breakfast < demo/seed-mysql.sql
+      - name: live tests, one engine at a time
+        run: cargo xtask live --no-start
 
   deny:
     runs-on: ubuntu-latest

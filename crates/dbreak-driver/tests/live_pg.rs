@@ -224,7 +224,10 @@ fn pg_live_paging_plan_and_read_only() {
 #[test]
 #[ignore]
 fn ssh_tunnel_live() {
-    let target = dbreak_config::env::var("TEST_SSH").expect("DBREAK_TEST_SSH");
+    let Some(target) = dbreak_config::env::var("TEST_SSH") else {
+        eprintln!("DBREAK_TEST_SSH not set; skipped");
+        return;
+    };
     let (user, hostport) = target.split_once('@').expect("user@host:port");
     let (host, port) = hostport.rsplit_once(':').unwrap_or((hostport, "22"));
     let mut info = ConnectionInfo::from_env();
