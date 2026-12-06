@@ -1,5 +1,115 @@
 # DBreak devlog (DataFastz until 5 Dec 2026)
 
+## X5 — ERD E3: migration folders + schema timeline (Dec 2026)
+
+Goal (owner, 6 Dec: "ERD design: support import by SQL file (migration
+file)"): read any SQL into a design without ever running it. That covers a
+dump, a script or a whole migration folder.
+
+Four commits:
+- SQL → design: `8ed7f5a`
+- folders + timeline: `2cd1d66`
+- export + snapshots: `29b7882`
+- docs: this one
+
+### Parser choice
+
+We use `sqlparser` 0.64 (Apache-2.0) with the PostgreSQL, MySQL and SQLite
+dialects. It is pinned to `=0.64.0` because its AST changes between minor
+versions.
+
+Statements are split with our own `sql::split` first, which already
+understands `$$` and `DELIMITER`. Each statement is then parsed on its own,
+so one that sqlparser cannot read costs one warning with a line number, not
+the whole file. psql `\` lines and `COPY … FROM stdin` data are blanked out
+rather than removed, so byte offsets and line numbers stay the file's.
+
+### sqlparser gaps we hit
+
+| Input | What sqlparser does | What we do |
+|---|---|---|
+| `DO $$ … $$` blocks | does not parse | skip with "DO block skipped (procedural code)" |
+| `ALTER SEQUENCE … OWNED BY` | does not parse | count it as data |
+| pg_dump's `ALTER TABLE … ADD GENERATED … AS IDENTITY (SEQUENCE NAME …)` | does not parse | retry with the options cut off, which is all the design needs |
+| SQLite `PRAGMA x = on` | does not parse | ignore it |
+| `serial` | arrives as `DataType::Custom` | set the design's `auto` flag |
+| MySQL `AUTO_INCREMENT`, SQLite `AUTOINCREMENT` | arrive as `ColumnOption::DialectSpecific` tokens | set the design's `auto` flag |
+
+Normalising all three auto-id forms to `auto` means compare treats them the
+same way as the live schema.
+
+### Same answer as the database
+
+The acceptance test for step 1 used the demo seeds. We imported
+`seed-erd.sql` (PG), `seed-mysql.sql` and `seed-sqlite.sql`, and compared
+each with its live demo database through the W3b compare. There were zero
+differences.
+
+- The SQLite test runs in every test run, against a temp file.
+- The PG and MySQL tests are `#[ignore]` live tests. They passed first time
+  against 55439 / 33069.
+
+### Stable ids make the timeline
+
+Every step's snapshot is a clone of the previous design with that step
+applied. So a table keeps its id from the migration that created it all the
+way to HEAD. That gives us two things for free:
+
+- **Highlights:** diff by id finds added and changed tables and columns.
+  Dropped tables become ghosts at their last position.
+- **Export downs:** we derive the down by mapping HEAD's names through the
+  ids.
+
+Cards are laid out once, over the union of all tables, so nothing jumps
+while scrubbing.
+
+### Read-only snapshots without a second editor
+
+A step before HEAD is a normal `DesignState` with `read_only = true`.
+`design_body` draws it, then puts the document back as it was before the
+frame. So no edit, undo step or autosave can happen. HEAD waits in the
+timeline and comes back on ⌥→ or the slider.
+
+### Down check
+
+For golang-migrate, diesel and dbmate, each down is applied after its up,
+and the result is compared by name with the design before the up.
+
+The demo folder's step 4 forgets to drop `orders.note` on purpose. The
+window reports "down does not revert: column orders.note remains".
+
+### Timings
+
+Debug build on Apple silicon:
+
+- 200 generated migrations over 50 tables: 300–600 ms over two runs. This
+  covers parse, apply, snapshot, down checks and layout.
+- The 6-step demo folder: about 10 ms.
+
+Snapshots are whole design clones. At 200 steps × 50 tables that is a few
+MB of memory, so they do not share structure yet.
+
+### What broke
+
+- **Disk full.** The disk filled up during a release test build, with
+  223 MiB left. We removed stale `datafastz-*` artefacts from before the
+  rename, plus old incremental folders in `target/`. Timings since then are
+  from debug builds.
+- **Hung shot run.** The first shot run hung for 120 s because the debug
+  binary was stale: the new demo modes were added after the build.
+- **Export test passed too easily.** The first export test passed straight
+  away. That was suspicious enough that we read the generated files by eye
+  in the `export-migration` shot.
+
+### Not done
+
+- Prisma's `schema.prisma`. It is not SQL; only Prisma's SQL migrations
+  are read.
+- Liquibase XML and YAML changelogs.
+- Code-based migrations (Rails, Django, Alembic).
+- Views, functions and triggers are reported and skipped, because the
+  design has no place for them yet.
+
 ## X4 — ERD as code: DBML (Dec 2026)
 
 Goal from the v4 plan (owner, 6 Dec: "ERD design — I want ERD as code"): a

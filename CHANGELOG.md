@@ -9,6 +9,11 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X5 — docs
+- `docs/MIGRATIONS.md`: supported tools and layouts, dialect notes, what is
+  applied and what is ignored, known `sqlparser` gaps, export naming,
+  snapshots, timeline keys. README features + shots, devlog.
+
 ### X5 — export migration + snapshots
 - `erd/sqlimport/export.rs` (pure): `Export migration…` (ERD ⋯ menu)
   writes the design as a new migration in the folder's layout — up = the

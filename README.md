@@ -39,7 +39,12 @@ at a time.
   a DBML pane beside the Design canvas, live both ways (edits on the canvas
   patch only the lines they touch, comments stay), table groups, sticky
   notes, enum nodes and header colours on the canvas, `.dbml` import /
-  export, Mermaid `erDiagram` export (`docs/DBML.md`).
+  export, Mermaid `erDiagram` export (`docs/DBML.md`). **Migrations:**
+  drop a Flyway / golang-migrate / sqlx / dbmate / diesel / Liquibase /
+  Prisma folder on the ERD and scrub its schema history on a timeline
+  (applied in memory, never on a database; down migrations checked), write
+  the next migration from the design, save and compare snapshots
+  (`docs/MIGRATIONS.md`).
 - **Themes:** 11 presets (DBreak Dark / Light, High Contrast, Catppuccin
   ×4, Dracula, Solarized ×2), your own TOML themes hot-reloaded without a
   restart, VS Code / TextMate theme import, a theme editor with live preview
@@ -64,6 +69,10 @@ at a time.
 ![ERD as code: the DBML pane beside the diagram, caret in orders, one error in Problems](docs/screenshots/x4-code.png)
 
 ![Table groups, a sticky note and an enum node linked to orders.status](docs/screenshots/x4-groups.png)
+
+![Import migrations: a golang-migrate folder, one step whose down does not revert](docs/screenshots/x5-migrations.png)
+
+![The schema timeline at step 4: orders and products changed, new columns tinted](docs/screenshots/x5-timeline.png)
 
 ![Click a relation's 1:N label: cardinality, required, rules and columns right on the line](docs/screenshots/x3-relation.png)
 
@@ -146,6 +155,7 @@ and `docs/PLAN.md` for what is next.
 - `SECURITY.md` — reporting a vulnerability, threat notes.
 - `docs/THEMES.md` — theme file format, tokens, VS Code import, preset licences.
 - `docs/DBML.md` — ERD as code: supported DBML, mapping to SQL per dialect.
+- `docs/MIGRATIONS.md` — migration folders, timeline, export, what is ignored.
 - `docs/devlog.md` — the build diary behind the videos.
 
 ## Fonts
