@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
+use crate::logging::LogErr;
 use crate::workspace::{DataSource, SshTunnel, SslMode};
 
 pub mod mysql;
@@ -522,7 +523,7 @@ pub enum Request {
         opts: crate::export::Options,
         path: std::path::PathBuf,
         fetch: usize,
-        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
     },
     /// W2c: functions / procedures of the session's database.
     LoadRoutines,
@@ -531,7 +532,7 @@ pub enum Request {
     Import {
         id: u64,
         job: crate::import::Job,
-        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
     },
     /// W3a: Apply of an ERD design — DDL statements in order, inside one
     /// transaction when `transactional` (rolled back on the first error).
@@ -793,7 +794,8 @@ impl Session {
     /// (DataGrip's default for PostgreSQL) and tell the UI.
     fn rollback_after_error(&mut self, rt: &tokio::runtime::Runtime, extra: &mut Vec<Response>) {
         if self.in_tx && self.driver.dialect().error_aborts_tx() {
-            let _ = rt.block_on(self.driver.batch("ROLLBACK"));
+            rt.block_on(self.driver.batch("ROLLBACK"))
+                .log_warn("ROLLBACK after an error");
             self.in_tx = false;
             extra.push(Response::Tx {
                 in_tx: false,
@@ -934,7 +936,7 @@ fn worker(
                 Some(s) => match rt.block_on(s.driver.load_routines()) {
                     Ok(r) => Response::Routines(r),
                     Err(e) => {
-                        log::warn!("routines not loaded: {}", describe(&e));
+                        tracing::warn!("routines not loaded: {}", describe(&e));
                         Response::Routines(Vec::new())
                     }
                 },
@@ -1113,14 +1115,20 @@ async fn apply_ddl(
     for (i, st) in statements.iter().enumerate() {
         if let Err(e) = s.driver.batch(st).await {
             if transactional {
-                let _ = s.driver.batch("ROLLBACK").await;
+                s.driver
+                    .batch("ROLLBACK")
+                    .await
+                    .log_warn("ROLLBACK of a failed batch");
                 return (0, Some((i, describe(&e))));
             }
             return (i, Some((i, describe(&e))));
         }
     }
     if transactional && let Err(e) = s.driver.batch("COMMIT").await {
-        let _ = s.driver.batch("ROLLBACK").await;
+        s.driver
+            .batch("ROLLBACK")
+            .await
+            .log_warn("ROLLBACK after a failed COMMIT");
         return (0, Some((statements.len(), describe(&e))));
     }
     (statements.len(), None)
@@ -1178,7 +1186,11 @@ async fn submit(
             Ok(touched)
         }
         Err(e) => {
-            let _ = session.driver.batch("ROLLBACK").await;
+            session
+                .driver
+                .batch("ROLLBACK")
+                .await
+                .log_warn("ROLLBACK of a failed submit");
             session.in_tx = false;
             Err((e, Some(current)))
         }
@@ -1263,16 +1275,19 @@ fn run_import(
         Ok((rows, false)) => match rt.block_on(s.driver.batch("COMMIT")) {
             Ok(()) => (rows, false, None, method),
             Err(e) => {
-                let _ = rt.block_on(s.driver.batch("ROLLBACK"));
+                rt.block_on(s.driver.batch("ROLLBACK"))
+                    .log_warn("ROLLBACK after a failed import COMMIT");
                 (0, false, Some(describe(&e)), method)
             }
         },
         Ok((_, true)) => {
-            let _ = rt.block_on(s.driver.batch("ROLLBACK"));
+            rt.block_on(s.driver.batch("ROLLBACK"))
+                .log_warn("ROLLBACK of a cancelled import");
             (0, true, None, method)
         }
         Err(e) => {
-            let _ = rt.block_on(s.driver.batch("ROLLBACK"));
+            rt.block_on(s.driver.batch("ROLLBACK"))
+                .log_warn("ROLLBACK of a failed import");
             (0, false, Some(describe(&e)), method)
         }
     }

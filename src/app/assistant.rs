@@ -457,7 +457,7 @@ impl DBreakApp {
             return;
         }
         let at = self.ai_insert(sql, InsertMode::End);
-        let mut statements = crate::sql::split(sql.trim());
+        let mut statements = sql::split(sql.trim());
         for st in &mut statements {
             st.range = st.range.start + at..st.range.end + at;
         }
@@ -620,7 +620,7 @@ impl DBreakApp {
                 let r = Frame::new()
                     .fill(p.surface2)
                     .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(egui::CornerRadius::same(tokens::RADIUS))
+                    .corner_radius(CornerRadius::same(tokens::RADIUS))
                     .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
                     .show(ui, |ui| {
                         ui.add(
@@ -826,7 +826,7 @@ impl DBreakApp {
                         let (tx, rx) = std::sync::mpsc::channel();
                         let url = self.ai.ollama_url.clone();
                         let ctx = ui.ctx().clone();
-                        std::thread::spawn(move || {
+                        crate::logging::spawn("ollama-models", move || {
                             let _ = tx.send(ai::ollama::list_models_blocking(&url));
                             ctx.request_repaint();
                         });
@@ -867,7 +867,7 @@ fn run_blocked(ds: &DataSource, writes_open: bool, sql: &str) -> Option<String> 
         return None;
     }
     let d = db::dialect(ds.kind);
-    let writes = crate::sql::split(sql).iter().any(|st| !d.is_read(&st.text));
+    let writes = sql::split(sql).iter().any(|st| !d.is_read(&st.text));
     writes.then(|| {
         format!(
             "{} is {}: write statements cannot be run from the assistant. Insert it into the console and allow writes there if you mean it.",
@@ -915,7 +915,7 @@ fn message(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 Frame::new()
                     .fill(p.surface2)
-                    .corner_radius(egui::CornerRadius::same(tokens::RADIUS))
+                    .corner_radius(CornerRadius::same(tokens::RADIUS))
                     .inner_margin(Margin::symmetric(S3 as i8, S2 as i8))
                     .show(ui, |ui| {
                         ui.set_max_width(ui.available_width() * 0.85);
@@ -946,11 +946,11 @@ fn message(
                         Frame::new()
                             .fill(p.bg)
                             .stroke(Stroke::new(1.0, p.border))
-                            .corner_radius(egui::CornerRadius::same(tokens::RADIUS))
+                            .corner_radius(CornerRadius::same(tokens::RADIUS))
                             .inner_margin(Margin::symmetric(S3 as i8, S2 as i8))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                let font = egui::TextStyle::Monospace.resolve(ui.style());
+                                let font = TextStyle::Monospace.resolve(ui.style());
                                 let mut job = highlight(&body, font, p);
                                 // Wrap long lines instead of widening the chat.
                                 job.wrap.max_width = ui.available_width();

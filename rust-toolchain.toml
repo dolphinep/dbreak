@@ -1,0 +1,6 @@
+# The toolchain DBreak is built and tested with (rustup reads this file;
+# a system cargo, e.g. Homebrew's, ignores it). MSRV is `rust-version` in
+# Cargo.toml.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]

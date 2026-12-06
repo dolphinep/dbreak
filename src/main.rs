@@ -21,6 +21,7 @@ mod format;
 mod import;
 mod keymap;
 mod lint;
+mod logging;
 mod mcp;
 mod plan;
 mod secrets;
@@ -50,6 +51,7 @@ fn window_icon() -> egui::IconData {
 
 /// `--workspace <name>` (or `--workspace=<name>`); `default` otherwise.
 /// `--mcp`: run the MCP server on stdio instead of the window.
+#[expect(clippy::print_stdout, reason = "--help belongs on stdout")]
 fn workspace_arg() -> Result<(String, bool), String> {
     let mut args = std::env::args().skip(1);
     let mut name = workspace::DEFAULT_WORKSPACE.to_owned();
@@ -79,7 +81,7 @@ fn workspace_arg() -> Result<(String, bool), String> {
 }
 
 fn main() -> eframe::Result {
-    env_logger::init();
+    logging::init();
     let ws = match workspace_arg() {
         Ok((n, false)) => n,
         Ok((n, true)) => {

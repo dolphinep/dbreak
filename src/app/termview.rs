@@ -12,6 +12,7 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
 
 use super::*;
+use crate::logging::LogErr;
 use crate::term::input::{self as tin, Key as TKey, Mods};
 use crate::term::{Color as TColor, SpawnOptions, TermState, Terminal};
 use crate::ui::tokens::FS_MONO;
@@ -155,7 +156,7 @@ impl DBreakApp {
             args,
             cwd: spec.cwd.clone(),
             env: spec.env,
-            env_remove: super::terminal::SECRET_VARS
+            env_remove: terminal::SECRET_VARS
                 .iter()
                 .map(|s| (*s).to_owned())
                 .collect(),
@@ -479,7 +480,7 @@ impl DBreakApp {
                         return;
                     };
                     let ds = self.sources[si].ds.clone();
-                    let mut env = super::terminal::env_vars(&ds);
+                    let mut env = terminal::env_vars(&ds);
                     // psql reads the password from this file (demo DB only).
                     let home = std::env::temp_dir().join("dbreak-demo-term");
                     let pass = home.join("pgpass");
@@ -494,10 +495,8 @@ impl DBreakApp {
                         #[cfg(unix)]
                         {
                             use std::os::unix::fs::PermissionsExt;
-                            let _ = std::fs::set_permissions(
-                                &pass,
-                                std::fs::Permissions::from_mode(0o600),
-                            );
+                            std::fs::set_permissions(&pass, std::fs::Permissions::from_mode(0o600))
+                                .log_warn("restrict the demo .pgpass");
                         }
                         env.push(("PGPASSFILE".into(), pass.to_string_lossy().into_owned()));
                     }
@@ -510,7 +509,8 @@ impl DBreakApp {
                     return;
                 };
                 if mode == "terminal-colors" {
-                    let _ = std::fs::write(spec.cwd.join("colors.sh"), COLOR_TEST);
+                    std::fs::write(spec.cwd.join("colors.sh"), COLOR_TEST)
+                        .log_warn("write the demo colors.sh");
                 }
                 self.tool_top_fraction = Some(if mode == "terminal" { 0.34 } else { 0.2 });
                 self.spawn_term(spec);
@@ -546,7 +546,7 @@ impl DBreakApp {
 }
 
 /// Map an egui key to a terminal key.
-fn term_key(k: egui::Key) -> Option<TKey> {
+fn term_key(k: Key) -> Option<TKey> {
     use egui::Key as K;
     Some(match k {
         K::Enter => TKey::Enter,
@@ -580,7 +580,7 @@ fn term_key(k: egui::Key) -> Option<TKey> {
 }
 
 /// The character a letter / symbol key stands for (for Ctrl+key).
-fn key_char(k: egui::Key) -> Option<char> {
+fn key_char(k: Key) -> Option<char> {
     let name = k.symbol_or_name();
     let mut cs = name.chars();
     match (cs.next(), cs.next()) {
@@ -756,13 +756,13 @@ fn term_grid(ui: &mut egui::Ui, t: &mut TermTab, focus_req: bool) -> (Option<(u1
                     } => {
                         if mac && modifiers.mac_cmd {
                             // ⌘K clears; other ⌘ shortcuts stay global.
-                            if *key == egui::Key::K {
+                            if *key == Key::K {
                                 clear = true;
                                 true
                             } else {
                                 false
                             }
-                        } else if *key == egui::Key::Escape && modifiers.is_none() {
+                        } else if *key == Key::Escape && modifiers.is_none() {
                             if now - t.last_esc < ESC_ESC {
                                 leave = true;
                                 t.last_esc = f64::NEG_INFINITY;
@@ -861,7 +861,10 @@ fn term_grid(ui: &mut egui::Ui, t: &mut TermTab, focus_req: bool) -> (Option<(u1
     (Some(want), copied)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "painter helper; a context struct is planned (X7)"
+)]
 fn paint_grid(
     painter: &egui::Painter,
     st: &TermState,
@@ -1056,9 +1059,9 @@ mod tests {
 
     #[test]
     fn keys_map_and_header_shows_folder_only() {
-        assert_eq!(term_key(egui::Key::ArrowUp), Some(TKey::Up));
-        assert_eq!(term_key(egui::Key::A), None);
-        assert_eq!(key_char(egui::Key::C), Some('C'));
+        assert_eq!(term_key(Key::ArrowUp), Some(TKey::Up));
+        assert_eq!(term_key(Key::A), None);
+        assert_eq!(key_char(Key::C), Some('C'));
         assert_eq!(base_name(Path::new("/home/someone/ws/shop")), "shop");
         assert_eq!(login_args("/bin/zsh"), vec!["-l".to_owned()]);
         assert!(login_args("/bin/sh").is_empty());

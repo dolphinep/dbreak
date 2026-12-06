@@ -1,0 +1,7 @@
+msrv = "1.95"
+allow-unwrap-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = true
+disallowed-methods = [
+  { path = "std::thread::spawn", reason = "use std::thread::Builder with a name" },
+]

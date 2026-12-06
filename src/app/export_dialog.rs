@@ -453,11 +453,11 @@ mod tests {
         let col = |n: &str| db::Column {
             name: n.into(),
             type_name: "text".into(),
-            kind: db::TypeKind::Text,
+            kind: TypeKind::Text,
         };
         let row = |v: &str| vec![Some(v.to_owned()), Some(format!("{v}!"))];
         let t = ResultTab {
-            page: Some(db::Page {
+            page: Some(Page {
                 columns: vec![col("a"), col("b")],
                 rows: vec![row("1"), row("2"), row("3"), row("4")],
                 offset: 0,

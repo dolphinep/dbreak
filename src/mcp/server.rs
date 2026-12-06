@@ -240,10 +240,13 @@ impl HttpServer {
                                 let Ok((stream, _)) = r else { continue };
                                 let svc = hyper_util::service::TowerToHyperService::new(service.clone());
                                 tokio::spawn(async move {
-                                    let _ = hyper::server::conn::http1::Builder::new()
+                                    if let Err(e) = hyper::server::conn::http1::Builder::new()
                                         .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
                                         .with_upgrades()
-                                        .await;
+                                        .await
+                                    {
+                                        tracing::debug!("MCP HTTP connection ended: {e}");
+                                    }
                                 });
                             }
                         }

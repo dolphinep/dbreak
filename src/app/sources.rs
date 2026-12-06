@@ -475,7 +475,7 @@ impl DBreakApp {
                 if stat_id.is_some() && stat_id == self.sources[si].enum_req {
                     self.sources[si].enum_req = None;
                     if let Response::Rows { page, .. } = r {
-                        self.sources[si].enums = super::editors::enum_map(&page);
+                        self.sources[si].enums = editors::enum_map(&page);
                     }
                     continue;
                 }
@@ -537,7 +537,7 @@ impl DBreakApp {
                             s.enum_req = Some(id);
                             s.db.send(Request::Run {
                                 id,
-                                sql: super::editors::PG_ENUMS_SQL.into(),
+                                sql: editors::PG_ENUMS_SQL.into(),
                                 params: Vec::new(),
                                 offset: 0,
                                 page_size: 20_000,
@@ -1403,7 +1403,7 @@ impl DBreakApp {
         info.read_only = true;
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
+        crate::logging::spawn("test-connection", move || {
             let _ = tx.send(db::test_connection(&info));
             ctx.request_repaint();
         });

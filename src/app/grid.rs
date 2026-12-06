@@ -1198,7 +1198,10 @@ fn special_editor(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "painter helper; a context struct is planned (X7)"
+)]
 fn header_cell(
     ui: &mut egui::Ui,
     page: &Page,
@@ -1336,7 +1339,10 @@ fn header_cell(
 }
 
 /// One TableBuilder over `cols` (a frozen part or the scrolling part).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "painter helper; a context struct is planned (X7)"
+)]
 fn table_part(
     ui: &mut egui::Ui,
     salt: (u64, u64, &str),
@@ -1428,7 +1434,7 @@ pub(super) fn transposed_window(
     row_h: f32,
     n_rows: usize,
     n_cols: usize,
-) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
+) -> (Range<usize>, Range<usize>) {
     let span = |lo: f32, hi: f32, size: f32, n: usize| {
         let a = ((lo.max(0.0)) / size).floor() as usize;
         let b = ((hi.max(0.0)) / size).ceil() as usize + 1;
@@ -1454,7 +1460,10 @@ pub(super) fn transposed_window(
 /// shows name and type, with the usual sort / hide menu), every row of the
 /// page is a column `#n`. Cells are the grid's own, addressed by the real (row,
 /// column), so edits, selection, find and filter work unchanged.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "painter helper; a context struct is planned (X7)"
+)]
 fn transposed_part(
     ui: &mut egui::Ui,
     salt: u64,
@@ -1694,12 +1703,9 @@ pub(super) fn grid(
     };
     // W4b: a jumped-to row glows for a moment.
     let flash_row = match t.flash_row {
-        Some((r, t0)) if now - t0 < super::navigate::FLASH_ROW_SECS => {
+        Some((r, t0)) if now - t0 < navigate::FLASH_ROW_SECS => {
             ui.ctx().request_repaint();
-            Some((
-                r,
-                (1.0 - (now - t0) / super::navigate::FLASH_ROW_SECS) as f32,
-            ))
+            Some((r, (1.0 - (now - t0) / navigate::FLASH_ROW_SECS) as f32))
         }
         _ => None,
     };
@@ -1897,10 +1903,10 @@ pub(super) fn grid(
                 // W4b: a click on another cell ends a calendar / boolean / enum editor.
                 if let Some(e) = &t.editing
                     && (e.row, e.col) != (r, c)
-                    && e.kind != crate::celledit::EditorKind::Text
+                    && e.kind != EditorKind::Text
                 {
                     let (er, ec) = (e.row, e.col);
-                    let date = matches!(e.kind, crate::celledit::EditorKind::Date { .. });
+                    let date = matches!(e.kind, EditorKind::Date { .. });
                     let v = (!e.buf.trim().is_empty()).then(|| e.buf.clone());
                     t.editing = None;
                     if date {
@@ -2071,7 +2077,7 @@ pub(super) fn start_edit(t: &mut ResultTab, r: usize, c: usize, labels: Option<&
     let orig_null = cur.is_none();
     let buf = match (&kind, cur) {
         (_, Some(v)) => v.to_owned(),
-        (crate::celledit::EditorKind::Date { .. }, None) => String::new(),
+        (EditorKind::Date { .. }, None) => String::new(),
         (_, None) => NULL_TEXT.to_owned(),
     };
     t.selected = Some((r, c));
@@ -2096,7 +2102,7 @@ pub(super) fn open_viewer(t: &mut ResultTab, r: usize, c: usize) {
     let value = cell_value(t, page, r, c).map(str::to_owned);
     let column = page.columns[c].clone();
     t.selected = Some((r, c));
-    t.viewer = Some(super::table::CellViewer::new(r, c, value, &column));
+    t.viewer = Some(table::CellViewer::new(r, c, value, &column));
 }
 
 #[cfg(test)]
@@ -2145,7 +2151,7 @@ mod tests {
         let vp = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 300.0));
         let (rows, cols) = transposed_window(vp, head, row, 500, 7);
         assert_eq!(rows.start, 0);
-        assert!(rows.end >= ((900.0 - T_NAME_W) / T_COL_W) as usize + 1);
+        assert!(rows.end > ((900.0 - T_NAME_W) / T_COL_W) as usize);
         assert!(rows.end < 10);
         assert_eq!(cols, 0..7);
         // Scrolled right: the window moves, never past the page.

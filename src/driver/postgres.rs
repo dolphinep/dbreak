@@ -7,6 +7,7 @@ use tokio_postgres::types::Type;
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 
 use super::*;
+use crate::logging::LogErr;
 use crate::tunnel::Tunnel;
 
 // ------------------------------------------------------------------ dialect
@@ -224,7 +225,7 @@ impl Driver for PgDriver {
         Some(Arc::new(move || {
             let token = token.clone();
             let tls = tls.clone();
-            std::thread::spawn(move || {
+            crate::logging::spawn("pg-cancel", move || {
                 let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -238,7 +239,7 @@ impl Driver for PgDriver {
                     }
                 });
                 if let Err(e) = r {
-                    log::warn!("cancel failed: {e}");
+                    tracing::warn!("cancel failed: {e}");
                 }
             });
         }))
@@ -332,11 +333,11 @@ async fn connect(info: &ConnectionInfo) -> anyhow::Result<Connected> {
 
 fn spawn_connection<F>(connection: F)
 where
-    F: std::future::Future<Output = Result<(), tokio_postgres::Error>> + Send + 'static,
+    F: Future<Output = Result<(), tokio_postgres::Error>> + Send + 'static,
 {
     tokio::spawn(async move {
         if let Err(e) = connection.await {
-            log::error!("connection closed: {e}");
+            tracing::error!("connection closed: {e}");
         }
     });
 }
@@ -731,7 +732,10 @@ async fn export(
     if own_tx {
         // Read-only: COMMIT and ROLLBACK are the same; ROLLBACK also clears
         // an aborted transaction after an error.
-        let _ = client.simple_query("ROLLBACK").await;
+        client
+            .simple_query("ROLLBACK")
+            .await
+            .log_warn("ROLLBACK of a read-only transaction");
     }
     match result {
         Err(e) if !own_tx => Err(e),
@@ -772,7 +776,7 @@ mod live_tests {
                 if let Some(r) = h.try_recv() {
                     return r;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                thread::sleep(std::time::Duration::from_millis(10));
             }
             panic!("no response")
         };
@@ -814,7 +818,7 @@ mod live_tests {
             copy: true,
             batch_rows: 500,
         };
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         h.send(Request::Import {
             id: 1,
             job,
@@ -895,7 +899,7 @@ mod live_tests {
                 if let Some(r) = h.try_recv() {
                     return r;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                thread::sleep(std::time::Duration::from_millis(10));
             }
             panic!("no response")
         };

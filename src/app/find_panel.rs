@@ -588,7 +588,7 @@ impl DBreakApp {
                             .fill(if selected {
                                 p.surface2
                             } else {
-                                egui::Color32::TRANSPARENT
+                                Color32::TRANSPARENT
                             })
                             .inner_margin(Margin::symmetric(S2 as i8, 1))
                             .show(ui, |ui| {

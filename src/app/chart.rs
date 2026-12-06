@@ -56,7 +56,7 @@ impl ChartView {
     }
 }
 
-fn palette_color(p: &Palette, i: usize) -> egui::Color32 {
+fn palette_color(p: &Palette, i: usize) -> Color32 {
     // Series colours from the design tokens, then fixed extras.
     let base = [
         p.accent,
@@ -204,7 +204,7 @@ pub(super) fn chart_view(ui: &mut egui::Ui, t: &mut ResultTab) {
         });
     }
     let kind = cv.kind;
-    let colors: Vec<egui::Color32> = (0..n_series).map(|i| palette_color(p, i)).collect();
+    let colors: Vec<Color32> = (0..n_series).map(|i| palette_color(p, i)).collect();
     let res = plot.show(ui, move |pui| {
         for (si, s) in data.series.into_iter().enumerate() {
             let color = colors[si];

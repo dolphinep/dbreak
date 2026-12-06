@@ -470,7 +470,10 @@ fn tree(
     out
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "painter helper; a context struct is planned (X7)"
+)]
 fn table_items(
     ld: &Design,
     a: &DTable,

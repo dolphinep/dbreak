@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use egui::{RichText, Sense};
 
 use super::*;
+use crate::logging::LogErr;
 use crate::workspace::{self as wsp, ConsoleEntry, Snippet, SnippetsFile, WorkspaceFile};
 
 /// Auto-save a console this long after the last keystroke.
@@ -21,8 +22,8 @@ pub(super) fn read_workspace(dir: &Path) -> WorkspaceFile {
         Err(e) => {
             // Keep the broken file around instead of overwriting it.
             let bad = dir.join("workspace.toml.bad");
-            let _ = std::fs::copy(&path, &bad);
-            log::error!("workspace.toml unreadable ({e}); copied to workspace.toml.bad");
+            std::fs::copy(&path, &bad).log_warn("keep a copy of the broken workspace.toml");
+            tracing::error!("workspace.toml unreadable ({e}); copied to workspace.toml.bad");
             WorkspaceFile::default()
         }
     }
@@ -38,7 +39,7 @@ pub(super) fn load_snippets(dir: Option<&Path>) -> Vec<Snippet> {
         Ok(text) => match toml::from_str::<SnippetsFile>(&text) {
             Ok(f) => f.snippets,
             Err(e) => {
-                log::warn!("snippets.toml unreadable: {e}");
+                tracing::warn!("snippets.toml unreadable: {e}");
                 wsp::default_snippets()
             }
         },
@@ -50,7 +51,7 @@ pub(super) fn load_snippets(dir: Option<&Path>) -> Vec<Snippet> {
                 let body = format!(
                     "# Snippets: type the abbreviation in a console and press Tab.\n\n{body}"
                 );
-                let _ = std::fs::write(&path, body);
+                std::fs::write(&path, body).log_warn("write the default snippets file");
             }
             f.snippets
         }
@@ -103,12 +104,12 @@ impl DBreakApp {
         if body == self.ws_saved {
             return;
         }
-        let _ = std::fs::create_dir_all(&dir);
+        std::fs::create_dir_all(&dir).log_warn("create the workspace dir");
         let text =
             format!("# DBreak workspace. Passwords are in the OS keychain, never here.\n\n{body}");
         match std::fs::write(dir.join("workspace.toml"), text) {
             Ok(()) => self.ws_saved = body,
-            Err(e) => log::warn!("workspace.toml not saved: {e}"),
+            Err(e) => tracing::warn!("workspace.toml not saved: {e}"),
         }
     }
 
@@ -132,13 +133,13 @@ impl DBreakApp {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
                 continue;
             }
-            let _ = std::fs::create_dir_all(&dir);
+            std::fs::create_dir_all(&dir).log_warn("create the queries dir");
             match std::fs::write(dir.join(&file), &c.editor) {
                 Ok(()) => {
                     c.saved_text = c.editor.clone();
                     c.changed_at = None;
                 }
-                Err(e) => log::warn!("{file} not saved: {e}"),
+                Err(e) => tracing::warn!("{file} not saved: {e}"),
             }
         }
     }
@@ -174,8 +175,8 @@ impl DBreakApp {
             let file = format!("{name}.sql");
             let path = dir.join(&file);
             if !path.exists() {
-                let _ = std::fs::create_dir_all(&dir);
-                let _ = std::fs::write(&path, &c.editor);
+                std::fs::create_dir_all(&dir).log_warn("create the queries dir");
+                std::fs::write(&path, &c.editor).log_warn("write the new console file");
             }
             c.saved_text = c.editor.clone();
             c.file = Some(file);
@@ -229,7 +230,8 @@ impl DBreakApp {
             .iter()
             .find(|c| c.file.as_deref() == Some(old))
         {
-            let _ = std::fs::write(dir.join(old), &c.editor);
+            std::fs::write(dir.join(old), &c.editor)
+                .log_warn("flush the console before renaming it");
         }
         std::fs::rename(dir.join(old), dir.join(&new_file)).map_err(|e| e.to_string())?;
         for c in self
@@ -595,7 +597,8 @@ impl DBreakApp {
             });
         if go && wsp::valid_name(&name) {
             if let Some(root) = wsp::config_root() {
-                let _ = std::fs::create_dir_all(wsp::workspace_dir(&root, &name).join("queries"));
+                std::fs::create_dir_all(wsp::workspace_dir(&root, &name).join("queries"))
+                    .log_warn("create the new workspace dir");
             }
             self.switch_workspace(ctx, &name.clone(), true);
             return;

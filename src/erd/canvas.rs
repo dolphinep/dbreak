@@ -379,7 +379,10 @@ impl Canvas {
 
     /// W3a: the port under the pointer, and the rubber band of a port drag
     /// with the target row lit.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "painter helper; a context struct is planned (X7)"
+    )]
     fn draw_ports(
         &self,
         ui: &Ui,
@@ -422,7 +425,10 @@ impl Canvas {
     }
 
     /// Edges, then cards. Returns the tooltip and index of the hovered edge.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "painter helper; a context struct is planned (X7)"
+    )]
     fn diagram(
         &self,
         ui: &Ui,
@@ -623,7 +629,10 @@ impl Canvas {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "painter helper; a context struct is planned (X7)"
+    )]
     fn graph(
         &self,
         ui: &Ui,
@@ -717,7 +726,10 @@ impl Canvas {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "painter helper; a context struct is planned (X7)"
+    )]
     fn minimap(
         &mut self,
         ui: &mut Ui,

@@ -273,7 +273,7 @@ fn edit_box(ui: &mut egui::Ui, e: &mut TreeEdit, width: f32, acts: &mut Vec<Tree
     let r = ui.add(
         egui::TextEdit::singleline(&mut e.buf)
             .desired_width(width)
-            .font(egui::TextStyle::Monospace),
+            .font(TextStyle::Monospace),
     );
     if e.fresh {
         r.request_focus();
@@ -288,7 +288,10 @@ fn edit_box(ui: &mut egui::Ui, e: &mut TreeEdit, width: f32, acts: &mut Vec<Tree
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "painter helper; a context struct is planned (X7)"
+)]
 fn tree_node(
     ui: &mut egui::Ui,
     key: Option<&Step>,
@@ -313,7 +316,7 @@ fn tree_node(
                 } else {
                     let r = ui.add(
                         egui::Label::new(RichText::new(name).monospace().color(p.syn_keyword))
-                            .sense(egui::Sense::click()),
+                            .sense(Sense::click()),
                     );
                     if editable && r.clicked() {
                         acts.push(TreeAct::StartKey(path.clone(), name.clone()));
@@ -410,7 +413,7 @@ fn tree_node(
                     };
                     let r = ui.add(
                         egui::Label::new(RichText::new(text).monospace().color(color))
-                            .sense(egui::Sense::click()),
+                            .sense(Sense::click()),
                     );
                     if editable && r.clicked() {
                         acts.push(TreeAct::StartValue(path.clone(), ce::leaf_text(leaf)));
@@ -419,53 +422,6 @@ fn tree_node(
                 remove_btn(ui, acts);
             });
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::driver::Column;
-
-    fn page(rows: &[[&str; 3]]) -> Page {
-        Page {
-            columns: vec![Column::default(); 3],
-            rows: rows
-                .iter()
-                .map(|r| r.iter().map(|s| Some((*s).to_owned())).collect())
-                .collect(),
-            offset: 0,
-            page_size: 100,
-            total: rows.len(),
-            precise: true,
-        }
-    }
-
-    #[test]
-    fn enum_map_keeps_label_order_under_both_names() {
-        let m = enum_map(&page(&[
-            ["dish_kind", "cafe", "main"],
-            ["dish_kind", "cafe", "drink"],
-            ["mood", "public", "ok"],
-        ]));
-        assert_eq!(m["dish_kind"], vec!["main", "drink"]);
-        assert_eq!(m["cafe.dish_kind"], vec!["main", "drink"]);
-        assert_eq!(m["public.mood"], vec!["ok"]);
-    }
-
-    #[test]
-    fn labels_for_tries_result_then_catalog_then_mysql() {
-        let m = enum_map(&page(&[["dish_kind", "cafe", "main"]]));
-        assert_eq!(labels_for(&m, "dish_kind", None), Some(vec!["main".into()]));
-        assert_eq!(
-            labels_for(&m, "text", Some("\"cafe\".\"dish_kind\"")),
-            Some(vec!["main".into()])
-        );
-        assert_eq!(
-            labels_for(&m, "ENUM", Some("enum('s','m','l')")),
-            Some(vec!["s".into(), "m".into(), "l".into()])
-        );
-        assert_eq!(labels_for(&m, "text", Some("text")), None);
     }
 }
 
@@ -542,7 +498,7 @@ impl DBreakApp {
                 self.focus_result = Some(uid);
                 if mode == "editors" {
                     let c = self.demo_col(tab, "starts_at");
-                    super::grid::start_edit(&mut self.consoles[self.active].tabs[tab], 2, c, None);
+                    grid::start_edit(&mut self.consoles[self.active].tabs[tab], 2, c, None);
                 } else {
                     // The richest document (nested object + array), with
                     // `price.promo` being edited.
@@ -558,7 +514,7 @@ impl DBreakApp {
                         })
                         .unwrap_or(0);
                     t.selected = Some((r, c));
-                    super::grid::open_viewer(t, r, c);
+                    grid::open_viewer(t, r, c);
                     if let Some(v) = t.viewer.as_mut() {
                         v.key_edit = Some(TreeEdit {
                             path: vec![Step::Key("price".into()), Step::Key("promo".into())],
@@ -576,5 +532,52 @@ impl DBreakApp {
             _ => {}
         }
         self.ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::driver::Column;
+
+    fn page(rows: &[[&str; 3]]) -> Page {
+        Page {
+            columns: vec![Column::default(); 3],
+            rows: rows
+                .iter()
+                .map(|r| r.iter().map(|s| Some((*s).to_owned())).collect())
+                .collect(),
+            offset: 0,
+            page_size: 100,
+            total: rows.len(),
+            precise: true,
+        }
+    }
+
+    #[test]
+    fn enum_map_keeps_label_order_under_both_names() {
+        let m = enum_map(&page(&[
+            ["dish_kind", "cafe", "main"],
+            ["dish_kind", "cafe", "drink"],
+            ["mood", "public", "ok"],
+        ]));
+        assert_eq!(m["dish_kind"], vec!["main", "drink"]);
+        assert_eq!(m["cafe.dish_kind"], vec!["main", "drink"]);
+        assert_eq!(m["public.mood"], vec!["ok"]);
+    }
+
+    #[test]
+    fn labels_for_tries_result_then_catalog_then_mysql() {
+        let m = enum_map(&page(&[["dish_kind", "cafe", "main"]]));
+        assert_eq!(labels_for(&m, "dish_kind", None), Some(vec!["main".into()]));
+        assert_eq!(
+            labels_for(&m, "text", Some("\"cafe\".\"dish_kind\"")),
+            Some(vec!["main".into()])
+        );
+        assert_eq!(
+            labels_for(&m, "ENUM", Some("enum('s','m','l')")),
+            Some(vec!["s".into(), "m".into(), "l".into()])
+        );
+        assert_eq!(labels_for(&m, "text", Some("text")), None);
     }
 }

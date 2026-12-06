@@ -107,7 +107,10 @@ pub fn layout(m: &Model, opts: &LayoutOpts) -> HashMap<String, Rect> {
 
 /// Lay one connected component out in layers starting at `top`; returns its
 /// height.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "painter helper; a context struct is planned (X7)"
+)]
 fn layered(
     members: &[usize],
     out: &[Vec<usize>],

@@ -15,6 +15,7 @@ use egui_dock::tab_viewer::OnCloseResponse;
 use egui_dock::{DockArea, DockState, NodeIndex, TabViewer, Tree};
 
 use super::*;
+use crate::logging::LogErr;
 use crate::ui::tokens::{self, ACTIVITY_BAR_W, S1, S2, S3, STATUS_BAR_H, TOP_BAR_H, semibold};
 use crate::ui::widgets as w;
 
@@ -74,7 +75,7 @@ pub(super) struct Settings {
     pub ai: crate::ai::AiSettings,
     /// In-app MCP server (V6; HTTP off by default).
     #[serde(default)]
-    pub mcp: super::mcp::McpSettings,
+    pub mcp: mcp::McpSettings,
     /// Last folder picked in an export save dialog (W1a; "" = Downloads).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub export_dir: String,
@@ -141,7 +142,7 @@ pub(super) struct GridPrefs {
     pub freeze_first: bool,
     /// `schema.table` → widths and hidden columns. Console results use a
     /// `result:<uid>` key that is never written to disk.
-    pub tables: std::collections::BTreeMap<String, ColPrefs>,
+    pub tables: BTreeMap<String, ColPrefs>,
 }
 
 impl GridPrefs {
@@ -163,8 +164,8 @@ impl GridPrefs {
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Clone, Default, Debug)]
 #[serde(default)]
 pub(super) struct ColPrefs {
-    pub widths: std::collections::BTreeMap<String, f32>,
-    pub hidden: std::collections::BTreeSet<String>,
+    pub widths: BTreeMap<String, f32>,
+    pub hidden: BTreeSet<String>,
 }
 
 /// A file directly under `~/.config/dbreak` (shared by all workspaces).
@@ -181,9 +182,9 @@ pub(super) fn load_settings(dir: &std::path::Path) -> Settings {
 }
 
 fn write_config(dir: &std::path::Path, file: &str, body: &str) {
-    let _ = std::fs::create_dir_all(dir);
+    std::fs::create_dir_all(dir).log_warn("create the config dir");
     if let Err(e) = std::fs::write(dir.join(file), body) {
-        log::warn!("{file} not saved: {e}");
+        tracing::warn!("{file} not saved: {e}");
     }
 }
 
@@ -1297,10 +1298,10 @@ impl DBreakApp {
                         .on_hover_text(
                             "fallback if the built-in title bar misbehaves; applies on the next start",
                         );
-                    if self.native_title_bar != (self.titlebar == titlebar::TitleBar::Native) {
+                    if self.native_title_bar != (self.titlebar == TitleBar::Native) {
                         ui.label(
                             RichText::new("restart DBreak to apply")
-                                .size(tokens::FS_SMALL)
+                                .size(FS_SMALL)
                                 .color(p.yolk_text),
                         );
                     }
@@ -1361,7 +1362,7 @@ impl DBreakApp {
                 ),
                 None => "demo run: nothing is saved".to_owned(),
             })
-            .size(tokens::FS_SMALL)
+            .size(FS_SMALL)
             .color(p.text_faint),
         );
     }
@@ -1369,7 +1370,7 @@ impl DBreakApp {
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         let p = pal(ui);
         let mut open_term = false;
-        let small = |t: String, c: Color32| RichText::new(t).size(tokens::FS_SMALL + 0.5).color(c);
+        let small = |t: String, c: Color32| RichText::new(t).size(FS_SMALL + 0.5).color(c);
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = S2;
             match self.csrc(self.active) {
@@ -1805,8 +1806,7 @@ impl DBreakApp {
                 Action::Rollback,
             ));
         }
-        let schemas: std::collections::BTreeSet<&str> =
-            self.tables().iter().map(|t| t.schema.as_str()).collect();
+        let schemas: BTreeSet<&str> = self.tables().iter().map(|t| t.schema.as_str()).collect();
         for s in schemas {
             v.push((
                 PaletteItem {
@@ -2417,7 +2417,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Terminal => app.terminal_view(ui),
             Tab::Find => app.find_view(ui),
             Tab::History => {
-                egui::Frame::new()
+                Frame::new()
                     .inner_margin(Margin::same(S2 as i8))
                     .show(ui, |ui| app.history_panel(ui));
             }

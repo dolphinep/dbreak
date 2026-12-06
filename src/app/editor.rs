@@ -291,7 +291,7 @@ impl DBreakApp {
         let mut single = false;
         ctx.input_mut(|i| {
             i.events.retain(|e| {
-                let plain = |m: &egui::Modifiers| !m.command && !m.ctrl && !m.alt && !m.mac_cmd;
+                let plain = |m: &Modifiers| !m.command && !m.ctrl && !m.alt && !m.mac_cmd;
                 match e {
                     Event::Text(s) | Event::Paste(s) => {
                         (text, sels) = editing::insert_all(&text, &sels, s);

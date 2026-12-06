@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use egui::{Margin, RichText, Sense, Stroke, vec2};
 
 use super::*;
+use crate::logging::LogErr;
 use crate::ui::tokens::{self, ACTIVITY_BAR_W, semibold};
 use crate::workspace::{DataSource, Kind, SslMode};
 
@@ -230,7 +231,8 @@ pub(super) fn launch(ds: &DataSource, dir: &Path, app: &str) -> Result<PathBuf, 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            .log_warn("make the terminal script executable");
     }
     if cfg!(target_os = "macos") {
         let name = if app.is_empty() { "Terminal" } else { app };
@@ -358,13 +360,13 @@ impl DBreakApp {
                 egui::Frame::new()
                     .fill(p.surface)
                     .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(egui::CornerRadius::same(tokens::RADIUS))
+                    .corner_radius(CornerRadius::same(tokens::RADIUS))
                     .inner_margin(Margin::same(S3 as i8))
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 4],
                         blur: 16,
                         spread: 0,
-                        color: egui::Color32::from_black_alpha(60),
+                        color: Color32::from_black_alpha(60),
                     })
                     .show(ui, |ui| {
                         ui.set_width(420.0);
@@ -410,7 +412,7 @@ impl DBreakApp {
                         );
                         egui::Frame::new()
                             .fill(p.bg)
-                            .corner_radius(egui::CornerRadius::same(4))
+                            .corner_radius(CornerRadius::same(4))
                             .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
@@ -540,7 +542,7 @@ mod tests {
     fn script_exports_target_and_never_a_password() {
         let ds = pg();
         // A password the app holds for this source must not reach the script.
-        let info = crate::driver::ConnectionInfo::from_source(&ds, "s3cret-pw".into());
+        let info = ConnectionInfo::from_source(&ds, "s3cret-pw".into());
         assert_eq!(info.password, "s3cret-pw");
         let s = unix_script(&ds, Path::new("/tmp/ws dir"));
         assert!(!s.contains("s3cret-pw"));

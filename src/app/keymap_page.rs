@@ -7,6 +7,7 @@ use egui::{Color32, CornerRadius, Event, Key, Margin, RichText, Sense};
 
 use super::*;
 use crate::keymap::{self as km, Area, Chord, Cmd, DEFS, Keymap};
+use crate::logging::LogErr;
 
 #[derive(Default)]
 pub(super) struct KeymapPage {
@@ -74,7 +75,7 @@ impl DBreakApp {
             return;
         };
         if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            std::fs::create_dir_all(dir).log_warn("create the keymap dir");
         }
         if let Err(e) = std::fs::write(&p, k.to_toml()) {
             self.log(format!("keymap not saved: {e}"), true);

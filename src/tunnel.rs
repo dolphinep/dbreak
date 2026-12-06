@@ -17,6 +17,7 @@ use anyhow::{Context, anyhow, bail};
 use russh::client;
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 
+use crate::logging::LogErr;
 use crate::workspace::SshTunnel;
 
 pub struct Tunnel {
@@ -137,9 +138,11 @@ pub async fn open(ssh: &SshTunnel, db_host: &str, db_port: u16) -> anyhow::Resul
                 {
                     Ok(ch) => {
                         let mut stream = ch.into_stream();
-                        let _ = tokio::io::copy_bidirectional(&mut tcp, &mut stream).await;
+                        tokio::io::copy_bidirectional(&mut tcp, &mut stream)
+                            .await
+                            .log_debug("SSH tunnel stream closed");
                     }
-                    Err(e) => log::warn!("SSH channel failed: {e}"),
+                    Err(e) => tracing::warn!("SSH channel failed: {e}"),
                 }
             });
         }
@@ -168,7 +171,7 @@ async fn auth_agent(handle: &mut client::Handle<Checker>, user: &str) -> anyhow:
             {
                 Ok(r) if r.success() => return Ok(true),
                 Ok(_) => {}
-                Err(e) => log::warn!("agent key refused: {e}"),
+                Err(e) => tracing::warn!("agent key refused: {e}"),
             }
         }
         Ok(false)

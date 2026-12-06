@@ -15,6 +15,7 @@ use crate::erd::canvas::Mode;
 use crate::erd::ddl_gen::{self, Statement};
 use crate::erd::design::{Change, DTable, Design, FkAction, PType, diff};
 use crate::erd::geom::{self as eg, Shown};
+use crate::logging::LogErr;
 use crate::ui::tokens::semibold;
 
 /// Undo steps kept per design.
@@ -287,7 +288,7 @@ impl DBreakApp {
             },
         };
         if let Some(d) = path.parent() {
-            let _ = std::fs::create_dir_all(d);
+            std::fs::create_dir_all(d).log_warn("create the design dir");
         }
         match std::fs::write(&path, body) {
             Ok(()) => {
@@ -1420,7 +1421,7 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
                         let mut text = c.type_sql(engine);
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut text)
-                                .font(egui::TextStyle::Monospace)
+                                .font(TextStyle::Monospace)
                                 .desired_width(96.0),
                         );
                         if field(ui, r, &mut key) {
@@ -1460,7 +1461,7 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
                     egui::TextEdit::singleline(&mut d)
                         .id_salt(("col_default", cid))
                         .hint_text("default")
-                        .font(egui::TextStyle::Monospace),
+                        .font(TextStyle::Monospace),
                 );
                 if field(ui, r, &mut key) {
                     c.default = Some(d).filter(|x| !x.trim().is_empty());

@@ -268,7 +268,7 @@ pub fn callout<R>(ui: &mut Ui, color: Color32, bg: Color32, add: impl FnOnce(&mu
 pub fn bare_input<'t>(text: &'t mut String, hint: &str, width: f32) -> egui::TextEdit<'t> {
     egui::TextEdit::singleline(text)
         .hint_text(hint)
-        .frame(egui::Frame::NONE)
+        .frame(Frame::NONE)
         .margin(Margin::symmetric(S1 as i8, 2))
         .desired_width(width)
 }

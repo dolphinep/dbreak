@@ -154,7 +154,6 @@ pub fn select_to_run(
 }
 
 /// True when the statement most likely returns rows (used for grid vs. "N rows affected").
-#[allow(dead_code)]
 pub fn looks_like_query(text: &str) -> bool {
     let head = text.trim_start().to_ascii_lowercase();
     ["select", "with", "show", "explain", "table", "values"]

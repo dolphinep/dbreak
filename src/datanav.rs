@@ -391,7 +391,10 @@ mod tests {
     use super::*;
     use crate::driver::{Column, ConstraintInfo, mysql::MYSQL, postgres::PG, sqlite::SQLITE};
 
-    fn table(schema: &str, name: &str, fks: &[(&[&str], (&str, &str), &[&str])]) -> TableInfo {
+    /// (columns, (referenced schema, referenced table), referenced columns).
+    type FkSpec<'a> = (&'a [&'a str], (&'a str, &'a str), &'a [&'a str]);
+
+    fn table(schema: &str, name: &str, fks: &[FkSpec]) -> TableInfo {
         TableInfo {
             schema: schema.into(),
             name: name.into(),

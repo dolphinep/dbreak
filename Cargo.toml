@@ -2,6 +2,7 @@
 name = "dbreak"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
 description = "A database IDE in Rust, built by studying how DataGrip behaves (clean-room)."
 license = "MIT"
 repository = "https://github.com/dolphinep/dbreak"
@@ -19,9 +20,9 @@ tokio-postgres = "0.7"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-log = "0.4"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std", "ansi", "tracing-log"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-env_logger = "0.11"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 keyring = "4"
 toml = "1"
@@ -51,3 +52,15 @@ regex = "1"
 [profile.release]
 opt-level = 3
 lto = "thin"
+
+[lints.rust]
+unsafe_code = "deny"
+unused_qualifications = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+print_stdout = "warn"
+unwrap_used = "warn"
+too_many_arguments = "warn"

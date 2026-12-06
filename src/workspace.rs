@@ -14,6 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::logging::LogErr;
 use serde::{Deserialize, Serialize};
 
 /// The workspace opened when no `--workspace` is given.
@@ -400,9 +401,9 @@ pub fn migrate_legacy(root: &Path) {
         let old = root.join(f);
         let new = dir.join(f);
         if old.is_file() && !new.exists() {
-            let _ = std::fs::create_dir_all(&dir);
+            std::fs::create_dir_all(&dir).log_warn("create the default workspace dir");
             if let Err(e) = std::fs::rename(&old, &new) {
-                log::warn!("could not move {f} into the default workspace: {e}");
+                tracing::warn!("could not move {f} into the default workspace: {e}");
             }
         }
     }

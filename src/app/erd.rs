@@ -14,6 +14,7 @@ use crate::erd::geom::{self as eg, Shown};
 use crate::erd::graph::Sim;
 use crate::erd::layout::{LayoutOpts, layout};
 use crate::erd::model::Model;
+use crate::logging::LogErr;
 use crate::ui::tokens::semibold;
 
 /// What a diagram shows.
@@ -93,7 +94,7 @@ pub(super) struct ErdView {
     pub frames: u32,
     /// W3a: Design mode is on (the canvas edits `design`).
     pub design_on: bool,
-    pub design: Option<Box<super::design::DesignState>>,
+    pub design: Option<Box<design::DesignState>>,
 }
 
 impl ErdView {
@@ -284,7 +285,7 @@ enum ErdAct {
     /// W1b toolbar: switch to another schema of the same source.
     Schema(String),
     /// W3a: Design-mode toolbar actions.
-    Design(super::design::DesignAct),
+    Design(design::DesignAct),
 }
 
 /// What the W1b toolbar dropdowns offer: (source id, name) and the schemas
@@ -391,14 +392,15 @@ impl DBreakApp {
             file.insert(v.scope.key(), pos);
         }
         let path = pos_path(&ws, &v.source);
-        let _ = std::fs::create_dir_all(path.parent().unwrap_or(&ws));
+        std::fs::create_dir_all(path.parent().unwrap_or(&ws))
+            .log_warn("create the ERD positions dir");
         match serde_json::to_string_pretty(&file) {
             Ok(body) => {
                 if let Err(e) = std::fs::write(&path, body) {
-                    log::warn!("ERD positions not saved: {e}");
+                    tracing::warn!("ERD positions not saved: {e}");
                 }
             }
-            Err(e) => log::warn!("ERD positions not saved: {e}"),
+            Err(e) => tracing::warn!("ERD positions not saved: {e}"),
         }
     }
 
@@ -414,7 +416,7 @@ impl DBreakApp {
         if png {
             let (tx, rx) = channel();
             let ctx = self.ctx.clone();
-            std::thread::spawn(move || {
+            crate::logging::spawn("erd-png", move || {
                 let r = crate::erd::png::from_svg(&svg, 2.0).and_then(|bytes| {
                     if let Some(d) = path.parent() {
                         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
@@ -490,7 +492,7 @@ impl DBreakApp {
                         .collect()
                 })
                 .unwrap_or_default(),
-            designs: super::design::list_designs(self.ws_dir.as_deref()),
+            designs: design::list_designs(self.ws_dir.as_deref()),
         };
         {
             let v = &mut self.erds[vi];
@@ -738,7 +740,7 @@ impl DBreakApp {
             d.quote_ident(schema),
             d.quote_ident(name)
         );
-        let at = self.ai_insert(&sql, super::assistant::InsertMode::End);
+        let at = self.ai_insert(&sql, assistant::InsertMode::End);
         let mut statements = sql::split(&sql);
         for st in &mut statements {
             st.range = st.range.start + at..st.range.end + at;
@@ -1264,15 +1266,15 @@ impl DBreakApp {
                         .unwrap_or_else(|| "docs/screenshots/v4-erd.svg".into());
                     if let Some(svg) = svg {
                         match std::fs::write(&out, &svg) {
-                            Ok(()) => log::info!("ERD SVG written to {out}"),
-                            Err(e) => log::error!("ERD SVG not written: {e}"),
+                            Ok(()) => tracing::info!("ERD SVG written to {out}"),
+                            Err(e) => tracing::error!("ERD SVG not written: {e}"),
                         }
                         if let Some(png) = crate::env::var("ERD_PNG") {
                             match crate::erd::png::from_svg(&svg, 2.0) {
                                 Ok(bytes) => {
-                                    let _ = std::fs::write(&png, bytes);
+                                    std::fs::write(&png, bytes).log_warn("write the ERD PNG");
                                 }
-                                Err(e) => log::error!("ERD PNG not written: {e}"),
+                                Err(e) => tracing::error!("ERD PNG not written: {e}"),
                             }
                         }
                     }
@@ -1282,38 +1284,6 @@ impl DBreakApp {
             }
             _ => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn erd_tab_title_names_source_and_schema() {
-        assert_eq!(Scope::Default.tab_title("dev"), "ERD · dev");
-        assert_eq!(
-            Scope::Schema("shop".into()).tab_title("breakfast-prod"),
-            "ERD · breakfast-prod / shop"
-        );
-        let focus = Scope::Focus {
-            table: "shop.orders".into(),
-            hops: 2,
-        };
-        assert_eq!(focus.tab_title("dev"), "ERD · dev / shop · orders ±2");
-        assert_eq!(focus.schema(), Some("shop"));
-        assert_eq!(Scope::Default.schema(), None);
-    }
-
-    #[test]
-    fn positions_file_is_per_source_and_scope_key_per_schema() {
-        let ws = std::path::Path::new("ws");
-        assert_ne!(pos_path(ws, "dev"), pos_path(ws, "prod"));
-        assert_eq!(pos_path(ws, "a/b"), ws.join("erd").join("a_b.json"));
-        assert_ne!(
-            Scope::Schema("public".into()).key(),
-            Scope::Schema("shop".into()).key()
-        );
     }
 }
 
@@ -1410,7 +1380,7 @@ fn design_tools(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mu
     {
         ds.placing = !ds.placing;
     }
-    if ds.placing && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if ds.placing && ui.input(|i| i.key_pressed(Key::Escape)) {
         ds.placing = false;
     }
     w::toolbar_group(ui, |ui| {
@@ -1462,4 +1432,36 @@ fn design_tools(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mu
             );
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn erd_tab_title_names_source_and_schema() {
+        assert_eq!(Scope::Default.tab_title("dev"), "ERD · dev");
+        assert_eq!(
+            Scope::Schema("shop".into()).tab_title("breakfast-prod"),
+            "ERD · breakfast-prod / shop"
+        );
+        let focus = Scope::Focus {
+            table: "shop.orders".into(),
+            hops: 2,
+        };
+        assert_eq!(focus.tab_title("dev"), "ERD · dev / shop · orders ±2");
+        assert_eq!(focus.schema(), Some("shop"));
+        assert_eq!(Scope::Default.schema(), None);
+    }
+
+    #[test]
+    fn positions_file_is_per_source_and_scope_key_per_schema() {
+        let ws = std::path::Path::new("ws");
+        assert_ne!(pos_path(ws, "dev"), pos_path(ws, "prod"));
+        assert_eq!(pos_path(ws, "a/b"), ws.join("erd").join("a_b.json"));
+        assert_ne!(
+            Scope::Schema("public".into()).key(),
+            Scope::Schema("shop".into()).key()
+        );
+    }
 }

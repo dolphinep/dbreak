@@ -894,9 +894,9 @@ impl DBreakApp {
                     Some(Response::DdlApplied {
                         failed: Some(e), ..
                     }) => {
-                        log::error!("compare demo: {e:?}");
+                        tracing::error!("compare demo: {e:?}");
                     }
-                    Some(Response::ConnectError(e)) => log::error!("compare demo: {e}"),
+                    Some(Response::ConnectError(e)) => tracing::error!("compare demo: {e}"),
                     _ => {}
                 }
                 repaint();

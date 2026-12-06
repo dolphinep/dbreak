@@ -5,6 +5,7 @@
 //! Nothing here ever logs a password. Demo / screenshot runs and tests use
 //! memory only, so they never trigger a keychain prompt.
 
+use crate::logging::LogErr;
 use std::collections::HashMap;
 
 const SERVICE: &str = "dbreak";
@@ -69,7 +70,8 @@ impl Secrets {
         if let Ok(e) = keyring::Entry::new(SERVICE, id)
             && e.set_password(&p).is_ok()
         {
-            let _ = old.delete_credential();
+            old.delete_credential()
+                .log_warn("delete the old keychain entry");
             crate::env::note(format!(
                 "moved the password of source {id} to the keychain service \"{SERVICE}\""
             ));
@@ -105,13 +107,13 @@ impl Secrets {
         {
             match e.delete_credential() {
                 Ok(()) | Err(keyring::Error::NoEntry) => {}
-                Err(err) => log::warn!("keychain delete failed: {err}"),
+                Err(err) => tracing::warn!("keychain delete failed: {err}"),
             }
         }
     }
 
     fn unavailable(&mut self, e: &keyring::Error) {
-        log::warn!("keychain unavailable: {e}");
+        tracing::warn!("keychain unavailable: {e}");
         self.note = Some(format!(
             "keychain unavailable ({e}); passwords are kept for this session only"
         ));

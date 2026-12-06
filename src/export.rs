@@ -363,7 +363,10 @@ pub struct Writer {
 
 impl Writer {
     /// Start an export with default options; returns the file head.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "tests only; the app calls start_with")
+    )]
     pub fn start(format: Format, columns: Vec<Column>) -> Result<(Self, String), String> {
         Self::start_with(format, Options::default(), columns)
     }
@@ -491,7 +494,6 @@ impl Writer {
     }
 
     /// Tail of a text export (see `finish_bytes` for Excel / transpose).
-    #[allow(dead_code)]
     pub fn finish(&self) -> String {
         match self.format {
             Format::Json if self.rows > 0 => "\n]\n".into(),

@@ -248,7 +248,7 @@ mod tests {
         let hit = Hit {
             line: 0,
             offset: 0,
-            ranges: vec![300..304],
+            ranges: std::iter::once(300..304).collect(),
             text,
         };
         let (s, r) = clip_line(&hit, 50, 10);
@@ -258,7 +258,7 @@ mod tests {
             line: 0,
             offset: 0,
             text: "menu".into(),
-            ranges: vec![0..4],
+            ranges: std::iter::once(0..4).collect(),
         };
         assert_eq!(clip_line(&short, 50, 10).0, "menu");
     }

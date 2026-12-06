@@ -895,7 +895,7 @@ mod tests {
             if let Some(r) = h.try_recv() {
                 return r;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(10));
         }
         panic!("no response");
     }
@@ -1156,7 +1156,7 @@ mod tests {
             copy: true,
             batch_rows: 500,
         };
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         h.send(Request::Import {
             id: 9,
             job: job.clone(),

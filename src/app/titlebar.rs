@@ -43,7 +43,7 @@ pub fn resolve(ws: &str) -> TitleBar {
     if let Some(v) = env.as_deref()
         && !matches!(v.trim(), "native" | "custom")
     {
-        log::warn!("DBREAK_TITLEBAR={v:?}: expected native or custom; ignored");
+        tracing::warn!("DBREAK_TITLEBAR={v:?}: expected native or custom; ignored");
     }
     let unattended =
         crate::env::var_os("SCREENSHOT").is_some() || crate::env::var_os("DEMO").is_some();

@@ -813,7 +813,7 @@ fn mapping_grid(
     dlg: &mut ImportDialog,
     engine: Kind,
     tables: &[TableInfo],
-    p: &crate::ui::Palette,
+    p: &Palette,
 ) {
     ui.label(RichText::new("Columns").size(FS_SMALL).color(p.text_faint));
     let target_cols: Vec<(String, String)> = dlg
@@ -917,7 +917,7 @@ fn mapping_grid(
 }
 
 /// The first data rows of the included columns.
-fn preview_grid(ui: &mut egui::Ui, dlg: &ImportDialog, p: &crate::ui::Palette) {
+fn preview_grid(ui: &mut egui::Ui, dlg: &ImportDialog, p: &Palette) {
     let total = match dlg.total {
         Some(n) => format!(" of {}", with_commas(n)),
         None => " (file larger than the sample)".into(),

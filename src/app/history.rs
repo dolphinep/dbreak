@@ -206,7 +206,7 @@ impl DBreakApp {
         if let Some(p) = self.favorites_path()
             && let Err(e) = std::fs::write(&p, favorites_toml(&self.favorites))
         {
-            log::warn!("favorites not saved: {e}");
+            tracing::warn!("favorites not saved: {e}");
         }
     }
 
@@ -554,16 +554,16 @@ impl DBreakApp {
         let n = items.len();
         let (mut pick, mut close) = (None, false);
         ctx.input_mut(|i| {
-            if i.consume_key(egui::Modifiers::NONE, Key::ArrowDown) && n > 0 {
+            if i.consume_key(Modifiers::NONE, Key::ArrowDown) && n > 0 {
                 rp.sel = (rp.sel + 1) % n;
             }
-            if i.consume_key(egui::Modifiers::NONE, Key::ArrowUp) && n > 0 {
+            if i.consume_key(Modifiers::NONE, Key::ArrowUp) && n > 0 {
                 rp.sel = (rp.sel + n - 1) % n;
             }
-            if i.consume_key(egui::Modifiers::NONE, Key::Enter) {
+            if i.consume_key(Modifiers::NONE, Key::Enter) {
                 pick = Some(rp.sel);
             }
-            if i.consume_key(egui::Modifiers::NONE, Key::Escape) {
+            if i.consume_key(Modifiers::NONE, Key::Escape) {
                 close = true;
             }
         });

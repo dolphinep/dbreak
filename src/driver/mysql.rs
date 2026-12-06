@@ -14,6 +14,7 @@ use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts, OptsBuilder, Params, Row, SslOpts, Value};
 
 use super::*;
+use crate::logging::LogErr;
 use crate::tunnel::Tunnel;
 
 // ------------------------------------------------------------------ dialect
@@ -506,7 +507,7 @@ async fn connect(info: &ConnectionInfo) -> anyhow::Result<(Conn, Option<Tunnel>,
             match open(info, o.clone()).await {
                 Ok(c) => (c, o),
                 Err(e) => {
-                    log::info!("TLS not available ({e}); connecting without");
+                    tracing::info!("TLS not available ({e}); connecting without");
                     let o = options(info, &host, port, None);
                     (open(info, o.clone()).await?, o)
                 }
@@ -529,7 +530,7 @@ impl MysqlDriver {
 
 /// `KILL QUERY <id>` from a second connection (MySQL has no cancel packet).
 fn kill_query(opts: Opts, id: u32) {
-    std::thread::spawn(move || {
+    crate::logging::spawn("mysql-kill-query", move || {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -543,7 +544,7 @@ fn kill_query(opts: Opts, id: u32) {
             Ok(())
         });
         if let Err(e) = r {
-            log::warn!("cancel failed: {e}");
+            tracing::warn!("cancel failed: {e}");
         }
     });
 }
@@ -988,7 +989,10 @@ async fn export(
     if cancelled {
         // Stop the server, then drain what is left (it ends with an error).
         kill_query(opts.clone(), id);
-        let _ = result.drop_result().await;
+        result
+            .drop_result()
+            .await
+            .log_debug("drain a cancelled export");
     } else {
         result.drop_result().await?;
         if !batch.is_empty() {
@@ -1072,7 +1076,9 @@ pub fn test_connection(info: &ConnectionInfo) -> Result<(String, u128, u128), St
             .await
             .map_err(|e| super::describe(&e.into()))?;
         let ping_ms = t.elapsed().as_millis();
-        let _ = conn.disconnect().await;
+        conn.disconnect()
+            .await
+            .log_debug("disconnect after the connection test");
         Ok((version_label(&v.unwrap_or_default()), connect_ms, ping_ms))
     })
 }
@@ -1202,7 +1208,7 @@ mod tests {
             if let Some(r) = h.try_recv() {
                 return r;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(10));
         }
         panic!("no response");
     }

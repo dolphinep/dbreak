@@ -17,6 +17,7 @@ use crate::sql;
 use crate::workspace::{self as wsp, DataSource, Group, Snippet};
 use crate::{complete, ddl, export, plan, view};
 
+use crate::logging::LogErr;
 use crate::ui::tokens::{FS_SMALL, S1, S2, S3};
 use crate::ui::widgets as w;
 use crate::ui::{CommandPalette, Palette, PaletteItem, Theme, ToastKind, Toasts, icon, pal};
@@ -531,7 +532,7 @@ pub struct DBreakApp {
     rename: Option<editor::RenameState>,
     /// Statements waiting for `:name` values, and the remembered values.
     param_prompt: Option<Vec<sql::Statement>>,
-    param_values: std::collections::BTreeMap<String, String>,
+    param_values: BTreeMap<String, String>,
     /// Show each statement's result under the editor (notebook-like) as well.
     results_in_editor: bool,
     /// W1b: console results in the bottom tool window or inside the console tab.
@@ -691,7 +692,7 @@ impl DBreakApp {
                     wsp::migrate_legacy(&root);
                 }
                 let dir = wsp::workspace_dir(&root, &ws_name);
-                let _ = std::fs::create_dir_all(dir.join("queries"));
+                std::fs::create_dir_all(dir.join("queries")).log_warn("create the queries dir");
                 dir
             })
         } else {
@@ -803,7 +804,7 @@ impl DBreakApp {
                     let at = sources.iter().take_while(|s| !s.saved).count();
                     sources.insert(at, SourceState::new(ds, false, &ctx));
                 }
-                Err(e) => log::warn!("DBREAK_MYSQL ignored: {e}"),
+                Err(e) => tracing::warn!("DBREAK_MYSQL ignored: {e}"),
             }
         }
         let has = |id: &str| sources.iter().any(|s| s.ds.id == id);
@@ -852,7 +853,8 @@ impl DBreakApp {
             let mut c = Console::new(1, "console".into(), ctx.clone(), text);
             if let Some(q) = &queries {
                 if !q.join(&file).exists() {
-                    let _ = std::fs::write(q.join(&file), &c.editor);
+                    std::fs::write(q.join(&file), &c.editor)
+                        .log_warn("write the first console file");
                 }
                 c.file = Some(file);
             }
@@ -899,7 +901,7 @@ impl DBreakApp {
             keyword_case: settings.keyword_case,
             rename: None,
             param_prompt: None,
-            param_values: std::collections::BTreeMap::new(),
+            param_values: BTreeMap::new(),
             results_in_editor: false,
             // DBREAK_RESULTS=inline|bottom overrides the setting (demos, shots).
             results_placement: match crate::env::var("RESULTS").as_deref() {
@@ -1037,8 +1039,10 @@ impl DBreakApp {
         // Flush the file before the console goes.
         if let (Some(dir), Some(file)) = (self.queries_dir(), self.consoles[i].file.clone())
             && self.consoles[i].editor != self.consoles[i].saved_text
+            && let Err(e) = std::fs::write(dir.join(&file), &self.consoles[i].editor)
         {
-            let _ = std::fs::write(dir.join(file), &self.consoles[i].editor);
+            tracing::warn!("console {file} not saved on close: {e}");
+            self.log(format!("console {file} not saved on close: {e}"), true);
         }
         self.consoles.remove(i);
         if self.active >= self.consoles.len() {
@@ -3061,7 +3065,7 @@ impl DBreakApp {
                 let painter = ui.painter();
                 let mut line = 1usize;
                 let mut start_of_line = true;
-                let num_font = egui::FontId::monospace(crate::ui::tokens::FS_SMALL);
+                let num_font = egui::FontId::monospace(FS_SMALL);
                 for row in &out.galley.rows {
                     if start_of_line {
                         let y = out.galley_pos.y + row.pos.y + row.rect().height() * 0.5;
@@ -4601,8 +4605,8 @@ impl DBreakApp {
                 let rgba: Vec<u8> = image.as_raw().to_vec();
                 match image::save_buffer(&path, &rgba, w as u32, h as u32, image::ColorType::Rgba8)
                 {
-                    Ok(()) => log::info!("screenshot saved to {path}"),
-                    Err(e) => log::error!("screenshot failed: {e}"),
+                    Ok(()) => tracing::info!("screenshot saved to {path}"),
+                    Err(e) => tracing::error!("screenshot failed: {e}"),
                 }
                 ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
                 ctx2.request_repaint();
@@ -4966,7 +4970,7 @@ fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 /// Columns that hold numbers (right-aligned, numeric stats), by the
 /// dialect's type mapping.
 fn is_numeric_type(c: &db::Column) -> bool {
-    c.kind == db::TypeKind::Number
+    c.kind == TypeKind::Number
 }
 
 fn is_numeric(v: &str) -> bool {
@@ -5203,7 +5207,7 @@ fn save_history(h: &[HistoryEntry]) {
         return;
     };
     if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir).log_warn("create the history dir");
     }
     let body: String = h
         .iter()
@@ -5211,7 +5215,7 @@ fn save_history(h: &[HistoryEntry]) {
         .map(|l| l + "\n")
         .collect();
     if let Err(e) = std::fs::write(&p, body) {
-        log::warn!("history not saved: {e}");
+        tracing::warn!("history not saved: {e}");
     }
 }
 

@@ -190,7 +190,7 @@ impl DBreakApp {
             });
             egui::Frame::new()
                 .fill(p.bg)
-                .corner_radius(egui::CornerRadius::same(4))
+                .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());

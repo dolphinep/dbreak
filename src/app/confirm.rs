@@ -151,12 +151,7 @@ impl DBreakApp {
     }
 
     /// Grid submit: ask when it deletes rows or updates more than one.
-    pub(super) fn confirm_for_submit(
-        &self,
-        ci: usize,
-        ti: usize,
-        dml: &[db::Dml],
-    ) -> Option<Confirm> {
+    pub(super) fn confirm_for_submit(&self, ci: usize, ti: usize, dml: &[Dml]) -> Option<Confirm> {
         let si = self.csrc(ci)?;
         let ds = &self.sources[si].ds;
         let t = &self.consoles[ci].tabs[ti];

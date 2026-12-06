@@ -138,8 +138,9 @@ impl Terminal {
                                 };
                                 if !replies.is_empty() {
                                     let mut w = lock(&writer);
-                                    let _ = w.write_all(&replies);
-                                    let _ = w.flush();
+                                    if let Err(e) = w.write_all(&replies).and_then(|()| w.flush()) {
+                                        tracing::debug!("terminal reply not written: {e}");
+                                    }
                                 }
                                 shared.generation.fetch_add(1, Ordering::Release);
                                 wake();
@@ -169,8 +170,9 @@ impl Terminal {
             return;
         }
         let mut w = lock(&self.writer);
-        let _ = w.write_all(bytes);
-        let _ = w.flush();
+        if let Err(e) = w.write_all(bytes).and_then(|()| w.flush()) {
+            tracing::debug!("terminal input not written: {e}");
+        }
     }
 
     /// Resize the PTY (the program gets SIGWINCH) and the parser.
@@ -181,12 +183,14 @@ impl Terminal {
         }
         self.size = (rows, cols);
         state::resize(&mut lock(&self.shared.parser), rows, cols);
-        let _ = self.master.resize(PtySize {
+        if let Err(e) = self.master.resize(PtySize {
             rows,
             cols,
             pixel_width: 0,
             pixel_height: 0,
-        });
+        }) {
+            tracing::debug!("terminal resize failed: {e}");
+        }
         self.shared.generation.fetch_add(1, Ordering::Release);
     }
 
