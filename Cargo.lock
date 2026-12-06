@@ -1021,11 +1021,11 @@ dependencies = [
 name = "dbreak-config"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "dbreak-core",
  "keyring",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "toml",
  "tracing",
 ]
@@ -1086,7 +1086,6 @@ dependencies = [
 name = "dbreak-mcp"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "dbreak-ai",
  "dbreak-config",
  "dbreak-core",
@@ -1105,8 +1104,8 @@ dependencies = [
 name = "dbreak-term"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "portable-pty",
+ "thiserror 2.0.21",
  "tracing",
  "vt100",
 ]

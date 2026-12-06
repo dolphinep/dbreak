@@ -45,11 +45,17 @@ jobs:
         run: cargo install cargo-packager --locked
       - name: build release
         run: cargo build --release -p dbreak
+      # The stripped single binary (profile `dist`: fat LTO, one codegen
+      # unit), next to the bundles.
+      - name: dist binary
+        run: cargo xtask dist
       - name: bundle
         working-directory: crates/dbreak
         run: cargo packager --release
       - uses: actions/upload-artifact@v4
         with:
           name: dbreak-${{ matrix.os }}
-          path: target/release/packager/*
+          path: |
+            target/release/packager/*
+            target/dist/dbreak-*
           if-no-files-found: warn

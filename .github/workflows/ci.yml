@@ -64,6 +64,31 @@ jobs:
       - name: doc tests
         run: cargo test --workspace --doc
 
+      - name: crate graph (layering rules)
+        run: cargo xtask crate-graph
+
+  # X7: the app without demo / screenshot code (cargo feature `demo` off).
+  app-no-demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1" # keep in sync with rust-toolchain.toml
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux packages (eframe / glow / x11 / wayland, openssl, dbus)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev \
+            libssl-dev libdbus-1-dev
+      - name: clippy (dbreak, no demo)
+        run: cargo clippy -p dbreak --no-default-features --all-targets -- -D warnings
+      - name: test (dbreak, no demo)
+        run: cargo test -p dbreak --no-default-features
+
   # X7: the driver builds with any one engine (cargo features per engine).
   driver-features:
     runs-on: ubuntu-latest

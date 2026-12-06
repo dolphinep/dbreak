@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "DBreak's dev tasks: `cargo xtask check` and `cargo xtask shots`."
+description = "DBreak's dev tasks: `cargo xtask check | shots | dist | crate-graph`."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

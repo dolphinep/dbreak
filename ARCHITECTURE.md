@@ -36,64 +36,95 @@ network.
 
 ## Code map
 
-Workspace members:
+A Cargo workspace (X7). Layers, lowest first; `cargo xtask crate-graph`
+prints the graph with line counts and fails if a rule below is broken.
 
-* `crates/dbreak` — the app (binary `dbreak`).
-* `crates/dbreak-term` — the terminal engine: PTY, `vt100` parser, key →
-  bytes. UI-free; the app draws it in `app/termview.rs`.
-* `xtask` — `cargo xtask check` (quality gate) and `cargo xtask shots`
-  (screenshot demos).
+```
+ dbreak-term   dbreak-core                       (no egui, no tokio, no network)
+                 │
+     ┌───────────┼──────────────┬──────────┐
+ dbreak-config  dbreak-erd   dbreak-ai     │      (erd: emath / ecolor only)
+     │           │              │          │
+ dbreak-driver ◄─┘ (tests only) │          │      (features: postgres mysql sqlite ssh)
+     │                          │          │
+ dbreak-mcp ◄── config, driver, erd, ai    │
+                                           │
+ dbreak-ui ◄── core, erd                          (the only library on egui)
+     │
+ dbreak (bin) ◄── every crate
+```
 
-Inside `crates/dbreak/src`:
-
-* `main.rs` — arguments (`--workspace`, `--mcp`), logging, window options.
-* `app/` — everything drawn. `mod.rs` holds `DBreakApp` (state, consoles,
-  result view, explorer, demo driver); one file per area: `shell.rs` (bars,
-  dock layout, palette actions), `grid.rs` / `table.rs` (data grid),
-  `sources.rs` (data sources, prod guard, connection editor), `erd.rs` /
-  `design.rs` / `compare.rs`, `editor.rs`, `history.rs`, `termview.rs`,
-  `assistant.rs`, dialogs (`confirm.rs`, `export_dialog.rs`,
-  `import_dialog.rs`, …).
-* `ui/` — design system: tokens (colours, spacing, themes), fonts, widgets,
-  toasts, command palette.
-* `driver/` — the `Driver` (one session) and `Dialect` (pure SQL-text rules)
-  traits, the request / response protocol, the worker; one file per engine.
-  A new engine is a new `workspace::Kind` and one file here.
-* `ai/` — `AiProvider` (Claude Messages API, Ollama, a fake for demos) and
-  the schema summary sent as context.
-* `mcp/` — the MCP server: a pure tool layer with the read-only check,
-  read-only driver sessions, stdio and loopback HTTP transports.
-* `erd/` — model, layout, geometry, graph, SVG / PNG, Design mode document
-  and diff, DDL per dialect, schema compare. The egui painter is
-  `erd/canvas.rs`.
-* `workspace.rs`, `secrets.rs`, `env.rs`, `tunnel.rs` — data sources and
-  `workspace.toml`, OS keychain, `DBREAK_*` switches and config dir, SSH
-  port forwarding.
-* `logging.rs` — tracing setup, `LogErr` for best-effort side effects,
-  named thread spawn.
+* `crates/dbreak-core` — pure logic, data in / data out, most unit tests:
+  `model` (engine, column / page / table types), `dialect` (the `Dialect`
+  trait: quoting, keywords, catalog SQL per engine), `sql` (split, statement
+  under the caret, `:name` parameters, read / write classifier), `complete`,
+  `suggest`, `ddl`, `export`, `import`, `plan` / `plangraph`, `view` (sort,
+  filter chips → WHERE), `lint`, `format`, `editing`, `find`, `datanav`,
+  `celledit`, `chartspec`, `parsecheck`, `logging`.
+* `crates/dbreak-config` — the files and secrets: `env` (`DBREAK_*`
+  switches, config dir, export dir), `secrets` (OS keychain, password
+  commands), `workspace` (`workspace.toml`, data sources), `snippets`,
+  `history` (`history.jsonl`, append-only).
+* `crates/dbreak-driver` — sessions: the `Driver` trait, the request /
+  response protocol and the worker (`DbHandle`), one file per engine behind
+  a cargo feature, `tunnel` (SSH port forwarding, feature `ssh`). Live
+  database tests are in `tests/` (`#[ignore]` unless `DBREAK_TEST_*`).
+* `crates/dbreak-erd` — ER diagrams without a UI: model, layout, geometry,
+  graph, SVG / PNG export (colours passed in), Design documents and DDL
+  diff, schema compare, DBML, SQL / migration import, and `datagen`.
+* `crates/dbreak-ai` — `AiProvider` (Claude Messages API, Ollama, a fake for
+  demos) and the schema summary sent as context.
+* `crates/dbreak-mcp` — the MCP server: the pure tool layer with the
+  read-only check, read-only sessions, stdio and loopback HTTP.
+* `crates/dbreak-term` — the terminal engine: PTY, `vt100` state, key →
+  bytes.
+* `crates/dbreak-ui` — the design system on egui: tokens and themes
+  (`theme/`: TOML presets, VS Code import), fonts, icons, widgets, toasts,
+  command palette, dialogs, the suggestion popup, SQL highlighting, the
+  keymap (`keymap.rs`, the one shortcut registry; the keymap in use lives in
+  the egui context, see `keymap::of` / `install`), and the ER diagram canvas.
+* `crates/dbreak` — the binary. `main.rs` (arguments `--workspace`,
+  `--mcp`, logging, window); `app/`:
+  * `mod.rs` — `DBreakApp` (fields, `new`, the frame), small helpers.
+  * `state/` — `console.rs` (a console: editor, session, chain), `results.rs`
+    (result tabs, staged edits, the page query), `edits.rs` (grid edits and
+    the DML that submits them).
+  * `action.rs` + `commands.rs` — console and result actions and the
+    functions that apply them (run, explain, open table, load page,
+    submit); `responses.rs` turns worker responses into state.
+  * `views/` — one file per window or panel: `console.rs`, `results.rs`,
+    `grid.rs` / `table.rs`, `sources.rs`, `erd.rs` / `design.rs` /
+    `compare.rs`, `history.rs`, `termview.rs`, `assistant.rs`, dialogs, …
+    (`#[path]` keeps them direct children of `app`).
+  * `shell.rs` (bars, dock layout, palette actions), `menus.rs`, `mcp.rs`,
+    `parse_check.rs`.
+  * `demo/` — demo / screenshot mode, compiled only with the `demo` cargo
+    feature (on by default).
+* `xtask` — `cargo xtask check` (fmt, clippy, test, crate graph, deny),
+  `shots` (screenshot demos), `dist` (stripped release binary), and
+  `crate-graph`.
 
 ### Where the pure logic lives
 
-These modules take data and return data; they have no egui state, no I/O
-and most of the unit tests: `sql.rs` (split, statement under the caret,
-`:name` parameters, read / write classifier), `complete.rs`, `ddl.rs`,
-`export.rs`, `plan.rs`, `view.rs` (sort, filter chips → WHERE), `lint.rs`,
-`format.rs`, `editing.rs`, `keymap.rs` (the one shortcut registry),
-`import.rs`, `find.rs`, `datanav.rs`, `celledit.rs`, `chartspec.rs`, most
-of `erd/`, `mcp/tools.rs`, and `dbreak-term`'s `state.rs` / `input.rs`.
-New behaviour should land in a pure module with tests first and be wired
-into `app/` second.
+Everything in `dbreak-core`, most of `dbreak-erd`, `dbreak-mcp`'s
+`tools.rs`, `dbreak-config`'s parsers and `dbreak-term`'s `state.rs` /
+`input.rs` take data and return data, with no egui state and no I/O. New
+behaviour should land in a pure crate with tests first and be wired into
+`app/` second. `cargo test -p dbreak-core` builds no egui, tokio or
+database driver.
 
 ## Demos and screenshots
 
 Every screenshot in `docs/screenshots/` comes from a demo mode, never from
-hand-cropping. `DBREAK_DEMO=<mode>` makes `DBreakApp::run_demo` script the
+hand-cropping. `DBREAK_DEMO=<mode>` makes `DBreakApp::run_demo` (`app/demo/`) script the
 UI (open tables, type, stage edits, open dialogs); `DBREAK_SCREENSHOT=path`
 makes `maybe_screenshot` wait until the scene has settled, call
 `request_screenshot` and quit. Demo and screenshot runs never read or write
 the saved workspace, never touch the keychain, use `FakeProvider` for the
 assistant and never start the MCP HTTP server. `cargo xtask shots` lists
-the modes and their shots; `CLAUDE.md` has the full table. Most modes want
+the modes and their shots and is the source of truth (a test keeps it in
+step with `app/demo/mod.rs`); a build without the `demo` feature has none
+of this code. Most modes want
 the demo databases from `demo/up.sh` (PostgreSQL), `demo/mysql.sh` and
 `demo/sqlite.sh`.
 
@@ -103,6 +134,8 @@ the demo databases from `demo/up.sh` (PostgreSQL), `demo/mysql.sh` and
   copied JetBrains code, text, icons or marks, ever.
 * **No keychain in tests or demos.** Passwords stay in memory there; a
   keychain prompt would block unattended runs.
+* **Layers hold** (`cargo xtask crate-graph`): core has no egui / tokio /
+  network, only `dbreak-ui` and the binary use egui.
 * **No network in tests.** Assistant tests use fixtures; live database
   tests are `#[ignore]` and need `DBREAK_TEST_*` URLs.
 * **stdout is the MCP protocol** in `--mcp` mode: logs go to stderr only
@@ -110,7 +143,7 @@ the demo databases from `demo/up.sh` (PostgreSQL), `demo/mysql.sh` and
 * **One session = one connection**, requests answered in order.
 * **Every write goes through the prod guard** and, for explorer actions,
   a confirmation dialog.
-* **Shortcuts only through `keymap.rs`**: never a literal chord for a
-  command.
+* **Shortcuts only through `dbreak_ui::keymap`**: never a literal chord for
+  a command, and never a global keymap (it lives in the egui context).
 * Saved file formats (`settings.json`, `layout.json`, `history.jsonl`,
   `.design.json`, `keymap.toml`) change only with a migration.

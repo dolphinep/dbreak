@@ -240,13 +240,7 @@ impl MysqlDriver {
 /// `KILL QUERY <id>` from a second connection (MySQL has no cancel packet).
 fn kill_query(opts: Opts, id: u32) {
     crate::logging::spawn("mysql-kill-query", move || {
-        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        else {
-            return;
-        };
-        let r: anyhow::Result<()> = rt.block_on(async {
+        let r: anyhow::Result<()> = crate::runtime().block_on(async {
             let mut c = Conn::new(opts).await?;
             c.query_drop(format!("KILL QUERY {id}")).await?;
             c.disconnect().await?;
@@ -811,11 +805,7 @@ impl Driver for MysqlDriver {
 
 /// "Test connection" for MySQL / MariaDB (see [`super::test_connection`]).
 pub fn test_connection(info: &ConnectionInfo) -> Result<(String, u128, u128), String> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
-    rt.block_on(async {
+    crate::runtime().block_on(async {
         let started = Instant::now();
         let (mut conn, _tunnel, _) = connect(info).await.map_err(|e| super::describe(&e))?;
         let connect_ms = started.elapsed().as_millis();

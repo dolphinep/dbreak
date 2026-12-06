@@ -7,10 +7,27 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use anyhow::{Context as _, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use super::state::{self, Parser, TermState};
+
+type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
+
+/// Starting a terminal failed: which step, and why.
+#[derive(Debug, thiserror::Error)]
+#[error("{what}: {source}")]
+pub struct SpawnError {
+    pub what: String,
+    #[source]
+    pub source: BoxError,
+}
+
+fn step<T, E: Into<BoxError>>(r: Result<T, E>, what: impl Into<String>) -> Result<T, SpawnError> {
+    r.map_err(|e| SpawnError {
+        what: what.into(),
+        source: e.into(),
+    })
+}
 
 /// How to start a terminal.
 #[derive(Clone, Debug, Default)]
@@ -82,17 +99,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Terminal {
     /// Start the shell. `wake` is called (from the reader thread) whenever
     /// new output arrived or the shell exited — the UI requests a repaint.
-    pub fn spawn(opts: SpawnOptions, wake: impl Fn() + Send + 'static) -> Result<Self> {
+    pub fn spawn(opts: SpawnOptions, wake: impl Fn() + Send + 'static) -> Result<Self, SpawnError> {
         let rows = opts.rows.max(2);
         let cols = opts.cols.max(10);
-        let pair = native_pty_system()
-            .openpty(PtySize {
+        let pair = step(
+            native_pty_system().openpty(PtySize {
                 rows,
                 cols,
                 pixel_width: 0,
                 pixel_height: 0,
-            })
-            .context("open a PTY")?;
+            }),
+            "open a PTY",
+        )?;
         let program = opts.shell.clone().unwrap_or_else(default_shell);
         let mut cmd = CommandBuilder::new(&program);
         cmd.args(&opts.args);
@@ -106,15 +124,12 @@ impl Terminal {
         for (k, v) in &opts.env {
             cmd.env(k, v);
         }
-        let child = pair
-            .slave
-            .spawn_command(cmd)
-            .with_context(|| format!("start {program}"))?;
+        let child = step(pair.slave.spawn_command(cmd), format!("start {program}"))?;
         // The slave end belongs to the child now; holding it would keep the
         // PTY open after the shell exits (no EOF on the reader).
         drop(pair.slave);
-        let mut reader = pair.master.try_clone_reader().context("PTY reader")?;
-        let writer: Writer = Arc::new(Mutex::new(pair.master.take_writer().context("PTY writer")?));
+        let mut reader = step(pair.master.try_clone_reader(), "PTY reader")?;
+        let writer: Writer = Arc::new(Mutex::new(step(pair.master.take_writer(), "PTY writer")?));
         let shared = Arc::new(Shared {
             parser: Mutex::new(state::new_parser(rows, cols)),
             generation: AtomicU64::new(1),
@@ -123,7 +138,7 @@ impl Terminal {
         {
             let shared = shared.clone();
             let writer = writer.clone();
-            std::thread::Builder::new()
+            let reader_thread = std::thread::Builder::new()
                 .name("dbreak-pty-reader".into())
                 .spawn(move || {
                     let mut buf = vec![0u8; 16 * 1024];
@@ -150,8 +165,8 @@ impl Terminal {
                     shared.exited.store(true, Ordering::Release);
                     shared.generation.fetch_add(1, Ordering::Release);
                     wake();
-                })
-                .context("start the PTY reader thread")?;
+                });
+            step(reader_thread, "start the PTY reader thread")?;
         }
         Ok(Self {
             shared,

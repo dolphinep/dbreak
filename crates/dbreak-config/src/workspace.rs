@@ -339,12 +339,19 @@ pub struct WorkspaceFile {
     pub consoles: Vec<ConsoleEntry>,
 }
 
+/// Reading a configuration file failed.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("{0}")]
+    Toml(#[from] toml::de::Error),
+}
+
 impl WorkspaceFile {
     pub fn to_toml(&self) -> String {
         toml::to_string_pretty(self).unwrap_or_default()
     }
 
-    pub fn from_toml(text: &str) -> anyhow::Result<Self> {
+    pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
         Ok(toml::from_str(text)?)
     }
 }

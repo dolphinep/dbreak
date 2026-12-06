@@ -194,9 +194,9 @@ unmodified because of their Reserved Font Names): `assets/fonts/README.md`.
 
 ## For developers
 
-- Pure engine: `crates/dbreak/src/theme/` (`mod.rs` parse / write /
+- Pure engine: `crates/dbreak-ui/src/theme/` (`mod.rs` parse / write /
   contrast / user folder, `vscode.rs` import, `plist.rs`). UI state:
-  `crates/dbreak/src/app/appearance.rs` (active theme, Follow OS, hot
+  `crates/dbreak/src/app/views/appearance.rs` (active theme, Follow OS, hot
   reload poll), `app/settings_page.rs` (gallery, editor). Code reads
   colours through `ui::tokens` (`pal(ui).bg`, `p.syntax.keyword`,
   `p.grid.null`, `p.term.ansi`).

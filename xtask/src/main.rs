@@ -258,9 +258,11 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("check") => check(),
         Some("shots") => shots(&args[1..]),
+        Some("dist") => dist(),
+        Some("crate-graph") => crate_graph(),
         _ => {
             println!(
-                "usage: cargo xtask check\n       cargo xtask shots [--run (<mode>… | --all)] [--out <dir>] [--debug | --bin <path>] [--timeout <secs>]"
+                "usage: cargo xtask check\n       cargo xtask shots [--run (<mode>… | --all)] [--out <dir>] [--debug | --bin <path>] [--timeout <secs>]\n       cargo xtask dist\n       cargo xtask crate-graph"
             );
             Err("unknown task".into())
         }
@@ -318,7 +320,224 @@ fn check() -> Result<(), String> {
     )?;
     let mut test = cargo();
     test.args(["test", "--workspace"]);
-    run(test, "cargo test --workspace")
+    run(test, "cargo test --workspace")?;
+    crate_graph()?;
+    // cargo-deny is a separate install; CI always runs it.
+    let has_deny = cargo()
+        .args(["deny", "--version"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if has_deny {
+        let mut deny = cargo();
+        deny.args(["deny", "check"]);
+        run(deny, "cargo deny check")
+    } else {
+        println!("==> cargo deny check skipped (cargo install cargo-deny --locked)");
+        Ok(())
+    }
+}
+
+/// The release binary with the `dist` profile (fat LTO, one codegen unit,
+/// stripped), copied to `target/dist/` with its size.
+fn dist() -> Result<(), String> {
+    let mut build = cargo();
+    build.args(["build", "--profile", "dist", "-p", "dbreak"]);
+    run(build, "cargo build --profile dist -p dbreak")?;
+    let exe = if cfg!(windows) {
+        "dbreak.exe"
+    } else {
+        "dbreak"
+    };
+    let from = root().join("target/dist").join(exe);
+    let version = env!("CARGO_PKG_VERSION");
+    let name = format!(
+        "dbreak-{version}-{}-{}{}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        if cfg!(windows) { ".exe" } else { "" }
+    );
+    let to = root().join("target/dist").join(&name);
+    std::fs::copy(&from, &to).map_err(|e| format!("copy {}: {e}", from.display()))?;
+    let size = std::fs::metadata(&to).map_err(|e| e.to_string())?.len();
+    println!(
+        "target/dist/{name}: {:.1} MB ({size} bytes)",
+        size as f64 / 1_000_000.0
+    );
+    Ok(())
+}
+
+/// External crates a layer must not pull in, by crate.
+const FORBIDDEN: &[(&str, &[&str])] = &[
+    (
+        "dbreak-core",
+        &[
+            "egui",
+            "eframe",
+            "emath",
+            "ecolor",
+            "tokio",
+            "reqwest",
+            "hyper",
+            "tokio-postgres",
+            "mysql_async",
+            "rusqlite",
+            "russh",
+            "keyring",
+        ],
+    ),
+    ("dbreak-config", &["egui", "eframe", "tokio"]),
+    ("dbreak-erd", &["egui", "eframe", "tokio"]),
+    ("dbreak-driver", &["egui", "eframe"]),
+    ("dbreak-ai", &["egui", "eframe"]),
+    ("dbreak-mcp", &["egui", "eframe"]),
+    ("dbreak-term", &["egui", "eframe"]),
+];
+
+/// The workspace crates, their dependencies (from each `Cargo.toml`), line
+/// counts, and the layering rules (docs/ARCHITECTURE.md): no cycle, core
+/// without egui / tokio / network, only `dbreak-ui` and `dbreak` on egui,
+/// nothing below the binary on `dbreak-ui`.
+fn crate_graph() -> Result<(), String> {
+    let mut crates: Vec<(String, Vec<String>, Vec<String>, usize)> = Vec::new();
+    let dir = root().join("crates");
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("Cargo.toml").is_file())
+        .collect();
+    names.sort();
+    for path in names {
+        let toml = std::fs::read_to_string(path.join("Cargo.toml")).map_err(|e| e.to_string())?;
+        let (internal, external) = manifest_deps(&toml);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        crates.push((name, internal, external, rust_lines(&path.join("src"))));
+    }
+    let mut errors = Vec::new();
+    for (name, internal, external, _) in &crates {
+        for (krate, banned) in FORBIDDEN {
+            if name == krate {
+                for b in *banned {
+                    if external.iter().any(|e| e == b) {
+                        errors.push(format!("{name} depends on {b}"));
+                    }
+                }
+            }
+        }
+        if name != "dbreak" && internal.iter().any(|d| d == "dbreak-ui") && name != "dbreak-ui" {
+            errors.push(format!("{name} depends on dbreak-ui (only the binary may)"));
+        }
+        if name != "dbreak-ui" && name != "dbreak" && external.iter().any(|e| e.starts_with("egui"))
+        {
+            errors.push(format!(
+                "{name} depends on egui (only dbreak-ui and dbreak may)"
+            ));
+        }
+    }
+    // Cycle check: repeatedly peel crates whose internal deps are all placed.
+    let mut placed: Vec<String> = Vec::new();
+    let mut layers: Vec<Vec<String>> = Vec::new();
+    while placed.len() < crates.len() {
+        let layer: Vec<String> = crates
+            .iter()
+            .filter(|(n, deps, _, _)| {
+                !placed.contains(n) && deps.iter().all(|d| placed.contains(d))
+            })
+            .map(|(n, ..)| n.clone())
+            .collect();
+        if layer.is_empty() {
+            errors.push("dependency cycle between workspace crates".into());
+            break;
+        }
+        placed.extend(layer.iter().cloned());
+        layers.push(layer);
+    }
+    let total: usize = crates.iter().map(|c| c.3).sum();
+    println!(
+        "==> crate graph ({} crates, {total} lines of Rust under src/)",
+        crates.len()
+    );
+    for (i, layer) in layers.iter().enumerate() {
+        for n in layer {
+            let Some((_, internal, _, lines)) = crates.iter().find(|c| &c.0 == n) else {
+                continue;
+            };
+            let deps = if internal.is_empty() {
+                "-".to_owned()
+            } else {
+                internal.join(", ")
+            };
+            println!("  L{i}  {n:<14} {lines:>6}  -> {deps}");
+        }
+    }
+    if errors.is_empty() {
+        println!("  layering rules: ok");
+        Ok(())
+    } else {
+        for e in &errors {
+            println!("  rule broken: {e}");
+        }
+        Err(format!("{} layering rule(s) broken", errors.len()))
+    }
+}
+
+/// Internal (`dbreak-*`) and external names under `[dependencies]` (dev
+/// dependencies are allowed to cross layers).
+fn manifest_deps(toml: &str) -> (Vec<String>, Vec<String>) {
+    let mut internal = Vec::new();
+    let mut external = Vec::new();
+    let mut in_deps = false;
+    for line in toml.lines() {
+        let l = line.trim();
+        if l.starts_with('[') {
+            in_deps = l == "[dependencies]";
+            continue;
+        }
+        if !in_deps || l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let name = l
+            .split(['.', '=', ' '])
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if name.is_empty() {
+            continue;
+        }
+        if name.starts_with("dbreak-") {
+            internal.push(name);
+        } else {
+            external.push(name.replace('_', "-"));
+        }
+    }
+    (internal, external)
+}
+
+fn rust_lines(dir: &Path) -> usize {
+    let mut n = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                n += std::fs::read_to_string(&p)
+                    .map(|t| t.lines().count())
+                    .unwrap_or(0);
+            }
+        }
+    }
+    n
 }
 
 fn print_table() {

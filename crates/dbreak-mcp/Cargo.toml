@@ -14,7 +14,6 @@ dbreak-config.workspace = true
 dbreak-core.workspace = true
 dbreak-driver.workspace = true
 dbreak-erd.workspace = true
-anyhow.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 rmcp.workspace = true

@@ -3,7 +3,7 @@
 A database IDE in Rust (eframe/egui 0.38), built for the breakfastz channel as a
 clean-room study of how DataGrip behaves. **DBreak** ("ดีเบรก", DB + breakfast)
 was called DataFastz until 5 Dec 2026: the binary is `dbreak`, switches are
-`DBREAK_*` (old `DATAFASTZ_*` names are a deprecated fallback in `crates/dbreak/src/env.rs`,
+`DBREAK_*` (old `DATAFASTZ_*` names are a deprecated fallback in `crates/dbreak-config/src/env.rs`,
 remove them next release), config is `~/.config/dbreak` (moved once from
 `~/.config/datafastz`), keychain service `dbreak` (old `datafastz` entries move
 lazily). Read `README.md`, `CHANGELOG.md` (what each phase added), `ARCHITECTURE.md` and `docs/PLAN.md`
@@ -23,9 +23,19 @@ lazily). Read `README.md`, `CHANGELOG.md` (what each phase added), `ARCHITECTURE
   parallel (it froze the owner's machine).
 - **Quality gate** before every commit: `cargo xtask check` = `cargo fmt --all --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, one after the
-  other. `cargo deny check` (licences / advisories) when dependencies change. Public code: English
+  other, then `cargo xtask crate-graph` and `cargo deny check` (skipped with a note if cargo-deny is not installed). Public code: English
   comments and test names.
 - **Moves** use `git mv` in a commit of their own (no content edits), so `git log --follow` works.
+- **Workspace layers (X7).** `crates/dbreak-core` (pure, no egui / tokio / network) · `dbreak-config` (env, keychain,
+  workspace / history files) · `dbreak-driver` (sessions, features `postgres` `mysql` `sqlite` `ssh`, one shared tokio
+  runtime `dbreak_driver::runtime()`) · `dbreak-erd` (ERD without UI, emath / ecolor only) · `dbreak-ai` · `dbreak-mcp` ·
+  `dbreak-term` · `dbreak-ui` (the only library on egui: design system, theme engine, keymap, highlight, ERD canvas) ·
+  `dbreak` (binary: `app/` = `mod.rs` + `state/` + `action.rs` / `commands.rs` / `responses.rs` + `views/` + `demo/`).
+  `cargo xtask crate-graph` checks the rules (part of `cargo xtask check`); see `ARCHITECTURE.md`. Library crates
+  return `thiserror` errors (the driver still uses `anyhow` inside, see PLAN.md follow-ups); `anyhow` only in binaries.
+- **Demo code** is behind the `demo` cargo feature of `dbreak` (default on): new `*_demo` helpers get
+  `#[cfg(feature = "demo")]`, new modes go into `xtask/src/main.rs` and `app/demo/mod.rs` `MODES` (a test checks both).
+  CI builds `-p dbreak --no-default-features` too.
 - **Reply to the owner in Thai**; code, comments and commit messages in English.
 
 ## Running
@@ -76,62 +86,64 @@ Explorer right-click menus on 4 levels live in `crates/dbreak/src/app/menus.rs` 
 writes go through `run_explorer_write` (prod guard + confirmation always + schema refresh) or the confirmation dialog
 (`ConfirmWhat::DeleteSource`). Demos `menus` (table menu → `w2-menu-table.png`), `menus:source` (→ `w2-menu-source.png`),
 `menus:schema`, `menus:column`, `menus:rename` (stops at the dialog); `w2-titlebar.png` = `DBREAK_AUTORUN=1`.
-W2c: Import from CSV = `crates/dbreak/src/import.rs` (pure: decode, parser, sniffer, type guesses, CREATE / INSERT / COPY text) +
-`crates/dbreak/src/app/import_dialog.rs` (window, guard + `ConfirmWhat::Import`) + `Request::Import` in the driver worker (one
+W2c: Import from CSV = `crates/dbreak-core/src/import.rs` (pure: decode, parser, sniffer, type guesses, CREATE / INSERT / COPY text) +
+`crates/dbreak/src/app/views/import_dialog.rs` (window, guard + `ConfirmWhat::Import`) + `Request::Import` in the driver worker (one
 transaction, progress, cancel = rollback; `Driver::copy_in` = PostgreSQL COPY, else 500-row INSERTs). Find in files =
-`crates/dbreak/src/find.rs` (pure: query → regex, line search, usage query) + `crates/dbreak/src/app/find_panel.rs` (`Tab::Find`, on-demand tool tab;
+`crates/dbreak-core/src/find.rs` (pure: query → regex, line search, usage query) + `crates/dbreak/src/app/views/find_panel.rs` (`Tab::Find`, on-demand tool tab;
 search thread; Go to column / routine DDL). `Driver::load_routines` (PG, MySQL; sources ask after each schema load).
 Demos `import` (window over `demo/import-sample.csv`; imports nothing, no DB side effects → `w2-import.png`), `find`,
 `goto`, `goto-col` (→ `w2-find.png`, `w2-goto.png`, `w2-goto-col.png`; want `demo/seed-w2c.sql`, the `reports` schema
 with a view + function, loaded by `up.sh`). The live test `pg_live_import_uses_copy` creates and drops
 `public.w2c_live_import` in the demo DB.
-W3a: ERD Design mode = `crates/dbreak/src/erd/design.rs` (pure: `Design` document with stable ids + `origin` names, portable
+W3a: ERD Design mode = `crates/dbreak-erd/src/erd/design.rs` (pure: `Design` document with stable ids + `origin` names, portable
 `PType`, `.design.json` v1, `from_schema`, `diff` → ordered `Change`s; only `tracked` tables are ever dropped) +
-`crates/dbreak/src/erd/ddl_gen.rs` (pure: `ddl_for(changes, dialect)` PG / MySQL / SQLite, rebuild-needed notes, `script`) +
-`crates/dbreak/src/app/design.rs` (`DesignState` in `ErdView.design`: undo/redo, side pane editors, Pending DDL pane, Apply via
+`crates/dbreak-erd/src/erd/ddl_gen.rs` (pure: `ddl_for(changes, dialect)` PG / MySQL / SQLite, rebuild-needed notes, `script`) +
+`crates/dbreak/src/app/views/design.rs` (`DesignState` in `ErdView.design`: undo/redo, side pane editors, Pending DDL pane, Apply via
 `ConfirmWhat::ApplyDesign` + `Request::ApplyDdl` (one transaction when `Dialect::transactional_ddl`), autosave to
 `<ws>/erd/<name>.design.json`, demos). Canvas: `Canvas::design` turns on column ports (drag = `Output::link`) and
 clickable edges. Demos `design` (blank, 3 tables + 2 FKs → `w3-design.png`) and `design-alter` (seeded from `shop`,
 rename + add → `w3-design-alter.png`); both stop before Apply (no DB side effects, nothing saved). Acceptance:
 `sqlite_live_design_apply_and_read_back` (temp file, always runs) and `pg_live_design_apply_and_read_back`
 (`#[ignore]`, creates and drops the scratch schema `w3_live` in the demo DB).
-W3b: schema compare = `crates/dbreak/src/erd/compare.rs` (pure: normalise serial / identity / auto_increment / rowid = serial,
+W3b: schema compare = `crates/dbreak-erd/src/erd/compare.rs` (pure: normalise serial / identity / auto_increment / rowid = serial,
 port the source to the target engine, reconcile spellings, tree of differences, script = W3a `diff` + `ddl_for` +
-header, drops opt-in) + `crates/dbreak/src/app/compare.rs` (`CompareDlg` window, `Tab::Compare` with tree / detail / script, Open in
+header, drops opt-in) + `crates/dbreak/src/app/views/compare.rs` (`CompareDlg` window, `Tab::Compare` with tree / detail / script, Open in
 console = new console bound to the target, never applies by itself). Demos `compare` (**writes**: its own session
 creates the scratch schema `w3_compare` in the demo PG as a drifted copy of `shop`, compares, drops it again before the
 shot → `w3-compare.png`) and `compare-window` (window only, no side effects). Live test
 `pg_live_compare_finds_one_added_column` (`#[ignore]`, creates and drops `w3_cmp_live`; `shop` is only read).
-W4a (editor): `crates/dbreak/src/format.rs` (pure SQL formatter: tokenizer per flavour, clause rules, `format` / `format_range`,
-idempotent fixtures) + `crates/dbreak/src/editing.rs` (pure editing commands on byte offsets: comments, duplicate, move / delete /
-join lines, extend selection, rename targets, multi-caret ops) + `crates/dbreak/src/app/editor.rs` (console wiring: Edit menu,
+W4a (editor): `crates/dbreak-core/src/format.rs` (pure SQL formatter: tokenizer per flavour, clause rules, `format` / `format_range`,
+idempotent fixtures) + `crates/dbreak-core/src/editing.rs` (pure editing commands on byte offsets: comments, duplicate, move / delete /
+join lines, extend selection, rename targets, multi-caret ops) + `crates/dbreak/src/app/views/editor.rs` (console wiring: Edit menu,
 `EDITOR_KEYS`, multi-caret input + painting, read-only tint, rename popup, demos `format` / `multicursor`;
-`readonly` → `w4-readonly.png`) + `crates/dbreak/src/keymap.rs` (the one shortcut registry: `Cmd`, `DEFS` with ids / areas /
-defaults / fixed rows, exact `Chord` matching, `consume` / `pressed` / `label` / `hint`; **never write a literal
-shortcut or `consume_key` chord for a command — add a `Cmd`**) + `crates/dbreak/src/app/keymap_page.rs` (Keymap window, chord
-recording at the start of the frame, conflicts, demo `keymap` → `w4-keymap.png`) + `crates/dbreak/src/app/history.rs` (history
+`readonly` → `w4-readonly.png`) + `crates/dbreak-ui/src/keymap.rs` (the one shortcut registry: `Cmd`, `DEFS` with ids / areas /
+defaults / fixed rows, exact `Chord` matching; the keymap in use lives in the egui context (X7): `keymap::take(ctx, cmd)`,
+`keymap::label(ctx, cmd)` / `hint`, or `let km = keymap::of(ctx)` *before* an `input` closure and `km.consume(i, cmd)` /
+`km.pressed(i, cmd)` inside it (calling `of` inside an input / memory closure deadlocks); **never write a literal
+shortcut or `consume_key` chord for a command — add a `Cmd`**) + `crates/dbreak/src/app/views/keymap_page.rs` (Keymap window, chord
+recording at the start of the frame, conflicts, demo `keymap` → `w4-keymap.png`) + `crates/dbreak/src/app/views/history.rs` (history
 filters / regex / favorites / row actions, ⌘E recent popup, demo `history` → `w4-history.png`, seeds two fake entries
 in memory and runs one failing statement). Settings files: `settings.json` gains `keyword_case` (upper / lower /
 keep); `~/.config/dbreak/keymap.toml` (`[bindings]`, only changed commands, by id); `<ws>/favorites.toml`
 (`[[favorite]]` name / sql / source); `history.jsonl` lines gain `ok`. Demo / screenshot runs write none of them.
-W4b (data): `crates/dbreak/src/datanav.rs` (pure: outgoing / incoming FKs, key chips, related-count SQL, table-stats SQL per engine +
-parse, column-stats plans with `TABLESAMPLE` / `LIMIT` sampling + parse) + `crates/dbreak/src/app/navigate.rs` (Go to referenced row,
+W4b (data): `crates/dbreak-core/src/datanav.rs` (pure: outgoing / incoming FKs, key chips, related-count SQL, table-stats SQL per engine +
+parse, column-stats plans with `TABLESAMPLE` / `LIMIT` sampling + parse) + `crates/dbreak/src/app/views/navigate.rs` (Go to referenced row,
 Related rows popover, explorer table tooltip, whole-table statistics pane; one-off requests ride the console session
 via `Console.aux`, table stats / enum labels the source's introspection session; demos `fk-nav` / `related` /
-`colstats`) + `crates/dbreak/src/celledit.rs` (pure: editor per type, date parts / month grid, bool cycle, MySQL enum labels, JSON
-tree path ops, hex literal / head, Thai-safe `clip_chars`) + `crates/dbreak/src/app/editors.rs` (PG enum catalog query, enum labels
+`colstats`) + `crates/dbreak-core/src/celledit.rs` (pure: editor per type, date parts / month grid, bool cycle, MySQL enum labels, JSON
+tree path ops, hex literal / head, Thai-safe `clip_chars`) + `crates/dbreak/src/app/views/editors.rs` (PG enum catalog query, enum labels
 per result column, JSON Tree tab widget, bytea upload / download, `drop_unpinned` for pinned results; demos `editors` /
-`json-tree` / `pinned`) + the grid's `special_editor` (calendar / bool / enum popups) + `crates/dbreak/src/chartspec.rs` (pure: chart
-spec, series builder, the Assistant's fenced `{"chart": …}` parser) + `crates/dbreak/src/app/chart.rs` (chart view with
+`json-tree` / `pinned`) + the grid's `special_editor` (calendar / bool / enum popups) + `crates/dbreak-core/src/chartspec.rs` (pure: chart
+spec, series builder, the Assistant's fenced `{"chart": …}` parser) + `crates/dbreak/src/app/views/chart.rs` (chart view with
 **`egui_plot` 0.39**, PNG export via `request_screenshot` cropped to the plot, Ask about this result, Apply chart;
 demos `chart` / `ask-result`, offline FakeProvider only) + ERD `erd_open_sample`. Demo data: `demo/seed-w4b.sql`
 (schema `cafe`: enum `dish_kind`, `cafe.specials` with Thai titles, boolean, timestamptz, date, jsonb, bytea), loaded
 by `demo/up.sh`. `serde_json` has `preserve_order` (JSON edits keep key order). All W4b demos are read-only.
-X1 (daily use 2): `crates/dbreak/src/ui/dialog.rs` (one modal standard: scrim, primary right, Esc cancels, Enter / ⌘Enter
-confirms, no fade-in) · `crates/dbreak/src/suggest.rs` (pure suggestion engine: clause at the caret, scope with CTEs / derived
+X1 (daily use 2): `crates/dbreak-ui/src/ui/dialog.rs` (one modal standard: scrim, primary right, Esc cancels, Enter / ⌘Enter
+confirms, no fade-in) · `crates/dbreak-core/src/suggest.rs` (pure suggestion engine: clause at the caret, scope with CTEs / derived
 tables, FK join conditions, operators, typed values, SET / INSERT / VALUES hints, fuzzy ranking; `suggest_where` wraps a
-WHERE fragment) · `crates/dbreak/src/complete.rs` (editor glue: `apply`, `${1:x}` / `$0` placeholders, `shift_stops`) ·
-`crates/dbreak/src/ui/suggest_popup.rs` (the one popup for console, WHERE bar and filter-row cells; `keys` before the text widget,
+WHERE fragment) · `crates/dbreak-core/src/complete.rs` (editor glue: `apply`, `${1:x}` / `$0` placeholders, `shift_stops`) ·
+`crates/dbreak-ui/src/ui/suggest_popup.rs` (the one popup for console, WHERE bar and filter-row cells; `keys` before the text widget,
 `show` after). Common values come from a quiet side query (`App::want_values`, `Aux::TopValues`, skipped while busy or in a
 transaction) into `value_cache`. Demos `suggest-join` (FK condition after ON → `x1-suggest-join.png`) and `suggest-where`
 (shop.orders, `status = ` in the WHERE bar → `x1-suggest-where.png`), both read-only.
@@ -148,7 +160,7 @@ then the next Paste; header line maps by name) — both parse with `view::parse_
 `paste-rows` (→ `x1-paste.png`, staged rows, never submitted).
 X3 (ERD relations): design FKs carry `cardinality` / `parent_required` (mirrors of the columns, re-derived by
 `Design::sync_fks` after every edit, undo and load) and `child_required` (doc only); diagram relations map to them by
-`Relation.fk_id`, never by name. Relation edits live in `crates/dbreak/src/erd/design.rs` (`set_cardinality`,
+`Relation.fk_id`, never by name. Relation edits live in `crates/dbreak-erd/src/erd/design.rs` (`set_cardinality`,
 `set_parent_required`, `add_relation`, `add_junction`, `make_many_to_many`, `flip_fk`, `retarget_fk`,
 `apply_inline_ref` for `customer_id > customers.id`, `lint` → Problems tab); `Model::junctions` /
 `collapse_junctions` (hidden flags, indices stay valid) / `path` / `join_sql` in `model.rs`; chips + end handles in
@@ -157,61 +169,61 @@ X3 (ERD relations): design FKs carry `cardinality` / `parent_required` (mirrors 
 (wishlists junction collapsed to N:M → `x3-nm.png`), `erd-path` (customers + products, path + JOIN → `x3-path.png`),
 `erd-present` (present mode at orders → `x3-present.png`); all read-only, nothing saved. The live design tests now
 also apply a 1:1 relation and a junction table.
-X4 (ERD as code): `crates/dbreak/src/erd/dbml/` (pure + tested: `lexer.rs` logos tokens with spans, `parser.rs` recursive
+X4 (ERD as code): `crates/dbreak-erd/src/erd/dbml/` (pure + tested: `lexer.rs` logos tokens with spans, `parser.rs` recursive
 descent + recovery, `ast.rs`, `map.rs` DBML ⇄ design with stable ids + `SourceMap`, `print.rs` canonical `print` +
 span-patching `patch`, `complete.rs` suggestions, `mermaid.rs`; grammar from the public DBML docs only — never copy
 code from the dbml JS packages, DrawDB / ChartDB (AGPL) or pgModeler (GPL); fixtures in `dbml/fixtures/`) ·
-`crates/dbreak/src/erd/extras.rs` (pure: groups / notes / enum nodes / links as world rects; drawn by `canvas.rs` and
+`crates/dbreak-erd/src/erd/extras.rs` (pure: groups / notes / enum nodes / links as world rects; drawn by `canvas.rs` and
 `svg::diagram_with`) · `.design.json` v2 (enums, groups, notes, `color`, `checks`, `nm`; v1 migrates on load) ·
-`crates/dbreak/src/app/design_code.rs` (`CodePane` in `DesignState.code`: debounce 150 ms → `reparse`, `follow` patches
+`crates/dbreak/src/app/views/design_code.rs` (`CodePane` in `DesignState.code`: debounce 150 ms → `reparse`, `follow` patches
 the text after any other change, errors keep the last good design + "stale" banner, cursor sync, Problems rows via
 `toolwin::dbml_problems`) · `Cmd::ErdCodePane` (⌥⌘E) · `<ws>/erd/<name>.dbml` saved next to the JSON and wins on open ·
 settings.json `code_pane_w`. Demos `design-code` (shop seeded, code pane, caret in `orders`, one broken line →
 `x4-code.png`) and `design-groups` (two groups, a note, an enum, header colours → `x4-groups.png`); read-only, nothing
 saved. Format + mapping table: `docs/DBML.md`.
-X5 (SQL / migration import): `crates/dbreak/src/erd/sqlimport/` (pure + tested, never touches a database: `mod.rs`
+X5 (SQL / migration import): `crates/dbreak-erd/src/erd/sqlimport/` (pure + tested, never touches a database: `mod.rs`
 `apply_sql` / `design_from_sql` with `sqlparser` 0.64 per statement + line-numbered `Report`, `apply.rs` AST → design,
-`layouts.rs` tool detection + ordering, `timeline.rs` snapshots / changes / down checks) · `crates/dbreak/src/app/migrations.rs`
+`layouts.rs` tool detection + ordering, `timeline.rs` snapshots / changes / down checks) · `crates/dbreak/src/app/views/migrations.rs`
 (`Import migrations…` window, `TimelineView` in `ErdView.timeline`, timeline bar, read-only snapshots via
 `DesignState.read_only`, canvas `Marks`) · `Cmd::ErdTimelinePrev` / `Next` / `Play`. Fixture folder
 `demo/migrations/golang-migrate/`. `erd/sqlimport/export.rs` (pure: up / down of a design against HEAD, next version +
 file layout per tool) + `Export migration…` / snapshots (`<ws>/erd/<design>.snapshots/`, Compare with snapshot = W3b tab).
 Demos `migrations` (→ `x5-migrations.png`), `timeline` (step 4 → `x5-timeline.png`) and `export-migration` (window,
 nothing written → `x5-export.png`); read-only, nothing saved. `DBREAK_MIGRATIONS=dir` points the three demos at another folder.
-X2 (themes + shell): themes are data — `crates/dbreak/src/theme/` (pure: `mod.rs` TOML parse / write with `base`
+X2 (themes + shell): themes are data — `crates/dbreak-ui/src/theme/` (pure: `mod.rs` TOML parse / write with `base`
 layering, `checks()` WCAG pairs, user folder scan + load; `vscode.rs` VS Code `.json` / `.tmTheme` import; `plist.rs`),
 11 presets in `assets/themes/*.toml` (embedded; regenerate with `python3 assets/themes/gen_presets.py`, which nudges
 third-party colours to AA and writes the changes into each header — keep those MIT credits; format + licences in
-`docs/THEMES.md`). `crates/dbreak/src/ui/tokens.rs` is now a thin view: `Palette { ui, syntax, grid, term }` derefs to the
+`docs/THEMES.md`). `crates/dbreak-ui/src/ui/tokens.rs` is now a thin view: `Palette { ui, syntax, grid, term }` derefs to the
 UI colours (`p.bg`, `p.syntax.keyword`, `p.grid.null`, `p.term.ansi`), the active palette sits in a global (`active()`),
 palettes are interned (leaked once per distinct palette) so `&'static Palette` still works; `Appearance` (density, font
-sizes, focus ring) likewise. `crates/dbreak/src/app/appearance.rs`: active theme, Follow OS pair, hot reload (mtime poll ≤ 1/s
-in `themes_tick`), `save_user_theme`, import; `crates/dbreak/src/app/settings_page.rs`: Settings tab (`Tab::Settings`, ⌘, =
-`Cmd::Settings`) + theme editor; `crates/dbreak/src/app/welcome.rs`: Welcome tab (`Tab::Welcome`, first run without sources) +
+sizes, focus ring) likewise. `crates/dbreak/src/app/views/appearance.rs`: active theme, Follow OS pair, hot reload (mtime poll ≤ 1/s
+in `themes_tick`), `save_user_theme`, import; `crates/dbreak/src/app/views/settings_page.rs`: Settings tab (`Tab::Settings`, ⌘, =
+`Cmd::Settings`) + theme editor; `crates/dbreak/src/app/views/welcome.rs`: Welcome tab (`Tab::Welcome`, first run without sources) +
 cheat sheet (`Cmd::CheatSheet`, ⌘?). settings.json gains `theme` (an id), `follow_os`, `theme_dark`, `theme_light`,
 `appearance`, `top_bar` (`slim` default: `shell::run_controls` drawn in the console toolbar; `classic` = top bar). Never
 hard-code a colour: add a role to the theme tables (and every preset via the generator). Demos `settings`,
 `theme-editor` (nothing saved), `welcome` (ignores PG*), `cheat-sheet` → `x2-*.png`; `v1-shell-light`, `x2-catppuccin`,
 `x2-dracula` = `DBREAK_AUTORUN=1` + `DBREAK_THEME=dbreak-light|catppuccin-mocha|dracula`. Demo / screenshot runs never read
 or write `~/.config/dbreak/themes`.
-X6 (editor + data 2): `crates/dbreak/src/parsecheck.rs` (pure: `sqlparser` per console dialect on every finished statement,
+X6 (editor + data 2): `crates/dbreak-core/src/parsecheck.rs` (pure: `sqlparser` per console dialect on every finished statement,
 `:name` params masked, the statement under the caret skipped until it ends with `;`; non-core statements = "unsupported
 by parser" notes) + `crates/dbreak/src/app/parse_check.rs` (debounced 400 ms background pass via `logging::spawn`,
 squiggles / gutter dots / message after the line, Problems rows; advisory only — never consulted before Run) ·
-`crates/dbreak/src/snippets.rs` (pure: built-ins, `~/.config/dbreak/snippets.toml` (written from `TEMPLATE` when missing,
+`crates/dbreak-config/src/snippets.rs` (pure: built-ins, `~/.config/dbreak/snippets.toml` (written from `TEMPLATE` when missing,
 only in persist mode) + the workspace `snippets.toml`, merged by prefix + scope `sql` / `dbml`; items in the X1 popup as
 `Kind::Snippet`; format in `docs/SNIPPETS.md`) · postfix completions in `suggest.rs` (`.count` / `.ins` / `.desc` on
-tables, `.in` / `.null` / `.notnull` / `.like` on columns) · `crates/dbreak/src/erd/structure.rs` (pure: live table as a
-W3a design, edits, pending DDL + CHECK add / drop) + `crates/dbreak/src/app/structure.rs` (Data | Structure switch on
+tables, `.in` / `.null` / `.notnull` / `.like` on columns) · `crates/dbreak-erd/src/erd/structure.rs` (pure: live table as a
+W3a design, edits, pending DDL + CHECK add / drop) + `crates/dbreak/src/app/views/structure.rs` (Data | Structure switch on
 explorer tables, Apply = guard + lint + `ConfirmWhat::ApplyStructure` + `Request::ApplyDdl`) · explorer groups routines /
 sequences / triggers (`RoutineInfo.table`, Show DDL) · grid Copy as IN list / WHERE (`export::in_list`, `where_clause`) ·
-`crates/dbreak/src/plangraph.rs` (pure: left-to-right plan layout sized by own cost / time, hot path, `diff` of two plans)
-+ `crates/dbreak/src/app/plan_graph.rs` (Tree | Graph | Compare, camera = `erd::canvas::Canvas` via `set_view`, pinned
+`crates/dbreak-core/src/plangraph.rs` (pure: left-to-right plan layout sized by own cost / time, hot path, `diff` of two plans)
++ `crates/dbreak/src/app/views/plan_graph.rs` (Tree | Graph | Compare, camera = `erd::canvas::Canvas` via `set_view`, pinned
 plan per console in `Console.pinned_plan`) · pager `Nav::More` (Fetch more appends the next page, `ResultTab.append_next`)
-+ catalog row estimate · header menu Load distinct values (`distinct_cache`, 5 min) · `crates/dbreak/src/datagen.rs`
++ catalog row estimate · header menu Load distinct values (`distinct_cache`, 5 min) · `crates/dbreak-erd/src/datagen.rs`
 (pure: `GenPlan` / `Gen`, `auto` from names / types / enums / CHECKs, seeded SplitMix64, FK picks as `(select … order by
 random() limit 1)`, conflict-skipping insert forms, `script` in FK order, `ai_prompt` / `from_reply` / `apply_choices`)
-+ `crates/dbreak/src/app/datagen_win.rs` (Generate data window: explorer table menu + ERD Design menu, preview from 3 rows
++ `crates/dbreak/src/app/views/datagen_win.rs` (Generate data window: explorer table menu + ERD Design menu, preview from 3 rows
 per table, Open in console / Save .sql / Apply = guard + lint + `ConfirmWhat::ApplyGenerated` + one `ApplyDdl`
 transaction; the Assistant's `{"generators": …}` reply only gets an "Apply generators" button). Demos `structure`
 (→ `x6-structure.png`, nothing applied), `explain-graph` / `explain-compare` (EXPLAIN ANALYZE of SELECTs →
@@ -258,45 +270,45 @@ CI: `.github/workflows/ci.yml` (3 OS, Windows may fail); `release.yml` is a draf
 `xtask/src/main.rs` `SHOTS` as well as below. Paths below are relative to the repo root.
 
 ## Layout
-`crates/dbreak/src/main.rs` (window, icon) · `crates/dbreak/src/theme/` (X2 theme engine, pure) · `crates/dbreak/src/ui/` (design system: `tokens.rs` palette view / spacing / appearance,
+`crates/dbreak/src/main.rs` (window, icon) · `crates/dbreak-ui/src/theme/` (X2 theme engine, pure) · `crates/dbreak-ui/src/ui/` (design system: `tokens.rs` palette view / spacing / appearance,
 `fonts.rs`, `widgets.rs`, `toast.rs`, `palette.rs` command palette) · `crates/dbreak/src/app/mod.rs` (app state,
 consoles, result view, explorer, history, demo driver) · `crates/dbreak/src/app/shell.rs` (top/activity/status
-bars, egui_dock layout (W1b: editor area + tool window, layout migration) + persistence, palette actions) · `crates/dbreak/src/app/grid.rs` (data grid incl. the W1b transposed grid, plan view,
-stats) · `crates/dbreak/src/app/table.rs` (filter bar, find, pager, banner, cell viewer, record form) ·
-`crates/dbreak/src/app/sources.rs` (data sources: explorer roots, console binding, prod guard, connection
-editor) · `crates/dbreak/src/app/files.rs` (consoles as .sql files, Queries panel, snippets, workspace switch) ·
-`crates/dbreak/src/app/erd.rs` (ERD dock tab: toolbar, side pane, positions in `<ws>/erd/<source>.json`, export, demos) ·
-`crates/dbreak/src/app/design.rs` (W3a Design mode: editors, Pending DDL, Apply, `.design.json`) ·
-`crates/dbreak/src/app/design_code.rs` (X4 DBML code pane) ·
-`crates/dbreak/src/app/compare.rs` (W3b Compare window + tab) ·
-`crates/dbreak/src/app/editor.rs` (W4a console editor commands, multi-caret, read-only tint) · `crates/dbreak/src/app/history.rs` (W4a history
-panel + favorites + ⌘E) · `crates/dbreak/src/app/keymap_page.rs` (W4a Keymap window) · `crates/dbreak/src/keymap.rs` (W4a shortcut registry) ·
-`crates/dbreak/src/format.rs` (W4a SQL formatter, pure) · `crates/dbreak/src/editing.rs` (W4a editing commands, pure) ·
-`crates/dbreak/src/datanav.rs` · `crates/dbreak/src/celledit.rs` · `crates/dbreak/src/chartspec.rs` (W4b, pure) · `crates/dbreak/src/app/navigate.rs` · `crates/dbreak/src/app/editors.rs` ·
-`crates/dbreak/src/app/chart.rs` (W4b data navigation, cell editors / pinned results, charts + Ask about this result) ·
-`crates/dbreak/src/erd/` (V4, pure + tested: `model.rs` schema → tables + relations, `layout.rs` layered auto-layout,
+bars, egui_dock layout (W1b: editor area + tool window, layout migration) + persistence, palette actions) · `crates/dbreak/src/app/views/grid.rs` (data grid incl. the W1b transposed grid, plan view,
+stats) · `crates/dbreak/src/app/views/table.rs` (filter bar, find, pager, banner, cell viewer, record form) ·
+`crates/dbreak/src/app/views/sources.rs` (data sources: explorer roots, console binding, prod guard, connection
+editor) · `crates/dbreak/src/app/views/files.rs` (consoles as .sql files, Queries panel, snippets, workspace switch) ·
+`crates/dbreak/src/app/views/erd.rs` (ERD dock tab: toolbar, side pane, positions in `<ws>/erd/<source>.json`, export, demos) ·
+`crates/dbreak/src/app/views/design.rs` (W3a Design mode: editors, Pending DDL, Apply, `.design.json`) ·
+`crates/dbreak/src/app/views/design_code.rs` (X4 DBML code pane) ·
+`crates/dbreak/src/app/views/compare.rs` (W3b Compare window + tab) ·
+`crates/dbreak/src/app/views/editor.rs` (W4a console editor commands, multi-caret, read-only tint) · `crates/dbreak/src/app/views/history.rs` (W4a history
+panel + favorites + ⌘E) · `crates/dbreak/src/app/views/keymap_page.rs` (W4a Keymap window) · `crates/dbreak-ui/src/keymap.rs` (W4a shortcut registry) ·
+`crates/dbreak-core/src/format.rs` (W4a SQL formatter, pure) · `crates/dbreak-core/src/editing.rs` (W4a editing commands, pure) ·
+`crates/dbreak-core/src/datanav.rs` · `crates/dbreak-core/src/celledit.rs` · `crates/dbreak-core/src/chartspec.rs` (W4b, pure) · `crates/dbreak/src/app/views/navigate.rs` · `crates/dbreak/src/app/views/editors.rs` ·
+`crates/dbreak/src/app/views/chart.rs` (W4b data navigation, cell editors / pinned results, charts + Ask about this result) ·
+`crates/dbreak-erd/src/erd/` (V4, pure + tested: `model.rs` schema → tables + relations, `layout.rs` layered auto-layout,
 `geom.rs` cards / edges / crow's feet, `graph.rs` force layout, `svg.rs`, `png.rs` via resvg; `canvas.rs` egui painter;
 W3a `design.rs` document + diff, `ddl_gen.rs` DDL per dialect; W3b `compare.rs` schema compare + migration script) ·
-`crates/dbreak/src/env.rs` (W1a: `DBREAK_*` / deprecated `DATAFASTZ_*` lookup, config dir move, Output notes) ·
-`crates/dbreak/src/import.rs` + `crates/dbreak/src/app/import_dialog.rs` (W2c Import from CSV) · `crates/dbreak/src/find.rs` + `crates/dbreak/src/app/find_panel.rs`
-(W2c Find in files / Go to) · `crates/dbreak/src/lint.rs` (W1a dangerous-statement linter, pure) · `crates/dbreak/src/app/confirm.rs` (W1a confirmation dialog: submit /
-staging / truncate-drop / commit / linter) · `crates/dbreak/src/app/export_dialog.rs` (W1a Export window + save picker) ·
-`crates/dbreak/src/app/about.rs` · `crates/dbreak/src/app/toolwin.rs` (W1b tool window: Results strip, Problems) · `crates/dbreak/src/app/terminal.rs` (V6 env, pre-connect, external terminal scripts + popup) ·
-`crates/dbreak/src/app/titlebar.rs` (W2b title bar: env / setting rule, viewport builder, drag + window buttons) ·
+`crates/dbreak-config/src/env.rs` (W1a: `DBREAK_*` / deprecated `DATAFASTZ_*` lookup, config dir move, Output notes) ·
+`crates/dbreak-core/src/import.rs` + `crates/dbreak/src/app/views/import_dialog.rs` (W2c Import from CSV) · `crates/dbreak-core/src/find.rs` + `crates/dbreak/src/app/views/find_panel.rs`
+(W2c Find in files / Go to) · `crates/dbreak-core/src/lint.rs` (W1a dangerous-statement linter, pure) · `crates/dbreak/src/app/views/confirm.rs` (W1a confirmation dialog: submit /
+staging / truncate-drop / commit / linter) · `crates/dbreak/src/app/views/export_dialog.rs` (W1a Export window + save picker) ·
+`crates/dbreak/src/app/views/about.rs` · `crates/dbreak/src/app/views/toolwin.rs` (W1b tool window: Results strip, Problems) · `crates/dbreak/src/app/views/terminal.rs` (V6 env, pre-connect, external terminal scripts + popup) ·
+`crates/dbreak/src/app/views/titlebar.rs` (W2b title bar: env / setting rule, viewport builder, drag + window buttons) ·
 `crates/dbreak/src/app/menus.rs` (W2b explorer menus, rename / export-schema / filter-column / properties, demos) ·
-`crates/dbreak/src/app/termview.rs` (W2a Terminal tab: terminal strip, cell grid painter, keys / selection / wheel, ANSI palette, demos) ·
+`crates/dbreak/src/app/views/termview.rs` (W2a Terminal tab: terminal strip, cell grid painter, keys / selection / wheel, ANSI palette, demos) ·
 `crates/dbreak-term/src/` (W2a engine, UI-free: `state.rs` vt100 hooks + `TermState` snapshot + selection text (pure, tested), `input.rs` key → bytes
-(pure, tested), `pty.rs` `Terminal` = portable-pty shell + reader thread, write / resize / snapshot, kill on drop) · `crates/dbreak/src/app/assistant.rs` (V6 Assistant dock
-tab, quick asks, settings, demos) · `crates/dbreak/src/app/mcp.rs` (in-app MCP HTTP toggle, Settings → MCP) · `crates/dbreak/src/ai/` (V6: `mod.rs`
+(pure, tested), `pty.rs` `Terminal` = portable-pty shell + reader thread, write / resize / snapshot, kill on drop) · `crates/dbreak/src/app/views/assistant.rs` (V6 Assistant dock
+tab, quick asks, settings, demos) · `crates/dbreak/src/app/mcp.rs` (in-app MCP HTTP toggle, Settings → MCP) · `crates/dbreak-ai/src/ai/` (V6: `mod.rs`
 `AiProvider` trait + job thread, `claude.rs` Messages API SSE, `ollama.rs`, `fake.rs` canned demo replies,
-`context.rs` schema summary under a token budget) · `crates/dbreak/src/mcp/` (V6: `tools.rs` pure tool layer + read-only check,
+`context.rs` schema summary under a token budget) · `crates/dbreak-mcp/src/mcp/` (V6: `tools.rs` pure tool layer + read-only check,
 `backend.rs` read-only driver sessions, `server.rs` rmcp handler + stdio + HTTP) ·
-`crates/dbreak/src/view.rs` (sort comparator, filter chips → WHERE) · X6: `parsecheck.rs`, `snippets.rs`, `plangraph.rs`, `datagen.rs` (pure) + `app/parse_check.rs`, `app/structure.rs`, `app/plan_graph.rs`, `app/datagen_win.rs` · `crates/dbreak/src/driver/` (V5: `mod.rs` = the `Driver` /
+`crates/dbreak-core/src/view.rs` (sort comparator, filter chips → WHERE) · X6: `parsecheck.rs`, `snippets.rs`, `plangraph.rs`, `datagen.rs` (pure) + `app/parse_check.rs`, `app/structure.rs`, `app/plan_graph.rs`, `app/datagen_win.rs` · `crates/dbreak-driver/src/driver/` (V5: `mod.rs` = the `Driver` /
 `Dialect` traits, request/response protocol, worker thread, `PageBuilder`, generic submit; `postgres.rs`
 tokio-postgres; `sqlite.rs` rusqlite on spawn_blocking; `mysql.rs` mysql_async — each: dialect, connect,
-introspection, run, export, cancel, read-only; new engine = a new `Kind` + one file here) · `crates/dbreak/src/workspace.rs` (DataSource, workspace.toml,
-URL parser, paths, snippets) · `crates/dbreak/src/secrets.rs` (keychain + session memory) · `crates/dbreak/src/tunnel.rs` (russh port forward) · `crates/dbreak/src/sql.rs` (split, select-to-run, identifiers, `:name`
-parameters, read/write classifier) · `crates/dbreak/src/complete.rs` · `crates/dbreak/src/ddl.rs` · `crates/dbreak/src/export.rs` · `crates/dbreak/src/plan.rs` ·
+introspection, run, export, cancel, read-only; new engine = a new `Kind` + one file here) · `crates/dbreak-config/src/workspace.rs` (DataSource, workspace.toml,
+URL parser, paths, snippets) · `crates/dbreak-config/src/secrets.rs` (keychain + session memory) · `crates/dbreak-driver/src/tunnel.rs` (russh port forward) · `crates/dbreak-core/src/sql.rs` (split, select-to-run, identifiers, `:name`
+parameters, read/write classifier) · `crates/dbreak-core/src/complete.rs` · `crates/dbreak-core/src/ddl.rs` · `crates/dbreak-core/src/export.rs` · `crates/dbreak-core/src/plan.rs` ·
 `assets/fonts/` (IBM Plex Sans, Inter subset without PUA, Source Sans 3, IBM Plex Mono, IBM Plex Sans Thai Looped; OFL; `README.md` = sources) · `docs/` (logo, screenshots, plan, devlog) ·
 `demo/` (seed, `seed-erd.sql` shop schema, `seed-w2c.sql` reports schema, `import-sample.csv`, up script; V5: `sqlite.sh` → `demo/shop.sqlite` (git-ignored)
 from `seed-sqlite.sql`, `mysql.sh` → `bfz-datagrip-mysql` (mysql:8, 127.0.0.1:33069, breakfast/breakfast) +

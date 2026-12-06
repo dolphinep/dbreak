@@ -457,11 +457,7 @@ fn worker(
     cancel: Arc<Mutex<Option<Canceller>>>,
     repaint: impl Fn(),
 ) {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("tokio runtime");
+    let rt = crate::runtime();
     let mut session: Option<Session> = None;
     let set_cancel = |c: Option<Canceller>| {
         if let Ok(mut g) = cancel.lock() {
@@ -519,7 +515,7 @@ fn worker(
                             elapsed_ms: started.elapsed().as_millis(),
                         },
                         Err(e) => {
-                            s.rollback_after_error(&rt, &mut extra);
+                            s.rollback_after_error(rt, &mut extra);
                             Response::Error {
                                 id: Some(id),
                                 message: describe(&e),
@@ -566,7 +562,7 @@ fn worker(
                         Err(e) => {
                             // Only reached when the user's own transaction
                             // was open and the engine aborted it.
-                            s.rollback_after_error(&rt, &mut extra);
+                            s.rollback_after_error(rt, &mut extra);
                             Response::Error {
                                 id: Some(id),
                                 message: describe(&e),
@@ -595,7 +591,7 @@ fn worker(
                         repaint();
                     };
                     let (rows, cancelled, error, method) =
-                        run_import(&rt, s, &job, &cancel, &progress);
+                        run_import(rt, s, &job, &cancel, &progress);
                     Response::Imported {
                         id,
                         rows,

@@ -154,13 +154,7 @@ impl Driver for PgDriver {
             let token = token.clone();
             let tls = tls.clone();
             crate::logging::spawn("pg-cancel", move || {
-                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                else {
-                    return;
-                };
-                let r = rt.block_on(async {
+                let r = crate::runtime().block_on(async {
                     match tls {
                         Some(t) => token.cancel_query(t).await,
                         None => token.cancel_query(NoTls).await,
@@ -272,11 +266,7 @@ where
 
 /// "Test connection" for PostgreSQL (see [`super::test_connection`]).
 pub fn test_connection(info: &ConnectionInfo) -> Result<(String, u128, u128), String> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
-    rt.block_on(async {
+    crate::runtime().block_on(async {
         let started = Instant::now();
         let (client, _tunnel, _) = connect(info).await.map_err(|e| super::describe(&e))?;
         let connect_ms = started.elapsed().as_millis();

@@ -2,7 +2,7 @@
 
 ERD Design mode can be written as [DBML](https://dbml.dbdiagram.io/docs/), the
 text format of dbdiagram.io. The parser, printer and mapping are our own
-(`crates/dbreak/src/erd/dbml/`), written from the public docs; no third-party
+(`crates/dbreak-erd/src/erd/dbml/`), written from the public docs; no third-party
 DBML code is used.
 
 Open it with **`</> Code`** in the Design toolbar (⌥⌘E, `erd.code_pane`). The

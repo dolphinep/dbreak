@@ -26,6 +26,7 @@ pub(super) const MODES: &[&str] = &[
     "design-relation",
     "editor",
     "editors",
+    "engines",
     "erd",
     "erd-focus",
     "erd-light",
@@ -80,6 +81,7 @@ pub(super) const MODES: &[&str] = &[
     "suggest-join",
     "suggest-where",
     "table:menu",
+    "terminal",
     "terminal-colors",
     "theme-editor",
     "timeline",
@@ -1340,8 +1342,16 @@ mod tests {
             "/../../xtask/src/main.rs"
         ));
         let mut in_table = Vec::new();
-        for (i, _) in table.match_indices("s(\"") {
-            let rest = &table[i + 3..];
+        for (i, _) in table.match_indices("s(") {
+            let before = table[..i].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                continue; // `args(`, `paths(`, …
+            }
+            // `s("mode", …)`, also when rustfmt breaks the line after `s(`.
+            let rest = table[i + 2..].trim_start();
+            let Some(rest) = rest.strip_prefix('"') else {
+                continue;
+            };
             let Some(end) = rest.find('"') else { continue };
             let mode = &rest[..end];
             if !mode.is_empty() {

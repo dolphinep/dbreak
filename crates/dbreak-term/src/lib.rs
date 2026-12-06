@@ -11,5 +11,5 @@ pub mod input;
 pub mod pty;
 pub mod state;
 
-pub use pty::{SpawnOptions, Terminal};
+pub use pty::{SpawnError, SpawnOptions, Terminal};
 pub use state::{Color, TermCell, TermState};
