@@ -9,6 +9,10 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### Fixed
+- Paste from other apps into the console (and anywhere else) now works: eframe was built without its `clipboard` feature, so egui only saw text copied inside DBreak. `links` is enabled too, so links in the UI open in the browser.
+
+
 ### X6 — docs
 - `docs/SNIPPETS.md` (snippet files, placeholders, built-ins, postfix
   completions); README features + X6 screenshots; `docs/PLAN.md` X6 row;
