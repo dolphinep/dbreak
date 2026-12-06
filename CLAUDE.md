@@ -265,6 +265,17 @@ lock / DML / DDL + destructive) via `Dialect::class_of`; `AccessMode` (`access` 
 `apply_submitted` for partial submits). Exports write `driver::partial_path` then rename. Live tests
 `crates/dbreak-driver/tests/live_stream.rs` (PG / MySQL `#[ignore]`). Demos `commit-preview`, `access-modes`,
 `export-ask`, `more-available` → `x9-*.png`; nothing is written.
+**X9 (3) engines (`docs/ENGINES.md`, `docs/SSH.md`):** SSH tunnel `ssh.mode` = `builtin` (missing = builtin, saved
+sources) | `system` (`crates/dbreak-driver/src/ssh_system.rs`: `ssh -N -L … BatchMode=yes`, child in a registry, killed
+on drop / `shutdown()` from `main.rs`; `DBREAK_SSH_PROGRAM` = another binary — tests use a wrapper with its own `-F`,
+never the owner's keys or agent). DuckDB = feature `duckdb` (bundled, default in the app, `libduckdb-sys` dev profile
+`opt-level = 1`, no debug info): `driver/duckdb.rs` (registry of instances per source, cloned sessions, extensions
+never auto-installed, read-only refused driver-side), `dialect/duckdb.rs`, `datafile.rs` (pure: data file → view SQL),
+`app/views/datafiles.rs` (Open data file: palette / explorer button / drop; unsaved `datafile-N` source with
+`data_files`). Conformance spec `crates/dbreak-driver/tests/conformance.rs` (`EngineSpec` per engine, `Support::No(reason)`
+never silent); `cargo xtask live [--engine …] [--no-start]`. Test connection = `driver::test_connection_stages`.
+Demos `source-ssh` (→ `x9-source-ssh.png`, nothing connects) and `duckdb-file` (`demo/data/cafe-sales.csv` +
+`cafe-menu.parquet` → `x9-duckdb-file.png`, files only read).
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no

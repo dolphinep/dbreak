@@ -73,8 +73,11 @@ prints the graph with line counts and fails if a rule below is broken.
   `history` (`history.jsonl`, append-only).
 * `crates/dbreak-driver` — sessions: the `Driver` trait, the request /
   response protocol and the worker (`DbHandle`), one file per engine behind
-  a cargo feature, `tunnel` (SSH port forwarding, feature `ssh`). Live
+  a cargo feature (`postgres`, `mysql`, `sqlite`, `duckdb`), `tunnel` (SSH
+  port forwarding: built-in `russh` behind feature `ssh`, or `ssh_system`,
+  which runs the OS `ssh -N -L` and needs no feature). Live
   database tests are in `tests/` (`#[ignore]` unless `DBREAK_TEST_*`).
+  `tests/conformance.rs` is the spec every engine meets (see below).
 * `crates/dbreak-erd` — ER diagrams without a UI: model, layout, geometry,
   graph, SVG / PNG export (colours passed in), Design documents and DDL
   diff, schema compare, DBML, SQL / migration import, and `datagen`.
@@ -133,6 +136,34 @@ step with `app/demo/mod.rs`); a build without the `demo` feature has none
 of this code. Most modes want
 the demo databases from `demo/up.sh` (PostgreSQL), `demo/mysql.sh` and
 `demo/sqlite.sh`.
+
+## Engines
+
+An engine is a `model::Engine` variant, a `Dialect` in
+`crates/dbreak-core/src/dialect/<engine>.rs` (quoting, keywords, placeholders,
+paging, `class_of`, explain), and a `Driver` in
+`crates/dbreak-driver/src/driver/<engine>.rs` (connect, introspection, run with
+stream cut, `fetch_more` / `close_cursor`, cancel, read-only, export,
+`test_connection`), behind a cargo feature of `dbreak-driver`. `driver::connect`
+dispatches on the engine. A build without the feature answers "no <engine>
+support". Engines are never separate crates (the workspace stays ≤ 10 crates).
+
+* Network engines (PostgreSQL, MySQL) are async on the shared tokio runtime.
+  An SSH tunnel (`tunnel::open`: built-in `russh` or `ssh_system`) gives them a
+  local port first.
+* In-process engines (SQLite, DuckDB) are blocking: every call runs on
+  `spawn_blocking` with the connection behind a mutex. A stream-cut read is a
+  cursor thread that holds the connection and hands out batches on request.
+  DuckDB keeps one database instance per source in a registry and gives each
+  session a cloned connection, because DuckDB locks a file per process.
+* `tests/conformance.rs` holds one `EngineSpec` per engine (scratch objects,
+  typed-decode table, `Cap` → `Yes` / `No(reason)`). SQLite and DuckDB run in
+  `cargo test`; PostgreSQL / MySQL run in `cargo xtask live` and the CI `live`
+  job. A new engine adds a spec there, a row in `xtask/src/live.rs` and an
+  entry in the CI `driver-features` matrix. The table is in `docs/ENGINES.md`.
+* `driver::test_connection_stages` (Test connection) is engine-agnostic:
+  password command → tunnel → TCP probe → the engine's `test_connection` →
+  a read-only session through `connect`.
 
 ## Invariants
 

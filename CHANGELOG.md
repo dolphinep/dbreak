@@ -9,6 +9,33 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X9 (3): engines and connections (7 Dec 2026)
+
+Added:
+- **System ssh** tunnel mode (`ssh.mode = "system"`, the default for new sources when `ssh` is
+  on PATH). It runs `ssh -N -L … -o BatchMode=yes -o ExitOnForwardFailure=yes`, so
+  `~/.ssh/config` aliases, ProxyJump, the agent and hardware keys work. The child is killed on
+  disconnect, on app exit and on panic. Failures explain the fix (`ssh-add`, accept the host key …).
+  Saved sources keep the built-in client. `docs/SSH.md`.
+- **DuckDB** engine (feature `duckdb`, bundled, on by default in the app): `.duckdb` files and
+  `:memory:`, explorer, console, stream cut, cancel, export, JSON plans in the plan tab.
+- **Open data file**: CSV / TSV / Parquet / JSON (Excel when DuckDB's excel extension is
+  already installed) become views of an unsaved in-memory DuckDB source. Open them from the
+  palette, the explorer header button, or by dropping files on the explorer.
+- **Conformance spec** `crates/dbreak-driver/tests/conformance.rs`: 15 capabilities per engine,
+  unsupported ones printed as `SKIP <reason>`. `cargo xtask live` starts the demo databases and
+  runs one engine at a time. The CI `live` job runs PostgreSQL 16 and MySQL 8 service containers.
+- **Test connection** shows each stage with its time: password → tunnel → tcp → auth →
+  read-only session.
+- Status bar: "via ssh (system)" / "(built-in)".
+- `docs/ENGINES.md`: engine matrix, conformance table, DuckDB notes, SQL Server (tiberius)
+  evaluation.
+- Demos `source-ssh`, `duckdb-file` → `x9-source-ssh.png`, `x9-duckdb-file.png`.
+
+Fixed:
+- `dbreak-driver` built with a single engine feature (CI `driver-features`) failed to compile.
+
+
 ### X9 (2) — speed (7 Dec 2026)
 
 Added:

@@ -15,8 +15,14 @@ at a time.
 
 ## Features
 
-- **Engines:** PostgreSQL, MySQL / MariaDB, SQLite (bundled), behind one
-  `Driver` / `Dialect` layer; TLS and SSH tunnels.
+- **Engines:** PostgreSQL, MySQL / MariaDB, SQLite (bundled), DuckDB (bundled),
+  behind one `Driver` / `Dialect` layer, with one conformance spec for every engine
+  (`docs/ENGINES.md`).
+- **Connections:** TLS, and SSH tunnels through your system `ssh` (`~/.ssh/config`,
+  ProxyJump, agent, hardware keys) or the built-in client (`docs/SSH.md`).
+  Test connection reports each stage (tunnel → tcp → auth → read-only session) with timings.
+- **Open data file:** CSV, TSV, Parquet and JSON files become tables you can query
+  (and join) in a console, through an in-memory DuckDB.
 - **Workspace:** many data sources; per source, the password is saved in
   the OS keychain (or an encrypted master-password file), asked for on each
   connect, kept for the session only, or printed by a command (RDS IAM
@@ -81,6 +87,8 @@ at a time.
 
 ![Results with a chart view](docs/screenshots/w4-chart.png)
 
+![A CSV and a Parquet file opened as tables of an in-memory DuckDB source, joined in a console](docs/screenshots/x9-duckdb-file.png)
+
 ![An Explain analyze plan as a graph: the hot path in red, a full scan in yellow](docs/screenshots/x6-explain.png)
 
 ![Compare plans: the pinned plan beside the latest run, changes per node in %](docs/screenshots/x6-explain-compare.png)
@@ -122,7 +130,8 @@ cargo build --release      # binary: target/release/dbreak
 (on macOS also `DBreak.app`, a `.zip` and a `.dmg`; a Homebrew cask
 template waits in `packaging/homebrew/`, not published yet).
 Engines and the SSH tunnel are cargo features of `dbreak-driver` (all on by
-default), and `cargo build -p dbreak --no-default-features` leaves out the
+default in the app; DuckDB's bundled C++ adds about 2 min to a cold debug build,
+and `--no-default-features --features demo` leaves it out), and `cargo build -p dbreak --no-default-features` leaves out the
 demo / screenshot mode.
 
 Linux needs `libxkbcommon-dev libgl1-mesa-dev libssl-dev libdbus-1-dev`.
@@ -166,6 +175,9 @@ and `docs/PLAN.md` for what is next.
 - `CONTRIBUTING.md` — toolchain, quality gate, demo databases, screenshots.
 - `SECURITY.md` — reporting a vulnerability, threat notes.
 - `docs/SECRETS.md` — password modes, password command, connection import, the encrypted file.
+- `docs/ENGINES.md` — engine matrix, conformance results, DuckDB notes, SQL Server evaluation.
+- `docs/SSH.md` — system ssh vs built-in tunnels, Test connection stages, troubleshooting.
+- `docs/SAFETY.md` — your SQL is sent as written; row limits, access modes, commit preview.
 - `BENCHMARKS.md` — launch time, memory and big results on one machine.
 - `docs/THEMES.md` — theme file format, tokens, VS Code import, preset licences.
 - `docs/DBML.md` — ERD as code: supported DBML, mapping to SQL per dialect.
