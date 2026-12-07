@@ -213,6 +213,11 @@ pub fn check_program(kind: CliKind, program: PathBuf) -> Status {
             Ok((_, out)) => parse_claude_auth(&out),
             Err(e) => Login::Unknown(e),
         },
+        CliKind::Codex => match quick(&program, &["login", "status"], 15) {
+            Ok((true, _)) => Login::LoggedIn(None),
+            Ok((false, _)) => Login::NotLoggedIn,
+            Err(e) => Login::Unknown(e),
+        },
     };
     Status {
         program: Some(program),
@@ -272,10 +277,7 @@ mod tests {
             version: None,
             login: Login::Unknown("not installed".into()),
         };
-        assert!(
-            n.line(CliKind::ClaudeCode)
-                .starts_with("not found — install it")
-        );
+        assert!(n.line(CliKind::Codex).starts_with("not found — install it"));
     }
 
     #[cfg(unix)]
@@ -284,26 +286,21 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let d = std::env::temp_dir().join(format!("dbreak-cli-find-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        let p = d.join("claude");
+        let p = d.join("codex");
         std::fs::write(&p, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
         let dir = d.to_string_lossy().into_owned();
         assert_eq!(
-            find(CliKind::ClaudeCode, None, Some(&dir), None).as_deref(),
+            find(CliKind::Codex, None, Some(&dir), None).as_deref(),
             Some(p.as_path())
         );
         // An override that is not a program is not used.
         assert_eq!(
-            find(
-                CliKind::ClaudeCode,
-                Some("/nonexistent/claude"),
-                Some(&dir),
-                None
-            ),
+            find(CliKind::Codex, Some("/nonexistent/codex"), Some(&dir), None),
             None
         );
         assert_eq!(
-            find(CliKind::ClaudeCode, Some(&p.to_string_lossy()), None, None).as_deref(),
+            find(CliKind::Codex, Some(&p.to_string_lossy()), None, None).as_deref(),
             Some(p.as_path())
         );
         std::fs::remove_dir_all(d).ok();

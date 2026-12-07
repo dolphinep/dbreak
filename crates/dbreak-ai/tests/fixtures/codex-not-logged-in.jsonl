@@ -1,0 +1,4 @@
+{"type": "thread.started", "thread_id": "t2"}
+{"type": "turn.started"}
+{"type": "error", "message": "unexpected status 401 Unauthorized: Your access token could not be refreshed. Please log out and sign in again (codex login)."}
+{"type": "turn.failed", "error": {"message": "unexpected status 401 Unauthorized"}}

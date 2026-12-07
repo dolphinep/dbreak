@@ -17,6 +17,7 @@
 //! the chat's [`AiEvent`]s (text, tool cards, notes, usage).
 
 pub mod claude_code;
+pub mod codex;
 pub mod detect;
 pub mod process;
 
@@ -45,21 +46,24 @@ pub const DEFAULT_TIMEOUT_S: u64 = 300;
 pub enum CliKind {
     #[default]
     ClaudeCode,
+    Codex,
 }
 
 impl CliKind {
-    pub const ALL: [CliKind; 1] = [CliKind::ClaudeCode];
+    pub const ALL: [CliKind; 2] = [CliKind::ClaudeCode, CliKind::Codex];
 
     /// Settings key.
     pub fn id(self) -> &'static str {
         match self {
             CliKind::ClaudeCode => "claude-code",
+            CliKind::Codex => "codex",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             CliKind::ClaudeCode => "Claude Code",
+            CliKind::Codex => "Codex CLI",
         }
     }
 
@@ -67,6 +71,7 @@ impl CliKind {
     pub fn programs(self) -> &'static [&'static str] {
         match self {
             CliKind::ClaudeCode => &["claude"],
+            CliKind::Codex => &["codex"],
         }
     }
 
@@ -74,12 +79,14 @@ impl CliKind {
     pub fn login_command(self) -> &'static str {
         match self {
             CliKind::ClaudeCode => "claude auth login",
+            CliKind::Codex => "codex login",
         }
     }
 
     pub fn install_hint(self) -> &'static str {
         match self {
             CliKind::ClaudeCode => "https://code.claude.com/docs/en/setup",
+            CliKind::Codex => "npm i -g @openai/codex (or brew install codex)",
         }
     }
 
@@ -87,6 +94,7 @@ impl CliKind {
     pub fn policy_url(self) -> &'static str {
         match self {
             CliKind::ClaudeCode => "code.claude.com/docs/en/legal-and-compliance",
+            CliKind::Codex => "developers.openai.com/codex/auth",
         }
     }
 
@@ -378,12 +386,14 @@ impl AgentCli {
     fn plan(&self, input: &PlanIn<'_>) -> Plan {
         match self.kind {
             CliKind::ClaudeCode => claude_code::plan(input),
+            CliKind::Codex => codex::plan(input),
         }
     }
 
     fn parser(&self) -> Box<dyn StreamParser> {
         match self.kind {
             CliKind::ClaudeCode => Box::<claude_code::Parser>::default(),
+            CliKind::Codex => Box::<codex::Parser>::default(),
         }
     }
 
@@ -646,6 +656,7 @@ impl AiProvider for AgentCli {
 pub fn fixture(kind: CliKind) -> &'static str {
     match kind {
         CliKind::ClaudeCode => include_str!("../../../tests/fixtures/claude-code-stream.jsonl"),
+        CliKind::Codex => include_str!("../../../tests/fixtures/codex-exec.jsonl"),
     }
 }
 

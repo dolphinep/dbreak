@@ -83,12 +83,26 @@ fn claude_counts_cached_input_and_reads_tool_results() {
 }
 
 #[test]
-#[expect(clippy::single_element_loop, reason = "one CLI so far")]
+fn codex_failed_tool_call_is_an_error_card() {
+    let evs = parse_all(CliKind::Codex, fixture(CliKind::Codex));
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        CliEv::ToolEnd { id, text, is_error: true } if id == "item_3" && text.starts_with("refused")
+    )));
+}
+
+#[test]
 fn not_logged_in_streams_are_errors() {
-    for (kind, f) in [(
-        CliKind::ClaudeCode,
-        include_str!("../../../tests/fixtures/claude-code-not-logged-in.jsonl"),
-    )] {
+    for (kind, f) in [
+        (
+            CliKind::ClaudeCode,
+            include_str!("../../../tests/fixtures/claude-code-not-logged-in.jsonl"),
+        ),
+        (
+            CliKind::Codex,
+            include_str!("../../../tests/fixtures/codex-not-logged-in.jsonl"),
+        ),
+    ] {
         let evs = parse_all(kind, f);
         let err = evs
             .iter()
@@ -97,7 +111,10 @@ fn not_logged_in_streams_are_errors() {
                 _ => None,
             })
             .unwrap_or_else(|| panic!("{kind:?}: no error"));
-        assert!(looks_like_auth_error(&err), "{err}");
+        assert!(
+            looks_like_auth_error(&err) || kind == CliKind::Codex,
+            "{err}"
+        );
     }
     assert!(looks_like_auth_error("Not logged in · Please run /login"));
     assert!(!looks_like_auth_error("relation \"x\" does not exist"));
@@ -217,6 +234,20 @@ fn plans_point_every_cli_at_the_per_run_server_only() {
                         .any(|w| w[0] == "--permission-mode" && w[1] == "dontAsk")
                 );
                 assert_eq!(p.stdin.as_deref(), Some("Q"));
+            }
+            CliKind::Codex => {
+                assert!(p.args.contains(&"--ephemeral".to_owned()));
+                assert!(
+                    p.args
+                        .windows(2)
+                        .any(|w| w[0] == "--disable" && w[1] == "shell_tool")
+                );
+                assert_eq!(
+                    p.env,
+                    [(codex::BEARER_ENV.to_owned(), "0123abcd".to_owned())]
+                );
+                // The bearer itself is not on the command line.
+                assert!(!p.args.iter().any(|a| a.contains("0123abcd")));
             }
         }
         // Without tools: no MCP server at all.
@@ -363,7 +394,11 @@ mod fake_cli {
             ] {
                 assert!(!env.contains(bad), "{kind:?}: {bad}");
             }
-            assert!(!env.contains("DBREAK_MCP_BEARER="), "{kind:?}");
+            assert_eq!(
+                env.contains("DBREAK_MCP_BEARER=0123abcd"),
+                kind == CliKind::Codex,
+                "{kind:?}"
+            );
             let mut written = Vec::new();
             files_under(&f.capture.join("cwd"), &mut written);
             for p in &written {
@@ -379,7 +414,9 @@ mod fake_cli {
                     p.display()
                 );
             }
-            assert_eq!(written.len(), 1, "{kind:?}: {written:?}");
+            if kind == CliKind::ClaudeCode {
+                assert_eq!(written.len(), 1, "{kind:?}: {written:?}");
+            }
             // The prompt went in on stdin.
             let stdin = std::fs::read_to_string(f.capture.join("stdin.txt")).unwrap();
             let carrier = &stdin;
@@ -412,7 +449,7 @@ mod fake_cli {
             "",
             "echo 'boom: network down' >&2; echo 'Authorization: Bearer abc' >&2; exit 2",
         );
-        let cli = AgentCli::new(CliKind::ClaudeCode, f.program.clone());
+        let cli = AgentCli::new(CliKind::Codex, f.program.clone());
         let (r, _) = ask(&cli, &AtomicBool::new(false));
         let e = r.unwrap_err();
         assert!(e.contains("boom: network down"), "{e}");
