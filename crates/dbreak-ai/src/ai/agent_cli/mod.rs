@@ -18,6 +18,7 @@
 
 pub mod claude_code;
 pub mod codex;
+pub mod copilot;
 pub mod detect;
 pub mod process;
 
@@ -47,16 +48,18 @@ pub enum CliKind {
     #[default]
     ClaudeCode,
     Codex,
+    Copilot,
 }
 
 impl CliKind {
-    pub const ALL: [CliKind; 2] = [CliKind::ClaudeCode, CliKind::Codex];
+    pub const ALL: [CliKind; 3] = [CliKind::ClaudeCode, CliKind::Codex, CliKind::Copilot];
 
     /// Settings key.
     pub fn id(self) -> &'static str {
         match self {
             CliKind::ClaudeCode => "claude-code",
             CliKind::Codex => "codex",
+            CliKind::Copilot => "copilot",
         }
     }
 
@@ -64,6 +67,7 @@ impl CliKind {
         match self {
             CliKind::ClaudeCode => "Claude Code",
             CliKind::Codex => "Codex CLI",
+            CliKind::Copilot => "GitHub Copilot CLI",
         }
     }
 
@@ -72,6 +76,7 @@ impl CliKind {
         match self {
             CliKind::ClaudeCode => &["claude"],
             CliKind::Codex => &["codex"],
+            CliKind::Copilot => &["copilot"],
         }
     }
 
@@ -80,6 +85,8 @@ impl CliKind {
         match self {
             CliKind::ClaudeCode => "claude auth login",
             CliKind::Codex => "codex login",
+            // Interactive; then `/login` inside it.
+            CliKind::Copilot => "copilot",
         }
     }
 
@@ -87,6 +94,7 @@ impl CliKind {
         match self {
             CliKind::ClaudeCode => "https://code.claude.com/docs/en/setup",
             CliKind::Codex => "npm i -g @openai/codex (or brew install codex)",
+            CliKind::Copilot => "npm i -g @github/copilot",
         }
     }
 
@@ -95,6 +103,7 @@ impl CliKind {
         match self {
             CliKind::ClaudeCode => "code.claude.com/docs/en/legal-and-compliance",
             CliKind::Codex => "developers.openai.com/codex/auth",
+            CliKind::Copilot => "github.blog: Copilot SDK generally available (2026-06-02)",
         }
     }
 
@@ -387,6 +396,7 @@ impl AgentCli {
         match self.kind {
             CliKind::ClaudeCode => claude_code::plan(input),
             CliKind::Codex => codex::plan(input),
+            CliKind::Copilot => copilot::plan(input),
         }
     }
 
@@ -394,6 +404,7 @@ impl AgentCli {
         match self.kind {
             CliKind::ClaudeCode => Box::<claude_code::Parser>::default(),
             CliKind::Codex => Box::<codex::Parser>::default(),
+            CliKind::Copilot => Box::<copilot::Parser>::default(),
         }
     }
 
@@ -657,6 +668,7 @@ pub fn fixture(kind: CliKind) -> &'static str {
     match kind {
         CliKind::ClaudeCode => include_str!("../../../tests/fixtures/claude-code-stream.jsonl"),
         CliKind::Codex => include_str!("../../../tests/fixtures/codex-exec.jsonl"),
+        CliKind::Copilot => include_str!("../../../tests/fixtures/copilot-json.jsonl"),
     }
 }
 

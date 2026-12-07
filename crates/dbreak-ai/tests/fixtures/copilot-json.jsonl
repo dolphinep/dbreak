@@ -1,0 +1,11 @@
+{"type": "session.start", "data": {"sessionId": "c-demo"}}
+{"type": "assistant.message_delta", "data": {"messageId": "m1", "deltaContent": "Let me look at the table first.\n"}}
+{"type": "assistant.message", "data": {"messageId": "m1", "content": "Let me look at the table first.\n"}}
+{"type": "tool.execution_start", "data": {"toolCallId": "call_1", "toolName": "dbreak-describe_table", "mcpServerName": "dbreak", "mcpToolName": "describe_table", "arguments": {"table": "shop.orders"}}}
+{"type": "tool.execution_complete", "data": {"toolCallId": "call_1", "success": true, "result": {"content": "{\"schema\": \"shop\", \"name\": \"orders\", \"columns\": [{\"name\": \"id\", \"type\": \"integer\", \"pk\": true}, {\"name\": \"customer_id\", \"type\": \"integer\"}, {\"name\": \"status\", \"type\": \"text\"}, {\"name\": \"placed_at\", \"type\": \"timestamptz\"}]}"}}}
+{"type": "tool.execution_start", "data": {"toolCallId": "call_2", "toolName": "dbreak-run_query", "mcpServerName": "dbreak", "mcpToolName": "run_query", "arguments": {"sql": "select status, count(*) as orders from shop.orders group by status order by orders desc", "limit": 20}}}
+{"type": "tool.execution_complete", "data": {"toolCallId": "call_2", "success": true, "result": {"content": "{\"columns\": [{\"name\": \"status\", \"type\": \"text\"}, {\"name\": \"orders\", \"type\": \"int8\"}], \"rows\": [[\"paid\", \"134\"], [\"shipped\", \"133\"], [\"new\", \"133\"]], \"row_count\": 3, \"truncated\": false, \"applied_limit\": 20, \"limit_method\": \"stream cut: DBreak stopped reading after applied_limit rows; the SQL was sent as written\"}"}}}
+{"type": "assistant.message_delta", "data": {"messageId": "m2", "deltaContent": "Almost even: paid 134, shipped 133, new 133. The newest orders still in new:\n\n```sql\nselect id, customer_id, placed_at\nfrom shop.orders\nwhere status = 'new'\norder by placed_at desc;\n```"}}
+{"type": "assistant.message", "data": {"messageId": "m2", "content": "Almost even: paid 134, shipped 133, new 133. The newest orders still in new:\n\n```sql\nselect id, customer_id, placed_at\nfrom shop.orders\nwhere status = 'new'\norder by placed_at desc;\n```"}}
+{"type": "assistant.usage", "data": {"inputTokens": 4800, "outputTokens": 170}}
+{"type": "session.idle", "data": {}}

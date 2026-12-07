@@ -134,6 +134,12 @@ fn claude_max_turns_is_a_note_not_an_error() {
 }
 
 #[test]
+fn copilot_plain_text_lines_are_the_answer() {
+    let evs = parse_all(CliKind::Copilot, "Hello\nworld");
+    assert_eq!(text(&evs), "Hello\nworld\n");
+}
+
+#[test]
 fn tool_names_lose_the_server_prefix() {
     for raw in [
         "mcp__dbreak__run_query",
@@ -248,6 +254,13 @@ fn plans_point_every_cli_at_the_per_run_server_only() {
                 );
                 // The bearer itself is not on the command line.
                 assert!(!p.args.iter().any(|a| a.contains("0123abcd")));
+            }
+            CliKind::Copilot => {
+                assert!(
+                    p.args
+                        .windows(2)
+                        .any(|w| w[0] == "--deny-tool" && w[1] == "shell")
+                );
             }
         }
         // Without tools: no MCP server at all.
@@ -414,12 +427,17 @@ mod fake_cli {
                     p.display()
                 );
             }
-            if kind == CliKind::ClaudeCode {
+            if matches!(kind, CliKind::ClaudeCode | CliKind::Copilot) {
                 assert_eq!(written.len(), 1, "{kind:?}: {written:?}");
             }
-            // The prompt went in on stdin.
+            // The prompt went in on stdin (Copilot: as an argument).
             let stdin = std::fs::read_to_string(f.capture.join("stdin.txt")).unwrap();
-            let carrier = &stdin;
+            let args = std::fs::read_to_string(f.capture.join("args.txt")).unwrap();
+            let carrier = if kind == CliKind::Copilot {
+                &args
+            } else {
+                &stdin
+            };
             assert!(carrier.contains("Which order statuses"), "{kind:?}");
             assert!(carrier.contains(TOOL_NOTE), "{kind:?}");
         }
