@@ -20,8 +20,7 @@ use dbreak_driver::*;
 #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
 fn pg_live_import_uses_copy() {
     use dbreak_core::import::{CsvOptions, Guess, Job, Target, create_table_sql};
-    let Some(url) = dbreak_config::env::var("TEST_PG") else {
-        eprintln!("DBREAK_TEST_PG not set; skipped");
+    let Some(url) = dbreak_config::env::live_var("TEST_PG") else {
         return;
     };
     let u = dbreak_config::workspace::parse_url(&url).expect("DBREAK_TEST_PG");
@@ -142,8 +141,7 @@ fn pg_live_import_uses_copy() {
 #[test]
 #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
 fn pg_live_paging_plan_and_read_only() {
-    let Some(url) = dbreak_config::env::var("TEST_PG") else {
-        eprintln!("DBREAK_TEST_PG not set; skipped");
+    let Some(url) = dbreak_config::env::live_var("TEST_PG") else {
         return;
     };
     let u = dbreak_config::workspace::parse_url(&url).expect("DBREAK_TEST_PG");
@@ -224,8 +222,7 @@ fn pg_live_paging_plan_and_read_only() {
 #[test]
 #[ignore]
 fn ssh_tunnel_live() {
-    let Some(target) = dbreak_config::env::var("TEST_SSH") else {
-        eprintln!("DBREAK_TEST_SSH not set; skipped");
+    let Some(target) = dbreak_config::env::live_var("TEST_SSH") else {
         return;
     };
     let (user, hostport) = target.split_once('@').expect("user@host:port");
@@ -254,8 +251,7 @@ fn ssh_tunnel_live() {
 #[ignore = "needs DBREAK_TEST_SSH and a reachable SSH server"]
 fn ssh_system_tunnel_live() {
     use dbreak_config::workspace::SshMode;
-    let Some(target) = dbreak_config::env::var("TEST_SSH") else {
-        eprintln!("DBREAK_TEST_SSH not set; skipped");
+    let Some(target) = dbreak_config::env::live_var("TEST_SSH") else {
         return;
     };
     if ssh_system::ssh_program().is_none() {
@@ -309,8 +305,7 @@ fn ssh_system_tunnel_live() {
 fn ssh_control_master_live() {
     use dbreak_config::workspace::SshMode;
     use std::process::{Command, Stdio};
-    let Some(alias) = dbreak_config::env::var("TEST_SSH") else {
-        eprintln!("DBREAK_TEST_SSH not set; skipped");
+    let Some(alias) = dbreak_config::env::live_var("TEST_SSH") else {
         return;
     };
     let Some(program) = ssh_system::ssh_program() else {

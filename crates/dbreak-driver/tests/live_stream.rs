@@ -107,8 +107,7 @@ fn scalar(h: &DbHandle, id: u64, sql: &str) -> Option<String> {
 #[test]
 #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
 fn pg_live_stream_cut_cancels_outside_a_transaction() {
-    let Some(url) = dbreak_config::env::var("TEST_PG") else {
-        eprintln!("DBREAK_TEST_PG not set; skipped");
+    let Some(url) = dbreak_config::env::live_var("TEST_PG") else {
         return;
     };
     let info = info_from(&url, Engine::Postgres);
@@ -168,8 +167,7 @@ fn pg_live_stream_cut_cancels_outside_a_transaction() {
 #[test]
 #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
 fn pg_live_stream_cut_rolls_back_to_a_savepoint_inside_a_transaction() {
-    let Some(url) = dbreak_config::env::var("TEST_PG") else {
-        eprintln!("DBREAK_TEST_PG not set; skipped");
+    let Some(url) = dbreak_config::env::live_var("TEST_PG") else {
         return;
     };
     let h = spawn(info_from(&url, Engine::Postgres));
@@ -265,8 +263,7 @@ fn pg_live_stream_cut_rolls_back_to_a_savepoint_inside_a_transaction() {
 #[test]
 #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
 fn pg_live_user_savepoints_inside_a_transaction_keep_it_usable() {
-    let Some(url) = dbreak_config::env::var("TEST_PG") else {
-        eprintln!("DBREAK_TEST_PG not set; skipped");
+    let Some(url) = dbreak_config::env::live_var("TEST_PG") else {
         return;
     };
     let h = spawn(info_from(&url, Engine::Postgres));
@@ -305,8 +302,7 @@ fn pg_live_user_savepoints_inside_a_transaction_keep_it_usable() {
 #[test]
 #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
 fn pg_live_failed_submit_inside_a_transaction_keeps_it_usable() {
-    let Some(url) = dbreak_config::env::var("TEST_PG") else {
-        eprintln!("DBREAK_TEST_PG not set; skipped");
+    let Some(url) = dbreak_config::env::live_var("TEST_PG") else {
         return;
     };
     let h = spawn(info_from(&url, Engine::Postgres));
@@ -369,8 +365,7 @@ fn pg_live_failed_submit_inside_a_transaction_keeps_it_usable() {
 #[test]
 #[ignore = "needs DBREAK_TEST_MYSQL (demo/mysql.sh)"]
 fn mysql_live_stream_cut_kills_the_query() {
-    let Some(url) = dbreak_config::env::var("TEST_MYSQL") else {
-        eprintln!("DBREAK_TEST_MYSQL not set; skipped");
+    let Some(url) = dbreak_config::env::live_var("TEST_MYSQL") else {
         return;
     };
     let mut info = info_from(&url, Engine::Mysql);

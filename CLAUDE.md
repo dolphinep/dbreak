@@ -59,7 +59,7 @@ V6: demos `terminal` (popup over a prod copy of the env source), `assistant`, `a
 and the MCP HTTP server never starts in them. `dbreak --mcp [--workspace <name>]` = headless MCP on stdio
 (stdout is the protocol; logs go to stderr; `DBREAK_NO_KEYCHAIN=1` skips the keychain — use it with a
 throwaway `HOME` when testing). Never call the real Claude API / Ollama from tests (fixtures only).
-Live engine tests are `#[ignore]`: `DBREAK_TEST_MYSQL=mysql://… DBREAK_TEST_PG=postgres://… cargo test live -- --ignored`;
+Live engine tests are `#[ignore]`: `DBREAK_TEST_MYSQL=mysql://… DBREAK_TEST_PG=postgres://… cargo test live -- --ignored` (a missing variable prints `SKIPPED: …`; with `DBREAK_LIVE=1`, as `cargo xtask live` sets it, the test fails);
 `DBREAK_KEEP_STATE=1` lets demo/screenshot runs persist (only with a throwaway `HOME`);
 `DBREAK_KNOWN_HOSTS=file` for SSH host keys.
 W1a: demos `highlight`, `confirm` (stops at the dialog, runs nothing), `about`, and `export` (now the Export

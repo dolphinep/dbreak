@@ -7,7 +7,8 @@
 //! spec (`crates/dbreak-driver/tests/conformance.rs`) and the engine's other
 //! `#[ignore]`d live tests (`pg_live*`, `mysql_live*`) with one test thread,
 //! and prints one table: engine × capability (ok / SKIP reason / FAIL) plus
-//! the test counts. SSH and PTY live tests are not part of it (they need a
+//! the test counts. It sets `DBREAK_LIVE=1`, so a live test that would skip
+//! itself for a missing `DBREAK_TEST_*` fails instead (review #38). SSH and PTY live tests are not part of it (they need a
 //! server or a terminal of their own).
 
 use std::net::{SocketAddr, TcpStream};
@@ -185,6 +186,9 @@ fn run_engine(e: &Engine) -> Result<Outcome, String> {
     ]);
     c.args(e.filters);
     c.env("DBREAK_NO_KEYCHAIN", "1");
+    // Review #38: a live test whose `DBREAK_TEST_*` is missing fails here
+    // instead of passing without running (`env::live_var`).
+    c.env("DBREAK_LIVE", "1");
     for (k, v) in e.env {
         if std::env::var_os(k).is_none() {
             c.env(k, v);
@@ -200,7 +204,9 @@ fn run_engine(e: &Engine) -> Result<Outcome, String> {
     let mut lines = Vec::new();
     let (mut passed, mut failed) = (0, 0);
     for l in text.lines() {
-        if l.starts_with("conformance ") {
+        if l.starts_with("SKIPPED: ") {
+            lines.push(l.to_owned());
+        } else if l.starts_with("conformance ") {
             lines.push(l.trim_start_matches("conformance ").to_owned());
         } else if let Some(name) = l.strip_prefix("test ") {
             if name.ends_with(" ... ok") {

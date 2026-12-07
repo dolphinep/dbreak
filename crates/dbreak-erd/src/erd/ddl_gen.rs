@@ -1164,8 +1164,7 @@ mod tests {
     #[test]
     #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
     fn pg_live_dbml_round_trip_of_shop() {
-        let Some(url) = crate::env::var("TEST_PG") else {
-            eprintln!("DBREAK_TEST_PG not set; skipped");
+        let Some(url) = crate::env::live_var("TEST_PG") else {
             return;
         };
         let u = crate::workspace::parse_url(&url).expect("DBREAK_TEST_PG");
@@ -1223,8 +1222,7 @@ mod tests {
     #[test]
     #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
     fn pg_live_design_apply_and_read_back() {
-        let Some(url) = crate::env::var("TEST_PG") else {
-            eprintln!("DBREAK_TEST_PG not set; skipped");
+        let Some(url) = crate::env::live_var("TEST_PG") else {
             return;
         };
         let u = crate::workspace::parse_url(&url).expect("DBREAK_TEST_PG");

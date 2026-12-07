@@ -1106,7 +1106,7 @@ const DUCKDB_SPEC: EngineSpec = EngineSpec {
 #[test]
 #[ignore = "needs DBREAK_TEST_PG (demo/up.sh); cargo xtask live"]
 fn conformance_pg() {
-    let Some(url) = dbreak_config::env::var("TEST_PG") else {
+    let Some(url) = dbreak_config::env::live_var("TEST_PG") else {
         eprintln!("conformance pg      SKIP DBREAK_TEST_PG not set");
         return;
     };
@@ -1117,7 +1117,7 @@ fn conformance_pg() {
 #[test]
 #[ignore = "needs DBREAK_TEST_MYSQL (demo/up.sh); cargo xtask live"]
 fn conformance_mysql() {
-    let Some(url) = dbreak_config::env::var("TEST_MYSQL") else {
+    let Some(url) = dbreak_config::env::live_var("TEST_MYSQL") else {
         eprintln!("conformance mysql   SKIP DBREAK_TEST_MYSQL not set");
         return;
     };

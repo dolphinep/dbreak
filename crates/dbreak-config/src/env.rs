@@ -44,6 +44,28 @@ pub fn var(name: &str) -> Option<String> {
     var_os(name).and_then(|v| v.into_string().ok())
 }
 
+/// For `#[ignore]`d live tests (review #38): `DBREAK_<name>` (for example
+/// `TEST_PG`). When it is missing the test is about to return early, which
+/// the harness reports as "ok", so this prints a visible `SKIPPED` line;
+/// with `DBREAK_LIVE=1` (set by `cargo xtask live`) a missing variable is a
+/// failure instead.
+pub fn live_var(name: &str) -> Option<String> {
+    live_var_with(name, var)
+}
+
+fn live_var_with(name: &str, get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    if let Some(v) = get(name) {
+        return Some(v);
+    }
+    let required = get("LIVE").is_some_and(|v| v == "1");
+    assert!(
+        !required,
+        "DBREAK_LIVE=1 but {PREFIX}{name} is not set: this live test cannot run"
+    );
+    eprintln!("SKIPPED: {PREFIX}{name} not set; this live test did not run");
+    None
+}
+
 /// The lookup rule, with the reader injected so tests need no process env.
 fn lookup(name: &str, get: impl Fn(&str) -> Option<OsString>) -> Option<OsString> {
     if let Some(v) = get(&format!("{PREFIX}{name}")) {
@@ -176,5 +198,15 @@ mod tests {
         std::fs::create_dir_all(&old).unwrap();
         assert_eq!(migrate_dir(&old, &new), Migration::BothExist);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn live_var_skips_or_fails_when_missing() {
+        let set = |k: &str| (k == "TEST_X").then(|| "url".to_owned());
+        assert_eq!(live_var_with("TEST_X", set).as_deref(), Some("url"));
+        assert_eq!(live_var_with("TEST_Y", |_| None), None);
+        let strict = |k: &str| (k == "LIVE").then(|| "1".to_owned());
+        let r = std::panic::catch_unwind(|| live_var_with("TEST_Y", strict));
+        assert!(r.is_err());
     }
 }

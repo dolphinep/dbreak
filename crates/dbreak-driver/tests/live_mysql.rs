@@ -15,7 +15,7 @@ use dbreak_driver::*;
 // Each test uses its own `dfz_test_*` table and drops it.
 
 fn live_info() -> Option<ConnectionInfo> {
-    let url = dbreak_config::env::var("TEST_MYSQL")?;
+    let url = dbreak_config::env::live_var("TEST_MYSQL")?;
     let u = dbreak_config::workspace::parse_url(&url).expect("DBREAK_TEST_MYSQL");
     Some(ConnectionInfo {
         engine: Engine::Mysql,
@@ -77,7 +77,6 @@ fn exec(h: &DbHandle, sql: &str) {
 #[ignore = "needs DBREAK_TEST_MYSQL (demo/mysql.sh)"]
 fn mysql_live_introspection_paging_and_submit() {
     let Some(info) = live_info() else {
-        eprintln!("DBREAK_TEST_MYSQL not set; skipped");
         return;
     };
     let h = session(info);
@@ -225,7 +224,6 @@ fn mysql_live_introspection_paging_and_submit() {
 #[ignore = "needs DBREAK_TEST_MYSQL (demo/mysql.sh)"]
 fn mysql_live_read_only_session_refuses_writes() {
     let Some(mut info) = live_info() else {
-        eprintln!("DBREAK_TEST_MYSQL not set; skipped");
         return;
     };
     let rw = session(info.clone());

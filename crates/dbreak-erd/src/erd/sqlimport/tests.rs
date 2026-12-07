@@ -475,7 +475,7 @@ fn sqlite_seed_import_matches_the_live_database() {
 }
 
 fn connect_url(var: &str) -> Option<DbHandle> {
-    let url = crate::env::var(var)?;
+    let url = crate::env::live_var(var)?;
     let u = crate::workspace::parse_url(&url).expect("test url");
     let h = DbHandle::spawn(|| {});
     h.send(Request::Connect(ConnectionInfo {
@@ -503,7 +503,6 @@ fn connect_url(var: &str) -> Option<DbHandle> {
 #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
 fn pg_live_seed_import_matches_shop() {
     let Some(h) = connect_url("TEST_PG") else {
-        eprintln!("DBREAK_TEST_PG not set; skipped");
         return;
     };
     let live = compare::side_design(Engine::Postgres, "shop", &load(&h));
@@ -523,7 +522,6 @@ fn pg_live_seed_import_matches_shop() {
 #[ignore = "needs DBREAK_TEST_MYSQL (demo/mysql.sh)"]
 fn mysql_live_seed_import_matches_breakfast() {
     let Some(h) = connect_url("TEST_MYSQL") else {
-        eprintln!("DBREAK_TEST_MYSQL not set; skipped");
         return;
     };
     let live = compare::side_design(Engine::Mysql, "breakfast", &load(&h));

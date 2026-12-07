@@ -56,8 +56,7 @@ fn test_connection_runs_the_command_too() {
 #[test]
 #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
 fn pg_live_password_command_supplies_the_password() {
-    let Some(url) = dbreak_config::env::var("TEST_PG") else {
-        eprintln!("DBREAK_TEST_PG not set; skipped");
+    let Some(url) = dbreak_config::env::live_var("TEST_PG") else {
         return;
     };
     let u = dbreak_config::workspace::parse_url(&url).expect("DBREAK_TEST_PG");

@@ -1712,8 +1712,7 @@ mod tests {
     #[test]
     #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
     fn pg_live_compare_finds_one_added_column() {
-        let Some(url) = crate::env::var("TEST_PG") else {
-            eprintln!("DBREAK_TEST_PG not set; skipped");
+        let Some(url) = crate::env::live_var("TEST_PG") else {
             return;
         };
         let u = crate::workspace::parse_url(&url).expect("DBREAK_TEST_PG");
