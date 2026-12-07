@@ -47,6 +47,7 @@ pub(super) const MODES: &[&str] = &[
     "filter-row",
     "filter-values",
     "find",
+    "find-in-result",
     "fk",
     "fk-nav",
     "format",
@@ -1220,6 +1221,37 @@ impl DBreakApp {
                 | "fk"
         ) {
             self.v2_demo(&mode);
+            return;
+        }
+        // Cleanup round "find-in-result": public.menu from the explorer with
+        // the WHERE box and an empty Find-in-result bar (its placeholder)
+        // one above the other, to compare how their text sits.
+        if mode == "find-in-result" {
+            let loaded = |app: &Self| {
+                app.consoles[app.active]
+                    .tabs
+                    .last()
+                    .is_some_and(|t| t.page.is_some() && !t.running)
+            };
+            match self.demo_state {
+                0 if !self.tables().is_empty() => {
+                    self.open_table("public".into(), "menu".into());
+                    self.demo_state = 1;
+                }
+                1 if loaded(self) => {
+                    let i = self.consoles[self.active].tabs.len() - 1;
+                    let t = &mut self.consoles[self.active].tabs[i];
+                    if let Source::Table { filter, .. } = &mut t.source {
+                        *filter = "id < 40".into();
+                    }
+                    t.filter_open = true;
+                    t.find = Some(table::Find::default());
+                    self.load(i, None);
+                    self.demo_state = 2;
+                }
+                2 if loaded(self) => self.demo_state = 3,
+                _ => {}
+            }
             return;
         }
         // "table:<name>": open the table from the explorer (OFFSET/LIMIT paging),

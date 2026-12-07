@@ -307,12 +307,21 @@ pub fn callout<R>(ui: &mut Ui, color: Color32, bg: Color32, add: impl FnOnce(&mu
 
 /// Text input without its own frame, for use inside a chip / group.
 pub fn bare_input<'t>(text: &'t mut String, hint: &str, width: f32) -> egui::TextEdit<'t> {
+    // Cleanup round: centred in a fixed-height line, so the hint and the
+    // typed text sit in the middle of the box drawn around them (the find
+    // bar's hint sat at the top of its taller, rounded box).
     egui::TextEdit::singleline(text)
         .hint_text(hint)
         .frame(Frame::NONE)
         .margin(Margin::symmetric(S1 as i8, 2))
+        .align(egui::Align2::LEFT_CENTER)
+        .min_size(vec2(0.0, INPUT_H))
         .desired_width(width)
 }
+
+/// Height of a [`bare_input`] line: the WHERE box, Find in page, the
+/// explorer / history search fields. Their frames add no vertical margin.
+pub const INPUT_H: f32 = 22.0;
 
 /// X1 segmented control (uxui §2.9): one choice of a few. The chosen one
 /// has a raised fill and a strong outline; the others are plain text.

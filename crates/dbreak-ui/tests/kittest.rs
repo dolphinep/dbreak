@@ -219,3 +219,37 @@ fn clamp_scroll_keeps_the_offset_inside_the_content() {
     assert_eq!(widgets::clamp_scroll(40.0, 200.0, 300.0), 0.0);
     assert_eq!(widgets::clamp_scroll(f32::NAN, 900.0, 300.0), 0.0);
 }
+
+/// Owner's report (cleanup round): the "find in page" hint sat at the top
+/// of its box. A `bare_input` is one fixed-height line with its text
+/// centred in it, typed text and hint alike.
+#[test]
+fn bare_input_centres_its_text_in_the_line() {
+    #[derive(Default)]
+    struct Seen {
+        text: String,
+        rect: Option<egui::Rect>,
+        text_mid: Option<f32>,
+    }
+    let mut h = harness(
+        |ui, s: &mut Seen| {
+            let out = widgets::bare_input(&mut s.text, "find in page", 220.0).show(ui);
+            s.rect = Some(out.response.response.rect);
+            s.text_mid = Some(out.galley_pos.y + out.galley.rect.height() / 2.0);
+        },
+        Seen {
+            text: "เมนู 45".into(),
+            ..Default::default()
+        },
+    );
+    h.run();
+    let s = h.state();
+    let rect = s.rect.expect("drawn");
+    assert!((rect.height() - widgets::INPUT_H).abs() < 0.5, "{rect:?}");
+    let mid = s.text_mid.expect("drawn");
+    assert!(
+        (mid - rect.center().y).abs() <= 1.0,
+        "text centre {mid} vs line centre {}",
+        rect.center().y
+    );
+}

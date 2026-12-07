@@ -191,8 +191,6 @@ pub(super) fn filter_bar(
                         let output = w::bare_input(filter, &placeholder, 260.0)
                             .id(id)
                             .font(TextStyle::Monospace)
-                            .align(egui::Align2::LEFT_CENTER)
-                            .min_size(egui::vec2(0.0, 22.0))
                             .show(ui);
                         let r = output.response.response.clone();
                         let caret = output
@@ -495,7 +493,7 @@ pub(super) fn find_bar(ui: &mut egui::Ui, t: &mut ResultTab, matches: usize) -> 
             .fill(p.bg)
             .stroke(egui::Stroke::new(1.0, p.yolk))
             .corner_radius(CornerRadius::same(crate::ui::tokens::RADIUS))
-            .inner_margin(Margin::symmetric(S2 as i8, 1))
+            .inner_margin(Margin::symmetric(S2 as i8, 0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(icon::MAGNIFYING_GLASS).color(p.yolk_text));

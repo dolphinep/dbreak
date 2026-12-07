@@ -1161,7 +1161,7 @@ fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str) {
         .fill(p.bg)
         .stroke(egui::Stroke::new(1.0, p.border))
         .corner_radius(CornerRadius::same(crate::ui::tokens::RADIUS))
-        .inner_margin(Margin::symmetric(S2 as i8, 1))
+        .inner_margin(Margin::symmetric(S2 as i8, 0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(icon::MAGNIFYING_GLASS).color(p.text_faint));

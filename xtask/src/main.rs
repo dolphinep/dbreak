@@ -274,6 +274,8 @@ const SHOTS: &[Shot] = &[
     // CSV + Parquet opened as DuckDB tables (files only read)
     s("source-ssh", "x9-source-ssh", PG),
     s("duckdb-file", "x9-duckdb-file", "demo/data (in the repo)"),
+    // Cleanup round: the Find-in-result bar (placeholder) under the WHERE box
+    s("find-in-result", "c1-find-in-result", PG),
     // X6b: the three UI fonts on the same table
     env(
         s("table:menu", "x6b-font-inter", PG),
