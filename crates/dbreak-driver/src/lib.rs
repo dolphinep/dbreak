@@ -8,6 +8,9 @@
 //! message) and `ssh` (the built-in russh tunnel; the system `ssh` client
 //! of X9 (3) needs no feature).
 
+// First, so its `err!` / `bail!` macros are in scope in every module.
+#[macro_use]
+pub mod error;
 mod driver;
 /// X9 (3): the tunnel through the system `ssh` program (no cargo feature).
 pub mod ssh_system;
@@ -19,6 +22,7 @@ pub mod tunnel;
 pub mod tunnel;
 
 pub use driver::*;
+pub use error::{DbResult, DriverError};
 
 /// The one tokio runtime of every database session (X7): each session's
 /// worker thread drives its requests with `block_on`, connection tasks run

@@ -170,7 +170,7 @@ async fn read_pending<P: mysql_async::prelude::Protocol>(
     kinds: &[TypeKind],
     mut rows: Vec<Vec<Option<String>>>,
     n: usize,
-) -> anyhow::Result<(Vec<Vec<Option<String>>>, Option<Vec<Option<String>>>)> {
+) -> DbResult<(Vec<Vec<Option<String>>>, Option<Vec<Option<String>>>)> {
     let mut result = mysql_async::QueryResult::<'_, 'static, P>::new(&mut *conn);
     while let Some(row) = result.next().await? {
         let c: Vec<Option<String>> = kinds
@@ -212,15 +212,15 @@ fn options(info: &ConnectionInfo, host: &str, port: u16, tls: Option<SslOpts>) -
     b.into()
 }
 
-async fn open(info: &ConnectionInfo, opts: Opts) -> anyhow::Result<Conn> {
+async fn open(info: &ConnectionInfo, opts: Opts) -> DbResult<Conn> {
     let _ = info;
     match tokio::time::timeout(std::time::Duration::from_secs(10), Conn::new(opts)).await {
         Ok(r) => Ok(r?),
-        Err(_) => anyhow::bail!("connection timed out after 10 s"),
+        Err(_) => bail!("connection timed out after 10 s"),
     }
 }
 
-async fn connect(info: &ConnectionInfo) -> anyhow::Result<(Conn, Option<Tunnel>, Opts)> {
+async fn connect(info: &ConnectionInfo) -> DbResult<(Conn, Option<Tunnel>, Opts)> {
     // The tunnel is engine-agnostic: a local port forward to host:port.
     let tunnel = match &info.ssh {
         Some(ssh) => Some(crate::tunnel::open(ssh, &info.host, info.port).await?),
@@ -266,7 +266,7 @@ async fn connect(info: &ConnectionInfo) -> anyhow::Result<(Conn, Option<Tunnel>,
 }
 
 impl MysqlDriver {
-    pub async fn connect(info: &ConnectionInfo) -> anyhow::Result<Self> {
+    pub async fn connect(info: &ConnectionInfo) -> DbResult<Self> {
         let (conn, tunnel, opts) = connect(info).await?;
         Ok(Self {
             conn,
@@ -279,7 +279,7 @@ impl MysqlDriver {
 
 /// X9: `KILL QUERY <id>` from a second connection, awaited (so it cannot
 /// land on the next statement of the session).
-async fn kill_query_now(opts: Opts, id: u32) -> anyhow::Result<()> {
+async fn kill_query_now(opts: Opts, id: u32) -> DbResult<()> {
     let mut c = Conn::new(opts).await?;
     c.query_drop(format!("KILL QUERY {id}")).await?;
     c.disconnect().await?;
@@ -289,7 +289,7 @@ async fn kill_query_now(opts: Opts, id: u32) -> anyhow::Result<()> {
 /// `KILL QUERY <id>` from a second connection (MySQL has no cancel packet).
 fn kill_query(opts: Opts, id: u32) {
     crate::logging::spawn("mysql-kill-query", move || {
-        let r: anyhow::Result<()> = crate::runtime().block_on(async {
+        let r: DbResult<()> = crate::runtime().block_on(async {
             let mut c = Conn::new(opts).await?;
             c.query_drop(format!("KILL QUERY {id}")).await?;
             c.disconnect().await?;
@@ -308,7 +308,7 @@ async fn run(
     offset: usize,
     page_size: usize,
     mode: RunMode,
-) -> anyhow::Result<(RunOutcome, Option<MyCursor>)> {
+) -> DbResult<(RunOutcome, Option<MyCursor>)> {
     // X9: a Stream run of a read stops after the look-ahead row.
     let cut = mode == RunMode::Stream && MYSQL.is_read(sql);
     if params.is_empty() {
@@ -330,7 +330,7 @@ async fn collect<P: mysql_async::prelude::Protocol>(
     mode: RunMode,
     cut: bool,
     binary: bool,
-) -> anyhow::Result<(RunOutcome, Option<MyCursor>)> {
+) -> DbResult<(RunOutcome, Option<MyCursor>)> {
     let columns: Vec<Column> = result
         .columns_ref()
         .iter()
@@ -406,7 +406,7 @@ const SHOW_CREATE_MAX: usize = 300;
 /// W2c: stored functions / procedures of the current database, with a
 /// definition built from the catalog (no `SHOW CREATE`, which needs more
 /// privileges than reading the schema).
-async fn load_routines(conn: &mut Conn) -> anyhow::Result<Vec<RoutineInfo>> {
+async fn load_routines(conn: &mut Conn) -> DbResult<Vec<RoutineInfo>> {
     let rows: Vec<Row> = conn
         .query(
             "select r.routine_schema, r.routine_name, r.routine_type, \
@@ -455,7 +455,7 @@ async fn load_routines(conn: &mut Conn) -> anyhow::Result<Vec<RoutineInfo>> {
 
 /// X6: triggers of the current database (definition built from
 /// `information_schema.triggers`).
-async fn load_triggers(conn: &mut Conn) -> anyhow::Result<Vec<RoutineInfo>> {
+async fn load_triggers(conn: &mut Conn) -> DbResult<Vec<RoutineInfo>> {
     let rows: Vec<Row> = conn
         .query(
             "select trigger_schema, trigger_name, event_object_table, action_timing, \
@@ -491,7 +491,7 @@ async fn load_triggers(conn: &mut Conn) -> anyhow::Result<Vec<RoutineInfo>> {
         .collect())
 }
 
-async fn load_schema(conn: &mut Conn) -> anyhow::Result<Vec<TableInfo>> {
+async fn load_schema(conn: &mut Conn) -> DbResult<Vec<TableInfo>> {
     // The chosen database, or every user schema when none is set.
     let db: Option<String> = conn.query_first("select database()").await?;
     let filter = |col: &str| match &db {
@@ -773,7 +773,7 @@ async fn export(
     opts: &Opts,
     job: ExportJob,
     progress: &dyn Fn(usize),
-) -> anyhow::Result<(usize, bool)> {
+) -> DbResult<(usize, bool)> {
     use std::io::Write;
     use std::sync::atomic::Ordering;
     let sql = job.sql.trim().trim_end_matches(';');
@@ -791,7 +791,7 @@ async fn export(
     let mut file = std::io::BufWriter::new(std::fs::File::create(&job.path)?);
     let (mut writer, head) =
         crate::export::Writer::start_with(job.format.clone(), job.opts.clone(), columns)
-            .map_err(anyhow::Error::msg)?;
+            .map_err(DriverError::msg)?;
     file.write_all(head.as_bytes())?;
     let mut batch: Vec<Vec<Option<String>>> = Vec::new();
     let mut cancelled = false;
@@ -828,7 +828,7 @@ async fn export(
             progress(writer.rows());
         }
     }
-    file.write_all(&writer.finish_bytes().map_err(anyhow::Error::msg)?)?;
+    file.write_all(&writer.finish_bytes().map_err(DriverError::msg)?)?;
     file.flush()?;
     Ok((writer.rows(), cancelled))
 }
@@ -859,7 +859,7 @@ impl Driver for MysqlDriver {
     fn fetch_more(&mut self, offset: usize, page_size: usize) -> DbFuture<'_, Page> {
         Box::pin(async move {
             let Some(mut c) = self.cursor.take() else {
-                anyhow::bail!("no open result on this session");
+                bail!("no open result on this session");
             };
             let kinds: Vec<TypeKind> = c.columns.iter().map(|x| x.kind).collect();
             let first = vec![std::mem::take(&mut c.lookahead)];
@@ -986,8 +986,11 @@ fn version_label(v: &str) -> String {
 }
 
 /// The server's error code, SQLSTATE and message.
-pub fn describe(e: &anyhow::Error) -> Option<String> {
-    match e.downcast_ref::<mysql_async::Error>()? {
+pub fn describe(e: &DriverError) -> Option<String> {
+    let DriverError::Mysql(e) = e else {
+        return None;
+    };
+    match e {
         mysql_async::Error::Server(s) => Some(format!("[{} {}] {}", s.code, s.state, s.message)),
         other => Some(other.to_string()),
     }

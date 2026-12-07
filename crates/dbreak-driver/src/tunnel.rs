@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use anyhow::{Context, anyhow, bail};
+use crate::{DbResult, DriverError};
 use russh::client;
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 
@@ -47,7 +47,7 @@ struct Checker {
 }
 
 impl client::Handler for Checker {
-    type Error = anyhow::Error;
+    type Error = DriverError;
 
     async fn check_server_key(
         &mut self,
@@ -83,7 +83,7 @@ fn expand_home(path: &str) -> std::path::PathBuf {
 
 /// Log in and start forwarding a local port to `db_host:db_port`, with the
 /// client the source chose ([`SshMode`]).
-pub async fn open(ssh: &SshTunnel, db_host: &str, db_port: u16) -> anyhow::Result<Tunnel> {
+pub async fn open(ssh: &SshTunnel, db_host: &str, db_port: u16) -> DbResult<Tunnel> {
     if ssh.mode == SshMode::System {
         let t = crate::ssh_system::open(ssh, db_host, db_port).await?;
         return Ok(Tunnel {
@@ -96,7 +96,7 @@ pub async fn open(ssh: &SshTunnel, db_host: &str, db_port: u16) -> anyhow::Resul
     open_builtin(ssh, db_host, db_port).await
 }
 
-async fn open_builtin(ssh: &SshTunnel, db_host: &str, db_port: u16) -> anyhow::Result<Tunnel> {
+async fn open_builtin(ssh: &SshTunnel, db_host: &str, db_port: u16) -> DbResult<Tunnel> {
     if ssh.host.trim().is_empty() || ssh.user.trim().is_empty() {
         bail!("SSH tunnel needs a host and a user");
     }
@@ -114,15 +114,15 @@ async fn open_builtin(ssh: &SshTunnel, db_host: &str, db_port: u16) -> anyhow::R
         client::connect(config, (ssh.host.as_str(), ssh.port), checker),
     )
     .await
-    .map_err(|_| anyhow!("SSH connect to {}:{} timed out", ssh.host, ssh.port))??;
+    .map_err(|_| err!("SSH connect to {}:{} timed out", ssh.host, ssh.port))??;
 
     let ok = if ssh.key_path.trim().is_empty() {
         auth_agent(&mut handle, &ssh.user).await?
     } else {
         let path = expand_home(ssh.key_path.trim());
-        let key = russh::keys::load_secret_key(&path, None).with_context(|| {
-            format!(
-                "cannot load SSH key {} (passphrase keys: use the agent)",
+        let key = russh::keys::load_secret_key(&path, None).map_err(|e| {
+            err!(
+                "cannot load SSH key {} (passphrase keys: use the agent): {e}",
                 path.display()
             )
         })?;
@@ -179,12 +179,12 @@ async fn open_builtin(ssh: &SshTunnel, db_host: &str, db_port: u16) -> anyhow::R
     })
 }
 
-async fn auth_agent(handle: &mut client::Handle<Checker>, user: &str) -> anyhow::Result<bool> {
+async fn auth_agent(handle: &mut client::Handle<Checker>, user: &str) -> DbResult<bool> {
     #[cfg(unix)]
     {
         let mut agent = russh::keys::agent::client::AgentClient::connect_env()
             .await
-            .context("no ssh-agent (SSH_AUTH_SOCK); set a key file instead")?;
+            .map_err(|e| err!("no ssh-agent (SSH_AUTH_SOCK); set a key file instead: {e}"))?;
         let ids = agent.request_identities().await?;
         if ids.is_empty() {
             bail!("the ssh-agent holds no keys");

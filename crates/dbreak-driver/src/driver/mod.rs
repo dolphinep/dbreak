@@ -17,6 +17,7 @@ use std::time::Instant;
 
 use crate::logging::LogErr;
 use crate::workspace::{DataSource, SshTunnel, SslMode};
+use crate::{DbResult, DriverError};
 
 #[cfg(feature = "duckdb")]
 pub mod duckdb;
@@ -39,7 +40,7 @@ pub use crate::model::{
 
 /// A boxed future borrowed from the driver; run with `block_on` on the
 /// session's own thread, so it need not be `Send`.
-pub type DbFuture<'a, T> = Pin<Box<dyn Future<Output = anyhow::Result<T>> + 'a>>;
+pub type DbFuture<'a, T> = Pin<Box<dyn Future<Output = DbResult<T>> + 'a>>;
 
 /// Cancels the statement running on a session, from another thread.
 pub type Canceller = Arc<dyn Fn() + Send + Sync>;
@@ -98,7 +99,7 @@ pub trait Driver {
     /// `page_size` rows from `offset` (the rows delivered so far), with the
     /// same look-ahead. Fails when nothing is open.
     fn fetch_more(&mut self, _offset: usize, _page_size: usize) -> DbFuture<'_, Page> {
-        Box::pin(async { Err(anyhow::anyhow!("no open result on this session")) })
+        Box::pin(async { Err(err!("no open result on this session")) })
     }
     /// X9: let go of the open result, if any, without hurting the user's
     /// transaction (`in_tx`): see [`CursorEnd`] and `docs/SAFETY.md`.
@@ -193,7 +194,7 @@ pub fn partial_path(path: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// Open a session for `info` on its engine.
-async fn connect(info: &ConnectionInfo) -> anyhow::Result<Box<dyn Driver>> {
+async fn connect(info: &ConnectionInfo) -> DbResult<Box<dyn Driver>> {
     match info.engine {
         #[cfg(feature = "postgres")]
         Engine::Postgres => Ok(Box::new(postgres::PgDriver::connect(info).await?)),
@@ -876,7 +877,7 @@ fn worker(
             }
             Request::Connect(mut info) => match info
                 .resolve_password()
-                .map_err(anyhow::Error::msg)
+                .map_err(DriverError::msg)
                 .and_then(|()| rt.block_on(connect(&info)))
             {
                 Ok(driver) => {
@@ -1275,7 +1276,7 @@ async fn submit(
     session: &mut Session,
     statements: &[Dml],
     commit: bool,
-) -> Result<u64, (anyhow::Error, Option<usize>)> {
+) -> Result<u64, (DriverError, Option<usize>)> {
     // Review #36: inside the user's own transaction the submit gets a
     // savepoint, so a failure undoes only the submit, not the console work
     // done before it in the same transaction.
@@ -1297,12 +1298,12 @@ async fn submit(
     };
     let mut touched = 0u64;
     let mut current = 0usize;
-    let mut result: anyhow::Result<()> = Ok(());
+    let mut result: DbResult<()> = Ok(());
     for (i, d) in statements.iter().enumerate() {
         current = i;
         match session.driver.execute_dml(d).await {
             Ok(n) if n != d.expected => {
-                result = Err(anyhow::anyhow!(
+                result = Err(err!(
                     "{} affected {} rows, expected {} — {undone}",
                     d.sql
                         .split_whitespace()
@@ -1405,7 +1406,7 @@ fn run_import(
     drop(text);
     let total = recs.len();
     let d = s.driver.dialect();
-    let result: anyhow::Result<(usize, bool)> = rt.block_on(async {
+    let result: DbResult<(usize, bool)> = rt.block_on(async {
         s.driver.batch("BEGIN").await?;
         for p in &job.prelude {
             s.driver.batch(p).await?;
@@ -1468,7 +1469,7 @@ fn run_import(
     }
 }
 
-fn error(id: Option<u64>, e: anyhow::Error) -> Response {
+fn error(id: Option<u64>, e: DriverError) -> Response {
     Response::Error {
         id,
         message: describe(&e),
@@ -1478,7 +1479,7 @@ fn error(id: Option<u64>, e: anyhow::Error) -> Response {
 }
 
 /// "db error" alone helps nobody: each engine adds its own detail.
-pub fn describe(e: &anyhow::Error) -> String {
+pub fn describe(e: &DriverError) -> String {
     let found: Option<String> = None;
     #[cfg(feature = "postgres")]
     let found = found.or_else(|| postgres::describe(e));
@@ -1498,8 +1499,8 @@ pub fn describe(e: &anyhow::Error) -> String {
     feature = "mysql",
     feature = "duckdb"
 )))]
-fn not_built(engine: Engine) -> anyhow::Error {
-    anyhow::anyhow!(
+fn not_built(engine: Engine) -> DriverError {
+    err!(
         "this build of DBreak has no {} support (cargo feature `{}`)",
         engine.label(),
         match engine {

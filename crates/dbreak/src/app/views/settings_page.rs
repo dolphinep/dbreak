@@ -907,3 +907,56 @@ fn preview(ui: &mut egui::Ui, t: &Theme) {
             });
         });
 }
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    use super::*;
+
+    /// PLAN follow-up: the whole Settings tab on an app built in memory
+    /// (unattended: no keychain, no config folder read or written).
+    #[test]
+    fn settings_tab_switches_pages_on_an_in_memory_app() {
+        let mut h = Harness::builder()
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(
+                |ui, app: &mut Option<DBreakApp>| {
+                    let a = app.get_or_insert_with(|| {
+                        DBreakApp::new_with(ui.ctx(), "test".into(), true, false)
+                    });
+                    a.settings_tab(ui);
+                },
+                None,
+            );
+        h.run_steps(3);
+        {
+            let app = h.state().as_ref().expect("built in the first frame");
+            assert!(!app.persist);
+            assert!(app.ws_dir.is_none());
+            assert_eq!(app.settings_page.page, Page::Appearance);
+        }
+        for (pg, probe) in [
+            (
+                Page::Ssh,
+                "Use an SSH ControlMaster that is already running",
+            ),
+            (Page::Editor, ""),
+            (Page::Security, ""),
+            (Page::Ai, ""),
+            (Page::Mcp, ""),
+            (Page::DataSources, ""),
+            (Page::Keymap, ""),
+        ] {
+            let (glyph, label) = pg.label();
+            h.get_by_label(&format!("{glyph}  {label}")).click();
+            h.run_steps(3);
+            let app = h.state().as_ref().expect("app");
+            assert_eq!(app.settings_page.page, pg, "{label}");
+            if !probe.is_empty() {
+                h.get_by_label(probe);
+            }
+        }
+    }
+}

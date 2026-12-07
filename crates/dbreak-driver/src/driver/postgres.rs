@@ -37,7 +37,7 @@ struct PgCursor {
 }
 
 impl PgDriver {
-    pub async fn connect(info: &ConnectionInfo) -> anyhow::Result<Self> {
+    pub async fn connect(info: &ConnectionInfo) -> DbResult<Self> {
         let (client, tunnel, tls) = connect(info).await?;
         Ok(Self {
             client,
@@ -50,7 +50,7 @@ impl PgDriver {
 
     /// Send PostgreSQL's cancel request for this session and wait until the
     /// server has it.
-    async fn cancel_now(&self) -> anyhow::Result<()> {
+    async fn cancel_now(&self) -> DbResult<()> {
         let token = self.client.cancel_token();
         match &self.tls {
             Some(t) => token.cancel_query(t.clone()).await?,
@@ -79,7 +79,7 @@ async fn read_rows(
     stream: &mut Pin<Box<tokio_postgres::SimpleQueryStream>>,
     mut rows: Rows,
     n: usize,
-) -> anyhow::Result<(Rows, Option<Vec<Option<String>>>)> {
+) -> DbResult<(Rows, Option<Vec<Option<String>>>)> {
     use futures_util::StreamExt;
     while let Some(m) = stream.next().await {
         if let SimpleQueryMessage::Row(row) = m? {
@@ -118,7 +118,7 @@ impl Driver for PgDriver {
     fn fetch_more(&mut self, offset: usize, page_size: usize) -> DbFuture<'_, Page> {
         Box::pin(async move {
             let Some(mut c) = self.cursor.take() else {
-                anyhow::bail!("no open result on this session");
+                bail!("no open result on this session");
             };
             let mut first = Rows::with_kinds(c.columns.iter().map(|k| k.kind));
             first.push(std::mem::take(&mut c.lookahead));
@@ -330,8 +330,10 @@ impl Driver for PgDriver {
 }
 
 /// "db error" alone helps nobody: show the server's message, detail and hint.
-pub fn describe(e: &anyhow::Error) -> Option<String> {
-    let pg = e.downcast_ref::<tokio_postgres::Error>()?;
+pub fn describe(e: &DriverError) -> Option<String> {
+    let DriverError::Postgres(pg) = e else {
+        return None;
+    };
     if let Some(db) = pg.as_db_error() {
         let mut s = format!("[{}] {}", db.code().code(), db.message());
         if let Some(d) = db.detail() {
@@ -361,7 +363,7 @@ type Connected = (
     Option<postgres_native_tls::MakeTlsConnector>,
 );
 
-async fn connect(info: &ConnectionInfo) -> anyhow::Result<Connected> {
+async fn connect(info: &ConnectionInfo) -> DbResult<Connected> {
     let tunnel = match &info.ssh {
         Some(ssh) => Some(crate::tunnel::open(ssh, &info.host, info.port).await?),
         None => None,
@@ -445,7 +447,7 @@ pub fn test_connection(info: &ConnectionInfo) -> Result<(String, u128, u128), St
     })
 }
 
-async fn load_schema(client: &Client) -> anyhow::Result<Vec<TableInfo>> {
+async fn load_schema(client: &Client) -> DbResult<Vec<TableInfo>> {
     const RELS: &str = "c.relkind in ('r', 'v', 'm', 'p', 'f') \
         and n.nspname not in ('pg_catalog', 'information_schema') \
         and n.nspname not like 'pg_toast%'";
@@ -657,7 +659,7 @@ async fn run(
     offset: usize,
     page_size: usize,
     mode: RunMode,
-) -> anyhow::Result<(RunOutcome, Option<PgCursor>)> {
+) -> DbResult<(RunOutcome, Option<PgCursor>)> {
     use futures_util::StreamExt;
     // Column types come from a prepare (cheap); it fails for non-queries,
     // which is fine — we fall back to names only.
@@ -755,7 +757,7 @@ async fn export(
     job: ExportJob,
     in_tx: bool,
     progress: &dyn Fn(usize),
-) -> anyhow::Result<(usize, bool)> {
+) -> DbResult<(usize, bool)> {
     use std::io::Write;
     use std::sync::atomic::Ordering;
     let sql = job.sql.trim().trim_end_matches(';');
@@ -770,7 +772,7 @@ async fn export(
     if own_tx {
         client.simple_query("BEGIN TRANSACTION READ ONLY").await?;
     }
-    let result: anyhow::Result<(usize, bool)> = async {
+    let result: DbResult<(usize, bool)> = async {
         client
             .simple_query(&format!("DECLARE _dfz_export NO SCROLL CURSOR FOR {sql}"))
             .await?;
@@ -821,7 +823,7 @@ async fn export(
                     job.opts.clone(),
                     columns,
                 )
-                .map_err(anyhow::Error::msg)?;
+                .map_err(DriverError::msg)?;
                 file.write_all(head.as_bytes())?;
                 writer = Some(w);
             }
@@ -833,7 +835,7 @@ async fn export(
             progress(w.rows());
         }
         if let Some(w) = &writer {
-            file.write_all(&w.finish_bytes().map_err(anyhow::Error::msg)?)?;
+            file.write_all(&w.finish_bytes().map_err(DriverError::msg)?)?;
         }
         file.flush()?;
         client.simple_query("CLOSE _dfz_export").await?;
@@ -856,7 +858,7 @@ async fn export(
 
 /// X6: user triggers (`pg_get_triggerdef`) and sequences (definition
 /// built from `pg_sequences`).
-async fn load_triggers_sequences(client: &Client) -> anyhow::Result<Vec<RoutineInfo>> {
+async fn load_triggers_sequences(client: &Client) -> DbResult<Vec<RoutineInfo>> {
     let skip = "n.nspname not in ('pg_catalog', 'information_schema') \
                 and n.nspname not like 'pg_toast%' and n.nspname not like 'pg_temp%'";
     let trig = client

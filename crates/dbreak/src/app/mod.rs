@@ -411,8 +411,6 @@ pub struct DBreakApp {
 impl DBreakApp {
     pub fn new(cc: &eframe::CreationContext<'_>, ws_name: String) -> Self {
         bench::phase("window + GL context (eframe)");
-        crate::ui::fonts::install(&cc.egui_ctx, Default::default());
-        bench::phase("fonts");
         // Demo / screenshot runs never read or write the owner's saved state.
         let unattended =
             crate::env::var_os("SCREENSHOT").is_some() || crate::env::var_os("DEMO").is_some();
@@ -422,6 +420,21 @@ impl DBreakApp {
         if persist {
             crate::env::migrate_config_dir();
         }
+        Self::new_with(&cc.egui_ctx, ws_name, unattended, persist)
+    }
+
+    /// The app on any egui context. `unattended` keeps passwords in memory
+    /// (no keychain, no master-password file); without `persist` nothing is
+    /// read from or written to the config folder. Tests build it with
+    /// `(ctx, "test", true, false)`: all in memory.
+    fn new_with(
+        egui_ctx: &egui::Context,
+        ws_name: String,
+        unattended: bool,
+        persist: bool,
+    ) -> Self {
+        crate::ui::fonts::install(egui_ctx, Default::default());
+        bench::phase("fonts");
         let ws_dir = if persist {
             wsp::config_root().map(|root| {
                 if ws_name == wsp::DEFAULT_WORKSPACE {
@@ -442,9 +455,9 @@ impl DBreakApp {
         dbreak_driver::ssh_system::set_use_control_master(settings.ssh.use_control_master);
         bench::phase("config dir + settings.json");
         let themes = appearance::Themes::from_settings(&settings, ws_dir.is_some());
-        themes.apply(&cc.egui_ctx);
+        themes.apply(egui_ctx);
         bench::phase("themes");
-        let ctx = cc.egui_ctx.clone();
+        let ctx = egui_ctx.clone();
         let demo = if cfg!(feature = "demo") {
             crate::env::var("DEMO")
         } else {
@@ -725,7 +738,7 @@ impl DBreakApp {
             }),
             toasts: Toasts::default(),
             palette: CommandPalette::default(),
-            logo: load_logo(&cc.egui_ctx),
+            logo: load_logo(egui_ctx),
             about_open: false,
             pw_prompt: None,
             confirm: None,
@@ -803,7 +816,7 @@ impl DBreakApp {
             related: None,
         };
         app.load_favorites();
-        if let Some(note) = keymap_page::load_keymap(&cc.egui_ctx, app.persist) {
+        if let Some(note) = keymap_page::load_keymap(egui_ctx, app.persist) {
             app.log(note, true);
         }
         #[cfg(feature = "demo")]

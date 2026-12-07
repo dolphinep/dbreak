@@ -25,7 +25,7 @@ pub struct SqliteDriver {
 }
 
 /// X9: rows of one batch and whether more follow.
-type Batch = anyhow::Result<(Vec<Vec<Option<String>>>, bool)>;
+type Batch = DbResult<(Vec<Vec<Option<String>>>, bool)>;
 
 /// X9: an open result: a thread holds the connection lock and the stepped
 /// statement, hands out `n` rows per request and finalizes the statement
@@ -51,18 +51,16 @@ fn open_cursor(
     params: Vec<Option<String>>,
     offset: usize,
     page_size: usize,
-) -> anyhow::Result<(RunOutcome, Option<LiteCursor>)> {
+) -> DbResult<(RunOutcome, Option<LiteCursor>)> {
     use std::sync::mpsc;
     let (ask_tx, ask_rx) = mpsc::channel::<usize>();
-    let (head_tx, head_rx) = mpsc::sync_channel::<anyhow::Result<Head>>(1);
+    let (head_tx, head_rx) = mpsc::sync_channel::<DbResult<Head>>(1);
     let (rows_tx, rows_rx) = mpsc::sync_channel::<Batch>(1);
     let thread = thread::Builder::new()
         .name("dbreak-sqlite-cursor".into())
         .spawn(move || {
-            let run = || -> anyhow::Result<()> {
-                let c = conn
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("connection lock poisoned"))?;
+            let run = || -> DbResult<()> {
+                let c = conn.lock().map_err(|_| err!("connection lock poisoned"))?;
                 let mut stmt = c.prepare(&sql)?;
                 let n = stmt.column_count();
                 let args = params_from_iter(params.iter().map(|p| p.as_deref()));
@@ -77,20 +75,21 @@ fn open_cursor(
                     .map(|c| c.decl_type().map(|t| t.to_ascii_lowercase()))
                     .collect();
                 let mut rows = stmt.query(args)?;
-                let mut next_row = |types: &mut Vec<Option<String>>| -> anyhow::Result<Option<Vec<Option<String>>>> {
-                    let Some(row) = rows.next()? else {
-                        return Ok(None);
-                    };
-                    let mut cells = Vec::with_capacity(n);
-                    for (i, ty) in types.iter_mut().enumerate() {
-                        let v = row.get_ref(i)?;
-                        if ty.is_none() {
-                            *ty = class_of(v).map(str::to_owned);
+                let mut next_row =
+                    |types: &mut Vec<Option<String>>| -> DbResult<Option<Vec<Option<String>>>> {
+                        let Some(row) = rows.next()? else {
+                            return Ok(None);
+                        };
+                        let mut cells = Vec::with_capacity(n);
+                        for (i, ty) in types.iter_mut().enumerate() {
+                            let v = row.get_ref(i)?;
+                            if ty.is_none() {
+                                *ty = class_of(v).map(str::to_owned);
+                            }
+                            cells.push(text_of(v));
                         }
-                        cells.push(text_of(v));
-                    }
-                    Ok(Some(cells))
-                };
+                        Ok(Some(cells))
+                    };
                 for _ in 0..offset {
                     if next_row(&mut types)?.is_none() {
                         break;
@@ -101,7 +100,7 @@ fn open_cursor(
                 let mut batch = |want: usize,
                                  types: &mut Vec<Option<String>>,
                                  pending: &mut Option<Vec<Option<String>>>|
-                 -> anyhow::Result<(Vec<Vec<Option<String>>>, bool)> {
+                 -> DbResult<(Vec<Vec<Option<String>>>, bool)> {
                     let mut out: Vec<Vec<Option<String>>> = pending.take().into_iter().collect();
                     while out.len() < want {
                         match next_row(types)? {
@@ -137,7 +136,7 @@ fn open_cursor(
         })?;
     let head = head_rx
         .recv()
-        .map_err(|_| anyhow::anyhow!("the SQLite cursor stopped"))??;
+        .map_err(|_| err!("the SQLite cursor stopped"))??;
     match head {
         Head::Affected(n) => {
             let _ = thread.join();
@@ -191,12 +190,12 @@ fn target_of(info: &ConnectionInfo) -> Target {
     }
 }
 
-fn open(target: &Target, read_only: bool) -> anyhow::Result<Connection> {
+fn open(target: &Target, read_only: bool) -> DbResult<Connection> {
     let base = OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = match target {
         Target::File(path) => {
             if !path.exists() {
-                anyhow::bail!(
+                bail!(
                     "no such database file: {} (use \"Create new\" in the editor)",
                     path.display()
                 );
@@ -229,10 +228,10 @@ fn open(target: &Target, read_only: bool) -> anyhow::Result<Connection> {
 }
 
 /// Create an empty database file (the editor's "Create new").
-pub fn create_file(path: &str) -> anyhow::Result<()> {
+pub fn create_file(path: &str) -> DbResult<()> {
     let p = expand_home(path);
     if p.exists() {
-        anyhow::bail!("{} already exists", p.display());
+        bail!("{} already exists", p.display());
     }
     if let Some(dir) = p.parent()
         && !dir.as_os_str().is_empty()
@@ -246,7 +245,7 @@ pub fn create_file(path: &str) -> anyhow::Result<()> {
 }
 
 impl SqliteDriver {
-    pub async fn connect(info: &ConnectionInfo) -> anyhow::Result<Self> {
+    pub async fn connect(info: &ConnectionInfo) -> DbResult<Self> {
         let target = target_of(info);
         let t = target.clone();
         let read_only = info.read_only;
@@ -263,14 +262,12 @@ impl SqliteDriver {
     fn blocking<T, F>(&self, f: F) -> DbFuture<'static, T>
     where
         T: Send + 'static,
-        F: FnOnce(&mut Connection) -> anyhow::Result<T> + Send + 'static,
+        F: FnOnce(&mut Connection) -> DbResult<T> + Send + 'static,
     {
         let conn = self.conn.clone();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let mut c = conn
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("connection lock poisoned"))?;
+                let mut c = conn.lock().map_err(|_| err!("connection lock poisoned"))?;
                 f(&mut c)
             })
             .await?
@@ -315,7 +312,7 @@ fn run_blocking(
     offset: usize,
     page_size: usize,
     mode: RunMode,
-) -> anyhow::Result<RunOutcome> {
+) -> DbResult<RunOutcome> {
     let mut stmt = conn.prepare(sql)?;
     let n = stmt.column_count();
     let args = params_from_iter(params.iter().map(|p| p.as_deref()));
@@ -370,7 +367,7 @@ fn list(cols: &[String]) -> String {
 /// Upper bound for the row-count badge: count at most this many rows.
 const COUNT_CAP: i64 = 1_000_000;
 
-fn load_schema_blocking(conn: &mut Connection) -> anyhow::Result<Vec<TableInfo>> {
+fn load_schema_blocking(conn: &mut Connection) -> DbResult<Vec<TableInfo>> {
     let schema = "main".to_owned();
     let mut q = conn.prepare(
         "select type, name, sql from sqlite_master \
@@ -618,7 +615,7 @@ fn export_blocking(
     conn: &mut Connection,
     job: ExportJob,
     progress: tokio::sync::mpsc::UnboundedSender<usize>,
-) -> anyhow::Result<(usize, bool)> {
+) -> DbResult<(usize, bool)> {
     use std::io::Write;
     use std::sync::atomic::Ordering;
     let sql = job.sql.trim().trim_end_matches(';');
@@ -640,7 +637,7 @@ fn export_blocking(
     let mut flush = |batch: &mut Vec<Vec<Option<String>>>,
                      writer: &mut Option<crate::export::Writer>,
                      types: &[Option<String>]|
-     -> anyhow::Result<()> {
+     -> DbResult<()> {
         if writer.is_none() {
             let columns = names
                 .iter()
@@ -649,7 +646,7 @@ fn export_blocking(
                 .collect();
             let (w, head) =
                 crate::export::Writer::start_with(job.format.clone(), job.opts.clone(), columns)
-                    .map_err(anyhow::Error::msg)?;
+                    .map_err(DriverError::msg)?;
             file.write_all(head.as_bytes())?;
             *writer = Some(w);
         }
@@ -681,7 +678,7 @@ fn export_blocking(
     }
     flush(&mut batch, &mut writer, &types)?;
     if let Some(w) = &writer {
-        file.write_all(&w.finish_bytes().map_err(anyhow::Error::msg)?)?;
+        file.write_all(&w.finish_bytes().map_err(DriverError::msg)?)?;
     }
     file.flush()?;
     Ok((writer.map(|w| w.rows()).unwrap_or(0), cancelled))
@@ -741,18 +738,14 @@ impl Driver for SqliteDriver {
     fn fetch_more(&mut self, offset: usize, page_size: usize) -> DbFuture<'_, Page> {
         Box::pin(async move {
             let Some(c) = self.cursor.take() else {
-                anyhow::bail!("no open result on this session");
+                bail!("no open result on this session");
             };
             let (c, got) = tokio::task::spawn_blocking(move || {
                 let got = c
                     .ask
                     .send(page_size)
-                    .map_err(|_| anyhow::anyhow!("the SQLite cursor stopped"))
-                    .and_then(|()| {
-                        c.rows
-                            .recv()
-                            .map_err(|_| anyhow::anyhow!("the SQLite cursor stopped"))
-                    });
+                    .map_err(|_| err!("the SQLite cursor stopped"))
+                    .and_then(|()| c.rows.recv().map_err(|_| err!("the SQLite cursor stopped")));
                 (c, got)
             })
             .await?;
@@ -807,10 +800,10 @@ impl Driver for SqliteDriver {
         let target = self.target.clone();
         let conn = self.conn.clone();
         let fut = async move {
-            tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            tokio::task::spawn_blocking(move || -> DbResult<()> {
                 let mut c = conn
                     .lock()
-                    .map_err(|_| anyhow::anyhow!("connection lock poisoned"))?;
+                    .map_err(|_| err!("connection lock poisoned"))?;
                 match &target {
                     // Review #16: reopening would drop an open transaction
                     // (its writes rolled back, temp tables / ATTACHes gone);
@@ -820,7 +813,7 @@ impl Driver for SqliteDriver {
                         if on {
                             c.pragma_update(None, "query_only", true)?;
                         } else {
-                            anyhow::bail!(
+                            bail!(
                                 "a transaction is open: commit or roll back first, then allow writes"
                             );
                         }
@@ -838,7 +831,7 @@ impl Driver for SqliteDriver {
             let c = self
                 .conn
                 .lock()
-                .map_err(|_| anyhow::anyhow!("connection lock poisoned"))?;
+                .map_err(|_| err!("connection lock poisoned"))?;
             self.interrupt = Arc::new(c.get_interrupt_handle());
             Ok(())
         })
@@ -855,9 +848,7 @@ impl Driver for SqliteDriver {
         Box::pin(async move {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<usize>();
             let handle = tokio::task::spawn_blocking(move || {
-                let mut c = conn
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("connection lock poisoned"))?;
+                let mut c = conn.lock().map_err(|_| err!("connection lock poisoned"))?;
                 export_blocking(&mut c, job, tx)
             });
             tokio::pin!(handle);
@@ -894,8 +885,11 @@ pub fn test_connection(info: &ConnectionInfo) -> Result<(String, u128, u128), St
 }
 
 /// SQLite's message plus its extended result code name.
-pub fn describe(e: &anyhow::Error) -> Option<String> {
-    match e.downcast_ref::<rusqlite::Error>()? {
+pub fn describe(e: &DriverError) -> Option<String> {
+    let DriverError::Sqlite(e) = e else {
+        return None;
+    };
+    match e {
         rusqlite::Error::SqliteFailure(err, msg) => Some(format!(
             "[{:?}] {}",
             err.code,

@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::bail;
+use crate::{DbResult, DriverError};
 
 use crate::workspace::SshTunnel;
 
@@ -98,7 +98,7 @@ fn unsafe_arg(s: &str) -> bool {
 
 /// `user@host`, or the bare host / `~/.ssh/config` alias when the user is
 /// empty (ssh then takes `User` from the config or the local name).
-pub fn destination(ssh: &SshTunnel) -> anyhow::Result<String> {
+pub fn destination(ssh: &SshTunnel) -> DbResult<String> {
     let host = ssh.host.trim();
     let user = ssh.user.trim();
     if host.is_empty() {
@@ -133,7 +133,7 @@ fn expand_home(path: &str) -> PathBuf {
 }
 
 /// The checked `-L` spec for a tunnel.
-fn checked_spec(local_port: u16, db_host: &str, db_port: u16) -> anyhow::Result<String> {
+fn checked_spec(local_port: u16, db_host: &str, db_port: u16) -> DbResult<String> {
     let db_host = db_host.trim();
     if db_host.is_empty() || unsafe_arg(db_host) {
         bail!("system ssh: the database host {db_host:?} cannot be forwarded");
@@ -151,7 +151,7 @@ pub fn args(
     db_host: &str,
     db_port: u16,
     use_master: bool,
-) -> anyhow::Result<Vec<String>> {
+) -> DbResult<Vec<String>> {
     let spec = checked_spec(local_port, db_host, db_port)?;
     let mut a: Vec<String> = vec![
         "-N".into(),
@@ -186,7 +186,7 @@ pub fn cancel_args(
     local_port: u16,
     db_host: &str,
     db_port: u16,
-) -> anyhow::Result<Vec<String>> {
+) -> DbResult<Vec<String>> {
     let spec = checked_spec(local_port, db_host, db_port)?;
     let mut a: Vec<String> = vec![
         "-O".into(),
@@ -202,7 +202,7 @@ pub fn cancel_args(
 
 /// `[-p port] [-i key] -- <destination>`, shared by [`args`] and
 /// [`cancel_args`].
-fn target_args(ssh: &SshTunnel) -> anyhow::Result<Vec<String>> {
+fn target_args(ssh: &SshTunnel) -> DbResult<Vec<String>> {
     let dest = destination(ssh)?;
     let mut a = Vec::new();
     if ssh.port != 22 && ssh.port != 0 {
@@ -385,22 +385,22 @@ enum OpenFail {
     /// ssh exited because the local port could not be bound: worth a
     /// retry on another port. Carries the explained message.
     Bind(String),
-    Other(anyhow::Error),
+    Other(DriverError),
 }
 
-impl From<anyhow::Error> for OpenFail {
-    fn from(e: anyhow::Error) -> Self {
+impl From<DriverError> for OpenFail {
+    fn from(e: DriverError) -> Self {
         Self::Other(e)
     }
 }
 
-fn free_port() -> anyhow::Result<u16> {
+fn free_port() -> DbResult<u16> {
     let l = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     Ok(l.local_addr()?.port())
 }
 
 /// Start ssh and wait until the forward accepts (or ssh exits).
-pub async fn open(ssh: &SshTunnel, db_host: &str, db_port: u16) -> anyhow::Result<SystemTunnel> {
+pub async fn open(ssh: &SshTunnel, db_host: &str, db_port: u16) -> DbResult<SystemTunnel> {
     let Some(program) = ssh_program() else {
         bail!(
             "system ssh: no `ssh` program on PATH. Install OpenSSH, or switch this source's \
@@ -419,7 +419,7 @@ async fn open_with(
     db_host: &str,
     db_port: u16,
     use_master: bool,
-) -> anyhow::Result<SystemTunnel> {
+) -> DbResult<SystemTunnel> {
     let dest = destination(ssh)?;
     let mut last = String::new();
     for attempt in 1..=BIND_ATTEMPTS {
@@ -491,7 +491,7 @@ async fn open_once(
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| anyhow::anyhow!("system ssh: cannot start {}: {e}", program.display()))?;
+        .map_err(|e| err!("system ssh: cannot start {}: {e}", program.display()))?;
     let stderr_buf = Arc::new(Mutex::new(String::new()));
     // Set when ssh's stderr is closed (all of it is in the buffer).
     let done = Arc::new(AtomicBool::new(child.stderr.is_none()));
@@ -556,13 +556,11 @@ async fn open_once(
                 if !status.success() && bind_failed(&text) {
                     return Err(OpenFail::Bind(msg));
                 }
-                return Err(anyhow::anyhow!("{msg}").into());
+                return Err(err!("{msg}").into());
             }
-            Some(Err(e)) => return Err(anyhow::anyhow!("system ssh: {e}").into()),
+            Some(Err(e)) => return Err(err!("system ssh: {e}").into()),
             None => {
-                return Err(
-                    anyhow::anyhow!("system ssh: stopped while connecting (app exit)").into(),
-                );
+                return Err(err!("system ssh: stopped while connecting (app exit)").into());
             }
             Some(Ok(None)) => {}
         }
@@ -573,7 +571,7 @@ async fn open_once(
         if started.elapsed() > OPEN_TIMEOUT {
             let text = stderr_buf.lock().map(|b| b.clone()).unwrap_or_default();
             drop(tunnel);
-            return Err(anyhow::anyhow!(
+            return Err(err!(
                 "system ssh: the forward to {db_host}:{db_port} through {dest} was not up after \
                  {} s{}",
                 OPEN_TIMEOUT.as_secs(),

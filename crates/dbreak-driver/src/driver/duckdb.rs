@@ -60,12 +60,12 @@ fn db_key(info: &ConnectionInfo) -> String {
 }
 
 /// Extensions only from disk, never downloaded.
-fn config() -> anyhow::Result<Config> {
+fn config() -> DbResult<Config> {
     Ok(Config::default().enable_autoload_extension(false)?)
 }
 
 /// Open the instance and create the data-file views (once per instance).
-fn open_base(info: &ConnectionInfo) -> anyhow::Result<Connection> {
+fn open_base(info: &ConnectionInfo) -> DbResult<Connection> {
     let conn = if is_memory(info) {
         Connection::open_in_memory_with_flags(config()?)?
     } else {
@@ -74,7 +74,7 @@ fn open_base(info: &ConnectionInfo) -> anyhow::Result<Connection> {
             && !dir.as_os_str().is_empty()
             && !dir.exists()
         {
-            anyhow::bail!("no such folder: {}", dir.display());
+            bail!("no such folder: {}", dir.display());
         }
         Connection::open_with_flags(&p, config()?)?
     };
@@ -86,7 +86,7 @@ fn open_base(info: &ConnectionInfo) -> anyhow::Result<Connection> {
         if v.kind == dbreak_core::datafile::FileKind::Xlsx {
             // Offline only: an already installed extension, never INSTALL.
             conn.execute_batch("load excel").map_err(|e| {
-                anyhow::anyhow!(
+                err!(
                     "{}: Excel files need DuckDB's excel extension, which DBreak never \
                      downloads ({e}). Install it once with the duckdb CLI (`INSTALL excel`), \
                      or save the sheet as CSV",
@@ -96,17 +96,17 @@ fn open_base(info: &ConnectionInfo) -> anyhow::Result<Connection> {
         }
         tracing::info!("duckdb: {}", v.sql);
         conn.execute_batch(&v.sql)
-            .map_err(|e| anyhow::anyhow!("{}: {e}", v.path))?;
+            .map_err(|e| err!("{}: {e}", v.path))?;
     }
     Ok(conn)
 }
 
 /// A connection to the source's instance (opened on first use).
-fn session_conn(info: &ConnectionInfo) -> anyhow::Result<(String, Connection)> {
+fn session_conn(info: &ConnectionInfo) -> DbResult<(String, Connection)> {
     let key = db_key(info);
     let mut dbs = DBS
         .lock()
-        .map_err(|_| anyhow::anyhow!("duckdb registry lock poisoned"))?;
+        .map_err(|_| err!("duckdb registry lock poisoned"))?;
     let c = checkout(
         &mut dbs,
         &key,
@@ -123,16 +123,14 @@ fn session_conn(info: &ConnectionInfo) -> anyhow::Result<(String, Connection)> {
 fn checkout<C>(
     dbs: &mut HashMap<String, SharedDb<C>>,
     key: &str,
-    open: impl FnOnce() -> anyhow::Result<C>,
-    clone: impl FnOnce(&C) -> anyhow::Result<C>,
-) -> anyhow::Result<C> {
+    open: impl FnOnce() -> DbResult<C>,
+    clone: impl FnOnce(&C) -> DbResult<C>,
+) -> DbResult<C> {
     if !dbs.contains_key(key) {
         let base = open()?;
         dbs.insert(key.to_owned(), SharedDb { base, users: 0 });
     }
-    let shared = dbs
-        .get_mut(key)
-        .ok_or_else(|| anyhow::anyhow!("duckdb registry"))?;
+    let shared = dbs.get_mut(key).ok_or_else(|| err!("duckdb registry"))?;
     match clone(&shared.base) {
         Ok(c) => {
             shared.users += 1;
@@ -336,7 +334,7 @@ fn columns_of(stmt: &::duckdb::Statement<'_>) -> (Vec<String>, Vec<String>) {
     (names, types)
 }
 
-fn row_cells(row: &::duckdb::Row<'_>, tz: &[bool]) -> anyhow::Result<Vec<Option<String>>> {
+fn row_cells(row: &::duckdb::Row<'_>, tz: &[bool]) -> DbResult<Vec<Option<String>>> {
     let mut cells = Vec::with_capacity(tz.len());
     for (i, z) in tz.iter().enumerate() {
         cells.push(text_of(row.get_ref(i)?, *z));
@@ -358,9 +356,9 @@ fn returns_rows(sql: &str) -> bool {
 }
 
 /// X9 (3): DuckDB has no per-connection read-only mode; refuse here.
-fn refuse_write(read_only: bool, sql: &str) -> anyhow::Result<()> {
+fn refuse_write(read_only: bool, sql: &str) -> DbResult<()> {
     if read_only && !DUCKDB.is_read(sql) {
-        anyhow::bail!(
+        bail!(
             "read-only session: DBreak refused this statement before running it \
              (DuckDB has no per-connection read-only mode)"
         );
@@ -371,7 +369,7 @@ fn refuse_write(read_only: bool, sql: &str) -> anyhow::Result<()> {
 // ------------------------------------------------------------------ cursor
 
 /// X9: rows of one batch and whether more follow.
-type Batch = anyhow::Result<(Vec<Vec<Option<String>>>, bool)>;
+type Batch = DbResult<(Vec<Vec<Option<String>>>, bool)>;
 
 /// X9: an open result, stepped on its own thread (same shape as SQLite's).
 struct DuckCursor {
@@ -390,42 +388,39 @@ fn open_cursor(
     params: Vec<Option<String>>,
     offset: usize,
     page_size: usize,
-) -> anyhow::Result<(RunOutcome, Option<DuckCursor>)> {
+) -> DbResult<(RunOutcome, Option<DuckCursor>)> {
     use std::sync::mpsc;
     let (ask_tx, ask_rx) = mpsc::channel::<usize>();
-    let (head_tx, head_rx) = mpsc::sync_channel::<anyhow::Result<Head>>(1);
+    let (head_tx, head_rx) = mpsc::sync_channel::<DbResult<Head>>(1);
     let (rows_tx, rows_rx) = mpsc::sync_channel::<Batch>(1);
     let thread = thread::Builder::new()
         .name("dbreak-duckdb-cursor".into())
         .spawn(move || {
-            let run =
-                || -> anyhow::Result<()> {
-                    let c = conn
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("connection lock poisoned"))?;
-                    let mut stmt = c.prepare(&sql)?;
-                    let args = params_from_iter(params.iter().map(|p| p.as_deref()));
-                    let mut rows = stmt.query(args)?;
-                    let (names, types) = match rows.as_ref() {
-                        Some(s) => columns_of(s),
-                        None => (Vec::new(), Vec::new()),
-                    };
-                    let tz: Vec<bool> = types.iter().map(|t| t.ends_with("time zone")).collect();
-                    let mut next_row = || -> anyhow::Result<Option<Vec<Option<String>>>> {
-                        match rows.next()? {
-                            Some(r) => Ok(Some(row_cells(r, &tz)?)),
-                            None => Ok(None),
-                        }
-                    };
-                    for _ in 0..offset {
-                        if next_row()?.is_none() {
-                            break;
-                        }
+            let run = || -> DbResult<()> {
+                let c = conn.lock().map_err(|_| err!("connection lock poisoned"))?;
+                let mut stmt = c.prepare(&sql)?;
+                let args = params_from_iter(params.iter().map(|p| p.as_deref()));
+                let mut rows = stmt.query(args)?;
+                let (names, types) = match rows.as_ref() {
+                    Some(s) => columns_of(s),
+                    None => (Vec::new(), Vec::new()),
+                };
+                let tz: Vec<bool> = types.iter().map(|t| t.ends_with("time zone")).collect();
+                let mut next_row = || -> DbResult<Option<Vec<Option<String>>>> {
+                    match rows.next()? {
+                        Some(r) => Ok(Some(row_cells(r, &tz)?)),
+                        None => Ok(None),
                     }
-                    let mut pending: Option<Vec<Option<String>>> = None;
-                    let mut batch = |want: usize,
+                };
+                for _ in 0..offset {
+                    if next_row()?.is_none() {
+                        break;
+                    }
+                }
+                let mut pending: Option<Vec<Option<String>>> = None;
+                let mut batch = |want: usize,
                                  pending: &mut Option<Vec<Option<String>>>|
-                 -> anyhow::Result<(Vec<Vec<Option<String>>>, bool)> {
+                 -> DbResult<(Vec<Vec<Option<String>>>, bool)> {
                     let mut out: Vec<Vec<Option<String>>> = pending.take().into_iter().collect();
                     while out.len() < want {
                         match next_row()? {
@@ -436,20 +431,20 @@ fn open_cursor(
                     *pending = next_row()?;
                     Ok((out, pending.is_some()))
                 };
-                    let (first, more) = batch(page_size.max(1), &mut pending)?;
-                    let columns = make_columns(&names, &types);
-                    if head_tx.send(Ok((columns, first, more))).is_err() || !more {
-                        return Ok(());
+                let (first, more) = batch(page_size.max(1), &mut pending)?;
+                let columns = make_columns(&names, &types);
+                if head_tx.send(Ok((columns, first, more))).is_err() || !more {
+                    return Ok(());
+                }
+                while let Ok(want) = ask_rx.recv() {
+                    let b = batch(want.max(1), &mut pending);
+                    let more = b.as_ref().is_ok_and(|(_, m)| *m);
+                    if rows_tx.send(b).is_err() || !more {
+                        break;
                     }
-                    while let Ok(want) = ask_rx.recv() {
-                        let b = batch(want.max(1), &mut pending);
-                        let more = b.as_ref().is_ok_and(|(_, m)| *m);
-                        if rows_tx.send(b).is_err() || !more {
-                            break;
-                        }
-                    }
-                    Ok(())
-                };
+                }
+                Ok(())
+            };
             if let Err(e) = run() {
                 head_tx
                     .send(Err(e))
@@ -458,7 +453,7 @@ fn open_cursor(
         })?;
     let head = head_rx
         .recv()
-        .map_err(|_| anyhow::anyhow!("the DuckDB cursor stopped"))??;
+        .map_err(|_| err!("the DuckDB cursor stopped"))??;
     let (columns, rows, more) = head;
     let page = cut_page(columns.clone(), rows, offset, page_size, more);
     if !more {
@@ -483,7 +478,7 @@ fn run_blocking(
     offset: usize,
     page_size: usize,
     mode: RunMode,
-) -> anyhow::Result<RunOutcome> {
+) -> DbResult<RunOutcome> {
     let mut stmt = conn.prepare(sql)?;
     let args = params_from_iter(params.iter().map(|p| p.as_deref()));
     if !returns_rows(sql) {
@@ -503,7 +498,7 @@ fn run_blocking(
 }
 
 /// Every row of an app query as text (introspection).
-fn text_rows(conn: &Connection, sql: &str) -> anyhow::Result<Vec<Vec<Option<String>>>> {
+fn text_rows(conn: &Connection, sql: &str) -> DbResult<Vec<Vec<Option<String>>>> {
     let mut stmt = conn.prepare(sql)?;
     let mut rows = stmt.query([])?;
     let n = rows.as_ref().map(|s| s.column_count()).unwrap_or(0);
@@ -544,7 +539,7 @@ fn index_columns(sql: &str) -> Vec<String> {
         .collect()
 }
 
-fn load_schema_blocking(conn: &mut Connection) -> anyhow::Result<Vec<TableInfo>> {
+fn load_schema_blocking(conn: &mut Connection) -> DbResult<Vec<TableInfo>> {
     let cell = |r: &Vec<Option<String>>, i: usize| r.get(i).cloned().flatten();
     let mut tables: Vec<TableInfo> = Vec::new();
     let mut index: HashMap<(String, String), usize> = HashMap::new();
@@ -679,7 +674,7 @@ fn export_blocking(
     conn: &mut Connection,
     job: ExportJob,
     progress: tokio::sync::mpsc::UnboundedSender<usize>,
-) -> anyhow::Result<(usize, bool)> {
+) -> DbResult<(usize, bool)> {
     use std::io::Write;
     use std::sync::atomic::Ordering;
     let sql = job.sql.trim().trim_end_matches(';');
@@ -699,7 +694,7 @@ fn export_blocking(
         job.opts.clone(),
         make_columns(&names, &types),
     )
-    .map_err(anyhow::Error::msg)?;
+    .map_err(DriverError::msg)?;
     file.write_all(head.as_bytes())?;
     let mut batch: Vec<Vec<Option<String>>> = Vec::new();
     let mut cancelled = false;
@@ -719,7 +714,7 @@ fn export_blocking(
         file.write_all(w.chunk(&batch).as_bytes())?;
         progress.send(w.rows()).log_debug("duckdb export progress");
     }
-    file.write_all(&w.finish_bytes().map_err(anyhow::Error::msg)?)?;
+    file.write_all(&w.finish_bytes().map_err(DriverError::msg)?)?;
     file.flush()?;
     Ok((w.rows(), cancelled))
 }
@@ -745,7 +740,7 @@ impl Drop for DuckDriver {
 }
 
 impl DuckDriver {
-    pub async fn connect(info: &ConnectionInfo) -> anyhow::Result<Self> {
+    pub async fn connect(info: &ConnectionInfo) -> DbResult<Self> {
         let info2 = info.clone();
         let (key, conn) = tokio::task::spawn_blocking(move || session_conn(&info2)).await??;
         Ok(Self {
@@ -760,14 +755,12 @@ impl DuckDriver {
     fn blocking<T, F>(&self, f: F) -> DbFuture<'static, T>
     where
         T: Send + 'static,
-        F: FnOnce(&mut Connection) -> anyhow::Result<T> + Send + 'static,
+        F: FnOnce(&mut Connection) -> DbResult<T> + Send + 'static,
     {
         let conn = self.conn.clone();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let mut c = conn
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("connection lock poisoned"))?;
+                let mut c = conn.lock().map_err(|_| err!("connection lock poisoned"))?;
                 f(&mut c)
             })
             .await?
@@ -811,18 +804,14 @@ impl Driver for DuckDriver {
     fn fetch_more(&mut self, offset: usize, page_size: usize) -> DbFuture<'_, Page> {
         Box::pin(async move {
             let Some(c) = self.cursor.take() else {
-                anyhow::bail!("no open result on this session");
+                bail!("no open result on this session");
             };
             let (c, got) = tokio::task::spawn_blocking(move || {
                 let got = c
                     .ask
                     .send(page_size)
-                    .map_err(|_| anyhow::anyhow!("the DuckDB cursor stopped"))
-                    .and_then(|()| {
-                        c.rows
-                            .recv()
-                            .map_err(|_| anyhow::anyhow!("the DuckDB cursor stopped"))
-                    });
+                    .map_err(|_| err!("the DuckDB cursor stopped"))
+                    .and_then(|()| c.rows.recv().map_err(|_| err!("the DuckDB cursor stopped")));
                 (c, got)
             })
             .await?;
@@ -889,9 +878,7 @@ impl Driver for DuckDriver {
         Box::pin(async move {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<usize>();
             let handle = tokio::task::spawn_blocking(move || {
-                let mut c = conn
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("connection lock poisoned"))?;
+                let mut c = conn.lock().map_err(|_| err!("connection lock poisoned"))?;
                 export_blocking(&mut c, job, tx)
             });
             tokio::pin!(handle);
@@ -930,8 +917,11 @@ pub fn test_connection(info: &ConnectionInfo) -> Result<(String, u128, u128), St
 }
 
 /// DuckDB's message (it already names the error class and position).
-pub fn describe(e: &anyhow::Error) -> Option<String> {
-    e.downcast_ref::<::duckdb::Error>().map(ToString::to_string)
+pub fn describe(e: &DriverError) -> Option<String> {
+    match e {
+        DriverError::Duckdb(e) => Some(e.to_string()),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -942,7 +932,7 @@ mod tests {
     fn a_failed_clone_does_not_leave_an_unused_instance() {
         let mut dbs: HashMap<String, SharedDb<u32>> = HashMap::new();
         // Opened, the clone fails: nothing stays registered.
-        let e = checkout(&mut dbs, "a", || Ok(1), |_| anyhow::bail!("no clone"));
+        let e = checkout(&mut dbs, "a", || Ok(1), |_| bail!("no clone"));
         assert!(e.is_err());
         assert!(dbs.is_empty());
         // A used instance stays when a later clone fails.
@@ -950,10 +940,10 @@ mod tests {
             checkout(&mut dbs, "a", || Ok(1), |b| Ok(*b + 1)).unwrap(),
             2
         );
-        assert!(checkout(&mut dbs, "a", || Ok(9), |_| anyhow::bail!("no clone")).is_err());
+        assert!(checkout(&mut dbs, "a", || Ok(9), |_| bail!("no clone")).is_err());
         assert_eq!(dbs.get("a").map(|s| s.users), Some(1));
         // A failed open registers nothing.
-        assert!(checkout(&mut dbs, "b", || anyhow::bail!("no file"), |b: &u32| Ok(*b)).is_err());
+        assert!(checkout(&mut dbs, "b", || bail!("no file"), |b: &u32| Ok(*b)).is_err());
         assert!(!dbs.contains_key("b"));
     }
 

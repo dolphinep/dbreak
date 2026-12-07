@@ -32,7 +32,7 @@ lazily). Read `README.md`, `CHANGELOG.md` (what each phase added), `ARCHITECTURE
   `dbreak-term` · `dbreak-ui` (the only library on egui: design system, theme engine, keymap, highlight, ERD canvas) ·
   `dbreak` (binary: `app/` = `mod.rs` + `state/` + `action.rs` / `commands.rs` / `responses.rs` + `views/` + `demo/`).
   `cargo xtask crate-graph` checks the rules (part of `cargo xtask check`); see `ARCHITECTURE.md`. Library crates
-  return `thiserror` errors (the driver still uses `anyhow` inside, see PLAN.md follow-ups); `anyhow` only in binaries.
+  return `thiserror` errors (the driver: `DriverError` / `DbResult`, engine errors kept as variants for `describe`, `err!` / `bail!` for messages); `anyhow` only in binaries.
 - **Demo code** is behind the `demo` cargo feature of `dbreak` (default on): new `*_demo` helpers get
   `#[cfg(feature = "demo")]`, new modes go into `xtask/src/main.rs` and `app/demo/mod.rs` `MODES` (a test checks both).
   CI builds `-p dbreak --no-default-features` too.

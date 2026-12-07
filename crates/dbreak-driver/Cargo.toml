@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 dbreak-config.workspace = true
 dbreak-core.workspace = true
-anyhow.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 # Engines and the SSH tunnel, one cargo feature each.
