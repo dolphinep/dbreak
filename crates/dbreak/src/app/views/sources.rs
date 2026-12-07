@@ -157,6 +157,17 @@ pub(super) struct PwPrompt {
     pub error: Option<String>,
 }
 
+/// Review #33: the typed (master) password is wiped when the prompt goes.
+/// egui may have left copies while the text grew; this clears the buffer
+/// the prompt owns at the end.
+impl Drop for PwPrompt {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.password.zeroize();
+        self.confirm.zeroize();
+    }
+}
+
 /// X8: "Test" of a password command in the source editor: only the length
 /// of the result is ever kept.
 pub(super) enum CmdTest {
@@ -574,7 +585,7 @@ impl DBreakApp {
         let Some(yes) = go else {
             return;
         };
-        let Some(pr) = self.pw_prompt.take() else {
+        let Some(mut pr) = self.pw_prompt.take() else {
             return;
         };
         if !yes {
@@ -582,9 +593,11 @@ impl DBreakApp {
             return;
         }
         if pr.remember {
-            self.secrets.remember(&pr.source_id, pr.password);
+            self.secrets
+                .remember(&pr.source_id, std::mem::take(&mut pr.password));
         } else {
-            self.secrets.remember_transient(&pr.source_id, pr.password);
+            self.secrets
+                .remember_transient(&pr.source_id, std::mem::take(&mut pr.password));
         }
         self.connect_source(si);
     }
@@ -731,8 +744,8 @@ impl DBreakApp {
             }
             Err(e) => {
                 pr.error = Some(e.to_string());
-                pr.password.clear();
-                pr.confirm.clear();
+                zeroize::Zeroize::zeroize(&mut pr.password);
+                zeroize::Zeroize::zeroize(&mut pr.confirm);
                 pr.focus = true;
                 self.pw_prompt = Some(pr);
             }

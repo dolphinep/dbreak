@@ -45,6 +45,14 @@ Settings → Security shows the active backend:
   session, the first time a saved password is needed; *Lock now* forgets it.
 * **Memory only** — demo / screenshot / test runs.
 
+Two DBreak windows (or a second instance) can save passwords into the
+same file: every write takes an exclusive lock on `secrets.enc.lock`
+(an empty file next to it), reads the file again and applies only its own
+change, so one instance never drops what the other saved. A file that was
+re-created elsewhere under another master password is not overwritten;
+unlock it again. A write that fails while the file is unlocked keeps the
+waiting writes for the next unlock.
+
 Switching to the file does not move entries that are already in the
 keychain (see the follow-ups in `docs/PLAN.md`); type those passwords once
 more and they go to the file.
@@ -54,15 +62,19 @@ more and they go to the file.
 For short-lived credentials (RDS / Aurora IAM tokens, Vault, `op read`,
 `pass`, a company SSO helper) pick **Command** and type a shell command.
 
-* It runs with `sh -c` (Windows: `cmd /C`), at most **30 s**, then it is
-  killed.
+* It runs with `sh -c` in a process group of its own (Windows: `cmd /C`
+  with the line passed as typed), at most **30 s**, then the whole group is
+  killed (Windows: the process tree, `taskkill /T`), so a helper it started
+  (`aws sso login`, `op`) does not keep running.
 * The **first line of stdout**, trimmed, is the password. It is never
   stored, logged or shown; the **Test** button next to the field only says
   `ok (n chars)` or the error.
 * A non-zero exit, a timeout or empty output is a connect error; the last
   lines of stderr appear with it and in the Problems panel.
 * The child gets a minimal environment: `PATH`, `HOME`, `USER`, `LOGNAME`,
-  `LANG`, `TMPDIR` (Windows: the variables `cmd` needs) and the four
+  `LANG`, `TMPDIR`, the agent variables `SSH_AUTH_SOCK`, `GNUPGHOME`,
+  `XDG_RUNTIME_DIR`, `PASSWORD_STORE_DIR` (so `pass` / `gpg` / an ssh
+  agent work; Windows: the variables `cmd` needs) and the four
   `DBREAK_*` values below — no `PG*`, no API keys, nothing else from
   DBreak's own environment. On macOS `/opt/homebrew/bin` and
   `/usr/local/bin` are added to `PATH`, because apps started from the Dock
@@ -79,8 +91,11 @@ Placeholders:
 | `%DATABASE%` | database | `DBREAK_DATABASE` |
 
 On Unix a placeholder becomes a quoted reference to its variable
-(`"$DBREAK_HOSTNAME"`), so a host name can never inject shell syntax. On
-Windows the value is pasted in and refused if it contains `& | < > ^ " %`.
+(`"$DBREAK_HOSTNAME"`), so a host name can never inject shell syntax. Use
+it bare or in **double** quotes: inside single quotes the shell expands
+nothing, so `'%HOSTNAME%'` is refused with that hint (`'op://x/%DATABASE%'`
+→ write `"op://x/%DATABASE%"`). On Windows the value is pasted in and
+refused if it contains `& | < > ^ " %`.
 
 ### Example: Amazon RDS / Aurora with IAM authentication
 

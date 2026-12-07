@@ -245,15 +245,88 @@ impl Vault {
         if password.is_empty() {
             return self.remove(id);
         }
-        self.entries
-            .insert(id.to_owned(), Zeroizing::new(password.to_owned()));
-        self.save()
+        self.under_lock(|v| {
+            v.entries
+                .insert(id.to_owned(), Zeroizing::new(password.to_owned()));
+            v.save()
+        })
     }
 
     pub fn remove(&mut self, id: &str) -> Result<(), VaultError> {
-        if self.entries.remove(id).is_some() {
-            self.save()?;
+        self.under_lock(|v| {
+            if v.entries.remove(id).is_some() {
+                v.save()?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Review #34: one change at a time across DBreak instances. Under an
+    /// exclusive lock on `secrets.enc.lock` the file is read again and its
+    /// entries replace ours, then `change` applies this write on top and
+    /// saves: a second instance's passwords are merged, not overwritten.
+    fn under_lock(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> Result<(), VaultError>,
+    ) -> Result<(), VaultError> {
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
         }
+        let mut o = std::fs::OpenOptions::new();
+        o.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        let lock = o.open(self.lock_path())?;
+        lock.lock()?;
+        let out = self.reload().and_then(|()| change(self));
+        if let Err(e) = lock.unlock() {
+            tracing::warn!("secrets file: unlock failed: {e}");
+        }
+        out
+    }
+
+    /// The lock file next to the secrets file.
+    pub fn lock_path(&self) -> PathBuf {
+        self.path.with_extension("enc.lock")
+    }
+
+    /// Take the entries on disk (written by this or another instance) with
+    /// this vault's key. A file under another salt / cost (a new master
+    /// password set elsewhere) cannot be merged and is not overwritten.
+    fn reload(&mut self) -> Result<(), VaultError> {
+        let bytes = match std::fs::read(&self.path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let (params, salt, nonce) = parse_header(&bytes)?;
+        if params != self.params || salt != self.salt {
+            return Err(VaultError::Format(
+                "the file was replaced (another master password?): unlock it again".into(),
+            ));
+        }
+        let cipher = XChaCha20Poly1305::new_from_slice(self.key.as_ref())
+            .map_err(|_| VaultError::Kdf("key length".into()))?;
+        let plain = Zeroizing::new(
+            cipher
+                .decrypt(
+                    &XNonce::from(nonce),
+                    Payload {
+                        msg: &bytes[HEADER_LEN..],
+                        aad: &bytes[..HEADER_LEN],
+                    },
+                )
+                .map_err(|_| VaultError::WrongPassword)?,
+        );
+        let mut body: Body = serde_json::from_slice(&plain)
+            .map_err(|e| VaultError::Format(format!("content: {e}")))?;
+        self.entries = std::mem::take(&mut body.entries)
+            .into_iter()
+            .map(|(k, v)| (k, Zeroizing::new(v)))
+            .collect();
         Ok(())
     }
 
@@ -449,12 +522,20 @@ mod tests {
         let path = temp("tmpfiles");
         let mut v = Vault::create(&path, "m-password", TEST_KDF).expect("create");
         v.set("a", "one").expect("set");
-        let left: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+        let mut left: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
             .filter_map(Result::ok)
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(left, ["secrets.enc"], "{left:?}");
+        left.sort();
+        // The lock file (review #34) stays; it never holds anything.
+        assert_eq!(left, ["secrets.enc", "secrets.enc.lock"], "{left:?}");
+        assert_eq!(
+            std::fs::metadata(path.with_extension("enc.lock"))
+                .map(|m| m.len())
+                .ok(),
+            Some(0)
+        );
     }
 
     #[test]
@@ -467,5 +548,41 @@ mod tests {
         assert_eq!(k, DEFAULT_KDF);
         assert_eq!(salt, [1; SALT_LEN]);
         assert_eq!(nonce, [2; NONCE_LEN]);
+    }
+
+    #[test]
+    fn two_instances_merge_their_writes() {
+        // Review #34: before, the last writer's entries replaced the file.
+        let dir = std::env::temp_dir().join(format!(
+            "dbreak-vault-merge-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let path = dir.join("secrets.enc");
+        Vault::create(&path, "master pw 1", TEST_KDF).expect("create");
+        let mut a = Vault::open(&path, "master pw 1").expect("a");
+        let mut b = Vault::open(&path, "master pw 1").expect("b");
+        a.set("ds-a", "from-a").expect("a writes");
+        b.set("ds-b", "from-b").expect("b writes");
+        a.set("ds-c", "from-a-again").expect("a writes again");
+        let again = Vault::open(&path, "master pw 1").expect("reopen");
+        assert_eq!(again.get("ds-a"), Some("from-a"));
+        assert_eq!(again.get("ds-b"), Some("from-b"));
+        assert_eq!(again.get("ds-c"), Some("from-a-again"));
+        // A delete in one instance is not undone by the other's next write.
+        b.remove("ds-a").expect("b removes");
+        a.set("ds-d", "d").expect("a writes");
+        let again = Vault::open(&path, "master pw 1").expect("reopen");
+        assert_eq!(again.get("ds-a"), None);
+        assert_eq!(again.len(), 3);
+        // A file re-created under another master password is left alone.
+        std::fs::remove_file(&path).expect("rm");
+        Vault::create(&path, "another master", TEST_KDF).expect("create 2");
+        assert!(a.set("ds-e", "e").is_err());
+        let other = Vault::open(&path, "another master").expect("other");
+        assert!(other.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

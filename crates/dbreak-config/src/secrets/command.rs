@@ -9,11 +9,21 @@
 //! an imported file cannot inject shell syntax. Windows (`cmd /C`) gets the
 //! literal value, and values with `cmd` metacharacters are refused.
 //!
+//! A placeholder inside single quotes would stay literal (`'%HOSTNAME%'`
+//! is the text `"$DBREAK_HOSTNAME"`), so it is refused with a hint to use
+//! double quotes.
+//!
 //! The child gets a minimal environment: `PATH` (on macOS plus the usual
 //! Homebrew folders, which a Finder-launched app does not have), `HOME`,
-//! `USER`, `LANG`, `TMPDIR` (Windows: the variables `cmd` needs), and the
-//! four `DBREAK_*` values. Anything else (`AWS_PROFILE`, …) goes into the
-//! command itself: `env AWS_PROFILE=prod aws rds generate-db-auth-token …`.
+//! `USER`, `LANG`, `TMPDIR`, the agent sockets `SSH_AUTH_SOCK`,
+//! `GNUPGHOME`, `XDG_RUNTIME_DIR`, `PASSWORD_STORE_DIR` (`pass`, `gpg`;
+//! Windows: the variables `cmd` needs), and the four `DBREAK_*` values.
+//! Anything else (`AWS_PROFILE`, …) goes into the command itself:
+//! `env AWS_PROFILE=prod aws rds generate-db-auth-token …`.
+//!
+//! The command runs in a process group of its own (Windows: killed as a
+//! tree), so a timeout also ends what it started (`aws sso login`, `op`)
+//! instead of leaving it holding the output pipes.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -69,9 +79,46 @@ fn stderr_note(s: &str) -> String {
     }
 }
 
+/// Review #26: the placeholder that first appears inside single quotes
+/// (where `sh` expands nothing), if any. Pure.
+fn placeholder_in_single_quotes(template: &str) -> Option<&'static str> {
+    const NAMES: [&str; 4] = ["HOSTNAME", "PORT", "USERNAME", "DATABASE"];
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, ch) in template.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (quote, ch) {
+            (None | Some('"'), '\\') => escaped = true,
+            (None, '\'' | '"') => quote = Some(ch),
+            (Some(q), c) if c == q => quote = None,
+            (Some('\''), '%') => {
+                let rest = &template[i + 1..];
+                if let Some(n) = NAMES
+                    .iter()
+                    .find(|n| rest.starts_with(*n) && rest[n.len()..].starts_with('%'))
+                {
+                    return Some(n);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The command text with the placeholders replaced (Unix: by quoted
 /// environment references). Pure.
 pub fn expand(template: &str, vars: &Vars) -> Result<String, CommandError> {
+    if !cfg!(windows)
+        && let Some(name) = placeholder_in_single_quotes(template)
+    {
+        return Err(CommandError::Unsafe(format!(
+            "%{name}% inside single quotes stays literal: use double quotes (\"%{name}%\") or none"
+        )));
+    }
     let mut out = template.to_owned();
     for (name, value) in vars.pairs() {
         let ph = format!("%{name}%");
@@ -155,7 +202,19 @@ fn child_env(vars: &Vars) -> Vec<(String, String)> {
             "HOME",
         ]
     } else {
-        &["PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR"]
+        // Review #33: the agent sockets `ssh`, `gpg` and `pass` look for.
+        &[
+            "PATH",
+            "HOME",
+            "USER",
+            "LOGNAME",
+            "LANG",
+            "TMPDIR",
+            "SSH_AUTH_SOCK",
+            "GNUPGHOME",
+            "XDG_RUNTIME_DIR",
+            "PASSWORD_STORE_DIR",
+        ]
     };
     for k in keep {
         if let Some(v) = std::env::var_os(k) {
@@ -207,6 +266,64 @@ fn reader<R: Read + Send + 'static>(name: &str, mut r: R) -> mpsc::Receiver<Vec<
     rx
 }
 
+/// The shell that runs `line`: `sh -c` in a new process group (Unix), or
+/// `cmd /C` with the line passed verbatim (Windows).
+fn shell(line: &str) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new("cmd");
+        // Review #25: std quotes an argument for the C runtime (`"` becomes
+        // `\"`), which cmd does not undo; cmd reads its line as is.
+        c.arg("/C").raw_arg(line);
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", line]);
+        // Review #24: its own process group, so a timeout can end
+        // everything the command started, not just the shell.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            c.process_group(0);
+        }
+        c
+    }
+}
+
+/// End a timed-out command and whatever it started: the process group
+/// (Unix: `kill -KILL -- -<pgid>`), the process tree (Windows:
+/// `taskkill /T /F`), then the child itself. Without this a grandchild
+/// (`aws sso login`, `op`) kept the pipes open and the reader threads alive.
+fn kill_tree(child: &mut std::process::Child) {
+    let pid = child.id().to_string();
+    let mut k = if cfg!(windows) {
+        let mut k = Command::new("taskkill");
+        k.args(["/T", "/F", "/PID", &pid]);
+        k
+    } else {
+        let mut k = Command::new(if std::path::Path::new("/bin/kill").exists() {
+            "/bin/kill"
+        } else {
+            "kill"
+        });
+        k.args(["-KILL", "--", &format!("-{pid}")]);
+        k
+    };
+    let done = k
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if let Err(e) = done {
+        tracing::warn!("password command: could not kill its process group: {e}");
+    }
+    child.kill().ok();
+    child.wait().ok();
+}
+
 /// Run a password command and return the password. Blocking (up to
 /// `timeout`); call it off the UI thread.
 pub fn run(template: &str, vars: &Vars, timeout: Duration) -> Result<String, CommandError> {
@@ -214,15 +331,7 @@ pub fn run(template: &str, vars: &Vars, timeout: Duration) -> Result<String, Com
         return Err(CommandError::Empty);
     }
     let line = expand(template, vars)?;
-    let mut c = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/C", &line]);
-        c
-    } else {
-        let mut c = Command::new("/bin/sh");
-        c.args(["-c", &line]);
-        c
-    };
+    let mut c = shell(&line);
     c.env_clear()
         .envs(child_env(vars))
         .stdin(Stdio::null())
@@ -239,8 +348,7 @@ pub fn run(template: &str, vars: &Vars, timeout: Duration) -> Result<String, Com
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) if Instant::now() >= deadline => {
-                child.kill().ok();
-                child.wait().ok();
+                kill_tree(&mut child);
                 return Err(CommandError::Timeout(timeout.as_secs().max(1)));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(15)),
@@ -371,6 +479,69 @@ mod tests {
             .to_string();
         assert!(msg.starts_with("password command failed"), "{msg}");
         assert!(msg.ends_with(": nope"), "{msg}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_also_ends_what_the_command_started() {
+        // Review #24: `sleep` is a grandchild that holds the pipes.
+        let dir = std::env::temp_dir().join(format!("dbreak-pwcmd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let pidfile = dir.join("pid");
+        let cmd = format!(
+            "sleep 30 & echo $! > '{}'; wait",
+            pidfile.display().to_string().replace('\'', "")
+        );
+        let e = run(&cmd, &vars(), Duration::from_millis(500)).unwrap_err();
+        assert!(matches!(e, CommandError::Timeout(_)), "{e:?}");
+        let pid = std::fs::read_to_string(&pidfile).expect("pid written");
+        let alive = || {
+            Command::new("/bin/sh")
+                .args(["-c", &format!("kill -0 {} 2>/dev/null", pid.trim())])
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let until = Instant::now() + Duration::from_secs(3);
+        while alive() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(), "the grandchild {pid} still runs");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn placeholders_in_single_quotes_are_refused_with_a_hint() {
+        let e = expand("echo '%HOSTNAME%'", &vars()).unwrap_err();
+        assert!(e.to_string().contains("use double quotes"), "{e}");
+        let e = expand("op read 'op://x/%DATABASE%/password'", &vars()).unwrap_err();
+        assert!(e.to_string().contains("%DATABASE%"), "{e}");
+        // Double quotes, no quotes, a quote closed before it, an escaped
+        // quote, and a lone `%` inside single quotes are fine.
+        for ok in [
+            "echo \"%HOSTNAME%\"",
+            "echo %PORT%",
+            "echo 'a' %USERNAME%",
+            "echo \\'%PORT%",
+            "printf '%s' %HOSTNAME%",
+            "echo \"it's\" %PORT%",
+        ] {
+            assert!(expand(ok, &vars()).is_ok(), "{ok}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_sockets_reach_the_command() {
+        let env = child_env(&vars());
+        let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        for k in ["SSH_AUTH_SOCK", "GNUPGHOME", "XDG_RUNTIME_DIR"] {
+            assert_eq!(
+                std::env::var_os(k).is_some(),
+                names.contains(&k),
+                "{k} is passed when set"
+            );
+        }
     }
 
     #[cfg(unix)]

@@ -119,7 +119,7 @@ pub struct Secrets {
     vault: Option<file::Vault>,
     /// X8: writes to the master-password file while it is locked
     /// (`None` = delete), applied on unlock.
-    pending: Vec<(String, Option<String>)>,
+    pending: Vec<(String, Option<zeroize::Zeroizing<String>>)>,
     /// Session-only passwords: env / demo sources, and anything the keychain
     /// refused. Checked before the keychain.
     memory: HashMap<String, String>,
@@ -226,10 +226,18 @@ impl Secrets {
         } else {
             file::Vault::create(&path, master, kdf)?
         };
-        for (id, pw) in std::mem::take(&mut self.pending) {
-            match pw {
-                Some(pw) => v.set(&id, &pw)?,
-                None => v.remove(&id)?,
+        // Review #33: a write that fails keeps itself and the ones after it
+        // waiting (the vault is not kept, so the next unlock tries again).
+        let mut queue = std::mem::take(&mut self.pending).into_iter();
+        while let Some((id, pw)) = queue.next() {
+            let done = match &pw {
+                Some(pw) => v.set(&id, pw),
+                None => v.remove(&id),
+            };
+            if let Err(e) = done {
+                self.pending.push((id, pw));
+                self.pending.extend(queue);
+                return Err(e);
             }
         }
         self.vault = Some(v);
@@ -366,8 +374,10 @@ impl Secrets {
                 },
                 None => {
                     self.pending.retain(|(k, _)| k != id);
-                    self.pending
-                        .push((id.to_owned(), Some(password.to_owned())));
+                    self.pending.push((
+                        id.to_owned(),
+                        Some(zeroize::Zeroizing::new(password.to_owned())),
+                    ));
                     Stored::Pending
                 }
             };
@@ -522,6 +532,36 @@ mod tests {
         assert_eq!(choose_backend(false, true, false), Backend::File);
         assert_eq!(choose_backend(false, false, false), Backend::Memory);
         assert_eq!(choose_backend(true, false, true), Backend::Keychain);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_on_unlock_keeps_the_queue() {
+        use std::os::unix::fs::PermissionsExt;
+        // Review #33: before, the queue was taken first and lost on error.
+        let root = temp_root("queue");
+        let path = root.join(SECRETS_FILE);
+        let mut s = Secrets::with_backend(Backend::File, Some(path.clone()));
+        s.unlock_with("the master pw", CHEAP).expect("create");
+        s.lock();
+        assert_eq!(s.set("ds-1", "one-pw"), Stored::Pending);
+        assert_eq!(s.set("ds-2", "two-pw"), Stored::Pending);
+        // The folder refuses writes: the first queued write fails.
+        let lock = path.with_extension("enc.lock");
+        std::fs::remove_file(&lock).ok();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+        let failed = s.unlock("the master pw");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        assert!(failed.is_err());
+        assert!(s.locked());
+        assert_eq!(s.pending(), 2, "both writes still wait");
+        s.unlock("the master pw").expect("unlock");
+        assert_eq!(s.pending(), 0);
+        let mut again = Secrets::with_backend(Backend::File, Some(path));
+        again.unlock("the master pw").expect("open");
+        assert_eq!(again.get("ds-1").as_deref(), Some("one-pw"));
+        assert_eq!(again.get("ds-2").as_deref(), Some("two-pw"));
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
