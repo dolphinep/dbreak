@@ -356,6 +356,20 @@ pub fn running() -> usize {
     LIVE.lock().map(|m| m.len()).unwrap_or(0)
 }
 
+/// `accepts` until it answers or `limit` passes (50 ms apart).
+async fn accepts_within(port: u16, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
+    loop {
+        if accepts(port).await {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// ssh's stderr after it exited: the local `-L` bind failed (its own
 /// listener, or a ControlMaster's that refused the forward).
 pub fn bind_failed(stderr: &str) -> bool {
@@ -526,8 +540,10 @@ async fn open_once(
                 }
                 // With a ControlMaster already running (and stdin closed)
                 // ssh hands the forward to the master and exits 0: the
-                // tunnel is up, held by the master.
-                if status.success() && accepts(local_port).await {
+                // tunnel is up, held by the master. The master may open the
+                // listener a moment after the client exits: probe for up to
+                // a second (one probe lost that race under load).
+                if status.success() && accepts_within(local_port, Duration::from_secs(1)).await {
                     tracing::info!(
                         "system ssh: the forward on {local_port} is held by a running ControlMaster"
                     );
