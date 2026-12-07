@@ -1371,6 +1371,28 @@ mod tests {
         // A NULL in the boundary row cannot be a keyset boundary.
         let pk2 = vec!["name".to_owned()];
         assert_eq!(keyset_keys(&by(&[("name", true)]), &pk2, &page), None);
+        // Review #28: a SQLite key without type affinity holding integers
+        // is compared as a number (`id > 500`, not `id > '500'`); a text
+        // key of such a column stays a string.
+        let lite = db::dialect(db::Engine::Sqlite);
+        for ty in ["", "blob", "any"] {
+            let page = Page {
+                columns: vec![db::Column::new("id", ty, lite)],
+                rows: vec![vec![Some("500".to_owned())], vec![Some("x7".to_owned())]].into(),
+                offset: 0,
+                page_size: 2,
+                total: 2,
+                precise: false,
+            };
+            let keys = keyset_keys(&by(&[("id", true)]), &pk, &page).unwrap();
+            assert!(!keys[0].3, "{ty:?}: the last key x7 is text");
+            let page = Page {
+                rows: vec![vec![Some("500".to_owned())]].into(),
+                ..page
+            };
+            let keys = keyset_keys(&by(&[("id", true)]), &pk, &page).unwrap();
+            assert!(keys[0].3, "{ty:?}: 500 goes bare");
+        }
     }
 
     #[test]
@@ -1603,6 +1625,35 @@ mod tests {
         t.selected = Some((4, 0));
         revert_all(&mut t);
         assert_reverted(&t);
+    }
+
+    #[test]
+    fn a_row_updated_by_a_partial_submit_needs_a_reload_without_a_pk() {
+        // Review #27: PostgreSQL moved the row to a new ctid; editing it
+        // again by the old one matched 0 rows and rolled back.
+        let d: &'static dyn db::Dialect = &dbreak_core::dialect::postgres::PG;
+        let s = |v: &str| Some(v.to_owned());
+        let mut t = edit_tab(&[], &["a", "b", "ctid"]);
+        t.pending.cells.insert((0, 1), s("x"));
+        t.pending.cells.insert((2, 1), s("y"));
+        apply_submitted(&mut t, &[Origin::Update(0)].into());
+        let page = t.page.as_ref().unwrap();
+        assert_eq!(page.rows.text(0, 2), None, "old ctid forgotten");
+        assert!(page.rows.text(2, 2).is_some());
+        // The edit still staged on another row builds as before.
+        let rest = build_dml(&t, d).unwrap();
+        assert_eq!(rest.len(), 1);
+        assert!(rest[0].preview.contains("ctid"), "{}", rest[0].preview);
+        // A new edit on the written row is refused with the way out.
+        t.pending.cells.insert((0, 1), s("again"));
+        let e = build_dml(&t, d).unwrap_err();
+        assert!(e.contains("reload"), "{e}");
+        // With a primary key nothing changes.
+        let mut t = edit_tab(&["a"], &["a", "b"]);
+        t.pending.cells.insert((0, 1), s("x"));
+        apply_submitted(&mut t, &[Origin::Update(0)].into());
+        t.pending.cells.insert((0, 1), s("again"));
+        assert!(build_dml(&t, d).is_ok());
     }
 
     #[test]

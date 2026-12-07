@@ -152,6 +152,9 @@ impl Dialect for Duckdb {
             // Review #14: `pragma x(v)` sets too.
             Some("pragma") if !crate::sql::pragma_sets(sql) => Class::READ,
             Some("pragma") => Class::new(Effect::Ddl, false),
+            // Review #29: DuckDB has no `TO STDOUT`; every COPY reads a file
+            // into a table or writes one (`'/dev/stdout'` is a file too).
+            Some("copy") => Class::new(Effect::Dml, false),
             Some(
                 "install" | "load" | "attach" | "detach" | "export" | "import" | "checkpoint"
                 | "force" | "vacuum",
@@ -170,6 +173,10 @@ impl Dialect for Duckdb {
     /// aborted (please ROLLBACK)"), like PostgreSQL.
     fn error_aborts_tx(&self) -> bool {
         true
+    }
+    /// DuckDB has no SAVEPOINT.
+    fn savepoints(&self) -> bool {
+        false
     }
     fn row_id(&self) -> Option<&'static str> {
         Some("rowid")

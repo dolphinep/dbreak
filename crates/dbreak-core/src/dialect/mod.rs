@@ -21,7 +21,7 @@ pub struct KeysetKey<'a> {
 }
 
 /// `-12`, `3.5`, `1e9`: safe to send as a bare numeric literal.
-fn is_plain_number(v: &str) -> bool {
+pub fn is_plain_number(v: &str) -> bool {
     let digits = v.strip_prefix('-').unwrap_or(v);
     digits.starts_with(|c: char| c.is_ascii_digit())
         && v.chars()
@@ -98,6 +98,12 @@ pub trait Dialect: Sync {
     /// An error inside a transaction aborts it (PostgreSQL): roll back at once.
     fn error_aborts_tx(&self) -> bool {
         false
+    }
+    /// `SAVEPOINT` / `ROLLBACK TO SAVEPOINT` work inside a transaction
+    /// (review #36: a failed grid submit inside the user's transaction
+    /// goes back to a savepoint instead of rolling everything back).
+    fn savepoints(&self) -> bool {
+        true
     }
     /// `DEFAULT` is allowed as a value in INSERT / UPDATE.
     fn default_keyword(&self) -> bool {
@@ -225,6 +231,7 @@ mod tests {
         let pg = [Engine::Postgres];
         let my = [Engine::Mysql];
         let lite = [Engine::Sqlite];
+        let duck = [Engine::Duckdb];
         let cases: &[(&[Engine], &str, &str)] = &[
             // Plain reads, comments and strings that contain write words.
             (&all, "select * from orders", "R"),
@@ -293,6 +300,10 @@ mod tests {
             (&pg, "copy orders from stdin", "D"),
             (&pg, "copy orders to '/tmp/x.csv'", "D"),
             (&pg, "copy (select * from orders) to stdout", "R"),
+            // Review #29: a column named stdout, and DuckDB's COPY.
+            (&pg, "copy (select stdout from logs) to '/tmp/x.csv'", "D"),
+            (&duck, "copy (select * from orders) to 'out.csv'", "D"),
+            (&duck, "copy (select 1 as stdout) to '/dev/stdout'", "D"),
             (&pg, "call refresh_totals()", "D"),
             (&my, "call refresh_totals()", "D"),
             (&pg, "do $$ begin delete from t; end $$", "D"),

@@ -402,6 +402,26 @@ pub(super) fn build_dml_tagged(
         return Err("cannot identify rows: no primary key".into());
     };
 
+    // Review #27: a PostgreSQL row id that is gone (NULL) after a partial
+    // submit: an UPDATE moves the row to a new ctid and an inserted row
+    // never had one, so `where ctid …` would match nothing.
+    if let Some(h) = hidden.filter(|&h| key_cols == [h] && page.columns[h].name == "ctid") {
+        let lost = t
+            .pending
+            .cells
+            .keys()
+            .map(|(r, _)| *r)
+            .chain(t.pending.deleted.iter().copied())
+            .find(|&r| page.rows.text(r, h).is_none());
+        if let Some(r) = lost {
+            return Err(format!(
+                "row {} was written by the last submit and its row id (ctid) changed: \
+                 reload the page to edit it again",
+                r + 1
+            ));
+        }
+    }
+
     let where_clause = |b: &mut StmtBuilder, row: usize| {
         b.push(" where ");
         for (k, &c) in key_cols.iter().enumerate() {
@@ -505,12 +525,24 @@ pub(super) fn apply_submitted(t: &mut ResultTab, sent: &BTreeSet<Origin>) {
         .copied()
         .filter(|(r, _)| sent.contains(&Origin::Update(*r)))
         .collect();
+    // Review #27: PostgreSQL gives an updated row a new ctid, which the page
+    // does not learn; forget the old one so a later edit of the row is
+    // refused (reload) instead of matching nothing.
+    let ctid = page
+        .columns
+        .last()
+        .filter(|c| c.name == "ctid")
+        .map(|_| page.columns.len() - 1)
+        .filter(|_| t.pk.as_ref().is_some_and(Vec::is_empty));
     for (r, c) in cells {
         if let Some(v) = pending.cells.remove(&(r, c))
             && v.as_deref() != Some(DEFAULT_TEXT)
             && r < page.rows.len()
         {
             page.rows.set(r, c, v);
+            if let Some(h) = ctid {
+                page.rows.set(r, h, None);
+            }
         }
     }
     // Inserts: appended to the page, removed from the staged list.

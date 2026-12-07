@@ -27,7 +27,7 @@ pub fn split(script: &str) -> Vec<Statement> {
 
     while i < n {
         match bytes[i] {
-            b'\'' => i = skip_quoted(bytes, i, b'\''),
+            b'\'' => i = skip_string(bytes, i),
             b'"' => i = skip_quoted(bytes, i, b'"'),
             b'$' => {
                 // Dollar-quoted string: $tag$ ... $tag$
@@ -84,6 +84,27 @@ fn dollar_tag_end(bytes: &[u8], i: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// Past the string literal that opens at `bytes[i]` (a `'`). Review #37:
+/// a PostgreSQL escape string `E'…'` (the `E` / `e` a token of its own)
+/// takes backslash escapes, so `E'\''` is one string, not two.
+fn skip_string(bytes: &[u8], i: usize) -> usize {
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    let escape = i >= 1 && matches!(bytes[i - 1], b'e' | b'E') && (i < 2 || !ident(bytes[i - 2]));
+    if !escape {
+        return skip_quoted(bytes, i, b'\'');
+    }
+    let mut j = i + 1;
+    while j < bytes.len() {
+        match bytes[j] {
+            b'\\' => j += 2,
+            b'\'' if bytes.get(j + 1) == Some(&b'\'') => j += 2,
+            b'\'' => return j + 1,
+            _ => j += 1,
+        }
+    }
+    bytes.len()
 }
 
 fn skip_quoted(bytes: &[u8], mut i: usize, quote: u8) -> usize {
@@ -705,7 +726,9 @@ pub fn class_words(w: &[String]) -> Class {
         "insert" | "update" | "delete" | "merge" | "replace" | "upsert" | "call" | "do"
         | "execute" | "exec" | "load" => dml_class(first, w),
         "copy" => {
-            if has("stdout") {
+            // Review #29: only the words `to stdout` (PostgreSQL), not any
+            // `stdout` (a column or alias in the copied query).
+            if w.windows(2).any(|p| p[0] == "to" && p[1] == "stdout") {
                 // `COPY … TO STDOUT`: the rows come back to the client.
                 Class::READ
             } else {
@@ -822,7 +845,7 @@ pub fn words(text: &str) -> Vec<String> {
     let mut i = 0;
     while i < n {
         match bytes[i] {
-            b'\'' => i = skip_quoted(bytes, i, b'\''),
+            b'\'' => i = skip_string(bytes, i),
             b'"' => i = skip_quoted(bytes, i, b'"'),
             b'$' => match dollar_tag_end(bytes, i) {
                 Some(tag_end) => {
@@ -984,6 +1007,37 @@ mod tests {
         ] {
             assert_eq!(classify(s), Access::Write, "{s}");
         }
+    }
+
+    #[test]
+    fn postgres_escape_strings_keep_their_backslash_quotes() {
+        // Review #37: `E'\''` is one string; before, the `'` after the
+        // backslash ended it and the rest was read as code.
+        let script = "select E'\\'' as q; delete from t";
+        let parts: Vec<String> = split(script).into_iter().map(|s| s.text).collect();
+        assert_eq!(parts, ["select E'\\'' as q", "delete from t"]);
+        let s = "select e'it\\'s; drop table x' as a; select 1";
+        assert_eq!(split(s).len(), 2, "{:?}", split(s));
+        assert_eq!(
+            class_of("with a as (select E'\\'' x) delete from t").effect,
+            Effect::Dml
+        );
+        assert_eq!(
+            class_of("select E'\\' ; drop table t; --' as x").effect,
+            Effect::Read,
+            "the drop is inside the string"
+        );
+        // A standard string keeps the backslash as a character; an `e` that
+        // ends a word is not a prefix.
+        let parts: Vec<String> = split("select 'a\\'; select 1")
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(parts, ["select 'a\\'", "select 1"]);
+        let parts = split("select name'x\\'; select 1");
+        assert_eq!(parts.len(), 2);
+        // Doubled quotes still work inside an escape string.
+        assert_eq!(split("select E'a''b'; select 2").len(), 2);
     }
 
     #[test]

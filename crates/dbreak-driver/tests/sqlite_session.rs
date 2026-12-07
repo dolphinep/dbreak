@@ -456,3 +456,89 @@ fn sqlite_bind_parameters_and_plan() {
         other => panic!("{other:?}"),
     }
 }
+
+/// Review #36: a grid submit that fails inside the user's transaction
+/// goes back to a savepoint set before it; the console work done earlier
+/// in the transaction stays, and the transaction is still open.
+#[test]
+fn sqlite_failed_submit_inside_a_transaction_keeps_earlier_work() {
+    let h = session("submit-sp", false);
+    // Statements answer `Affected`, `begin` also a `Tx` note.
+    let exec = |sql: &str| {
+        h.send(Request::Run {
+            id: 1,
+            sql: sql.into(),
+            params: Vec::new(),
+            offset: 0,
+            page_size: 500,
+            mode: RunMode::Console,
+        });
+        loop {
+            match wait(&h) {
+                Response::Affected { .. } => {}
+                Response::Tx { .. } => continue,
+                other => panic!("{sql}: {other:?}"),
+            }
+            if let Some(r) = h.try_recv() {
+                assert!(matches!(r, Response::Tx { .. }), "{sql}: {r:?}");
+            }
+            break;
+        }
+    };
+    exec("create table t (id integer primary key, v text)");
+    exec("insert into t values (1, 'one')");
+    exec("begin");
+    thread::sleep(Duration::from_millis(50));
+    while h.try_recv().is_some() {}
+    exec("insert into t values (2, 'typed in the console')");
+    h.send(Request::Submit {
+        id: 5,
+        statements: vec![
+            Dml {
+                sql: "update t set v = 'changed' where id = 1;".into(),
+                preview: "update 1".into(),
+                params: Vec::new(),
+                expected: 1,
+            },
+            Dml {
+                sql: "delete from t where id = 99;".into(),
+                preview: "delete 99".into(),
+                params: Vec::new(),
+                expected: 1,
+            },
+        ],
+        commit: false,
+    });
+    let mut tx = None;
+    let message = loop {
+        match wait(&h) {
+            Response::Tx { in_tx, note } => tx = Some((in_tx, note)),
+            Response::Error {
+                message, statement, ..
+            } => {
+                assert_eq!(statement.as_deref(), Some("delete 99"));
+                break message;
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(message.contains("the transaction goes on"), "{message}");
+    // The Tx note may come after the error.
+    if tx.is_none() {
+        match wait(&h) {
+            Response::Tx { in_tx, note } => tx = Some((in_tx, note)),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(tx.map(|t| t.0), Some(true), "still in the transaction");
+    let rows = |sql: &str| match run(&h, sql, 0, RunMode::Console) {
+        Response::Rows { page, .. } => page.rows.text(0, 0).map(|c| c.into_owned()),
+        other => panic!("{sql}: {other:?}"),
+    };
+    assert_eq!(rows("select count(*) from t").as_deref(), Some("2"));
+    assert_eq!(rows("select v from t where id = 1").as_deref(), Some("one"));
+    exec("rollback");
+    thread::sleep(Duration::from_millis(50));
+    while h.try_recv().is_some() {}
+    assert_eq!(rows("select count(*) from t").as_deref(), Some("1"));
+}

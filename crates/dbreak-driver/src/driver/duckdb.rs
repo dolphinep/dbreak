@@ -27,8 +27,8 @@ use crate::dialect::duckdb::DUCKDB;
 // ------------------------------------------------------------------ registry
 
 /// One database instance per source, shared by its sessions.
-struct SharedDb {
-    base: Connection,
+struct SharedDb<C = Connection> {
+    base: C,
     users: usize,
 }
 
@@ -107,16 +107,44 @@ fn session_conn(info: &ConnectionInfo) -> anyhow::Result<(String, Connection)> {
     let mut dbs = DBS
         .lock()
         .map_err(|_| anyhow::anyhow!("duckdb registry lock poisoned"))?;
-    if !dbs.contains_key(&key) {
-        let base = open_base(info)?;
-        dbs.insert(key.clone(), SharedDb { base, users: 0 });
+    let c = checkout(
+        &mut dbs,
+        &key,
+        || open_base(info),
+        |b| b.try_clone().map_err(Into::into),
+    )?;
+    Ok((key, c))
+}
+
+/// One more session on the instance under `key`, opening it first when
+/// needed. Review #30: when the clone fails, an instance no session uses
+/// is dropped again instead of staying in the registry (and keeping the
+/// database file open) until the app quits.
+fn checkout<C>(
+    dbs: &mut HashMap<String, SharedDb<C>>,
+    key: &str,
+    open: impl FnOnce() -> anyhow::Result<C>,
+    clone: impl FnOnce(&C) -> anyhow::Result<C>,
+) -> anyhow::Result<C> {
+    if !dbs.contains_key(key) {
+        let base = open()?;
+        dbs.insert(key.to_owned(), SharedDb { base, users: 0 });
     }
     let shared = dbs
-        .get_mut(&key)
+        .get_mut(key)
         .ok_or_else(|| anyhow::anyhow!("duckdb registry"))?;
-    let c = shared.base.try_clone()?;
-    shared.users += 1;
-    Ok((key, c))
+    match clone(&shared.base) {
+        Ok(c) => {
+            shared.users += 1;
+            Ok(c)
+        }
+        Err(e) => {
+            if shared.users == 0 {
+                dbs.remove(key);
+            }
+            Err(e)
+        }
+    }
 }
 
 /// The session is gone: close the instance with its last session.
@@ -909,6 +937,25 @@ pub fn describe(e: &anyhow::Error) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_clone_does_not_leave_an_unused_instance() {
+        let mut dbs: HashMap<String, SharedDb<u32>> = HashMap::new();
+        // Opened, the clone fails: nothing stays registered.
+        let e = checkout(&mut dbs, "a", || Ok(1), |_| anyhow::bail!("no clone"));
+        assert!(e.is_err());
+        assert!(dbs.is_empty());
+        // A used instance stays when a later clone fails.
+        assert_eq!(
+            checkout(&mut dbs, "a", || Ok(1), |b| Ok(*b + 1)).unwrap(),
+            2
+        );
+        assert!(checkout(&mut dbs, "a", || Ok(9), |_| anyhow::bail!("no clone")).is_err());
+        assert_eq!(dbs.get("a").map(|s| s.users), Some(1));
+        // A failed open registers nothing.
+        assert!(checkout(&mut dbs, "b", || anyhow::bail!("no file"), |b: &u32| Ok(*b)).is_err());
+        assert!(!dbs.contains_key("b"));
+    }
 
     #[test]
     fn dates_and_times_print_like_duckdb() {

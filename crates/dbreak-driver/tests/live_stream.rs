@@ -9,7 +9,7 @@
 //! cargo test -p dbreak-driver --test live_stream -- --ignored --nocapture
 //! ```
 //!
-//! They create nothing; every statement only reads.
+//! They create nothing but a temp table that dies with its transaction.
 
 #[cfg(feature = "sqlite")]
 use std::thread;
@@ -294,6 +294,73 @@ fn pg_live_user_savepoints_inside_a_transaction_keep_it_usable() {
     assert_eq!(
         scalar(&h, 100, "select current_setting('dbreak.review')").as_deref(),
         Some("kept")
+    );
+    exec("rollback");
+}
+
+/// Review #36: a grid submit whose row count is wrong, inside the user's
+/// transaction, goes back to a savepoint: PostgreSQL's transaction is not
+/// aborted and the console work before it stays. Uses a temp table.
+#[cfg(feature = "postgres")]
+#[test]
+#[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
+fn pg_live_failed_submit_inside_a_transaction_keeps_it_usable() {
+    let Some(url) = dbreak_config::env::var("TEST_PG") else {
+        eprintln!("DBREAK_TEST_PG not set; skipped");
+        return;
+    };
+    let h = spawn(info_from(&url, Engine::Postgres));
+    let mut id = 0;
+    let mut exec = |sql: &str| {
+        id += 1;
+        stream(&h, id, sql, 0);
+        loop {
+            match next(&h) {
+                Response::Affected { id: i, .. } | Response::Rows { id: i, .. } if i == id => {
+                    break;
+                }
+                Response::Error { message, .. } => panic!("{sql}: {message}"),
+                _ => {}
+            }
+        }
+    };
+    exec("begin");
+    exec("create temp table r36 (id int primary key, v text) on commit drop");
+    exec("insert into r36 values (1, 'one'), (2, 'console work')");
+    h.send(Request::Submit {
+        id: 50,
+        statements: vec![
+            Dml {
+                sql: "update r36 set v = $1 where id = 1".into(),
+                preview: "update 1".into(),
+                params: vec![Some("changed".into())],
+                expected: 1,
+            },
+            Dml {
+                sql: "delete from r36 where id = 99".into(),
+                preview: "delete 99".into(),
+                params: Vec::new(),
+                expected: 1,
+            },
+        ],
+        commit: false,
+    });
+    let mut in_tx = None;
+    let mut failed = false;
+    while in_tx.is_none() || !failed {
+        match next(&h) {
+            Response::Error { message, .. } => {
+                assert!(message.contains("transaction goes on"), "{message}");
+                failed = true;
+            }
+            Response::Tx { in_tx: t, .. } => in_tx = Some(t),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(in_tx, Some(true));
+    assert_eq!(
+        scalar(&h, 100, "select string_agg(v, ',' order by id) from r36").as_deref(),
+        Some("one,console work")
     );
     exec("rollback");
 }

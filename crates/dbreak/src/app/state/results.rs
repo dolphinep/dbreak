@@ -492,7 +492,14 @@ pub(super) fn keyset_keys(
         .map(|(c, asc)| {
             let i = page.columns.iter().position(|col| &col.name == c)?;
             let v = page.rows.text(last, i)?;
-            let number = page.columns[i].kind == TypeKind::Number;
+            let col = &page.columns[i];
+            // Review #28: a SQLite column without type affinity (no or an
+            // unknown declared type: `id primary key`, `blob`, STRICT `any`)
+            // does not convert `'500'` to a number, so `id > '500'` never
+            // matched an integer key: send plain numbers bare there too.
+            let typeless = matches!(col.type_name.trim(), "" | "blob" | "any");
+            let number = col.kind == TypeKind::Number
+                || (typeless && dbreak_core::dialect::is_plain_number(&v));
             Some((c.clone(), *asc, v.into_owned(), number))
         })
         .collect()

@@ -1118,6 +1118,7 @@ fn worker(
             } => match &mut session {
                 Some(s) => {
                     let n = statements.len();
+                    let was_in_tx = s.in_tx;
                     match rt.block_on(submit(s, &statements, commit)) {
                         Ok(rows) => {
                             if s.in_tx {
@@ -1136,11 +1137,15 @@ fn worker(
                         Err((e, failed)) => {
                             if s.in_tx {
                                 extra.push(Response::Tx {
+                                    in_tx: true,
+                                    note: "submit undone; the transaction goes on".into(),
+                                });
+                            } else if was_in_tx {
+                                extra.push(Response::Tx {
                                     in_tx: false,
                                     note: "transaction rolled back".into(),
                                 });
                             }
-                            s.in_tx = false;
                             Response::Error {
                                 id: Some(id),
                                 message: describe(&e),
@@ -1271,10 +1276,25 @@ async fn submit(
     statements: &[Dml],
     commit: bool,
 ) -> Result<u64, (anyhow::Error, Option<usize>)> {
+    // Review #36: inside the user's own transaction the submit gets a
+    // savepoint, so a failure undoes only the submit, not the console work
+    // done before it in the same transaction.
+    let savepoint = session.in_tx && session.driver.dialect().savepoints();
     if !session.in_tx {
         session.driver.batch("BEGIN").await.map_err(|e| (e, None))?;
         session.in_tx = true;
+    } else if savepoint {
+        session
+            .driver
+            .batch(&format!("SAVEPOINT {SUBMIT_SAVEPOINT}"))
+            .await
+            .map_err(|e| (e, None))?;
     }
+    let undone = if savepoint {
+        "rolled back to before the submit (the transaction goes on)"
+    } else {
+        "rolled back"
+    };
     let mut touched = 0u64;
     let mut current = 0usize;
     let mut result: anyhow::Result<()> = Ok(());
@@ -1283,7 +1303,7 @@ async fn submit(
         match session.driver.execute_dml(d).await {
             Ok(n) if n != d.expected => {
                 result = Err(anyhow::anyhow!(
-                    "{} affected {} rows, expected {} — rolled back",
+                    "{} affected {} rows, expected {} — {undone}",
                     d.sql
                         .split_whitespace()
                         .take(3)
@@ -1303,6 +1323,13 @@ async fn submit(
     }
     match result {
         Ok(()) => {
+            if savepoint {
+                session
+                    .driver
+                    .batch(&format!("RELEASE SAVEPOINT {SUBMIT_SAVEPOINT}"))
+                    .await
+                    .log_warn("RELEASE SAVEPOINT after a submit");
+            }
             if commit {
                 session
                     .driver
@@ -1314,16 +1341,36 @@ async fn submit(
             Ok(touched)
         }
         Err(e) => {
-            session
-                .driver
-                .batch("ROLLBACK")
-                .await
-                .log_warn("ROLLBACK of a failed submit");
-            session.in_tx = false;
+            // One statement per call (MySQL takes one at a time).
+            let back = savepoint
+                && session
+                    .driver
+                    .batch(&format!("ROLLBACK TO SAVEPOINT {SUBMIT_SAVEPOINT}"))
+                    .await
+                    .log_warn("ROLLBACK TO SAVEPOINT of a failed submit")
+                    .is_some();
+            if back {
+                session
+                    .driver
+                    .batch(&format!("RELEASE SAVEPOINT {SUBMIT_SAVEPOINT}"))
+                    .await
+                    .log_warn("RELEASE SAVEPOINT of a failed submit");
+            }
+            if !back {
+                session
+                    .driver
+                    .batch("ROLLBACK")
+                    .await
+                    .log_warn("ROLLBACK of a failed submit");
+                session.in_tx = false;
+            }
             Err((e, Some(current)))
         }
     }
 }
+
+/// Review #36: the savepoint a submit inside the user's transaction sets.
+const SUBMIT_SAVEPOINT: &str = "dbreak_submit";
 
 /// Rows per COPY chunk (one progress step).
 const COPY_CHUNK: usize = 5_000;
