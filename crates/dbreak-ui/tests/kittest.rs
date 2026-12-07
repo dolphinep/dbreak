@@ -118,3 +118,104 @@ fn segmented_control_switches_on_click() {
     h.run();
     assert_eq!(*h.state(), Density::Comfortable);
 }
+
+/// What the scroll test area saw last frame: (offset, max offset).
+#[derive(Default)]
+struct ScrollSeen {
+    firm: bool,
+    offsets: Vec<f32>,
+    max: f32,
+}
+
+fn trackpad(delta: egui::Vec2, source: egui::MouseWheelSource) -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta,
+        phase: egui::TouchPhase::Move,
+        source,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// Owner's report (cleanup round): two-finger scrolling in the grid flowed
+/// past the first / last column. With `firm_scrolling` a trackpad swipe
+/// and its momentum stop at both edges on every frame.
+#[test]
+fn firm_scrolling_stops_at_the_edges_of_the_content() {
+    let run = |firm: bool| {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(400.0, 200.0))
+            .build_ui_state(
+                |ui, s: &mut ScrollSeen| {
+                    if s.firm {
+                        widgets::firm_scrolling(ui);
+                    }
+                    let out = egui::ScrollArea::horizontal()
+                        .auto_shrink([false, false])
+                        .animated(false)
+                        .show(ui, |ui| {
+                            ui.allocate_exact_size(egui::vec2(2000.0, 100.0), egui::Sense::hover());
+                        });
+                    s.offsets.push(out.state.clamped_offset().x);
+                    // What the area really holds, rubber band included.
+                    let raw = out.state.clamped_offset().x + out.state.overscroll().x;
+                    s.offsets.push(raw);
+                    s.max = out.content_size.x - out.inner_rect.width();
+                },
+                ScrollSeen {
+                    firm,
+                    ..Default::default()
+                },
+            );
+        h.hover_at(egui::pos2(200.0, 50.0));
+        h.run();
+        // Swipe towards the start (content moves right), then the momentum.
+        for source in [
+            egui::MouseWheelSource::Trackpad,
+            egui::MouseWheelSource::Momentum,
+        ] {
+            for _ in 0..4 {
+                h.event(trackpad(egui::vec2(80.0, 0.0), source));
+                h.step();
+            }
+        }
+        // Then far past the end.
+        for source in [
+            egui::MouseWheelSource::Trackpad,
+            egui::MouseWheelSource::Momentum,
+        ] {
+            for _ in 0..8 {
+                h.event(trackpad(egui::vec2(-600.0, 0.0), source));
+                h.step();
+            }
+        }
+        let s = h.state();
+        (s.offsets.clone(), s.max)
+    };
+    let (offsets, max) = run(true);
+    assert!(max > 1000.0, "the content scrolls: {max}");
+    assert!(
+        offsets.iter().all(|&o| (0.0..=max + 0.01).contains(&o)),
+        "every frame inside [0, {max}]: {offsets:?}"
+    );
+    assert!(
+        (offsets.last().copied().unwrap_or(0.0) - max).abs() < 0.5,
+        "ends at the last column"
+    );
+    // egui's default rubber band is what the owner saw.
+    let (offsets, max) = run(false);
+    assert!(
+        offsets.iter().any(|&o| !(0.0..=max + 0.01).contains(&o)),
+        "the default rubber-bands past an edge: {offsets:?}"
+    );
+}
+
+#[test]
+fn clamp_scroll_keeps_the_offset_inside_the_content() {
+    assert_eq!(widgets::clamp_scroll(-12.0, 900.0, 300.0), 0.0);
+    assert_eq!(widgets::clamp_scroll(150.0, 900.0, 300.0), 150.0);
+    assert_eq!(widgets::clamp_scroll(800.0, 900.0, 300.0), 600.0);
+    // Content narrower than the viewport: nothing to scroll.
+    assert_eq!(widgets::clamp_scroll(40.0, 200.0, 300.0), 0.0);
+    assert_eq!(widgets::clamp_scroll(f32::NAN, 900.0, 300.0), 0.0);
+}

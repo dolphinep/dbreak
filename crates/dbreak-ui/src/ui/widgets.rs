@@ -132,6 +132,27 @@ pub fn toolbar_group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
+/// Scroll areas drawn into `ui` (and its children) stop hard at the edges
+/// of their content: no rubber band past the first / last row or column
+/// and no momentum carrying beyond them. egui 0.38 rubber-bands trackpad
+/// scrolling by default and leaves the offset unclamped while it does,
+/// which in the data grid read as the content "flowing" into empty space
+/// (owner's report, cleanup round). With the band off egui clamps the
+/// offset to `[0, content - viewport]` every frame, momentum phase included.
+pub fn firm_scrolling(ui: &mut Ui) {
+    ui.spacing_mut().scroll.kinetic.rubber_band = false;
+}
+
+/// A scroll offset clamped to `[0, content - viewport]` (0 when the content
+/// fits; a NaN offset becomes 0).
+pub fn clamp_scroll(offset: f32, content: f32, viewport: f32) -> f32 {
+    let max = (content - viewport).max(0.0);
+    if offset.is_nan() {
+        return 0.0;
+    }
+    offset.clamp(0.0, max)
+}
+
 /// Thin vertical divider between toolbar groups.
 pub fn vsep(ui: &mut Ui) {
     let p = pal(ui);

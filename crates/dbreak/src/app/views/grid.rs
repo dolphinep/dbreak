@@ -1741,7 +1741,14 @@ fn table_part(
     if rownum && !seen_widths.is_empty() {
         seen_widths.remove(0);
     }
-    (out.state.clamped_offset().y, seen_widths)
+    // The offset shared with the other half of a frozen grid: always inside
+    // the rows, so neither half is pushed past them next frame.
+    let y = w::clamp_scroll(
+        out.state.clamped_offset().y,
+        out.content_size.y,
+        out.inner_rect.height(),
+    );
+    (y, seen_widths)
 }
 
 /// Width of the `column | type` column of the transposed grid.
@@ -1963,6 +1970,9 @@ pub(super) fn grid(
     let Some(page) = t.page.as_ref() else {
         return out;
     };
+    // Cleanup round: two-finger scrolling stops at the first / last row and
+    // column (no rubber band, no momentum past the content).
+    w::firm_scrolling(ui);
     let p = pal(ui);
     // X6b: the taller of the two line boxes a cell can hold (values in
     // Plex Mono, text in the UI face), so text and number cells share one
