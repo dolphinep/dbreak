@@ -91,6 +91,8 @@ pub(super) struct Assistant {
     /// with the source settings they were built from (review #2: a change
     /// of AI privacy / access / connection builds a new one).
     pub ro_dbs: HashMap<String, (DataSource, Arc<dyn crate::mcp::tools::Db>)>,
+    /// X10: agent-CLI status in Settings → AI.
+    pub cli: cli_provider::CliUi,
 }
 
 /// Quick questions from elsewhere in the app.
@@ -161,11 +163,17 @@ impl DBreakApp {
                     tools: self.ai.openai_tools,
                 }))
             }
+            // X10: without tools here (inline edit, index advice); a chat
+            // question gets the per-run MCP server in `ai_send_as`.
+            ProviderKind::AgentCli => Ok(Box::new(self.ai_agent_cli()?)),
         }
     }
 
     /// Model shown in the header before anything is sent.
     fn ai_model_label(&self) -> String {
+        if self.ai_cli_run() {
+            return format!("{} · subscription", self.ai.cli.label());
+        }
         if self.ai_offline_demo() {
             return "demo (offline)".into();
         }
@@ -173,6 +181,7 @@ impl DBreakApp {
             ProviderKind::Claude => self.ai.claude_model.clone(),
             ProviderKind::Ollama => format!("ollama · {}", self.ai.ollama_model),
             ProviderKind::OpenAi => format!("openai-compatible · {}", self.ai.openai_model),
+            ProviderKind::AgentCli => format!("{} · subscription", self.ai.cli.label()),
         }
     }
 
@@ -282,6 +291,18 @@ impl DBreakApp {
         if !self.ai.agent_tools {
             return Err("tools off in Settings → Assistant".into());
         }
+        let (db, source) = self.ai_tool_target()?;
+        Ok(Arc::new(crate::mcp::agent::AgentTools { db, source }))
+    }
+
+    /// X9 (4) / X10: the read-only backend and source name the agent tools
+    /// are bound to, or why there are none.
+    pub(super) fn ai_tool_target(
+        &mut self,
+    ) -> Result<(Arc<dyn crate::mcp::tools::Db>, String), String> {
+        if !self.ai.agent_tools {
+            return Err("tools off in Settings → Assistant".into());
+        }
         let si = self
             .csrc(self.active)
             .ok_or("no data source for this console")?;
@@ -293,8 +314,7 @@ impl DBreakApp {
             return Err(format!("privacy of {} is nothing", s.ds.name));
         }
         let name = s.ds.name.clone();
-        let db = self.ro_db(si);
-        Ok(Arc::new(crate::mcp::agent::AgentTools { db, source: name }))
+        Ok((self.ro_db(si), name))
     }
 
     /// X9 (4): read-only sessions on source `si` (the MCP backend, with the
@@ -371,8 +391,24 @@ impl DBreakApp {
                 text: m.text.clone(),
             })
             .collect();
-        let provider = self.ai_provider();
+        // X10: an agent CLI runs its own loop with DBreak's tools over a
+        // per-run MCP server; DBreak's loop is not used for it.
+        let cli_run = self.ai_cli_run();
+        let mut cli_tools: Result<(), String> = Err(String::new());
+        let provider: Result<Box<dyn AiProvider>, String> = if cli_run {
+            match self.ai_agent_cli() {
+                Ok(c) => {
+                    let (c, t) = self.ai_cli_tools(c);
+                    cli_tools = t;
+                    Ok(Box::new(c))
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            self.ai_provider()
+        };
         let tools = match &provider {
+            _ if cli_run => Err(String::new()),
             Ok(p) if p.tools() == Some(false) => Err(format!("{} has no tool calling", p.label())),
             Ok(_) => self.ai_tools(),
             Err(_) => Err(String::new()),
@@ -381,12 +417,19 @@ impl DBreakApp {
             wsp::AiPrivacy::SchemaAndSamples => String::new(),
             pv => format!(" · privacy: {}", pv.label()),
         };
-        let chip = match &tools {
-            Ok(_) => format!("{}{privacy} · tools", built.chip()),
-            Err(why) if !why.is_empty() && self.ai.agent_tools => {
+        let chip = match (&tools, &cli_tools) {
+            (_, Ok(())) => format!("{}{privacy} · tools via MCP", built.chip()),
+            (_, Err(why)) if cli_run && why == "demo replay" => {
+                format!("{}{privacy} · tools via MCP (demo replay)", built.chip())
+            }
+            (_, Err(why)) if cli_run && !why.is_empty() && self.ai.agent_tools => {
                 format!("{}{privacy} · tools off: {why}", built.chip())
             }
-            Err(_) => format!("{}{privacy}", built.chip()),
+            (Ok(_), _) => format!("{}{privacy} · tools", built.chip()),
+            (Err(why), _) if !why.is_empty() && self.ai.agent_tools => {
+                format!("{}{privacy} · tools off: {why}", built.chip())
+            }
+            (Err(_), _) => format!("{}{privacy}", built.chip()),
         };
         let mut reply = Msg {
             role: Role::Assistant,
@@ -1033,6 +1076,8 @@ impl DBreakApp {
                 format!("{}  OpenAI-compatible", icon::PLUGS_CONNECTED),
             );
         });
+        // X10: the agent CLIs (the user's own subscription).
+        self.cli_picker(ui);
         ui.add_space(S1);
         match self.ai.provider {
             ProviderKind::Claude => {
@@ -1181,6 +1226,7 @@ impl DBreakApp {
                     "tool calling (turned off automatically when the server answers 400 about tools)",
                 );
             }
+            ProviderKind::AgentCli => self.cli_settings(ui),
         }
         ui.add_space(S1);
         ui.label(dim("System prompt (empty = built-in)"));

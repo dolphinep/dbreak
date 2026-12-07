@@ -47,6 +47,10 @@ pub enum ProviderKind {
     /// X9 (4): any `/v1/chat/completions` server (`"openai"` in settings).
     #[serde(rename = "openai")]
     OpenAi,
+    /// X10: the user's subscription through an official agent CLI
+    /// (`"agent-cli"`; which one is [`AiSettings::cli`]).
+    #[serde(rename = "agent-cli")]
+    AgentCli,
 }
 
 /// Assistant settings, saved in the workspace's `settings.json` (never the key).
@@ -72,6 +76,14 @@ pub struct AiSettings {
     pub openai_model: String,
     /// X9 (4): try tool calling there; turned off by a 400 about tools.
     pub openai_tools: bool,
+    /// X10: which agent CLI ([`ProviderKind::AgentCli`]).
+    pub cli: agent_cli::CliKind,
+    /// X10: program path per CLI id (`claude-code`, …), when not on PATH.
+    pub cli_programs: std::collections::BTreeMap<String, String>,
+    /// X10: the user read the warning and switched Gemini CLI on.
+    pub cli_gemini: bool,
+    /// X10: seconds one question may take.
+    pub cli_timeout_s: u64,
 }
 
 impl Default for AiSettings {
@@ -89,6 +101,10 @@ impl Default for AiSettings {
             openai_url: String::new(),
             openai_model: String::new(),
             openai_tools: true,
+            cli: agent_cli::CliKind::ClaudeCode,
+            cli_programs: Default::default(),
+            cli_gemini: false,
+            cli_timeout_s: agent_cli::DEFAULT_TIMEOUT_S,
         }
     }
 }
@@ -517,6 +533,24 @@ mod tests {
                 Segment::Text("Bye".into()),
             ]
         );
+    }
+
+    #[test]
+    fn agent_cli_settings_round_trip_and_default_off() {
+        let s = AiSettings {
+            provider: ProviderKind::AgentCli,
+            cli: agent_cli::CliKind::Codex,
+            ..Default::default()
+        };
+        let j = serde_json::to_string(&s).unwrap();
+        assert!(j.contains("\"provider\":\"agent-cli\""), "{j}");
+        assert!(j.contains("\"cli\":\"codex\""), "{j}");
+        let back: AiSettings = serde_json::from_str(&j).unwrap();
+        assert_eq!(back, s);
+        // Older settings files: Claude Code picked, Gemini off.
+        let old: AiSettings = serde_json::from_str("{\"provider\":\"claude\"}").unwrap();
+        assert_eq!(old.cli, agent_cli::CliKind::ClaudeCode);
+        assert!(!old.cli_gemini);
     }
 
     #[test]

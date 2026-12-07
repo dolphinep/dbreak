@@ -33,6 +33,8 @@ mod appearance;
 mod assistant;
 #[path = "views/chart.rs"]
 mod chart;
+#[path = "views/cli_provider.rs"]
+mod cli_provider;
 #[path = "views/commit_preview.rs"]
 mod commit_preview;
 #[path = "views/compare.rs"]

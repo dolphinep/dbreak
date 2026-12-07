@@ -174,6 +174,12 @@ const SHOTS: &[Shot] = &[
         &[("DBREAK_WINDOW", "1440x960")],
     ),
     s("settings-ai", "v6-settings", PG),
+    // X10 agent CLIs (fake CLI scripts replaying recorded streams)
+    env(
+        s("assistant-cli", "x10-assistant-cli", PG),
+        &[("DBREAK_WINDOW", "1440x960")],
+    ),
+    s("settings-ai-cli", "x10-settings-ai-cli", PG),
     // W1
     s("highlight", "w1-highlight", PG),
     s("confirm", "w1-confirm", PG),
