@@ -16,9 +16,9 @@ the fix or by a run against the demo databases.
 |---|---|---|---|
 | High | 6 | 6 | 0 |
 | Medium | 12 | 12 | 0 |
-| Low | 18 | 5 | 13 |
-| Nit | 3 | 0 | 3 |
-| **Total** | **39** | **23** | **16** |
+| Low | 18 | 18 | 0 |
+| Nit | 3 | 3 | 0 |
+| **Total** | **39** | **39** | **0** |
 
 Fix commits: `0334686` (#1 – #6, #12 – #14), `9edc155` (#8), `285f606`
 (#9), `3a03f7f` (#10, #15, #21), `81308ec` (#11, #16), `4683d7e` (#17 –
@@ -26,6 +26,15 @@ Fix commits: `0334686` (#1 – #6, #12 – #14), `9edc155` (#8), `285f606`
 Follow-up (same day, owner decisions): `f6bcc5c` (#22), `97b4c0c` and the
 live-test commit (#23); tests 594 → 602 passing, 23 → 24 ignored (one new
 live test, `ssh_control_master_live`, run green against a throwaway sshd).
+
+Cleanup round (same day): the 16 open findings fixed in `19c6cb2` (#24 –
+#26, #33, #34), `37f1a7b` (#35), `df7d9ce` (#27 – #30, #36, #37),
+`37e6603` (#32), `f986f4d` (#7, #31) and `cdeb00a` (#38); none was closed
+as "won't fix". The same round fixed three bugs from the owner's hand test
+(`89656fe` Revert all crash, `aa774f7` trackpad overscroll, `85a6f48`
+input text centring) and a flaky system-ssh test (`8619635`). Tests 602 →
+625 passing, 24 → 25 ignored (one new live test,
+`pg_live_failed_submit_inside_a_transaction_keeps_it_usable`).
 
 ## Findings
 
@@ -37,7 +46,7 @@ live test, `ssh_control_master_live`, run green against a throwaway sshd).
 | 4 | high | AI privacy | `schema://<source>` MCP resources skip the privacy gate: a `nothing` source's schema is listed and readable | fixed `0334686` (tested) |
 | 5 | medium | AI privacy | `schema_only` filters only successful results: `select cast(ssn as int) …` returns `invalid input syntax …: "123-45-6789"`; the chat context also sent the last error under `nothing` / `schema_only` | fixed `0334686` (tested) |
 | 6 | medium | AI / MCP | `read_text('~/.ssh/id_rsa')`, `from '~/.aws/credentials'` (DuckDB), `load_file()` (MySQL), `pg_read_file()` pass as reads; with rows allowed the file goes to the model provider | fixed `0334686` (tested) |
-| 7 | low | AI | The token budget is checked before a step, so one more request always carries the last (large) tool results | open — now bounded by #8 |
+| 7 | low | AI | The token budget is checked before a step, so one more request always carries the last (large) tool results | fixed `f986f4d` (tested): the budget is checked against an estimate of the next request (last step + tool results at 4 characters a token) before it is sent |
 | 8 | medium | AI | Streamed `index` from the server sizes a `Vec` (`1e15` → abort; Claude parser loops); tool results go to the model unbounded (1000 rows × wide text) | fixed `9edc155` (tested): index ≤ 256, tool result ≤ 32,000 chars |
 | 9 | low | MCP | A proposal file whose `id` is `../../x` makes Apply / Discard write outside `proposals/` | fixed `285f606` (tested) |
 | 10 | high | data | Explorer Fetch more by keyset joins the free-text filter and the keyset predicate bare: `a or b and (id > 500)` re-reads every `a` row on each Fetch more | fixed `3a03f7f` (tested) |
@@ -54,21 +63,21 @@ live test, `ssh_control_master_live`, run green against a throwaway sshd).
 | 21 | medium | grid | NaN in a numeric column compares `Equal` to everything: not a total order, which Rust's sort may panic on (typed float lanes keep `NaN`) | fixed `3a03f7f` (tested): `total_cmp` |
 | 22 | medium | ssh | System ssh: `free_port` releases the port, ssh binds `-L` only after login; another local process can take the port meanwhile and the probe accepts it (`ssh_system.rs:233`, `:330`) | fixed `f6bcc5c` (tested, fake ssh), owner's option b: a bind failure (ssh exits, stderr `bind` / `Address already in use` / `cannot listen` / master refused) retries on a new free port, 3 attempts; other failures are not retried. Left: a foreign listener that wins the race *and* answers before ssh exits is still accepted (PLAN follow-up) |
 | 23 | medium | ssh | With `ControlMaster auto` + `ControlPersist` in `~/.ssh/config` the forward lives in the master and outlives the session (suspected from OpenSSH behaviour; `docs/SSH.md` says the user's ControlMaster applies) | fixed `97b4c0c` + live-test commit (tested live, throwaway sshd), owner's option C: `-o ControlMaster=no` always, an existing master is used and `ssh -O cancel -L …` removes the forward on disconnect; setting `ssh.use_control_master` (off = `ControlPath=none`). Confirmed: a killed client's forward stays in the master. Also found: with stdin closed the client exits 0 once the master holds the forward, which DBreak reported as "ssh exited without a message" — now a working tunnel |
-| 24 | low | secrets | Password-command timeout kills `sh` only; a grandchild (`aws sso`, `op`) keeps the pipes, the two reader threads never end (`command.rs:221`) | open: `process_group(0)` + kill the group |
-| 25 | low | secrets | Windows `cmd /C`: std quoting turns `"` into `\"`, which cmd does not unescape (`command.rs:197`) | open: `CommandExt::raw_arg` (untested on Windows, see PLAN) |
-| 26 | nit | secrets | `'%HOSTNAME%'` inside single quotes becomes the literal `"$DBREAK_HOSTNAME"` | open: document "use double quotes" |
-| 27 | low | grid | Partial submit patches cells but keeps the old `ctid` of updated rows on PG tables without a PK; a later edit keys on a dead tuple (usually 0 rows → rolled back) | open: reload rows keyed by `ctid` after a submit |
-| 28 | low | SQLite | Keyset on a typeless PK column compares with a text literal (`id > '500'`), which a no-affinity column does not convert | open |
-| 29 | low | DuckDB | `copy (…) to 'file'` with any word `stdout` in it classifies as a read (the exception is PostgreSQL's `TO STDOUT`) | open: make the exception PostgreSQL-only |
-| 30 | low | DuckDB | Registry entry leaks when `try_clone` fails after `open_base` (`duckdb.rs:106`) | open |
-| 31 | low | AI privacy | `schema_only` keeps `row_count` (a yes/no oracle per query) and DuckDB `PIVOT` turns values into column names | open: inherent to "columns + count"; document |
-| 32 | low | proposals | Confirmed Apply re-reads the proposal from disk (SQL may differ from the dialog; it is re-classified); the stored `kind` still decides `transactional` and the DML/DDL section | open: carry the confirmed SQL in `ConfirmWhat::ApplyProposal`, derive kind again |
-| 33 | nit | secrets | Queued writes dropped when one fails during unlock; master-password prompt buffers not zeroized; no `SSH_AUTH_SOCK` / `GNUPGHOME` for password commands (breaks `pass` on Linux) | open |
-| 34 | low | secrets | Two app instances: last `secrets.enc` write wins (no lock, no re-read + merge) | open (corruption part fixed in #19) |
-| 35 | nit | AI | OpenAI parser appends the tool name on every chunk that repeats it | open |
-| 36 | low | grid | A row-count mismatch in Submit issues a full ROLLBACK, discarding earlier uncommitted console work in the same transaction (predates X9) | open: savepoint around the submit inside a user transaction |
-| 37 | low | access modes | PostgreSQL `E'\''` strings are still split / classified wrongly (#13 fixed the MySQL readings only) | open |
-| 38 | low | tests | Live tests return early (a pass) when `DBREAK_TEST_*` is unset; `cargo xtask live` always sets them, plain `--ignored` runs show "ok" | open: print `SKIP` in the test name or fail when `DBREAK_LIVE=1` |
+| 24 | low | secrets | Password-command timeout kills `sh` only; a grandchild (`aws sso`, `op`) keeps the pipes, the two reader threads never end (`command.rs:221`) | fixed `19c6cb2` (tested): the command runs in its own process group (`process_group(0)`), a timeout kills the group |
+| 25 | low | secrets | Windows `cmd /C`: std quoting turns `"` into `\"`, which cmd does not unescape (`command.rs:197`) | fixed `19c6cb2`: `cmd /C` + `raw_arg` (compiles for Windows; not run on Windows, see PLAN) |
+| 26 | nit | secrets | `'%HOSTNAME%'` inside single quotes becomes the literal `"$DBREAK_HOSTNAME"` | fixed `19c6cb2` (tested): a placeholder inside single quotes is refused with "use double quotes"; `docs/SECRETS.md` |
+| 27 | low | grid | Partial submit patches cells but keeps the old `ctid` of updated rows on PG tables without a PK; a later edit keys on a dead tuple (usually 0 rows → rolled back) | fixed `df7d9ce` (tested): updated rows get a NULL `ctid` after a partial submit; editing such a row asks for a reload instead of keying on a dead tuple |
+| 28 | low | SQLite | Keyset on a typeless PK column compares with a text literal (`id > '500'`), which a no-affinity column does not convert | fixed `df7d9ce` (tested): a typeless / `blob` / `any` key column whose value is a plain number gets a number literal |
+| 29 | low | DuckDB | `copy (…) to 'file'` with any word `stdout` in it classifies as a read (the exception is PostgreSQL's `TO STDOUT`) | fixed `df7d9ce` (tested): only `to stdout` (two words) keeps COPY a read; DuckDB `copy` is always DML |
+| 30 | low | DuckDB | Registry entry leaks when `try_clone` fails after `open_base` (`duckdb.rs:106`) | fixed `df7d9ce` (tested): `checkout` removes the instance it opened when the clone fails |
+| 31 | low | AI privacy | `schema_only` keeps `row_count` (a yes/no oracle per query) and DuckDB `PIVOT` turns values into column names | fixed `f986f4d` (tested): `schema_only` drops `row_count` / `truncated`; a statement with `PIVOT` also withholds its column names (`column_count`, `columns_withheld`) |
+| 32 | low | proposals | Confirmed Apply re-reads the proposal from disk (SQL may differ from the dialog; it is re-classified); the stored `kind` still decides `transactional` and the DML/DDL section | fixed `37e6603` (tested): `ConfirmWhat::ApplyProposal` carries the confirmed statements; transaction and DML / DDL are derived from them again |
+| 33 | nit | secrets | Queued writes dropped when one fails during unlock; master-password prompt buffers not zeroized; no `SSH_AUTH_SOCK` / `GNUPGHOME` for password commands (breaks `pass` on Linux) | fixed `19c6cb2` (tested): a failed write on unlock keeps the queue; the master-password prompt zeroizes on drop; `SSH_AUTH_SOCK`, `GNUPGHOME`, `XDG_RUNTIME_DIR`, `PASSWORD_STORE_DIR` pass through |
+| 34 | low | secrets | Two app instances: last `secrets.enc` write wins (no lock, no re-read + merge) | fixed `19c6cb2` (tested): writes take an exclusive lock on `secrets.enc.lock`, re-read the file and merge before saving |
+| 35 | nit | AI | OpenAI parser appends the tool name on every chunk that repeats it | fixed `37f1a7b` (tested): a name chunk that starts with the name so far replaces it |
+| 36 | low | grid | A row-count mismatch in Submit issues a full ROLLBACK, discarding earlier uncommitted console work in the same transaction (predates X9) | fixed `df7d9ce` (tested, SQLite + live PG): inside a user transaction the submit runs under `SAVEPOINT dbreak_submit` and a failure rolls back to it; the transaction goes on |
+| 37 | low | access modes | PostgreSQL `E'\''` strings are still split / classified wrongly (#13 fixed the MySQL readings only) | fixed `df7d9ce` (tested): `E'…'` strings honour backslash escapes in `split` and the classifier |
+| 38 | low | tests | Live tests return early (a pass) when `DBREAK_TEST_*` is unset; `cargo xtask live` always sets them, plain `--ignored` runs show "ok" | fixed `cdeb00a` (tested): `env::live_var` prints `SKIPPED: …`; with `DBREAK_LIVE=1` (`cargo xtask live` sets it) a missing variable fails |
 | 39 | low | shots | Shot `v5-mysql` always timed out (the X7 follow-up "timeout in debug"): the demo explains the console text, the default `select * from menu` has no table in the MySQL demo, the plan never comes (`xtask/src/main.rs:138`) | fixed in the docs commit: the shot sets `DBREAK_EDITOR` to the join of the published shot; it now renders in ~10 s |
 
 Checked and fine (no finding): no unclicked write path (agent, MCP,
@@ -151,3 +160,20 @@ databases from `demo/up.sh`, `demo/sqlite.sh`, `demo/mysql.sh`:
 
 Not run: the SSH live test (needs a throwaway sshd), CI on GitHub,
 Windows (#25), `cargo xtask dist`.
+
+### Cleanup round (7 Dec 2026)
+
+* `cargo xtask check`: green, **625 passed / 0 failed / 25 ignored**;
+  `cargo xtask crate-graph`: layering ok; `cargo deny check`: advisories,
+  bans, licenses, sources ok (duplicate-version warnings only).
+* `cargo xtask live` (sets `DBREAK_LIVE=1` now): sqlite 1, duckdb 1 (driver
+  feature), pg 8, mysql 4 passed, 0 failed; every capability row `ok`, the
+  type rows an engine lacks `SKIP`. No `SKIPPED:` line.
+* `cargo xtask shots --debug --run --all`: all 101 shots rendered (exit 0);
+  `c1-find-in-result` and `v2-filter` checked by eye (text centred in the
+  Find / WHERE boxes, the `DemoStep` walk still reaches its shot).
+* `cargo build --release -p dbreak` (default features, no DuckDB):
+  `target/release/dbreak` **62.4 MB** (62,364,592 bytes).
+
+Not run: the SSH live tests (no throwaway sshd), Windows (#25), CI on
+GitHub.

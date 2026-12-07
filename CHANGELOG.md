@@ -9,6 +9,60 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### Cleanup round after the X8 – X9 review (7 Dec 2026)
+
+Three bugs the owner hit, the 16 review findings left open
+(`docs/REVIEW-X9.md`: all 39 now fixed) and four PLAN follow-ups.
+
+#### Fixed (owner's hand test)
+- Grid: **Revert all** crashed the app (`index out of bounds: the len is 0
+  but the index is 0` in the cell painter): the view order was taken before
+  the toolbar reverted the staged inserts, so the same frame drew a row that
+  no longer existed. The order is taken after the toolbar now, and Revert
+  all clears every row-bound state (selection, editor, viewer, record
+  edit, preview) that pointed past the page.
+- Grid: two-finger (trackpad) scrolling overshot the first / last row and
+  column and bounced back; egui's rubber band is off for the grid and the
+  offset is clamped to the content.
+- Find in page / WHERE box: the placeholder and text sat high in the line;
+  single-line inputs centre their text (`bare_input`, `INPUT_H`). New demo
+  `find-in-result` → `c1-find-in-result.png`.
+
+#### Fixed (review findings)
+- Secrets: a password command runs in its own process group and a timeout
+  kills the whole group (#24); Windows uses `cmd /C` with `raw_arg` (#25,
+  not run on Windows); `'%HOST%'` in single quotes is refused with a hint
+  (#26); `SSH_AUTH_SOCK`, `GNUPGHOME`, `XDG_RUNTIME_DIR`,
+  `PASSWORD_STORE_DIR` reach the command, a failed write during unlock
+  keeps the queue, the master-password prompt is zeroized (#33); two app
+  instances merge their `secrets.enc` writes under a lock file (#34).
+- Grid: after a partial submit a PostgreSQL row without a primary key asks
+  for a reload before it can be edited again (its `ctid` changed) (#27); a
+  failed submit inside a transaction rolls back to `SAVEPOINT
+  dbreak_submit` and keeps the transaction (#36).
+- SQLite keyset on a typeless key uses number literals (#28); DuckDB `copy
+  … to 'file'` is a write whatever words follow (#29); a DuckDB instance is
+  dropped from the registry when its first clone fails (#30); PostgreSQL
+  `E'\''` strings split and classify correctly (#37).
+- AI privacy `schema_only`: no row count and no `truncated` flag in
+  `run_query` results, and no column names for a `PIVOT` (#31). The token
+  budget is checked against the next request before it is sent (#7).
+- Proposals: Apply runs exactly the statements the confirmation showed
+  (#32). OpenAI-compatible streams that repeat the tool name keep it once
+  (#35).
+- Tests: a live test without its `DBREAK_TEST_*` prints `SKIPPED: …`;
+  `cargo xtask live` sets `DBREAK_LIVE=1`, under which it fails (#38).
+- System ssh: a forward handed to a ControlMaster gets a second to start
+  listening (a flaky test).
+
+#### Changed
+- `dbreak --mcp` reads `ssh.use_control_master` from the workspace's
+  `settings.json`.
+- `dbreak-driver` has its own `DriverError` (thiserror) instead of anyhow;
+  demo runs walk a `DemoStep` enum instead of a bare `u8`; the app can be
+  built in memory on any egui context (`new_with`), used by a kittest of the
+  whole Settings tab.
+
 ### Review round: X8 – X9 (7 Dec 2026)
 
 #### Fixed (follow-up, owner decisions on #22 / #23)

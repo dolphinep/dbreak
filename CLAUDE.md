@@ -276,6 +276,8 @@ never auto-installed, read-only refused driver-side), `dialect/duckdb.rs`, `data
 never silent); `cargo xtask live [--engine …] [--no-start]`. Test connection = `driver::test_connection_stages`.
 Demos `source-ssh` (→ `x9-source-ssh.png`, nothing connects) and `duckdb-file` (`demo/data/cafe-sales.csv` +
 `cafe-menu.parquet` → `x9-duckdb-file.png`, files only read).
+Cleanup round (7 Dec): demo `find-in-result` (public.menu, filter `id < 40`, Find in page open → `c1-find-in-result.png`,
+read-only; the shot for the centred single-line inputs).
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no
