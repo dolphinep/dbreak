@@ -9,6 +9,12 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### Whole-project review (7 Dec 2026)
+
+- `docs/REVIEW-FULL.md`: two-axis review (Standards / Spec) of the whole
+  tree at `51bf55b`: 9 hard standard violations, 14 smells, 12 spec
+  findings, all open, plus the release-readiness notes.
+
 ### X11 — responsive dock leaf toolbars + top-bar Assistant toggle (7 Dec 2026)
 
 #### Changed
