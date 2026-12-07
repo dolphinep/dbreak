@@ -280,6 +280,17 @@ const SHOTS: &[Shot] = &[
     // CSV + Parquet opened as DuckDB tables (files only read)
     s("source-ssh", "x9-source-ssh", PG),
     s("duckdb-file", "x9-duckdb-file", "demo/data (in the repo)"),
+    // X11: toolbars of a narrow leaf beside the docked Assistant (console
+    // with its result under the editor; an explorer table at the minimum
+    // window width); read-only, Fake provider
+    env(
+        s("narrow", "x11-narrow-console", PG),
+        &[("DBREAK_WINDOW", "1100x700"), ("DBREAK_RESULTS", "inline")],
+    ),
+    env(
+        s("narrow-table", "x11-narrow-900", PG),
+        &[("DBREAK_WINDOW", "900x650")],
+    ),
     // Cleanup round: the Find-in-result bar (placeholder) under the WHERE box
     s("find-in-result", "c1-find-in-result", PG),
     // X6b: the three UI fonts on the same table

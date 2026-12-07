@@ -70,6 +70,8 @@ pub(super) const MODES: &[&str] = &[
     "more-available",
     "multicursor",
     "mysql",
+    "narrow",
+    "narrow-table",
     "newrow",
     "palette",
     "password-prompt",
@@ -445,6 +447,13 @@ impl DBreakApp {
                 | "proposal-preview"
         ) {
             self.x9_demo(&mode);
+            ctx.request_repaint();
+            return;
+        }
+        // X11 "narrow" / "narrow-table": the Assistant docked right of a
+        // narrow console / table leaf (read-only; Fake provider).
+        if matches!(mode.as_str(), "narrow" | "narrow-table") {
+            self.narrow_demo(&mode);
             ctx.request_repaint();
             return;
         }
@@ -1384,6 +1393,54 @@ impl DBreakApp {
     /// `more-available`: a 10,000,000-row generate_series cut at 500 rows.
     /// `proposal-preview`: an AI proposal (one index, one UPDATE) queued in
     /// the memory store and opened for review; nothing is applied.
+    /// X11: the toolbars of a narrow dock leaf next to the docked
+    /// Assistant. `narrow`: a console with a streamed result under the
+    /// editor (shoot with `DBREAK_RESULTS=inline`) while the Assistant
+    /// answers a question (Fake provider). `narrow-table`: public.orders
+    /// from the explorer (LIMIT chip, Data | Structure, pager) with the
+    /// filter bar open. Nothing is written.
+    fn narrow_demo(&mut self, mode: &str) {
+        let reply_done =
+            |a: &Assistant| a.job.is_none() && a.messages.last().is_some_and(|m| m.sql.is_some());
+        match (mode, self.demo_state) {
+            ("narrow", DemoStep::Start)
+                if !self.tables().is_empty() && self.consoles[self.active].connected =>
+            {
+                self.show_assistant = true;
+                self.tool_collapse = Some(Some(true));
+                let c = &mut self.consoles[self.active];
+                c.editor =
+                    "-- every order, newest first\nselect * from orders order by id desc;\n".into();
+                c.cursor = Some(40..40);
+                self.execute_at_caret();
+                self.ai_send(
+                    "Top 5 menu items by quantity sold in the last 7 days, with revenue".into(),
+                );
+                self.demo_state = DemoStep::Step(1);
+            }
+            ("narrow", DemoStep::Step(1))
+                if self.demo_ready_tab().is_some() && reply_done(&self.assistant) =>
+            {
+                self.demo_state = DemoStep::Ready;
+            }
+            ("narrow-table", DemoStep::Start) if !self.tables().is_empty() => {
+                self.show_assistant = true;
+                self.tool_collapse = Some(Some(true));
+                self.open_table("public".into(), "orders".into());
+                self.demo_state = DemoStep::Step(1);
+            }
+            ("narrow-table", DemoStep::Step(1)) => {
+                if let Some(i) = self.demo_ready_tab() {
+                    let t = &mut self.consoles[self.active].tabs[i];
+                    t.filter_open = true;
+                    t.selected = Some((2, 1));
+                    self.demo_state = DemoStep::Ready;
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn x9_demo(&mut self, mode: &str) {
         let ready = |app: &Self| {
             app.consoles[app.active]

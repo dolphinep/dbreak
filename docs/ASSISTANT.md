@@ -11,6 +11,11 @@ The model may *read* through a fixed set of read-only tools and may
 reaches the database until the user presses Apply (through the prod guard
 and the confirmation dialog).
 
+**Opening it:** the sparkle toggle in the top bar, right next to the theme
+switch (since X11; it used to sit in the activity bar), ⌘⇧I, or "Assistant"
+in the command palette. The chat docks on the right of the window; turning
+it on puts the cursor in its input. Inline edit stays on ⌘I in the console.
+
 ## Providers
 
 Settings → AI → Provider.

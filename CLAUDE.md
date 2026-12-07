@@ -289,6 +289,13 @@ keychain entries, never set `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` / `O
 `claude auth status` output has an e-mail: read only `loggedIn` / `authMethod`.** Tests and demos never start a real CLI: fixtures in
 `crates/dbreak-ai/tests/fixtures/` + a fake script. Demos `assistant-cli` (fake `claude` in `$TMPDIR/dbreak-demo-cli/` replays the
 fixture, no server → `x10-assistant-cli.png`) and `settings-ai-cli` (→ `x10-settings-ai-cli.png`).
+**X11 responsive leaf toolbars:** every toolbar row inside a dock leaf goes through `dbreak_ui::ui::fit::row(ui, id, sig,
+levels, row_h, Place::Edge|Follow, |ui, side, fit| …)` — the caller maps a level to what it drops (`ResultsBar::at`,
+`ConsoleBar::at`, pager `parts`), moved items go into the row's ⋯ menu, wrap is the last resort; never a horizontal scroll and
+never a plain `ui.horizontal` that can widen the leaf. `sig` = a few values (counts as digit counts), not text. `fit::install`
+raises `max_passes`. The Assistant toggle lives in the top bar beside the theme switch (activity bar has no Assistant).
+Demos `narrow` (1100×700, `DBREAK_RESULTS=inline` → `x11-narrow-console.png`) and `narrow-table` (900×650 →
+`x11-narrow-900.png`); a screenshot window must be frontmost (eframe skips UI passes for occluded windows).
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no

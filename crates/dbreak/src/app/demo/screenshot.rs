@@ -114,6 +114,8 @@ impl DBreakApp {
                         "export-ask",
                         "more-available",
                         "proposal-preview",
+                        "narrow",
+                        "narrow-table",
                     ]
                     .contains(&m) =>
             {

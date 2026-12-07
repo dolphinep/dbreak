@@ -9,6 +9,44 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X11 — responsive dock leaf toolbars + top-bar Assistant toggle (7 Dec 2026)
+
+#### Changed
+- Toolbar rows inside a dock leaf now fit the leaf down to about 360 px
+  and are clipped to it (`dbreak-ui` `ui::fit::row`): each row measures
+  its left and right groups per *collapse level* (kept in the egui
+  context, shared by rows of the same content), picks the first level
+  that fits, and only wraps its right group onto a second row when even
+  the last level does not fit. A level that does not fit is re-laid out
+  unseen in the same frame (`request_discard`). Wide leaves look exactly
+  as before.
+- Results toolbar, collapse order: view-switch labels → chips shortened
+  (`ⓘ LIMIT n`, paging note hidden) → toggle labels off, chips icon-only,
+  timer + status into ⋯ → Columns / Export into ⋯ → view switch into ⋯ →
+  Reload / Find / Filter row / Revert / Preview into ⋯ → wrap. "LIMIT n
+  added by DBreak" stays one click away on the chip (with the statement
+  sent and Copy).
+- Console toolbar, collapse order: key hints → `?` → chip words →
+  button labels (Auto/Manual becomes one flip button) → New console,
+  notebook, Edit and Explain analyze into ⋯ → Explain into ⋯ (narrower
+  source picker) → wrap the source picker + chips onto row 2.
+- Pager: estimate → page n of m → count → chip labels → captions → Fetch
+  more label → go-to row and rows-per-page into a ⋯ popup → first / last
+  → "of N" (into the range tooltip). Filter bar, Find in page and the
+  Structure tab toolbar shrink their inputs / labels to the leaf.
+- Assistant panel header, footer note, tool cards and usage line stay
+  inside the panel at any width; the status bar drops its right-hand
+  notes (and moves the connection string into a tooltip) when narrow.
+- The Assistant toggle moved from the activity bar to the top bar, next
+  to the theme switch (sparkle icon; turning it on focuses the input).
+  ⌘⇧I, the palette entry and the right-hand docking are unchanged.
+
+#### Added
+- Demos `narrow` (1100×700, results inline, Assistant open) and
+  `narrow-table` (900×650, table + filter bar + Assistant) →
+  `x11-narrow-console.png`, `x11-narrow-900.png`.
+- Unit tests for the level picker and the per-toolbar level tables.
+
 ### X10 — Assistant on your subscription through an agent CLI (7 Dec 2026)
 
 #### Added
