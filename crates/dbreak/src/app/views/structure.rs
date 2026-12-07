@@ -44,10 +44,17 @@ struct Out {
 pub(super) const TOOLBAR_ROW_H: f32 = 28.0;
 
 /// X6b: the compact `Data | Structure` toggle at the left of a table tab's
-/// toolbar row. True when it changed.
-pub(super) fn view_toggle(ui: &mut egui::Ui, view: &mut View) -> bool {
-    let data = format!("{} Data", icon::ROWS);
-    let structure = format!("{} Structure", icon::BLUEPRINT);
+/// toolbar row. True when it changed. X11: `labels` false = icons only
+/// (narrow leaves; the names stay in the tooltips).
+pub(super) fn view_toggle(ui: &mut egui::Ui, view: &mut View, labels: bool) -> bool {
+    let (data, structure) = if labels {
+        (
+            format!("{} Data", icon::ROWS),
+            format!("{} Structure", icon::BLUEPRINT),
+        )
+    } else {
+        (icon::ROWS.to_owned(), icon::BLUEPRINT.to_owned())
+    };
     w::segmented(
         ui,
         view,
@@ -126,15 +133,24 @@ impl DBreakApp {
                 bottom: S1 as i8,
             })
             .show(ui, |ui| {
+                // X11: fits the leaf: the hint is elided first (its full
+                // text on hover), the toggle drops its labels when narrow.
                 ui.horizontal(|ui| {
                     ui.set_height(TOOLBAR_ROW_H);
-                    view_toggle(ui, &mut view);
+                    view_toggle(ui, &mut view, ui.available_width() > 240.0);
                     ui.add_space(S2);
-                    ui.label(
-                        RichText::new("edits only grow the Pending DDL; nothing runs until Apply")
-                            .size(FS_SMALL)
-                            .color(p.text_faint),
-                    );
+                    if ui.available_width() > 60.0 {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "edits only grow the Pending DDL; nothing runs until Apply",
+                                )
+                                .size(FS_SMALL)
+                                .color(p.text_faint),
+                            )
+                            .truncate(),
+                        );
+                    }
                 });
             });
         self.consoles[ci].tabs[active].view = view;

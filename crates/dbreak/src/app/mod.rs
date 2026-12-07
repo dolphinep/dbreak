@@ -436,6 +436,7 @@ impl DBreakApp {
         persist: bool,
     ) -> Self {
         crate::ui::fonts::install(egui_ctx, Default::default());
+        crate::ui::fit::install(egui_ctx);
         bench::phase("fonts");
         let ws_dir = if persist {
             wsp::config_root().map(|root| {

@@ -161,6 +161,8 @@ pub(super) fn filter_bar(
         });
         if server && let Source::Table { filter, .. } = &mut t.source {
             let has = !filter.trim().is_empty();
+            // X11: the WHERE box narrows with the leaf (never past its edge).
+            let where_w = (room(ui) - 72.0).clamp(80.0, 260.0);
             egui::Frame::new()
                 .fill(p.bg)
                 .stroke(egui::Stroke::new(
@@ -188,7 +190,7 @@ pub(super) fn filter_bar(
                             out.where_enter_eaten = true;
                             accept_into(&ctx, id, filter, item);
                         }
-                        let output = w::bare_input(filter, &placeholder, 260.0)
+                        let output = w::bare_input(filter, &placeholder, where_w)
                             .id(id)
                             .font(TextStyle::Monospace)
                             .show(ui);
@@ -489,6 +491,9 @@ pub(super) fn find_bar(ui: &mut egui::Ui, t: &mut ResultTab, matches: usize) -> 
     };
     moved |= std::mem::take(&mut f.jump);
     ui.horizontal(|ui| {
+        // X11: the box narrows with the leaf; the note goes when it no
+        // longer fits (it is in the box's tooltip).
+        let input_w = (ui.available_width() - 190.0).clamp(80.0, 220.0);
         egui::Frame::new()
             .fill(p.bg)
             .stroke(egui::Stroke::new(1.0, p.yolk))
@@ -498,7 +503,9 @@ pub(super) fn find_bar(ui: &mut egui::Ui, t: &mut ResultTab, matches: usize) -> 
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(icon::MAGNIFYING_GLASS).color(p.yolk_text));
                     let before = f.text.clone();
-                    let r = ui.add(w::bare_input(&mut f.text, "find in page", 220.0));
+                    let r = ui
+                        .add(w::bare_input(&mut f.text, "find in page", input_w))
+                        .on_hover_text("find in this page only");
                     if f.focus {
                         r.request_focus();
                         f.focus = false;
@@ -549,11 +556,13 @@ pub(super) fn find_bar(ui: &mut egui::Ui, t: &mut ResultTab, matches: usize) -> 
         if w::icon_button(ui, icon::X, "close (Esc)").clicked() {
             close = true;
         }
-        ui.label(
-            RichText::new("this page only")
-                .size(FS_SMALL)
-                .color(p.text_faint),
-        );
+        if ui.available_width() > 90.0 {
+            ui.label(
+                RichText::new("this page only")
+                    .size(FS_SMALL)
+                    .color(p.text_faint),
+            );
+        }
     });
     if close {
         t.find = None;
@@ -840,25 +849,34 @@ pub(super) fn pager(
             width(&format!("{}  {more}", icon::ARROW_LINE_DOWN), body) + pad + gap,
             icon_btn,
         ),
+        // X11 (narrow leaves): 8, 9: the go-to-row field and the rows per
+        // page picker move behind one button (its popup has both);
+        // 10: first / last page go (previous / next stay).
+        opt(64.0 + gap, icon_btn),
+        opt(88.0 + gap, 0.0),
+        opt(2.0 * 28.0, 0.0),
+        // 11: "of 2,503" (the range keeps it in its tooltip).
+        opt(width(&of, mono.clone()) + gap, 0.0),
     ];
-    let fixed = 4.0 * 28.0 + 8.0 // first / prev / next / last
+    let fixed = 2.0 * 28.0 + 8.0 // prev / next
         + gap
         + width(&range, mono.clone())
         + gap
-        + width(&of, mono)
-        + gap
         + 9.0 // separator
-        + 88.0 // rows per page combo
-        + 64.0 // go to row
         + 2.0 * S2; // margins
     let full = pager_fit(rect.width(), fixed, &parts);
-    let right_w = 88.0
-        + 64.0
-        + 9.0
-        + 3.0 * gap
-        + if full[1] { parts[1].full } else { 0.0 }
-        + if full[5] { parts[5].full } else { 0.0 }
-        + if full[6] { parts[6].full } else { 0.0 };
+    let right_w = 9.0
+        + gap
+        + [1, 5, 6, 8, 9]
+            .iter()
+            .map(|&i| {
+                if full[i] {
+                    parts[i].full
+                } else {
+                    parts[i].reduced
+                }
+            })
+            .sum::<f32>();
     let inner = rect.shrink2(egui::vec2(S2, 1.0));
     let right_rect = egui::Rect::from_min_max(
         egui::pos2((inner.right() - right_w).max(inner.left()), inner.top()),
@@ -880,7 +898,10 @@ pub(super) fn pager(
     let ui = &mut left;
     ui.spacing_mut().item_spacing.x = gap;
     w::toolbar_group(ui, |ui| {
-        if w::icon_button_enabled(ui, !is_first, icon::CARET_DOUBLE_LEFT, "first page").clicked() {
+        if full[10]
+            && w::icon_button_enabled(ui, !is_first, icon::CARET_DOUBLE_LEFT, "first page")
+                .clicked()
+        {
             out.nav = Some(Nav::Offset(0));
         }
         if w::icon_button_enabled(ui, !is_first, icon::CARET_LEFT, "previous page").clicked() {
@@ -889,7 +910,9 @@ pub(super) fn pager(
         if w::icon_button_enabled(ui, !is_last, icon::CARET_RIGHT, "next page").clicked() {
             out.nav = Some(Nav::Offset(last));
         }
-        if w::icon_button_enabled(ui, !is_last, icon::CARET_DOUBLE_RIGHT, "last page").clicked() {
+        if full[10]
+            && w::icon_button_enabled(ui, !is_last, icon::CARET_DOUBLE_RIGHT, "last page").clicked()
+        {
             out.nav = Some(Nav::Last);
         }
     });
@@ -920,8 +943,12 @@ pub(super) fn pager(
             Nav::More(last)
         });
     }
-    ui.label(RichText::new(range).monospace().color(p.text));
-    let of_r = ui.label(RichText::new(of).monospace().color(p.text_dim));
+    let range_r = ui.label(RichText::new(&range).monospace().color(p.text));
+    let of_r = if full[11] {
+        ui.label(RichText::new(&of).monospace().color(p.text_dim))
+    } else {
+        range_r.on_hover_text(format!("{range} {of}"))
+    };
     if !precise {
         of_r.on_hover_text("more rows exist; the exact total is not counted yet");
         // X6: the planner's row estimate of the table, until counted.
@@ -976,40 +1003,72 @@ pub(super) fn pager(
     right.set_clip_rect(right_rect.intersect(outer_clip));
     let ui = &mut right;
     ui.spacing_mut().item_spacing.x = gap;
-    let r = ui.add(
-        egui::TextEdit::singleline(&mut t.goto_row)
-            .hint_text("row #")
-            .desired_width(56.0)
-            .font(TextStyle::Monospace),
-    );
-    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-        out.goto = t
-            .goto_row
-            .trim()
-            .replace(',', "")
-            .parse::<usize>()
-            .ok()
-            .filter(|&n| n > 0);
-    }
-    if full[6] {
-        ui.label(RichText::new("go to").size(FS_SMALL).color(p.text_faint));
+    let mut size = page_size;
+    let goto = |ui: &mut egui::Ui, text: &mut String, goto: &mut Option<usize>| {
+        let r = ui.add(
+            egui::TextEdit::singleline(text)
+                .hint_text("row #")
+                .desired_width(56.0)
+                .font(TextStyle::Monospace),
+        );
+        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            *goto = text
+                .trim()
+                .replace(',', "")
+                .parse::<usize>()
+                .ok()
+                .filter(|&n| n > 0);
+        }
+    };
+    let size_combo = |ui: &mut egui::Ui, size: &mut usize, salt: &str| {
+        egui::ComboBox::from_id_salt(("page_size", salt, t.uid))
+            .selected_text(RichText::new(size.to_string()).monospace())
+            .width(64.0)
+            .show_ui(ui, |ui| {
+                for s in PAGE_SIZES {
+                    ui.selectable_value(size, s, s.to_string());
+                }
+            })
+            .response
+            .on_hover_text("rows per page");
+    };
+    if full[8] {
+        goto(ui, &mut t.goto_row, &mut out.goto);
+        if full[6] {
+            ui.label(RichText::new("go to").size(FS_SMALL).color(p.text_faint));
+        }
+    } else {
+        // X11: narrow leaf: go to row (and rows per page) in a popup.
+        let b = w::icon_button(ui, icon::DOTS_THREE_VERTICAL, "go to row · rows per page");
+        egui::Popup::from_toggle_button_response(&b)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                egui::Grid::new(("pager_more", t.uid)).show(ui, |ui| {
+                    ui.label(
+                        RichText::new("go to row")
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
+                    );
+                    goto(ui, &mut t.goto_row, &mut out.goto);
+                    ui.end_row();
+                    ui.label(
+                        RichText::new("rows per page")
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
+                    );
+                    size_combo(ui, &mut size, "popup");
+                    ui.end_row();
+                });
+            });
     }
     w::vsep(ui);
-    let mut size = page_size;
-    egui::ComboBox::from_id_salt(("page_size", t.uid))
-        .selected_text(RichText::new(size.to_string()).monospace())
-        .width(64.0)
-        .show_ui(ui, |ui| {
-            for s in PAGE_SIZES {
-                ui.selectable_value(&mut size, s, s.to_string());
-            }
-        })
-        .response
-        .on_hover_text("rows per page");
+    if full[9] {
+        size_combo(ui, &mut size, "bar");
+    }
     if size != page_size {
         out.page_size = Some(size);
     }
-    if full[5] {
+    if full[5] && full[9] {
         ui.label(
             RichText::new("rows per page")
                 .size(FS_SMALL)

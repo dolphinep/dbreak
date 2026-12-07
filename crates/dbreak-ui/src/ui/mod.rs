@@ -3,6 +3,7 @@
 
 pub mod canvas;
 pub mod dialog;
+pub mod fit;
 pub mod fonts;
 pub mod highlight;
 pub mod palette;
