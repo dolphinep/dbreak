@@ -9,6 +9,39 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### X10 — Assistant on your subscription through an agent CLI (7 Dec 2026)
+
+#### Added
+- Provider **Agent CLI** (`"agent-cli"`): the Assistant drives the official
+  CLI you installed and logged in to — Claude Code, Codex CLI, GitHub
+  Copilot CLI (best effort, untested) or Gemini CLI (**off by default**,
+  opt-in with a warning). DBreak never reads, stores or forwards the CLI's
+  login and never sets `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` /
+  `OPENAI_API_KEY` / `GH_TOKEN` / `GEMINI_API_KEY`.
+- Per-run MCP server (`HttpServer::start_agent`): 127.0.0.1, random port,
+  random bearer, only the agent tools bound to the console's source, so
+  AI privacy, access modes, read-only sessions and `propose_change` apply
+  as with the built-in providers; full tool outputs reach the chat cards;
+  it stops when the answer ends.
+- Process runner: minimal environment, own process group, Stop / timeout
+  kill the group, private run folder removed afterwards, stderr tail with
+  secret-looking lines removed. Detection on `PATH` + common folders +
+  override; login status without starting a login.
+- Settings → AI: CLI picker, status line, **Log in in Terminal** (types
+  the login command, does not run it), program path, timeout, Gemini
+  switch + warning, policy note per CLI.
+- Demos `assistant-cli`, `settings-ai-cli` (fake CLI scripts replaying
+  `dbreak-ai/tests/fixtures/`) → `x10-assistant-cli.png`,
+  `x10-settings-ai-cli.png`. Docs: `docs/ASSISTANT.md` → "Using your
+  subscription via an agent CLI".
+
+#### Verified
+- Real Claude Code run (demo PG, `schema_only`, "list the tables"): one
+  `list_tables` call through the per-run server, 7.3 s. Real Codex run: the
+  pipeline worked; the account refused the model in Codex's own config.
+  Copilot / Gemini: fixtures and fake-CLI tests only.
+- Tests 625 → 653 (+ 25 ignored).
+
 ### Cleanup round after the X8 – X9 review (7 Dec 2026)
 
 Three bugs the owner hit, the 16 review findings left open

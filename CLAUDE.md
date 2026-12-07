@@ -278,6 +278,17 @@ Demos `source-ssh` (→ `x9-source-ssh.png`, nothing connects) and `duckdb-file`
 `cafe-menu.parquet` → `x9-duckdb-file.png`, files only read).
 Cleanup round (7 Dec): demo `find-in-result` (public.menu, filter `id < 40`, Find in page open → `c1-find-in-result.png`,
 read-only; the shot for the centred single-line inputs).
+**X10 agent CLI providers (`docs/ASSISTANT.md` → "Using your subscription via an agent CLI"):** `ProviderKind::AgentCli`
+(`"agent-cli"`) + `AiSettings.cli` / `cli_programs` / `cli_gemini` (default off) / `cli_timeout_s`. Code: `dbreak-ai/src/ai/agent_cli/`
+(`mod.rs` `CliKind` + `AgentCli` provider (`tools()` = `Some(false)`: the CLI loops itself), `process.rs` minimal env / process
+group / kill, `detect.rs` PATH + common dirs + override and login status, one file per CLI with `plan()` + stream `Parser`) ·
+`dbreak-mcp` `HttpServer::start_agent` (per-run loopback server, random port + bearer, agent tools bound to one source, every call
+tapped as a `ToolRecord`; dropped with the provider) · app `views/cli_provider.rs` (Settings → AI rows, status, Log in in Terminal
+types the command without Enter, `ai_cli_tools`). **Never read `~/.claude*` / `~/.codex` / `~/.copilot` / `~/.gemini` or their
+keychain entries, never set `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` / `OPENAI_API_KEY` / `GH_TOKEN` / `GEMINI_API_KEY`;
+`claude auth status` output has an e-mail: read only `loggedIn` / `authMethod`.** Tests and demos never start a real CLI: fixtures in
+`crates/dbreak-ai/tests/fixtures/` + a fake script. Demos `assistant-cli` (fake `claude` in `$TMPDIR/dbreak-demo-cli/` replays the
+fixture, no server → `x10-assistant-cli.png`) and `settings-ai-cli` (→ `x10-settings-ai-cli.png`).
 Screenshots for README/docs come from these demo modes, never hand-cropped.
 `submit` writes to the demo DB: shoot it with
 `DBREAK_EDITOR="select * from menu where id > 2490 order by id"` (its last row has no

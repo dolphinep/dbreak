@@ -20,6 +20,7 @@ Settings → AI → Provider.
 | Claude | Anthropic Messages API | secret `ai-anthropic-api-key` (or `ANTHROPIC_API_KEY`) | native `tool_use` |
 | Ollama | `http://localhost:11434` (configurable) | none | `/api/chat` tools when the model supports them, else plain chat |
 | OpenAI-compatible | any base URL (`…/v1` or not, both work) | secret `ai-openai-compatible-api-key`, optional | `tools` / `tool_calls`, can be switched off |
+| Agent CLI (X10) | the CLI you installed (Claude Code, Codex CLI, GitHub Copilot CLI, Gemini CLI) | none in DBreak: the CLI holds its own login | DBreak's tools over a per-run MCP server (below) |
 | Fake | — | — | scripted; used by tests and demo modes only |
 
 The OpenAI-compatible provider speaks `POST <base>/v1/chat/completions`
@@ -35,6 +36,100 @@ LM Studio, vLLM, llama.cpp server, OpenRouter and similar servers.
 Keys are stored only through the secret store (keychain, encrypted file
 or memory; see `SECRETS.md`). Tests and demo modes use the Fake provider
 and recorded fixtures: no test makes a network call.
+
+## Using your subscription via an agent CLI
+
+Settings → AI → second row, "Your subscription, through its official CLI".
+DBreak starts the agent CLI you installed and logged in to, as a
+subprocess, and asks it one question at a time. The answer streams into
+the chat like any other provider; tool calls show as the usual cards.
+
+**What DBreak never touches.** It never reads, stores or forwards the
+CLI's login: it does not open `~/.claude*`, `~/.codex`, `~/.copilot` or
+`~/.gemini`, does not read their keychain entries, and never sets
+`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`,
+`GH_TOKEN` / `GITHUB_TOKEN` or `GEMINI_API_KEY`. The child gets a minimal
+environment (an allowlist: `PATH`, `HOME`, `USER`, `LANG` / `LC_*`,
+`TMPDIR`, `XDG_*` and the CLIs' own config-dir variables such as
+`CLAUDE_CONFIG_DIR` / `CODEX_HOME`), `NO_COLOR=1`, its own process
+group, and a private run folder (0700, files 0600) that is deleted when
+the answer ends. Tests grep that folder and the child's environment for
+`sk-ant`, `oauth`, `token`, `api_key` and `cookie`.
+
+**Status without a login.** The status line runs `claude --version` +
+`claude auth status --json` (only `loggedIn` and `authMethod` are read;
+the e-mail and organisation in that output are never shown or logged),
+`codex login status` (exit code only), and only `--version` for Copilot
+and Gemini (no status command: the first question tells). **Log in in
+Terminal** opens a Terminal tab and *types* the login command
+(`claude auth login`, `codex login`, `copilot`, `gemini`) without
+pressing Enter; you run it yourself.
+
+**Transport: a per-run MCP server.** For each question with tools allowed
+(Settings → AI → "let the assistant read the database"), DBreak starts a
+Streamable HTTP MCP server on `127.0.0.1`, port 0 (random), that answers
+only requests with `Authorization: Bearer <secret>` (32 random bytes, new
+per question, compared in constant time; anything else gets 401). It
+serves only the agent tools (`list_tables`, `describe_table`,
+`run_query`, `explain`, `get_erd`, `propose_change`), bound to the
+console's data source (no `source` argument, no resources), so AI
+privacy, the access mode, read-only sessions and `propose_change` apply in
+the tool layer exactly as for the built-in providers. Every call's full
+output is handed to the chat card, so rows that `schema_only` keeps from
+the model still show in the app. The server lives inside the provider and
+stops when the answer ends (Stop, timeout or done). Why not the
+alternatives: a `dbreak --mcp` child per question would need the source's
+password handed to another process and a new session each time; the
+in-app MCP toggle (Settings → MCP) is long-lived, lists every source and
+is meant for external clients. Each CLI is pointed at this one server
+only; its own MCP servers and built-in tools (shell, files, web) are off.
+Headless `dbreak --mcp` is unchanged.
+
+| CLI | Command | Built-ins off | Per-run server | Login status | Verified |
+|---|---|---|---|---|---|
+| Claude Code | `claude -p --output-format stream-json --include-partial-messages --no-session-persistence --max-turns N`, prompt on stdin | `--tools ""`, `--strict-mcp-config`, `--permission-mode dontAsk` | `--mcp-config <run>/mcp.json --allowedTools mcp__dbreak` | `claude auth status --json` | real run (below) + fixtures |
+| Codex CLI | `codex exec --json --ephemeral --sandbox read-only -C <run> -`, prompt on stdin | `--disable shell_tool --disable unified_exec`, `approval_policy="never"`, `web_search="disabled"` | `-c mcp_servers.dbreak.url=…` + `bearer_token_env_var="DBREAK_MCP_BEARER"` (the bearer is in the child env, never on the command line) | `codex login status` | real run reached the model (below) + fixtures |
+| GitHub Copilot CLI | `copilot -p <prompt> --output-format json` | `--disable-builtin-mcps --deny-tool shell --deny-tool write`, `--no-custom-instructions` | `--additional-mcp-config @<run>/mcp.json --allow-tool dbreak` | none | fixtures only (not installed here) |
+| Gemini CLI (**off by default**) | `gemini --output-format stream-json --skip-trust --allowed-mcp-server-names dbreak -p …` in `<run>/work`, prompt on stdin | `tools.exclude` in `<run>/work/.gemini/settings.json` | `mcpServers.dbreak` (`httpUrl` + header, trusted) in the same file | none | fixtures only |
+
+Antigravity's own CLI (`agy`) is not driven. Program path: found on
+`PATH` and in common install folders (`~/.local/bin`, `~/.npm-global/bin`,
+Homebrew, …), or set per CLI in Settings. "Max rounds" becomes the CLI's
+turn limit where it has one (Claude Code, Gemini); "Timeout per question"
+(default 300 s, 30 – 3600) bounds every run. The token budget is not
+enforced: the CLI reports usage only at the end. Stop kills the whole
+process group. Errors show the CLI's message; a login problem says how to
+log in; stderr is shown as a short tail with lines that look like
+secrets, tokens or e-mail addresses removed.
+
+**Policy notes (read the page for your own plan).**
+
+- **Claude Code** — code.claude.com/docs/en/legal-and-compliance: a user
+  may sign in to the unmodified Claude Code with their own subscription;
+  reusing its OAuth credentials in other software is not allowed. DBreak
+  runs the binary as installed and never touches its credentials.
+- **Codex CLI** — developers.openai.com/codex/auth: signing in with
+  ChatGPT is how Codex is used on a subscription. DBreak never reads
+  `auth.json` or sets `OPENAI_API_KEY`.
+- **GitHub Copilot CLI** — github.blog, "Copilot SDK generally available"
+  (2026-06-02): programmatic use of the Copilot CLI is official through
+  the SDK, which drives the same `copilot` binary; DBreak runs the binary
+  directly (no new dependency). Best effort, untested against the real CLI.
+- **Gemini CLI** — geminicli.com, Terms of Service and Privacy Notice:
+  the terms do not allow other software to use Gemini CLI's login, and
+  headless use from another app has no clear exception. Off by default;
+  Settings → AI shows the warning next to the switch.
+
+**Real checks (7 Dec 2026, demo PostgreSQL, privacy `schema_only`).**
+Claude Code 2.1.337 on a claude.ai login, "list the tables": one
+`list_tables` call through the per-run server (56 ms), a grouped table of
+16 tables + 1 view, 6,922 input / 492 output tokens, 7.3 s. Codex CLI
+0.174.0 (logged in): the run, server and status line worked; the account
+refused the model set in Codex's own configuration (`gpt-5.3-codex` "is not
+supported when using Codex with a ChatGPT account"), shown as the chat
+error. DBreak passes no model; pick one in Codex's config. Tests and demos
+never start a real CLI: they use a fake script that replays
+`dbreak-ai/tests/fixtures/*.jsonl`.
 
 ## Agent loop
 
@@ -170,9 +265,13 @@ chat chip shows how many descriptions were sent.
 | Piece | Crate / file |
 |---|---|
 | Providers, agent loop, inline, index advice, context | `dbreak-ai/src/ai/` |
+| Agent CLI provider (X10): process, detection, one parser per CLI | `dbreak-ai/src/ai/agent_cli/` |
+| Per-run MCP server for agent CLIs | `dbreak-mcp/src/mcp/server.rs` (`HttpServer::start_agent`) |
 | Tools, privacy, proposals | `dbreak-mcp/src/mcp/` (`tools.rs`, `agent.rs`, `proposals.rs`) |
 | Privacy setting, `semantics.toml` | `dbreak-config/src/workspace.rs`, `semantics.rs` |
 | Chat, proposals window, inline popup, index advice, Describe | `dbreak/src/app/views/` |
 
 Demo modes (Fake provider, no network): `assistant-tools`,
-`proposal-preview`, `assistant-inline`, `index-advice`, `settings-privacy`.
+`proposal-preview`, `assistant-inline`, `index-advice`, `settings-privacy`;
+X10: `assistant-cli` (a fake `claude` script replays the fixture, no
+server) and `settings-ai-cli` (status of the fake CLIs).

@@ -11,6 +11,13 @@ Desktop, Cursor, …) with a small tool set. Two transports, same tools:
 
 Settings → MCP shows ready-to-paste client snippets for both.
 
+X10 adds a third, private use of the HTTP transport: when the Assistant
+runs through an agent CLI (`ASSISTANT.md` → "Using your subscription via
+an agent CLI"), `HttpServer::start_agent` serves one question on a random
+loopback port behind a per-run bearer, with only the agent tools bound to
+the console's source. It stops with the answer; its calls are logged in
+Settings → MCP prefixed `agent CLI`.
+
 The in-app Assistant's agent uses the same implementation
 (`dbreak-mcp/src/mcp/tools.rs` → `call_full`), so the rules below hold
 for it too (`ASSISTANT.md`).
