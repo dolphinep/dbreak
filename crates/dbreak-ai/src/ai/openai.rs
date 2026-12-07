@@ -186,7 +186,14 @@ impl StreamAcc {
                     call.id = id.to_owned();
                 }
                 if let Some(n) = tc["function"]["name"].as_str() {
-                    call.name.push_str(n);
+                    // Review #35: OpenAI sends the name once; some compatible
+                    // servers repeat the whole name in every chunk. A chunk
+                    // that starts with what we have is the name again.
+                    if n.starts_with(call.name.as_str()) {
+                        n.clone_into(&mut call.name);
+                    } else {
+                        call.name.push_str(n);
+                    }
                 }
                 if let Some(a) = tc["function"]["arguments"].as_str() {
                     call.args.push_str(a);
@@ -396,6 +403,42 @@ mod tests {
             }
         }
         (acc, shown)
+    }
+
+    #[test]
+    fn a_name_repeated_in_every_chunk_is_kept_once() {
+        let mut acc = StreamAcc::default();
+        for (name, args) in [("run_query", "{\"sql\":"), ("run_query", "\"select 1\"}")] {
+            let data = json!({"choices": [{"delta": {"tool_calls": [{
+                "index": 0, "id": "c", "function": {"name": name, "arguments": args}
+            }]}}]});
+            acc.push(&SseEvent {
+                event: String::new(),
+                data: data.to_string(),
+            })
+            .unwrap();
+        }
+        // A name split over chunks still joins.
+        for name in ["describe_", "table"] {
+            let data = json!({"choices": [{"delta": {"tool_calls": [{
+                "index": 1, "id": "d", "function": {"name": name, "arguments": ""}
+            }]}}]});
+            acc.push(&SseEvent {
+                event: String::new(),
+                data: data.to_string(),
+            })
+            .unwrap();
+        }
+        let out = acc.finish();
+        let names: Vec<&str> = out
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::ToolUse { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, ["run_query", "describe_table"]);
     }
 
     #[test]
