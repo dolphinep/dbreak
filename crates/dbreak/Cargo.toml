@@ -9,12 +9,14 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-default = ["demo", "duckdb"]
+default = ["demo"]
 # Demo / screenshot mode (`DBREAK_DEMO`, `cargo xtask shots`). Off in a
 # build that should not carry it: `--no-default-features`.
 demo = []
 # X9 (3): the DuckDB engine and "Open data file" (CSV / Parquet / JSON).
-# Compiles DuckDB's C++ once (~2 min); `--no-default-features` leaves it out.
+# Optional since the review round (owner, 7 Dec 2026): bundled DuckDB roughly
+# doubles the release binary (61 → 126 MB) and compiles C++ for ~2 min, so it
+# is opt-in: `cargo build -p dbreak --features duckdb` (`cargo xtask dist --duckdb`).
 duckdb = ["dbreak-driver/duckdb"]
 
 [dependencies]

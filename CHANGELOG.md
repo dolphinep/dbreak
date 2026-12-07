@@ -11,6 +11,11 @@ long write-up of each phase with screenshots is in the git history of
 
 ### Review round: X8 – X9 (7 Dec 2026)
 
+#### Changed
+- DuckDB is no longer a default feature of the app (owner decision after the
+  review: release binary 61 → 126 MB). Build with `--features duckdb` or
+  `cargo xtask dist --duckdb` to include it; the engine itself is unchanged.
+
 A cold review of X8 – X9; 39 findings, 21 fixed, the rest listed with a
 suggested fix in `docs/REVIEW-X9.md`.
 

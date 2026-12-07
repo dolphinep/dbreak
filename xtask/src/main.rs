@@ -3,7 +3,7 @@
 //! - `check`: the quality gate, one command after the other (never in
 //!   parallel): `cargo fmt --all --check`, `cargo clippy --workspace
 //!   --all-targets -- -D warnings`, `cargo test --workspace`.
-//! - `dist [--bin <path>]`: stripped release binary; on macOS also
+//! - `dist [--bin <path>] [--duckdb]`: stripped release binary; on macOS also
 //!   `DBreak.app`, `.zip` and `.dmg` for the Homebrew cask template in
 //!   `packaging/homebrew/` (nothing is signed or published).
 //! - `shots`: prints the demo-mode table (mode → screenshot, extra env,
@@ -318,7 +318,7 @@ fn main() -> ExitCode {
         Some("live") => live::live(&args[1..]),
         _ => {
             println!(
-                "usage: cargo xtask check\n       cargo xtask shots [--run (<mode>… | --all)] [--out <dir>] [--debug | --bin <path>] [--timeout <secs>]\n       cargo xtask dist [--bin <path>]\n       cargo xtask crate-graph\n       cargo xtask bench [--bin <path> | --debug] [--quick] [--runs <n>]\n       cargo xtask live [--engine <name>…] [--no-start]"
+                "usage: cargo xtask check\n       cargo xtask shots [--run (<mode>… | --all)] [--out <dir>] [--debug | --bin <path>] [--duckdb] [--timeout <secs>]\n       cargo xtask dist [--bin <path>] [--duckdb]\n       cargo xtask crate-graph\n       cargo xtask bench [--bin <path> | --debug] [--quick] [--runs <n>]\n       cargo xtask live [--engine <name>…] [--no-start]"
             );
             Err("unknown task".into())
         }
@@ -405,10 +405,13 @@ fn check() -> Result<(), String> {
 /// uploaded, tagged or published.
 fn dist(args: &[String]) -> Result<(), String> {
     let mut bin_arg: Option<PathBuf> = None;
+    let mut duckdb = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--bin" => bin_arg = Some(PathBuf::from(it.next().ok_or("--bin needs a path")?)),
+            // DuckDB is opt-in since the review round (binary size).
+            "--duckdb" => duckdb = true,
             other => return Err(format!("unexpected argument {other:?}")),
         }
     }
@@ -423,6 +426,9 @@ fn dist(args: &[String]) -> Result<(), String> {
         None => {
             let mut build = cargo();
             build.args(["build", "--profile", "dist", "-p", "dbreak"]);
+            if duckdb {
+                build.args(["--features", "duckdb"]);
+            }
             run(build, "cargo build --profile dist -p dbreak")?;
             out.join(exe)
         }
@@ -784,12 +790,15 @@ fn shots(args: &[String]) -> Result<(), String> {
     let mut debug = false;
     let mut bin_arg: Option<PathBuf> = None;
     let mut timeout = 120u64;
+    // DuckDB is opt-in (binary size); without it the `duckdb-file` shot is skipped.
+    let mut duckdb = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--run" => run_modes = Some(Vec::new()),
             "--all" => all = true,
             "--debug" => debug = true,
+            "--duckdb" => duckdb = true,
             "--bin" => bin_arg = Some(PathBuf::from(it.next().ok_or("--bin needs a path")?)),
             "--timeout" => {
                 timeout = it
@@ -812,6 +821,13 @@ fn shots(args: &[String]) -> Result<(), String> {
         SHOTS
             .iter()
             .filter(|x| !x.writes && !x.historical)
+            .filter(|x| {
+                let keep = duckdb || bin_arg.is_some() || !x.mode.starts_with("duckdb");
+                if !keep {
+                    println!("==> {} skipped (build with --duckdb)", x.mode);
+                }
+                keep
+            })
             .collect()
     } else {
         let mut v = Vec::new();
@@ -833,10 +849,16 @@ fn shots(args: &[String]) -> Result<(), String> {
         b
     } else if debug {
         build.args(["build", "-p", "dbreak"]);
+        if duckdb {
+            build.args(["--features", "duckdb"]);
+        }
         run(build, "cargo build -p dbreak")?;
         root().join("target/debug/dbreak")
     } else {
         build.args(["build", "--release", "-p", "dbreak"]);
+        if duckdb {
+            build.args(["--features", "duckdb"]);
+        }
         run(build, "cargo build --release -p dbreak")?;
         root().join("target/release/dbreak")
     };

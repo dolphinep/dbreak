@@ -12,13 +12,13 @@ workspace stays at ≤ 10 crates.
 | PostgreSQL | `postgres` | `tokio-postgres` (MIT / Apache-2.0) | yes | R1 |
 | MySQL / MariaDB | `mysql` | `mysql_async` (MIT / Apache-2.0) | yes | V5 |
 | SQLite | `sqlite` | `rusqlite` bundled (MIT) | yes | V5 |
-| DuckDB | `duckdb` | `duckdb` 1.20001 bundled + `json` + `parquet` (MIT) | yes | X9 (3) |
+| DuckDB | `duckdb` | `duckdb` 1.20001 bundled + `json` + `parquet` (MIT) | **no** (opt-in: `--features duckdb`; release binary 61 → 126 MB) | X9 (3) |
 | SSH tunnel (built-in) | `ssh` | `russh` (Apache-2.0) | yes | V3 |
 | SSH tunnel (system `ssh`) | none (always built) | the OS `ssh` binary | yes | X9 (3) |
 | SQL Server | none | `tiberius` (evaluated below, not built) | no | not started |
 
-`cargo build -p dbreak --no-default-features --features demo` leaves DuckDB
-out. The app then says "this build of DBreak has no DuckDB support (cargo feature
+DuckDB is off by default since the review round: `cargo build -p dbreak
+--features duckdb` (or `cargo xtask dist --duckdb`) turns it on. Without it the app says "this build of DBreak has no DuckDB support (cargo feature
 `duckdb`)" when such a source connects, and Open data file says the same. The
 driver alone defaults to PostgreSQL, MySQL, SQLite and ssh. CI builds the
 driver with each engine on its own (`driver-features` job).

@@ -15,7 +15,7 @@ at a time.
 
 ## Features
 
-- **Engines:** PostgreSQL, MySQL / MariaDB, SQLite (bundled), DuckDB (bundled),
+- **Engines:** PostgreSQL, MySQL / MariaDB, SQLite (bundled), DuckDB (optional build, `--features duckdb`),
   behind one `Driver` / `Dialect` layer, with one conformance spec for every engine
   (`docs/ENGINES.md`).
 - **Connections:** TLS, and SSH tunnels through your system `ssh` (`~/.ssh/config`,
@@ -138,9 +138,9 @@ cargo build --release      # binary: target/release/dbreak
 `cargo xtask dist` builds a smaller, stripped binary into `target/dist/`
 (on macOS also `DBreak.app`, a `.zip` and a `.dmg`; a Homebrew cask
 template waits in `packaging/homebrew/`, not published yet).
-Engines and the SSH tunnel are cargo features of `dbreak-driver` (all on by
-default in the app; DuckDB's bundled C++ adds about 2 min to a cold debug build,
-and `--no-default-features --features demo` leaves it out), and `cargo build -p dbreak --no-default-features` leaves out the
+Engines and the SSH tunnel are cargo features of `dbreak-driver` (PostgreSQL,
+MySQL, SQLite and ssh on by default; DuckDB is opt-in with `--features duckdb`
+because its bundled C++ doubles the binary and adds ~2 min to a cold build), and `cargo build -p dbreak --no-default-features` leaves out the
 demo / screenshot mode.
 
 Linux needs `libxkbcommon-dev libgl1-mesa-dev libssl-dev libdbus-1-dev`.
