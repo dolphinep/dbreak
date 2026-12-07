@@ -16,12 +16,21 @@
 //! `BatchMode=yes` means ssh never prompts: a key with a passphrase must be
 //! in the agent. Passphrases never pass through DBreak; ssh's stderr is kept
 //! (a few KB) only to explain a failure.
+//!
+//! ControlMaster (review #23): DBreak always passes `-o ControlMaster=no`, so
+//! it never starts a master of its own (one with `ControlPersist` would keep
+//! the forward alive after the session). A master the user already runs
+//! (`ControlPath` from `~/.ssh/config`) is still used: the forward then lives
+//! in that master, so on disconnect DBreak first runs
+//! `ssh -O cancel -L <same spec> … <same destination>` (5 s at most) and then
+//! kills its child. The setting `ssh.use_control_master = false`
+//! ([`set_use_control_master`]) adds `-o ControlPath=none`: no master at all.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -37,13 +46,36 @@ pub const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 /// ssh's bind).
 pub const BIND_ATTEMPTS: usize = 3;
 
+/// How long `ssh -O cancel` may take when a tunnel closes.
+pub const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Most of ssh's stderr kept for an error message.
 const STDERR_CAP: usize = 8 * 1024;
 
+/// One running tunnel: the `ssh -N -L` child and, once the forward is up
+/// and a ControlMaster may hold it, the `ssh -O cancel` to run first.
+struct Live {
+    child: Child,
+    cancel: Option<(PathBuf, Vec<String>)>,
+}
+
 /// Every ssh child still running, by tunnel id (so [`shutdown`] can kill
 /// them without unsafe code or PIDs).
-static LIVE: LazyLock<Mutex<HashMap<u64, Child>>> = LazyLock::new(Default::default);
+static LIVE: LazyLock<Mutex<HashMap<u64, Live>>> = LazyLock::new(Default::default);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// The `ssh.use_control_master` setting (default on): whether a tunnel may
+/// ride on a ControlMaster the user already runs.
+static USE_CONTROL_MASTER: AtomicBool = AtomicBool::new(true);
+
+/// Apply the `ssh.use_control_master` setting to tunnels opened from now on.
+pub fn set_use_control_master(on: bool) {
+    USE_CONTROL_MASTER.store(on, Ordering::Relaxed);
+}
+
+pub fn use_control_master() -> bool {
+    USE_CONTROL_MASTER.load(Ordering::Relaxed)
+}
 
 /// The `ssh` program DBreak would run: `DBREAK_SSH_PROGRAM`, else `ssh` on PATH.
 pub fn ssh_program() -> Option<PathBuf> {
@@ -100,23 +132,31 @@ fn expand_home(path: &str) -> PathBuf {
     }
 }
 
+/// The checked `-L` spec for a tunnel.
+fn checked_spec(local_port: u16, db_host: &str, db_port: u16) -> anyhow::Result<String> {
+    let db_host = db_host.trim();
+    if db_host.is_empty() || unsafe_arg(db_host) {
+        bail!("system ssh: the database host {db_host:?} cannot be forwarded");
+    }
+    Ok(forward_spec(local_port, db_host, db_port))
+}
+
 /// The arguments after the program name. Port 22 is left out, so a `Port`
-/// in `~/.ssh/config` still applies to an alias.
+/// in `~/.ssh/config` still applies to an alias. `use_master` is the
+/// `ssh.use_control_master` setting: `ControlMaster=no` always (never start
+/// a master), plus `ControlPath=none` when off (never use one either).
 pub fn args(
     ssh: &SshTunnel,
     local_port: u16,
     db_host: &str,
     db_port: u16,
+    use_master: bool,
 ) -> anyhow::Result<Vec<String>> {
-    let db_host = db_host.trim();
-    if db_host.is_empty() || unsafe_arg(db_host) {
-        bail!("system ssh: the database host {db_host:?} cannot be forwarded");
-    }
-    let dest = destination(ssh)?;
+    let spec = checked_spec(local_port, db_host, db_port)?;
     let mut a: Vec<String> = vec![
         "-N".into(),
         "-L".into(),
-        forward_spec(local_port, db_host, db_port),
+        spec,
         "-o".into(),
         "ExitOnForwardFailure=yes".into(),
         "-o".into(),
@@ -125,7 +165,46 @@ pub fn args(
         "ConnectTimeout=10".into(),
         "-o".into(),
         "ServerAliveInterval=30".into(),
+        "-o".into(),
+        "ControlMaster=no".into(),
     ];
+    if !use_master {
+        a.push("-o".into());
+        a.push("ControlPath=none".into());
+    }
+    a.extend(target_args(ssh)?);
+    Ok(a)
+}
+
+/// `ssh -O cancel -L <spec> … <destination>`: removes the forward from a
+/// ControlMaster that holds it (review #23). Same destination, `-p` and
+/// `-i` as [`args`], so ssh finds the same `ControlPath`; a `-F` comes from
+/// the same program (`DBREAK_SSH_PROGRAM` wrapper). Without a master ssh
+/// fails at once and nothing is cancelled.
+pub fn cancel_args(
+    ssh: &SshTunnel,
+    local_port: u16,
+    db_host: &str,
+    db_port: u16,
+) -> anyhow::Result<Vec<String>> {
+    let spec = checked_spec(local_port, db_host, db_port)?;
+    let mut a: Vec<String> = vec![
+        "-O".into(),
+        "cancel".into(),
+        "-L".into(),
+        spec,
+        "-o".into(),
+        "BatchMode=yes".into(),
+    ];
+    a.extend(target_args(ssh)?);
+    Ok(a)
+}
+
+/// `[-p port] [-i key] -- <destination>`, shared by [`args`] and
+/// [`cancel_args`].
+fn target_args(ssh: &SshTunnel) -> anyhow::Result<Vec<String>> {
+    let dest = destination(ssh)?;
+    let mut a = Vec::new();
     if ssh.port != 22 && ssh.port != 0 {
         a.push("-p".into());
         a.push(ssh.port.to_string());
@@ -187,7 +266,8 @@ pub fn explain(stderr: &str, dest: &str) -> String {
     }
 }
 
-/// A running `ssh -N -L …` child. Dropping it kills the child.
+/// A running `ssh -N -L …` child. Dropping it cancels the forward in a
+/// ControlMaster (when one may hold it) and kills the child.
 pub struct SystemTunnel {
     pub local_port: u16,
     id: u64,
@@ -195,14 +275,58 @@ pub struct SystemTunnel {
 
 impl Drop for SystemTunnel {
     fn drop(&mut self) {
-        let child = LIVE.lock().ok().and_then(|mut m| m.remove(&self.id));
-        if let Some(mut c) = child {
-            stop(&mut c);
+        let live = LIVE.lock().ok().and_then(|mut m| m.remove(&self.id));
+        if let Some(l) = live {
+            stop(l);
         }
     }
 }
 
-fn stop(c: &mut Child) {
+fn stop(mut l: Live) {
+    if let Some((program, argv)) = &l.cancel {
+        cancel_forward(program, argv);
+    }
+    kill(&mut l.child);
+}
+
+/// Run `ssh -O cancel …` for at most [`CANCEL_TIMEOUT`]; its failure (no
+/// master, nothing to cancel) is only logged.
+fn cancel_forward(program: &std::path::Path, argv: &[String]) {
+    let child = Command::new(program)
+        .args(argv)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let mut c = match child {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::debug!("system ssh: cannot run the cancel: {e}");
+            return;
+        }
+    };
+    let until = Instant::now() + CANCEL_TIMEOUT;
+    loop {
+        match c.try_wait() {
+            Ok(Some(status)) => {
+                tracing::debug!("system ssh: -O cancel exited ({status})");
+                return;
+            }
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                tracing::warn!("system ssh: -O cancel did not finish in time");
+                kill(&mut c);
+                return;
+            }
+            Err(e) => {
+                tracing::debug!("system ssh: -O cancel: {e}");
+                return;
+            }
+        }
+    }
+}
+
+fn kill(c: &mut Child) {
     if matches!(c.try_wait(), Ok(None))
         && let Err(e) = c.kill()
     {
@@ -216,13 +340,13 @@ fn stop(c: &mut Child) {
 /// Kill every ssh child DBreak started that is still running (app exit).
 /// Returns how many were stopped.
 pub fn shutdown() -> usize {
-    let children: Vec<Child> = match LIVE.lock() {
-        Ok(mut m) => m.drain().map(|(_, c)| c).collect(),
+    let tunnels: Vec<Live> = match LIVE.lock() {
+        Ok(mut m) => m.drain().map(|(_, l)| l).collect(),
         Err(_) => return 0,
     };
-    let n = children.len();
-    for mut c in children {
-        stop(&mut c);
+    let n = tunnels.len();
+    for l in tunnels {
+        stop(l);
     }
     n
 }
@@ -269,7 +393,7 @@ pub async fn open(ssh: &SshTunnel, db_host: &str, db_port: u16) -> anyhow::Resul
              SSH client to built-in"
         );
     };
-    open_with(&program, ssh, db_host, db_port).await
+    open_with(&program, ssh, db_host, db_port, use_control_master()).await
 }
 
 /// [`open`] with a given program (tests run a fake `ssh` script). A bind
@@ -280,12 +404,17 @@ async fn open_with(
     ssh: &SshTunnel,
     db_host: &str,
     db_port: u16,
+    use_master: bool,
 ) -> anyhow::Result<SystemTunnel> {
     let dest = destination(ssh)?;
     let mut last = String::new();
     for attempt in 1..=BIND_ATTEMPTS {
         let local_port = free_port()?;
-        match open_once(program, ssh, &dest, local_port, db_host, db_port).await {
+        match open_once(
+            program, ssh, &dest, local_port, db_host, db_port, use_master,
+        )
+        .await
+        {
             Ok(t) => return Ok(t),
             Err(OpenFail::Other(e)) => return Err(e),
             Err(OpenFail::Bind(msg)) => {
@@ -310,8 +439,14 @@ async fn open_once(
     local_port: u16,
     db_host: &str,
     db_port: u16,
+    use_master: bool,
 ) -> Result<SystemTunnel, OpenFail> {
-    let argv = args(ssh, local_port, db_host, db_port)?;
+    let argv = args(ssh, local_port, db_host, db_port, use_master)?;
+    let cancel = if use_master {
+        Some(cancel_args(ssh, local_port, db_host, db_port)?)
+    } else {
+        None
+    };
     tracing::info!("system ssh: {} {}", program.display(), argv.join(" "));
     let mut child = Command::new(program)
         .args(&argv)
@@ -322,7 +457,7 @@ async fn open_once(
         .map_err(|e| anyhow::anyhow!("system ssh: cannot start {}: {e}", program.display()))?;
     let stderr_buf = Arc::new(Mutex::new(String::new()));
     // Set when ssh's stderr is closed (all of it is in the buffer).
-    let done = Arc::new(std::sync::atomic::AtomicBool::new(child.stderr.is_none()));
+    let done = Arc::new(AtomicBool::new(child.stderr.is_none()));
     if let Some(err) = child.stderr.take() {
         let buf = stderr_buf.clone();
         let done = done.clone();
@@ -342,7 +477,13 @@ async fn open_once(
     }
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut m) = LIVE.lock() {
-        m.insert(id, child);
+        m.insert(
+            id,
+            Live {
+                child,
+                cancel: None,
+            },
+        );
     }
     // From here on the guard owns the child: an error return kills it.
     let tunnel = SystemTunnel { local_port, id };
@@ -351,7 +492,7 @@ async fn open_once(
         let exited = LIVE
             .lock()
             .ok()
-            .and_then(|mut m| m.get_mut(&id).map(|c| c.try_wait()));
+            .and_then(|mut m| m.get_mut(&id).map(|l| l.child.try_wait()));
         match exited {
             Some(Ok(Some(status))) => {
                 for _ in 0..20 {
@@ -382,6 +523,13 @@ async fn open_once(
         )
         .await;
         if let Ok(Ok(_stream)) = probe {
+            // The forward is up: from now on a ControlMaster may hold it,
+            // so closing the tunnel cancels it there first.
+            if let (Some(argv), Ok(mut m)) = (cancel, LIVE.lock())
+                && let Some(l) = m.get_mut(&id)
+            {
+                l.cancel = Some((program.to_path_buf(), argv));
+            }
             return Ok(tunnel);
         }
         if started.elapsed() > OPEN_TIMEOUT {
@@ -427,7 +575,14 @@ mod tests {
 
     #[test]
     fn args_for_an_alias_leave_port_user_and_key_to_ssh_config() {
-        let a = args(&t("prod-bastion", 22, "", ""), 40001, "db.internal", 5432).unwrap();
+        let a = args(
+            &t("prod-bastion", 22, "", ""),
+            40001,
+            "db.internal",
+            5432,
+            true,
+        )
+        .unwrap();
         assert_eq!(
             a,
             [
@@ -442,10 +597,47 @@ mod tests {
                 "ConnectTimeout=10",
                 "-o",
                 "ServerAliveInterval=30",
+                "-o",
+                "ControlMaster=no",
                 "--",
                 "prod-bastion",
             ]
         );
+    }
+
+    /// Review #23, `ssh.use_control_master = false`: no master is used
+    /// either, the tunnel always has its own connection.
+    #[test]
+    fn args_without_control_master_also_drop_the_control_path() {
+        let on = args(&t("b", 2222, "ops", "/k/id"), 40003, "db", 5432, true).unwrap();
+        let off = args(&t("b", 2222, "ops", "/k/id"), 40003, "db", 5432, false).unwrap();
+        assert_eq!(
+            on.join(" "),
+            "-N -L 127.0.0.1:40003:db:5432 -o ExitOnForwardFailure=yes -o BatchMode=yes \
+             -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ControlMaster=no \
+             -p 2222 -i /k/id -- ops@b"
+        );
+        assert_eq!(
+            off.join(" "),
+            "-N -L 127.0.0.1:40003:db:5432 -o ExitOnForwardFailure=yes -o BatchMode=yes \
+             -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ControlMaster=no \
+             -o ControlPath=none -p 2222 -i /k/id -- ops@b"
+        );
+    }
+
+    #[test]
+    fn cancel_args_name_the_same_forward_and_destination() {
+        let c = cancel_args(&t("b", 2222, "ops", "/k/id"), 40003, "db", 5432).unwrap();
+        assert_eq!(
+            c.join(" "),
+            "-O cancel -L 127.0.0.1:40003:db:5432 -o BatchMode=yes -p 2222 -i /k/id -- ops@b"
+        );
+        let alias = cancel_args(&t("prod-bastion", 22, "", ""), 1, "::1", 5432).unwrap();
+        assert_eq!(
+            alias.join(" "),
+            "-O cancel -L 127.0.0.1:1:[::1]:5432 -o BatchMode=yes -- prod-bastion"
+        );
+        assert!(cancel_args(&t("b", 22, "", ""), 1, "-db", 1).is_err());
     }
 
     #[test]
@@ -455,6 +647,7 @@ mod tests {
             40002,
             "10.0.0.5",
             3306,
+            true,
         )
         .unwrap();
         let s = a.join(" ");
@@ -466,18 +659,18 @@ mod tests {
 
     #[test]
     fn ipv6_db_host_is_bracketed() {
-        let a = args(&t("b", 22, "", ""), 1, "::1", 5432).unwrap();
+        let a = args(&t("b", 22, "", ""), 1, "::1", 5432, true).unwrap();
         assert_eq!(a[2], "127.0.0.1:1:[::1]:5432");
     }
 
     #[test]
     fn option_like_values_are_refused() {
-        assert!(args(&t("-oProxyCommand=x", 22, "", ""), 1, "db", 1).is_err());
-        assert!(args(&t("b", 22, "-l", ""), 1, "db", 1).is_err());
-        assert!(args(&t("b c", 22, "", ""), 1, "db", 1).is_err());
-        assert!(args(&t("b", 22, "a@b", ""), 1, "db", 1).is_err());
-        assert!(args(&t("b", 22, "", ""), 1, "-db", 1).is_err());
-        assert!(args(&t("", 22, "", ""), 1, "db", 1).is_err());
+        assert!(args(&t("-oProxyCommand=x", 22, "", ""), 1, "db", 1, true).is_err());
+        assert!(args(&t("b", 22, "-l", ""), 1, "db", 1, true).is_err());
+        assert!(args(&t("b c", 22, "", ""), 1, "db", 1, true).is_err());
+        assert!(args(&t("b", 22, "a@b", ""), 1, "db", 1, true).is_err());
+        assert!(args(&t("b", 22, "", ""), 1, "-db", 1, true).is_err());
+        assert!(args(&t("", 22, "", ""), 1, "db", 1, true).is_err());
     }
 
     #[test]
@@ -536,6 +729,7 @@ mod tests {
             free_port().unwrap(),
             "db",
             5432,
+            false,
         ));
         let e = match r {
             Err(OpenFail::Other(e)) => e.to_string(),
@@ -549,7 +743,8 @@ mod tests {
     /// A fake `ssh` (a shell script in a temp dir) that counts its starts,
     /// logs the local port it was given and then behaves as `mode` says:
     /// `bind-once` fails the first bind and listens on the second start,
-    /// `bind-always` fails every bind, `denied` fails the login.
+    /// `bind-always` fails every bind, `denied` fails the login, `ok`
+    /// listens at once. `-O …` (the cancel) is logged and exits 0.
     #[cfg(unix)]
     struct FakeSsh {
         dir: PathBuf,
@@ -571,11 +766,13 @@ mod tests {
             let script = format!(
                 r#"#!/bin/sh
 d='{dir}'
+if [ "$1" = "-O" ]; then echo "$*" > "$d/cancel"; exit 0; fi
 n=$(cat "$d/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$d/count"
 for a in "$@"; do case "$a" in 127.0.0.1:*) spec=$a;; esac; done
 port=$(echo "$spec" | cut -d: -f2)
 case '{mode}' in
   denied) echo "tester@b: Permission denied (publickey)." >&2; exit 255;;
+  ok) fail=0;;
   bind-always) fail=1;;
   bind-once) if [ $n -eq 1 ]; then fail=1; else fail=0; fi;;
 esac
@@ -641,7 +838,13 @@ exec sleep 30
         let listener = fake.listen_when_asked();
         let before = running();
         let t = crate::runtime()
-            .block_on(open_with(&fake.program, &t("b", 22, "", ""), "db", 5432))
+            .block_on(open_with(
+                &fake.program,
+                &t("b", 22, "", ""),
+                "db",
+                5432,
+                false,
+            ))
             .expect("second attempt connects");
         assert_eq!(fake.attempts(), 2);
         let port = listener
@@ -654,6 +857,46 @@ exec sleep 30
         assert_eq!(running(), before);
     }
 
+    /// Review #23: with `use_control_master` on, closing the tunnel runs
+    /// `ssh -O cancel` for the same forward before the child is killed; off,
+    /// it runs nothing.
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_tunnel_cancels_its_forward_in_a_master() {
+        let _serial = serial();
+        for use_master in [true, false] {
+            let fake = FakeSsh::new("ok");
+            let listener = fake.listen_when_asked();
+            let t = crate::runtime()
+                .block_on(open_with(
+                    &fake.program,
+                    &t("b", 2222, "ops", ""),
+                    "db",
+                    5432,
+                    use_master,
+                ))
+                .expect("connects");
+            let port = t.local_port;
+            let _ = listener.recv_timeout(Duration::from_secs(10));
+            assert!(!fake.dir.join("cancel").exists());
+            drop(t);
+            let cancel = std::fs::read_to_string(fake.dir.join("cancel")).ok();
+            if use_master {
+                assert_eq!(
+                    cancel.as_deref().map(str::trim),
+                    Some(
+                        format!(
+                            "-O cancel -L 127.0.0.1:{port}:db:5432 -o BatchMode=yes -p 2222 -- ops@b"
+                        )
+                        .as_str()
+                    )
+                );
+            } else {
+                assert_eq!(cancel, None);
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn bind_failures_stop_after_three_attempts() {
@@ -661,7 +904,13 @@ exec sleep 30
         let fake = FakeSsh::new("bind-always");
         let before = running();
         let e = crate::runtime()
-            .block_on(open_with(&fake.program, &t("b", 22, "", ""), "db", 5432))
+            .block_on(open_with(
+                &fake.program,
+                &t("b", 22, "", ""),
+                "db",
+                5432,
+                false,
+            ))
             .err()
             .expect("every bind fails")
             .to_string();
@@ -676,7 +925,13 @@ exec sleep 30
         let _serial = serial();
         let fake = FakeSsh::new("denied");
         let e = crate::runtime()
-            .block_on(open_with(&fake.program, &t("b", 22, "", ""), "db", 5432))
+            .block_on(open_with(
+                &fake.program,
+                &t("b", 22, "", ""),
+                "db",
+                5432,
+                false,
+            ))
             .err()
             .expect("login fails")
             .to_string();

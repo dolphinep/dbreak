@@ -26,14 +26,17 @@ pub(super) enum Page {
     DataSources,
     /// X8: where saved passwords live.
     Security,
+    /// Review #23: system ssh and ControlMaster.
+    Ssh,
 }
 
 impl Page {
-    const ALL: [Page; 7] = [
+    const ALL: [Page; 8] = [
         Page::Appearance,
         Page::Editor,
         Page::Keymap,
         Page::DataSources,
+        Page::Ssh,
         Page::Security,
         Page::Ai,
         Page::Mcp,
@@ -48,6 +51,7 @@ impl Page {
             Page::Mcp => (icon::PLUGS, "MCP"),
             Page::DataSources => (icon::DATABASE, "Data sources"),
             Page::Security => (icon::LOCK_KEY, "Security"),
+            Page::Ssh => (icon::TERMINAL_WINDOW, "SSH"),
         }
     }
 }
@@ -153,6 +157,10 @@ impl DBreakApp {
                             Page::Security => {
                                 heading(ui, "Security");
                                 self.security_page(ui);
+                            }
+                            Page::Ssh => {
+                                heading(ui, "SSH");
+                                self.ssh_page(ui);
                             }
                         }
                     });
@@ -456,6 +464,31 @@ impl DBreakApp {
                 ),
                 None => "demo run: nothing is saved".to_owned(),
             })
+            .size(FS_SMALL)
+            .color(p.text_faint),
+        );
+    }
+
+    /// Review #23: how system ssh tunnels treat a ControlMaster.
+    fn ssh_page(&mut self, ui: &mut egui::Ui) {
+        let p = pal(ui);
+        ui.checkbox(
+            &mut self.ssh_settings.use_control_master,
+            "Use an SSH ControlMaster that is already running",
+        )
+        .on_hover_text(
+            "On: a tunnel rides on a master from your ~/.ssh/config (ControlPath) when one \
+             runs, so it opens fast without a new login; DBreak removes its forward from \
+             the master (ssh -O cancel) on disconnect. Off: every tunnel logs in on its own \
+             (-o ControlPath=none).",
+        );
+        ui.add_space(S2);
+        ui.label(
+            RichText::new(
+                "Applies to the system ssh client, for tunnels opened from now on. DBreak never \
+                 starts a ControlMaster itself (-o ControlMaster=no), so no master with \
+                 ControlPersist is left behind after a session.",
+            )
             .size(FS_SMALL)
             .color(p.text_faint),
         );

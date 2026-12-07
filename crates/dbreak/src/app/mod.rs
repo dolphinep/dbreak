@@ -177,6 +177,8 @@ pub struct DBreakApp {
     drew_once: bool,
     /// X9 (2): Settings → Editor → close an unread open result after (min).
     cursor_idle_min: u32,
+    /// Review #23: Settings → SSH.
+    ssh_settings: shell::SshSettings,
     /// W4a: ⇧F6 rename popup.
     rename: Option<editor::RenameState>,
     /// Statements waiting for `:name` values, and the remembered values.
@@ -408,6 +410,8 @@ impl DBreakApp {
             Some(d) => shell::load_settings(d),
             None => Settings::default(),
         };
+        // Before any source connects (review #23).
+        dbreak_driver::ssh_system::set_use_control_master(settings.ssh.use_control_master);
         bench::phase("config dir + settings.json");
         let themes = appearance::Themes::from_settings(&settings, ws_dir.is_some());
         themes.apply(&cc.egui_ctx);
@@ -647,6 +651,7 @@ impl DBreakApp {
             keyword_case: settings.keyword_case,
             code_pane_w: settings.code_pane_w,
             cursor_idle_min: settings.cursor_idle_min,
+            ssh_settings: settings.ssh,
             drew_once: false,
             rename: None,
             param_prompt: None,
@@ -973,6 +978,8 @@ impl DBreakApp {
         for c in &self.consoles {
             c.db.set_cursor_idle(idle);
         }
+        // Review #23: Settings → SSH applies to tunnels opened from now on.
+        dbreak_driver::ssh_system::set_use_control_master(self.ssh_settings.use_control_master);
         self.poll_find();
         // A chord being recorded on the Keymap page takes every key.
         self.keymap_capture(ui.ctx());

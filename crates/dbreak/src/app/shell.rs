@@ -114,6 +114,27 @@ pub(super) struct Settings {
     /// (0 = until the next statement).
     #[serde(default = "default_cursor_idle_min")]
     pub cursor_idle_min: u32,
+    /// Review #23: system ssh and ControlMaster (absent in older files).
+    #[serde(default)]
+    pub ssh: SshSettings,
+}
+
+/// Settings → SSH (review #23).
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq, Clone, Copy, Debug)]
+#[serde(default)]
+pub(super) struct SshSettings {
+    /// System ssh tunnels may ride on a ControlMaster the user already runs
+    /// (DBreak never starts one, and cancels its forward on disconnect);
+    /// `false` adds `-o ControlPath=none`: every tunnel has its own login.
+    pub use_control_master: bool,
+}
+
+impl Default for SshSettings {
+    fn default() -> Self {
+        Self {
+            use_control_master: true,
+        }
+    }
 }
 
 fn is_zero(x: &f32) -> bool {
@@ -171,6 +192,7 @@ impl Default for Settings {
             keyword_case: Default::default(),
             code_pane_w: 0.0,
             cursor_idle_min: default_cursor_idle_min(),
+            ssh: SshSettings::default(),
         }
     }
 }
@@ -791,6 +813,7 @@ impl DBreakApp {
             keyword_case: self.keyword_case,
             code_pane_w: self.code_pane_w,
             cursor_idle_min: self.cursor_idle_min,
+            ssh: self.ssh_settings,
         };
         let ws_changed = self.workspace_file().to_toml() != self.ws_saved;
         if json == self.layout_saved && settings == self.settings_saved && !ws_changed {
@@ -2863,5 +2886,22 @@ mod tests {
             serde_json::from_str(r#"{"theme":"dark","side":null,"results_placement":"inline"}"#)
                 .unwrap();
         assert_eq!(s.results_placement, ResultsPlacement::Inline);
+    }
+
+    /// Review #23: files from before the SSH page use a running
+    /// ControlMaster; the switch round-trips.
+    #[test]
+    fn ssh_control_master_defaults_on_and_round_trips() {
+        let s: Settings = serde_json::from_str(r#"{"theme":"dark","side":null}"#).unwrap();
+        assert!(s.ssh.use_control_master);
+        let s: Settings = serde_json::from_str(
+            r#"{"theme":"dark","side":null,"ssh":{"use_control_master":false}}"#,
+        )
+        .unwrap();
+        assert!(!s.ssh.use_control_master);
+        let again: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert!(!again.ssh.use_control_master);
+        let s: Settings = serde_json::from_str(r#"{"theme":"dark","side":null,"ssh":{}}"#).unwrap();
+        assert!(s.ssh.use_control_master);
     }
 }
