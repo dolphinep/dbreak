@@ -175,6 +175,7 @@ pub async fn run(
             }
             Err(StepError::NoTools(e) | StepError::Failed(e)) => return Err(e),
         };
+        let step_tokens = step.usage.input_tokens + step.usage.output_tokens;
         add(&mut out.usage, step.usage);
         let uses: Vec<(String, String, Value, bool)> = step
             .blocks
@@ -258,6 +259,27 @@ pub async fn run(
                 ms: t0.elapsed().as_millis(),
                 out: res,
             });
+        }
+        // Review #7: the next request carries this step's input and output
+        // again plus the tool results, so check the budget against that
+        // estimate (4 characters a token) before sending it, not after.
+        let result_chars: usize = results
+            .iter()
+            .map(|b| match b {
+                Block::ToolResult { content, .. } => content.len(),
+                _ => 0,
+            })
+            .sum();
+        let next = step_tokens + result_chars as u64 / 4;
+        let used = out.usage.input_tokens + out.usage.output_tokens;
+        if used.saturating_add(next) > limits.token_budget {
+            on(AiEvent::Note(format!(
+                "token budget: the next request would need about {next} more tokens \
+                 ({used} of {} used); stopped before sending the tool results",
+                limits.token_budget
+            )));
+            out.end = End::Budget;
+            return Ok(out);
         }
         req.messages.push(Message {
             role: Role::User,
@@ -524,8 +546,11 @@ mod tests {
         let (r, ev) = drive(&p, &t, limits, &AtomicBool::new(false));
         let o = r.unwrap();
         assert_eq!(o.end, End::Budget);
-        assert_eq!(o.rounds, 3);
-        assert_eq!(o.usage.input_tokens + o.usage.output_tokens, 3000);
+        // Review #7: after round 2 (2000 used) the third request would
+        // carry ~2000 more, past 2500, so it is never sent.
+        assert_eq!(o.rounds, 2);
+        assert_eq!(o.usage.input_tokens + o.usage.output_tokens, 2000);
+        assert_eq!(p.seen().len(), 2);
         assert_eq!(t.calls.lock().unwrap().len(), 2);
         assert!(
             ev.iter()

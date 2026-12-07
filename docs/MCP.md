@@ -111,7 +111,7 @@ Each data source has an AI privacy level (`ASSISTANT.md`), enforced in
 | Privacy | Tools | `run_query` result |
 |---|---|---|
 | `schema_and_samples` | all | columns + rows |
-| `schema_only` (default for prod) | all | columns + `row_count`, `rows_withheld: true` and a `privacy` note; no rows |
+| `schema_only` (default for prod) | all | column names and types, `rows_withheld: true` and a `privacy` note; no rows, no `row_count` / `truncated` (a count is a yes / no oracle); for a statement with `PIVOT` the column names are withheld too (`column_count`, `columns_withheld: true`), since PIVOT turns row values into names |
 | `nothing` | every call refused: "refused: this data source's AI privacy is \"nothing\" in DBreak …"; no `schema://` resource | — |
 
 The source is found the way the backend finds it (exact name, then

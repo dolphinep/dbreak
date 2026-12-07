@@ -52,7 +52,7 @@ in the chat runs a loop (`dbreak-ai/src/ai/agent.rs`):
 | Limit | Default | Setting |
 |---|---|---|
 | Rounds (model calls per question) | 8 | Settings → AI → Max rounds |
-| Token budget (input + output, whole run) | 80 000 | Settings → AI → Token budget per question |
+| Token budget (input + output, whole run; checked before each request against an estimate of it: last step + tool results at 4 characters a token) | 80 000 | Settings → AI → Token budget per question |
 | Stop | — | the Stop button in the chat |
 | One tool result sent to the model | 32,000 characters | — (the rest is cut with a note; the tool card keeps it all) |
 
@@ -94,7 +94,7 @@ the default for the group.
 | Privacy | Default for | Schema in context | Sample rows in context | Agent / MCP tools | `run_query` result to the model |
 |---|---|---|---|---|---|
 | `schema_and_samples` | every group but prod | yes | yes, if "share sample rows" is on | all | columns + rows |
-| `schema_only` | prod group | yes | no | all | columns + row count only (`rows_withheld: true`); rows stay in DBreak's tool card |
+| `schema_only` | prod group | yes | no | all | column names + types only (`rows_withheld: true`; no row count; PIVOT column names withheld); rows stay in DBreak's tool card |
 | `nothing` | — | no | no | refused with a privacy error | — |
 
 The rule is applied at the tool boundary (`call_full`: `privacy_gate`, then

@@ -502,17 +502,37 @@ pub fn privacy_gate(privacy: Option<AiPrivacy>) -> Result<(), String> {
 /// X9 (4): the privacy filter at the tool boundary. `schema_only`: a
 /// `run_query` result reaches the model as columns + row count; the rows
 /// stay in `rows` for the app's tool card and `withheld` says so.
-pub fn privacy_filter(privacy: Option<AiPrivacy>, tool: &str, mut out: ToolOut) -> ToolOut {
+pub fn privacy_filter(
+    privacy: Option<AiPrivacy>,
+    tool: &str,
+    sql: Option<&str>,
+    mut out: ToolOut,
+) -> ToolOut {
     if tool != "run_query" || privacy.is_none_or(AiPrivacy::rows) {
         return out;
     }
+    // Review #31: the row count turns `select 1 from t where secret = 'x'`
+    // into a yes / no oracle, and PIVOT makes row values into column
+    // names, so under schema_only neither reaches the model.
+    let pivot = sql.is_some_and(|q| crate::sql::words(q).iter().any(|w| w == "pivot"));
     let mut v: Value = serde_json::from_str(&out.text).unwrap_or(Value::Null);
     if let Some(o) = v.as_object_mut() {
         o.remove("rows");
+        o.remove("row_count");
+        o.remove("truncated");
         o.insert("rows_withheld".into(), Value::Bool(true));
+        if pivot {
+            let n = o
+                .get("columns")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            o.remove("columns");
+            o.insert("column_count".into(), json!(n));
+            o.insert("columns_withheld".into(), Value::Bool(true));
+        }
         o.insert(
             "privacy".into(),
-            json!("schema_only: the rows are shown to the user in DBreak, not sent to you; reason from the columns and the row count"),
+            json!("schema_only: the result is shown to the user in DBreak, not sent to you; reason from the schema and the column names (no rows, no row count)"),
         );
         out.text = v.to_string();
     } else {
@@ -548,8 +568,9 @@ pub fn call_full(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<T
         .and_then(Value::as_str)
         .and_then(|s| source_privacy(&db.sources(), s));
     privacy_gate(privacy)?;
+    let sql = args.get("sql").and_then(Value::as_str);
     call_inner(db, name, args)
-        .map(|o| privacy_filter(privacy, name, o))
+        .map(|o| privacy_filter(privacy, name, sql, o))
         // Review #5: errors echo row values (`invalid input syntax …:
         // "<value>"`); without rows allowed, the quoted values are hidden.
         .map_err(|e| {
@@ -916,12 +937,14 @@ mod tests {
         assert!(!open.withheld);
         let v: Value = serde_json::from_str(&open.text).unwrap();
         assert_eq!(v["rows"].as_array().unwrap().len(), 3);
-        // schema_only: columns + row count only; the card keeps the rows.
+        // schema_only: columns only (no rows, no row count, review #31);
+        // the card keeps the rows.
         let only = q("prod").unwrap();
         assert!(only.withheld);
         let v: Value = serde_json::from_str(&only.text).unwrap();
         assert!(v.get("rows").is_none());
-        assert_eq!(v["row_count"], 3);
+        assert!(v.get("row_count").is_none(), "{v}");
+        assert!(v.get("truncated").is_none(), "{v}");
         assert_eq!(v["columns"][1]["name"], "name");
         assert_eq!(v["rows_withheld"], true);
         assert!(!only.text.contains("\"x\""), "{}", only.text);
@@ -997,9 +1020,41 @@ mod tests {
         // The filter leaves other tools alone.
         let out = ToolOut::new("plan".into(), "plan".into());
         assert_eq!(
-            privacy_filter(Some(AiPrivacy::SchemaOnly), "explain", out).text,
+            privacy_filter(Some(AiPrivacy::SchemaOnly), "explain", None, out).text,
             "plan"
         );
+    }
+
+    #[test]
+    fn schema_only_withholds_pivot_column_names() {
+        let text = json!({
+            "columns": [{"name": "alice", "type": "int"}, {"name": "bob", "type": "int"}],
+            "rows": [[1, 2]],
+            "row_count": 1,
+            "truncated": false,
+        })
+        .to_string();
+        let pivot = "select * from pay pivot (sum(amount) for who in ('alice', 'bob'))";
+        let out = privacy_filter(
+            Some(AiPrivacy::SchemaOnly),
+            "run_query",
+            Some(pivot),
+            ToolOut::new(text.clone(), String::new()),
+        );
+        let v: Value = serde_json::from_str(&out.text).unwrap();
+        assert!(!out.text.contains("alice"), "{}", out.text);
+        assert_eq!(v["column_count"], 2);
+        assert_eq!(v["columns_withheld"], true);
+        assert!(v.get("row_count").is_none());
+        // Without PIVOT the column names stay.
+        let plain = privacy_filter(
+            Some(AiPrivacy::SchemaOnly),
+            "run_query",
+            Some("select alice, bob from pay"),
+            ToolOut::new(text, String::new()),
+        );
+        assert!(plain.text.contains("alice"));
+        assert!(!plain.text.contains("columns_withheld"));
     }
 
     #[test]
