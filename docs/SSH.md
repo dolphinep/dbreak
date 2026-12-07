@@ -107,7 +107,7 @@ The first failure stops the test, and the table shows where it failed.
 | "… refused the SSH connection (wrong port, or sshd not running)" | The SSH port is closed | Check host / port |
 | "… did not answer in time (network, firewall or VPN)" | The port is filtered (`ConnectTimeout` is 10 s) | Network / VPN |
 | "the SSH server does not allow port forwarding (AllowTcpForwarding)" | Forwarding is forbidden on the server | Ask for forwarding |
-| "the local forward port was taken; try again" | Another process grabbed the chosen port (DBreak already retries once) | Run the test again |
+| "could not bind a local port for the forward after 3 attempts" | Another process grabbed each chosen port between DBreak's probe and ssh's bind. DBreak picks a new free port and retries up to 3 times; only a bind failure is retried | Find what is opening ports in a loop, then run the test again |
 | Fails at **tcp** after tunnel ok | The forward works but nothing listens at DB host:port as seen from the SSH server | Use the address the server sees (`127.0.0.1` when the DB runs on the bastion) |
 | "no ssh program found on PATH: install OpenSSH or use built-in" | No `ssh` binary | Install OpenSSH, or choose built-in |
 

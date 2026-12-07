@@ -32,6 +32,11 @@ use crate::workspace::SshTunnel;
 /// How long ssh gets to log in and open the forward.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// How many local ports `open` tries when ssh cannot bind the forward
+/// (review #22: another program took the free port between the probe and
+/// ssh's bind).
+pub const BIND_ATTEMPTS: usize = 3;
+
 /// Most of ssh's stderr kept for an error message.
 const STDERR_CAP: usize = 8 * 1024;
 
@@ -138,10 +143,9 @@ pub fn args(
 /// One line for the user from ssh's stderr: what went wrong and the fix.
 pub fn explain(stderr: &str, dest: &str) -> String {
     let has = |s: &str| stderr.contains(s);
-    let hint = if has("passphrase")
-        || has("Permission denied (publickey")
-        || has("Permission denied")
-    {
+    let hint = if bind_failed(stderr) {
+        "the local forward port could not be bound (another program took it)".to_owned()
+    } else if has("passphrase") || has("Permission denied (publickey") || has("Permission denied") {
         format!(
             "login refused. DBreak runs ssh with BatchMode=yes, so it cannot ask for a key \
              passphrase or a password: add the key to the agent (`ssh-add <key file>`; macOS: \
@@ -159,8 +163,6 @@ pub fn explain(stderr: &str, dest: &str) -> String {
         )
     } else if has("Could not resolve hostname") {
         format!("cannot resolve {dest}: check the host name or the ~/.ssh/config alias")
-    } else if has("Address already in use") || has("cannot listen to port") {
-        "the local forward port was taken; try again".to_owned()
     } else if has("Connection refused") {
         format!("{dest} refused the SSH connection (wrong port, or sshd not running)")
     } else if has("timed out") {
@@ -230,6 +232,30 @@ pub fn running() -> usize {
     LIVE.lock().map(|m| m.len()).unwrap_or(0)
 }
 
+/// ssh's stderr after it exited: the local `-L` bind failed (its own
+/// listener, or a ControlMaster's that refused the forward).
+pub fn bind_failed(stderr: &str) -> bool {
+    let has = |s: &str| stderr.contains(s);
+    has("Address already in use")
+        || has("cannot listen to port")
+        || has("bind [")
+        || has("master forward request failed")
+}
+
+/// Why one ssh start failed.
+enum OpenFail {
+    /// ssh exited because the local port could not be bound: worth a
+    /// retry on another port. Carries the explained message.
+    Bind(String),
+    Other(anyhow::Error),
+}
+
+impl From<anyhow::Error> for OpenFail {
+    fn from(e: anyhow::Error) -> Self {
+        Self::Other(e)
+    }
+}
+
 fn free_port() -> anyhow::Result<u16> {
     let l = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     Ok(l.local_addr()?.port())
@@ -243,23 +269,38 @@ pub async fn open(ssh: &SshTunnel, db_host: &str, db_port: u16) -> anyhow::Resul
              SSH client to built-in"
         );
     };
+    open_with(&program, ssh, db_host, db_port).await
+}
+
+/// [`open`] with a given program (tests run a fake `ssh` script). A bind
+/// failure (review #22) is retried on a new free port, [`BIND_ATTEMPTS`]
+/// times in all; any other failure is returned at once.
+async fn open_with(
+    program: &std::path::Path,
+    ssh: &SshTunnel,
+    db_host: &str,
+    db_port: u16,
+) -> anyhow::Result<SystemTunnel> {
     let dest = destination(ssh)?;
-    // One retry when the free port was taken between the probe and ssh.
     let mut last = String::new();
-    for _ in 0..2 {
+    for attempt in 1..=BIND_ATTEMPTS {
         let local_port = free_port()?;
-        match open_once(&program, ssh, &dest, local_port, db_host, db_port).await {
+        match open_once(program, ssh, &dest, local_port, db_host, db_port).await {
             Ok(t) => return Ok(t),
-            Err(e) => {
-                let msg = e.to_string();
-                if !msg.contains("local forward port was taken") {
-                    return Err(e);
-                }
+            Err(OpenFail::Other(e)) => return Err(e),
+            Err(OpenFail::Bind(msg)) => {
+                tracing::warn!(
+                    "system ssh: local port {local_port} could not be bound \
+                     (attempt {attempt} of {BIND_ATTEMPTS})"
+                );
                 last = msg;
             }
         }
     }
-    bail!("{last}")
+    bail!(
+        "system ssh: could not bind a local port for the forward after {BIND_ATTEMPTS} \
+         attempts (another program took each free port). Last error: {last}"
+    )
 }
 
 async fn open_once(
@@ -269,7 +310,7 @@ async fn open_once(
     local_port: u16,
     db_host: &str,
     db_port: u16,
-) -> anyhow::Result<SystemTunnel> {
+) -> Result<SystemTunnel, OpenFail> {
     let argv = args(ssh, local_port, db_host, db_port)?;
     tracing::info!("system ssh: {} {}", program.display(), argv.join(" "));
     let mut child = Command::new(program)
@@ -321,10 +362,18 @@ async fn open_once(
                 }
                 let text = stderr_buf.lock().map(|b| b.clone()).unwrap_or_default();
                 tracing::warn!("system ssh exited ({status}) before the forward was up");
-                bail!("{}", explain(&text, dest));
+                let msg = explain(&text, dest);
+                if !status.success() && bind_failed(&text) {
+                    return Err(OpenFail::Bind(msg));
+                }
+                return Err(anyhow::anyhow!("{msg}").into());
             }
-            Some(Err(e)) => bail!("system ssh: {e}"),
-            None => bail!("system ssh: stopped while connecting (app exit)"),
+            Some(Err(e)) => return Err(anyhow::anyhow!("system ssh: {e}").into()),
+            None => {
+                return Err(
+                    anyhow::anyhow!("system ssh: stopped while connecting (app exit)").into(),
+                );
+            }
             Some(Ok(None)) => {}
         }
         let probe = tokio::time::timeout(
@@ -338,7 +387,7 @@ async fn open_once(
         if started.elapsed() > OPEN_TIMEOUT {
             let text = stderr_buf.lock().map(|b| b.clone()).unwrap_or_default();
             drop(tunnel);
-            bail!(
+            return Err(anyhow::anyhow!(
                 "system ssh: the forward to {db_host}:{db_port} through {dest} was not up after \
                  {} s{}",
                 OPEN_TIMEOUT.as_secs(),
@@ -347,7 +396,8 @@ async fn open_once(
                 } else {
                     format!(" (ssh said: {})", text.trim().replace('\n', " · "))
                 }
-            );
+            )
+            .into());
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -357,6 +407,13 @@ async fn open_once(
 mod tests {
     use super::*;
     use crate::workspace::SshMode;
+
+    /// Tests that start children and count [`running`] take turns.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     fn t(host: &str, port: u16, user: &str, key: &str) -> SshTunnel {
         SshTunnel {
@@ -452,7 +509,17 @@ mod tests {
             explain("ssh: connect to host b port 22: Connection refused", "b").contains("refused")
         );
         assert!(explain("", "b").contains("without a message"));
-        assert!(explain("bind [127.0.0.1]:5: Address already in use", "b").contains("taken"));
+        assert!(explain("bind [127.0.0.1]:5: Address already in use", "b").contains("bound"));
+        // Through an existing ControlMaster ssh only says the master refused.
+        let mux = "mux_client_forward: forwarding request failed: Port forwarding failed\n\
+                   muxclient: master forward request failed\n";
+        assert!(bind_failed(mux));
+        assert!(
+            explain(mux, "b").contains("could not be bound"),
+            "{}",
+            explain(mux, "b")
+        );
+        assert!(!bind_failed("Permission denied (publickey)."));
     }
 
     /// A child that is not ssh at all exits at once: the error carries its
@@ -460,6 +527,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_child_that_exits_early_is_reported_and_reaped() {
+        let _serial = serial();
         let before = running();
         let r = crate::runtime().block_on(open_once(
             std::path::Path::new("/bin/sh"),
@@ -469,8 +537,150 @@ mod tests {
             "db",
             5432,
         ));
-        let e = r.err().map(|e| e.to_string()).unwrap_or_default();
+        let e = match r {
+            Err(OpenFail::Other(e)) => e.to_string(),
+            Err(OpenFail::Bind(m)) => panic!("not a bind failure: {m}"),
+            Ok(_) => panic!("/bin/sh is not ssh"),
+        };
         assert!(e.starts_with("system ssh:"), "{e}");
         assert_eq!(running(), before);
+    }
+
+    /// A fake `ssh` (a shell script in a temp dir) that counts its starts,
+    /// logs the local port it was given and then behaves as `mode` says:
+    /// `bind-once` fails the first bind and listens on the second start,
+    /// `bind-always` fails every bind, `denied` fails the login.
+    #[cfg(unix)]
+    struct FakeSsh {
+        dir: PathBuf,
+        program: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl FakeSsh {
+        fn new(mode: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            static N: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "dbreak-fake-ssh-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let program = dir.join("ssh");
+            let script = format!(
+                r#"#!/bin/sh
+d='{dir}'
+n=$(cat "$d/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$d/count"
+for a in "$@"; do case "$a" in 127.0.0.1:*) spec=$a;; esac; done
+port=$(echo "$spec" | cut -d: -f2)
+case '{mode}' in
+  denied) echo "tester@b: Permission denied (publickey)." >&2; exit 255;;
+  bind-always) fail=1;;
+  bind-once) if [ $n -eq 1 ]; then fail=1; else fail=0; fi;;
+esac
+if [ $fail -eq 1 ]; then
+  echo "bind [127.0.0.1]:$port: Address already in use" >&2
+  echo "channel_setup_fwd_listener_tcpip: cannot listen to port: $port" >&2
+  echo "Could not request local forwarding." >&2
+  exit 255
+fi
+echo "$port" > "$d/listen.tmp" && mv "$d/listen.tmp" "$d/listen"
+exec sleep 30
+"#,
+                dir = dir.display()
+            );
+            std::fs::write(&program, script).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Self { dir, program }
+        }
+
+        fn attempts(&self) -> u32 {
+            std::fs::read_to_string(self.dir.join("count"))
+                .map(|s| s.trim().parse().unwrap_or(0))
+                .unwrap_or(0)
+        }
+
+        /// Stand in for ssh's listener: once the script logs its port,
+        /// listen there so the probe in `open_once` connects.
+        fn listen_when_asked(&self) -> std::sync::mpsc::Receiver<Option<u16>> {
+            let file = self.dir.join("listen");
+            let (tx, rx) = std::sync::mpsc::channel();
+            crate::logging::spawn("fake-ssh-listener", move || {
+                let until = Instant::now() + Duration::from_secs(10);
+                let mut got = None;
+                while got.is_none() && Instant::now() < until {
+                    if let Ok(s) = std::fs::read_to_string(&file)
+                        && let Ok(port) = s.trim().parse::<u16>()
+                        && let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", port))
+                    {
+                        // Accept the probe, then let the listener go.
+                        let _ = l.accept();
+                        got = Some(port);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let _ = tx.send(got);
+            });
+            rx
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for FakeSsh {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_local_bind_is_retried_on_a_new_port() {
+        let _serial = serial();
+        let fake = FakeSsh::new("bind-once");
+        let listener = fake.listen_when_asked();
+        let before = running();
+        let t = crate::runtime()
+            .block_on(open_with(&fake.program, &t("b", 22, "", ""), "db", 5432))
+            .expect("second attempt connects");
+        assert_eq!(fake.attempts(), 2);
+        let port = listener
+            .recv_timeout(Duration::from_secs(10))
+            .ok()
+            .flatten()
+            .expect("the fake listened");
+        assert_eq!(t.local_port, port);
+        drop(t);
+        assert_eq!(running(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bind_failures_stop_after_three_attempts() {
+        let _serial = serial();
+        let fake = FakeSsh::new("bind-always");
+        let before = running();
+        let e = crate::runtime()
+            .block_on(open_with(&fake.program, &t("b", 22, "", ""), "db", 5432))
+            .err()
+            .expect("every bind fails")
+            .to_string();
+        assert_eq!(fake.attempts(), BIND_ATTEMPTS as u32);
+        assert!(e.contains("could not bind a local port"), "{e}");
+        assert_eq!(running(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn other_ssh_failures_are_not_retried() {
+        let _serial = serial();
+        let fake = FakeSsh::new("denied");
+        let e = crate::runtime()
+            .block_on(open_with(&fake.program, &t("b", 22, "", ""), "db", 5432))
+            .err()
+            .expect("login fails")
+            .to_string();
+        assert_eq!(fake.attempts(), 1);
+        assert!(e.contains("login refused"), "{e}");
     }
 }
