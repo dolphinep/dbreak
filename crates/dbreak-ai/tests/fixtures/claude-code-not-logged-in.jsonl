@@ -1,0 +1,3 @@
+{"type": "system", "subtype": "init", "cwd": "/tmp/x", "session_id": "s2", "tools": [], "mcp_servers": [{"name": "dbreak", "status": "connected"}], "model": "claude-sonnet-5-5", "permissionMode": "dontAsk", "apiKeySource": "none"}
+{"type": "assistant", "message": {"id": "m", "role": "assistant", "content": [{"type": "text", "text": "Not logged in · Please run /login"}]}, "parent_tool_use_id": null, "session_id": "s2", "error": "authentication_failed"}
+{"type": "result", "subtype": "success", "is_error": true, "duration_ms": 120, "num_turns": 1, "result": "Not logged in · Please run /login", "session_id": "s2", "usage": {"input_tokens": 0, "output_tokens": 0}}

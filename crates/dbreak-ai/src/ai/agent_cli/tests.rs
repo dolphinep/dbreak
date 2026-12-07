@@ -1,0 +1,456 @@
+//! X10 tests: recorded streams (`tests/fixtures/`), and a fake CLI script
+//! in a temp folder for the process side. No test starts a real CLI.
+
+use super::*;
+use crate::ai::Turn;
+use serde_json::json;
+use std::sync::mpsc;
+
+fn tools(evs: &[CliEv]) -> Vec<(String, String)> {
+    evs.iter()
+        .filter_map(|e| match e {
+            CliEv::ToolStart { id, name, .. } => Some((id.clone(), tool_name(name))),
+            _ => None,
+        })
+        .collect()
+}
+
+fn text(evs: &[CliEv]) -> String {
+    evs.iter()
+        .filter_map(|e| match e {
+            CliEv::Text(t) | CliEv::Final(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+const FINAL_START: &str = "Almost even: paid 134";
+
+#[test]
+fn every_fixture_parses_to_text_tools_and_usage() {
+    for kind in CliKind::ALL {
+        let evs = parse_all(kind, fixture(kind));
+        let t = text(&evs);
+        assert!(t.contains(FINAL_START), "{kind:?}: {t}");
+        assert!(t.contains("```sql"), "{kind:?}");
+        // Streamed text is not repeated by the full message.
+        assert_eq!(t.matches(FINAL_START).count(), 1, "{kind:?}: {t}");
+        let names: Vec<String> = tools(&evs).into_iter().map(|(_, n)| n).collect();
+        assert_eq!(names[..2], ["describe_table", "run_query"], "{kind:?}");
+        let ends = evs
+            .iter()
+            .filter(|e| matches!(e, CliEv::ToolEnd { .. }))
+            .count();
+        assert_eq!(ends, names.len(), "{kind:?}");
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, CliEv::Usage(u) if u.input_tokens > 0 && u.output_tokens > 0)),
+            "{kind:?}"
+        );
+        assert!(
+            !evs.iter().any(|e| matches!(e, CliEv::Error(_))),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn claude_counts_cached_input_and_reads_tool_results() {
+    let evs = parse_all(CliKind::ClaudeCode, fixture(CliKind::ClaudeCode));
+    let u = evs
+        .iter()
+        .find_map(|e| match e {
+            CliEv::Usage(u) => Some(*u),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!((u.input_tokens, u.output_tokens), (7010, 214));
+    let end = evs
+        .iter()
+        .find_map(|e| match e {
+            CliEv::ToolEnd { id, text, is_error } if id == "toolu_02" => {
+                Some((text.clone(), *is_error))
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(!end.1);
+    let out = output_from_text("run_query", &end.0, false);
+    assert_eq!(out.summary, "3 rows");
+    let rows = out.shown.unwrap();
+    assert_eq!(rows.columns, ["status", "orders"]);
+    assert_eq!(rows.rows[0], [Some("paid".into()), Some("134".into())]);
+}
+
+#[test]
+#[expect(clippy::single_element_loop, reason = "one CLI so far")]
+fn not_logged_in_streams_are_errors() {
+    for (kind, f) in [(
+        CliKind::ClaudeCode,
+        include_str!("../../../tests/fixtures/claude-code-not-logged-in.jsonl"),
+    )] {
+        let evs = parse_all(kind, f);
+        let err = evs
+            .iter()
+            .find_map(|e| match e {
+                CliEv::Error(m) => Some(m.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{kind:?}: no error"));
+        assert!(looks_like_auth_error(&err), "{err}");
+    }
+    assert!(looks_like_auth_error("Not logged in · Please run /login"));
+    assert!(!looks_like_auth_error("relation \"x\" does not exist"));
+}
+
+#[test]
+fn claude_max_turns_is_a_note_not_an_error() {
+    let evs = parse_all(
+        CliKind::ClaudeCode,
+        r#"{"type":"result","subtype":"error_max_turns","is_error":true,"usage":{"input_tokens":1,"output_tokens":1}}"#,
+    );
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, CliEv::Note(n) if n.contains("turn limit")))
+    );
+    assert!(!evs.iter().any(|e| matches!(e, CliEv::Error(_))));
+}
+
+#[test]
+fn tool_names_lose_the_server_prefix() {
+    for raw in [
+        "mcp__dbreak__run_query",
+        "dbreak__run_query",
+        "dbreak-run_query",
+        "run_query",
+    ] {
+        assert_eq!(tool_name(raw), "run_query", "{raw}");
+    }
+}
+
+#[test]
+fn prompt_flattens_the_conversation() {
+    let req = ChatRequest {
+        system: "SYSTEM + schema".into(),
+        turns: vec![
+            Turn {
+                role: Role::User,
+                text: "first".into(),
+            },
+            Turn {
+                role: Role::Assistant,
+                text: "answer".into(),
+            },
+            Turn {
+                role: Role::User,
+                text: "second".into(),
+            },
+        ],
+    };
+    let p = prompt(&req, true);
+    assert!(p.starts_with("SYSTEM + schema"));
+    assert!(p.contains(TOOL_NOTE));
+    assert!(p.contains("User: first") && p.contains("Assistant: answer"));
+    assert!(
+        p.trim_end()
+            .ends_with("--- the user's question ---\nsecond")
+    );
+    assert!(prompt(&req, false).contains(NO_TOOL_NOTE));
+}
+
+#[test]
+fn withheld_rows_summary() {
+    let o = output_from_text(
+        "run_query",
+        r#"{"columns":[{"name":"a","type":"int4"}],"rows_withheld":true,"privacy":"schema_only"}"#,
+        false,
+    );
+    assert!(o.withheld);
+    assert_eq!(o.summary, "rows withheld (privacy)");
+    let d = output_from_text(
+        "describe_table",
+        r#"{"schema":"shop","name":"orders","columns":[{"name":"id"},{"name":"status"}]}"#,
+        false,
+    );
+    assert_eq!(d.summary, "shop.orders: 2 columns");
+    let e = output_from_text("run_query", "refused: not a read-only statement", true);
+    assert!(e.is_error);
+}
+
+fn endpoint() -> McpEndpoint {
+    McpEndpoint {
+        url: "http://127.0.0.1:41234/mcp".into(),
+        bearer: "0123abcd".into(),
+    }
+}
+
+#[test]
+fn plans_point_every_cli_at_the_per_run_server_only() {
+    let dir = Path::new("/tmp/run");
+    let m = endpoint();
+    for kind in CliKind::ALL {
+        let cli = AgentCli::new(kind, PathBuf::from("x"));
+        let p = cli.plan(&PlanIn {
+            prompt: "Q",
+            mcp: Some(&m),
+            max_turns: 5,
+            dir,
+        });
+        let all = format!("{:?} {:?} {:?}", p.args, p.files, p.env);
+        assert!(all.contains("127.0.0.1:41234"), "{kind:?}: {all}");
+        match kind {
+            CliKind::ClaudeCode => {
+                assert!(p.args.contains(&"--strict-mcp-config".to_owned()));
+                assert!(
+                    p.args
+                        .windows(2)
+                        .any(|w| w[0] == "--tools" && w[1].is_empty())
+                );
+                assert!(
+                    p.args
+                        .windows(2)
+                        .any(|w| w[0] == "--max-turns" && w[1] == "5")
+                );
+                assert!(
+                    p.args
+                        .windows(2)
+                        .any(|w| w[0] == "--permission-mode" && w[1] == "dontAsk")
+                );
+                assert_eq!(p.stdin.as_deref(), Some("Q"));
+            }
+        }
+        // Without tools: no MCP server at all.
+        let p = cli.plan(&PlanIn {
+            prompt: "Q",
+            mcp: None,
+            max_turns: 5,
+            dir,
+        });
+        let all = format!("{:?} {:?} {:?}", p.args, p.files, p.env);
+        assert!(!all.contains("127.0.0.1"), "{kind:?}");
+    }
+}
+
+// ------------------------------------------------------------ fake CLI
+
+#[cfg(unix)]
+mod fake_cli {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Mutex as StdMutex;
+
+    struct Fake {
+        dir: PathBuf,
+        capture: PathBuf,
+        program: PathBuf,
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.dir).ok();
+        }
+    }
+
+    /// A script that records its arguments, environment, stdin and the
+    /// files of its working folder, then prints `stream` (or runs `tail`).
+    fn fake(tag: &str, stream: &str, tail: &str) -> Fake {
+        let dir =
+            std::env::temp_dir().join(format!("dbreak-fake-cli-{tag}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let capture = dir.join("capture");
+        std::fs::create_dir_all(&capture).unwrap();
+        let fixture = dir.join("stream.jsonl");
+        std::fs::write(&fixture, stream).unwrap();
+        let program = dir.join("fake-cli");
+        let body = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{c}/args.txt'\nenv > '{c}/env.txt'\ncat > '{c}/stdin.txt'\ncp -R \"$(pwd)/.\" '{c}/cwd'\ncat '{f}'\n{tail}\n",
+            c = capture.display(),
+            f = fixture.display(),
+        );
+        std::fs::write(&program, body).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        Fake {
+            dir,
+            capture,
+            program,
+        }
+    }
+
+    fn ask(cli: &AgentCli, cancel: &AtomicBool) -> (Result<Usage, String>, Vec<AiEvent>) {
+        let events = StdMutex::new(Vec::new());
+        let on = |e: AiEvent| events.lock().unwrap().push(e);
+        let req = ChatRequest {
+            system: "DBreak system".into(),
+            turns: vec![Turn {
+                role: Role::User,
+                text: "Which order statuses are most common?".into(),
+            }],
+        };
+        let r = cli.run_blocking(&req, &on, cancel);
+        (r, events.into_inner().unwrap())
+    }
+
+    fn files_under(p: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                files_under(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_streams_cards_and_leaves_nothing_behind() {
+        for kind in CliKind::ALL {
+            let f = fake(kind.id(), fixture(kind), "exit 0");
+            let scratch = f.dir.join("scratch");
+            std::fs::create_dir_all(&scratch).unwrap();
+            let (tx, rx) = mpsc::channel();
+            // The server's record wins over what the CLI echoed: here
+            // with rows the model never saw (privacy schema_only).
+            tx.send(ToolRecord {
+                name: "run_query".into(),
+                input: json!({"sql": "select status, count(*) as orders from shop.orders group by status order by orders desc", "limit": 20, "source": "shop"}),
+                out: ToolOutput {
+                    for_model: "{\"rows_withheld\":true}".into(),
+                    summary: "3 rows (withheld from the model)".into(),
+                    withheld: true,
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+            let mut cli =
+                AgentCli::new(kind, f.program.clone()).with_tools(endpoint(), rx, Box::new(()));
+            cli.scratch = Some(scratch.clone());
+            let (r, ev) = ask(&cli, &AtomicBool::new(false));
+            let usage = r.unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+            assert!(usage.input_tokens > 0, "{kind:?}");
+            let text: String = ev
+                .iter()
+                .filter_map(|e| match e {
+                    AiEvent::Delta(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(text.matches(FINAL_START).count(), 1, "{kind:?}: {text}");
+            let ends: Vec<&ToolOutput> = ev
+                .iter()
+                .filter_map(|e| match e {
+                    AiEvent::ToolEnd { out, .. } => Some(out),
+                    _ => None,
+                })
+                .collect();
+            assert!(ends.len() >= 2, "{kind:?}");
+            assert!(
+                ends.iter()
+                    .any(|o| o.withheld && o.summary.contains("withheld")),
+                "{kind:?}: the record was not used"
+            );
+            // The run folder is gone.
+            assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0, "{kind:?}");
+            // Never a credential of the CLIs in what DBreak wrote or passed.
+            let env = std::fs::read_to_string(f.capture.join("env.txt")).unwrap();
+            for bad in [
+                "ANTHROPIC_API_KEY=",
+                "CLAUDE_CODE_OAUTH_TOKEN=",
+                "OPENAI_API_KEY=",
+                "GH_TOKEN=",
+                "GITHUB_TOKEN=",
+                "GEMINI_API_KEY=",
+                "PGPASSWORD=",
+            ] {
+                assert!(!env.contains(bad), "{kind:?}: {bad}");
+            }
+            assert!(!env.contains("DBREAK_MCP_BEARER="), "{kind:?}");
+            let mut written = Vec::new();
+            files_under(&f.capture.join("cwd"), &mut written);
+            for p in &written {
+                let body = std::fs::read_to_string(p)
+                    .unwrap_or_default()
+                    .to_lowercase();
+                for bad in ["sk-ant", "oauth", "token", "api_key", "apikey", "cookie"] {
+                    assert!(!body.contains(bad), "{kind:?}: {bad} in {}", p.display());
+                }
+                assert!(
+                    body.contains("127.0.0.1:41234"),
+                    "{kind:?}: {}",
+                    p.display()
+                );
+            }
+            assert_eq!(written.len(), 1, "{kind:?}: {written:?}");
+            // The prompt went in on stdin.
+            let stdin = std::fs::read_to_string(f.capture.join("stdin.txt")).unwrap();
+            let carrier = &stdin;
+            assert!(carrier.contains("Which order statuses"), "{kind:?}");
+            assert!(carrier.contains(TOOL_NOTE), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn not_logged_in_says_how_to_log_in() {
+        let f = fake(
+            "auth",
+            include_str!("../../../tests/fixtures/claude-code-not-logged-in.jsonl"),
+            "exit 1",
+        );
+        let cli = AgentCli::new(CliKind::ClaudeCode, f.program.clone());
+        let (r, _) = ask(&cli, &AtomicBool::new(false));
+        let e = r.unwrap_err();
+        assert!(
+            e.contains("not logged in") && e.contains("claude auth login"),
+            "{e}"
+        );
+        assert!(e.contains("DBreak never sees that login"), "{e}");
+    }
+
+    #[test]
+    fn stderr_is_shown_without_secrets() {
+        let f = fake(
+            "stderr",
+            "",
+            "echo 'boom: network down' >&2; echo 'Authorization: Bearer abc' >&2; exit 2",
+        );
+        let cli = AgentCli::new(CliKind::ClaudeCode, f.program.clone());
+        let (r, _) = ask(&cli, &AtomicBool::new(false));
+        let e = r.unwrap_err();
+        assert!(e.contains("boom: network down"), "{e}");
+        assert!(!e.contains("abc"), "{e}");
+    }
+
+    #[test]
+    fn stop_and_timeout_end_the_run() {
+        let f = fake("stop", "", "sleep 30");
+        let mut cli = AgentCli::new(CliKind::ClaudeCode, f.program.clone());
+        let cancel = AtomicBool::new(true);
+        let t0 = Instant::now();
+        let (r, ev) = ask(&cli, &cancel);
+        assert!(r.is_ok());
+        assert!(ev.contains(&AiEvent::Note("stopped".into())));
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        cli.timeout = Duration::from_millis(400);
+        let (r, _) = ask(&cli, &AtomicBool::new(false));
+        assert!(r.unwrap_err().contains("did not finish within"));
+    }
+
+    #[test]
+    fn dropping_the_provider_drops_the_per_run_server() {
+        struct Flag(std::sync::Arc<AtomicBool>);
+        impl Drop for Flag {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let gone = std::sync::Arc::new(AtomicBool::new(false));
+        let (_tx, rx) = mpsc::channel();
+        let cli = AgentCli::new(CliKind::ClaudeCode, PathBuf::from("x")).with_tools(
+            endpoint(),
+            rx,
+            Box::new(Flag(gone.clone())),
+        );
+        assert!(!gone.load(Ordering::Relaxed));
+        drop(cli);
+        assert!(gone.load(Ordering::Relaxed));
+    }
+}

@@ -1464,11 +1464,14 @@ dependencies = [
 name = "dbreak-mcp"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "dbreak-ai",
  "dbreak-config",
  "dbreak-core",
  "dbreak-driver",
  "dbreak-erd",
+ "getrandom 0.3.4",
+ "http-body-util",
  "hyper",
  "hyper-util",
  "rmcp",

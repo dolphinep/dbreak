@@ -17,6 +17,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 pub mod agent;
+pub mod agent_cli;
 pub mod claude;
 pub mod context;
 pub mod fake;
