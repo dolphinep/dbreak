@@ -433,7 +433,7 @@ impl DBreakApp {
                 }
                 Err(e) => self.log(format!("discard proposal {}: {e}", prop.id), true),
             },
-            Some(Answer::Apply) => self.apply_proposal(&prop.id, false),
+            Some(Answer::Apply) => self.apply_proposal(&prop.id, None),
             None => {}
         }
     }
@@ -441,19 +441,46 @@ impl DBreakApp {
     /// Apply the checked statements of proposal `id`: classify them again
     /// against the source's access mode now, then the confirmation dialog,
     /// then one `ApplyDdl` on a console of that source.
-    pub(super) fn apply_proposal(&mut self, id: &str, confirmed: bool) {
+    ///
+    /// `confirmed` = what the confirmation dialog showed (review #32): those
+    /// statements run, after a check that the proposal still holds them.
+    pub(super) fn apply_proposal(
+        &mut self,
+        id: &str,
+        confirmed: Option<(Vec<usize>, Vec<String>)>,
+    ) {
         let Some(prop) = self.proposals.get(id) else {
             return;
         };
-        let checks = self
-            .proposals_ui
-            .checks
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| vec![true; prop.statements.len()]);
-        let idx: Vec<usize> = (0..prop.statements.len())
-            .filter(|&i| checks.get(i).copied().unwrap_or(false) && !prop.statements[i].applied)
-            .collect();
+        let (idx, statements, confirmed) = match confirmed {
+            Some((idx, statements)) => {
+                if let Err(e) = still_proposed(&prop, &idx, &statements) {
+                    self.log(format!("proposal {id}: {e}"), true);
+                    self.notify(ToastKind::Error, e);
+                    self.proposals_ui.gen_seen = None;
+                    return;
+                }
+                (idx, statements, true)
+            }
+            None => {
+                let checks = self
+                    .proposals_ui
+                    .checks
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| vec![true; prop.statements.len()]);
+                let idx: Vec<usize> = (0..prop.statements.len())
+                    .filter(|&i| {
+                        checks.get(i).copied().unwrap_or(false) && !prop.statements[i].applied
+                    })
+                    .collect();
+                let statements = idx
+                    .iter()
+                    .map(|&i| prop.statements[i].sql.clone())
+                    .collect();
+                (idx, statements, false)
+            }
+        };
         if idx.is_empty() {
             return;
         }
@@ -469,10 +496,6 @@ impl DBreakApp {
             self.notify(ToastKind::Error, "connect the data source first");
             return;
         }
-        let statements: Vec<String> = idx
-            .iter()
-            .map(|&i| prop.statements[i].sql.clone())
-            .collect();
         // The access mode may have changed since the proposal came in.
         if let Err(e) = crate::mcp::proposals::classify(src.effective_access(), &statements) {
             let msg = format!("Refused: {e}");
@@ -491,10 +514,7 @@ impl DBreakApp {
             return;
         }
         let d = db::dialect(src.ds.kind);
-        let all_dml = idx
-            .iter()
-            .all(|&i| prop.statements[i].kind == StmtKind::Dml);
-        let transactional = all_dml || d.transactional_ddl();
+        let transactional = in_one_transaction(d, &statements);
         if !confirmed {
             let ci = self.console_for_source(si);
             let stmts: Vec<sql::Statement> = statements
@@ -529,7 +549,11 @@ impl DBreakApp {
                 }
             );
             self.confirm = Some(Confirm {
-                what: confirm::ConfirmWhat::ApplyProposal { id: id.to_owned() },
+                what: confirm::ConfirmWhat::ApplyProposal {
+                    id: id.to_owned(),
+                    idx: idx.clone(),
+                    statements: statements.clone(),
+                },
                 title: "Apply the proposed changes?".into(),
                 reason,
                 sql: statements
@@ -630,5 +654,97 @@ impl DBreakApp {
             self.reload_schema(si);
         }
         true
+    }
+}
+
+/// Review #32: the statements the dialog confirmed are still the proposal's
+/// (same text at the same places, none applied meanwhile). Pure.
+fn still_proposed(prop: &Proposal, idx: &[usize], statements: &[String]) -> Result<(), String> {
+    if idx.len() != statements.len() {
+        return Err("the confirmed statements do not match their places".into());
+    }
+    for (&i, sql) in idx.iter().zip(statements) {
+        match prop.statements.get(i) {
+            Some(st) if st.applied => {
+                return Err(format!("statement {} was applied meanwhile", i + 1));
+            }
+            Some(st) if st.sql == *sql => {}
+            _ => {
+                return Err(format!(
+                    "the proposal changed after you reviewed it (statement {}): open it again",
+                    i + 1
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Review #32: one transaction when every statement is DML (by what the SQL
+/// is, not the kind stored in the proposal file) or the engine rolls DDL
+/// back too. Pure.
+fn in_one_transaction(d: &dyn db::Dialect, statements: &[String]) -> bool {
+    d.transactional_ddl()
+        || statements
+            .iter()
+            .all(|s| d.class_of(s).effect != sql::Effect::Ddl)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp::proposals::{ProposedStatement, Status};
+
+    fn prop(sqls: &[(&str, StmtKind)]) -> Proposal {
+        Proposal {
+            id: "p1".into(),
+            source: "dev".into(),
+            statements: sqls
+                .iter()
+                .map(|(sql, kind)| ProposedStatement {
+                    sql: (*sql).into(),
+                    kind: *kind,
+                    destructive: false,
+                    applied: false,
+                })
+                .collect(),
+            reason: String::new(),
+            status: Status::Pending,
+            from: "mcp".into(),
+            created: 0,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn apply_runs_what_the_dialog_showed_or_nothing() {
+        // Review #32: the file changed between the dialog and the click.
+        let p = prop(&[
+            ("update t set a = 1 where id = 1", StmtKind::Dml),
+            ("delete from t where id = 2", StmtKind::Dml),
+        ]);
+        let shown = vec!["delete from t where id = 2".to_owned()];
+        assert!(still_proposed(&p, &[1], &shown).is_ok());
+        let mut changed = p.clone();
+        changed.statements[1].sql = "delete from t".into();
+        let e = still_proposed(&changed, &[1], &shown).unwrap_err();
+        assert!(e.contains("changed after you reviewed it"), "{e}");
+        let mut applied = p.clone();
+        applied.statements[1].applied = true;
+        assert!(still_proposed(&applied, &[1], &shown).is_err());
+        assert!(still_proposed(&p, &[5], &shown).is_err());
+        assert!(still_proposed(&p, &[0, 1], &shown).is_err());
+    }
+
+    #[test]
+    fn the_transaction_follows_the_sql_not_the_stored_kind() {
+        let my: &dyn db::Dialect = db::dialect(db::Engine::Mysql);
+        let pg: &dyn db::Dialect = db::dialect(db::Engine::Postgres);
+        let dml = vec!["update t set a = 1 where id = 1".to_owned()];
+        // A file claiming "dml" for a DROP no longer makes MySQL wrap it.
+        let ddl = vec!["drop table t".to_owned()];
+        assert!(in_one_transaction(my, &dml));
+        assert!(!in_one_transaction(my, &ddl));
+        assert!(in_one_transaction(pg, &ddl), "PostgreSQL rolls DDL back");
     }
 }

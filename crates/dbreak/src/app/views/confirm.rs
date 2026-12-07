@@ -55,6 +55,10 @@ pub(super) enum ConfirmWhat {
     /// X9 (4): apply the checked statements of an AI proposal.
     ApplyProposal {
         id: String,
+        /// Review #32: exactly what the dialog showed (statement indices and
+        /// their SQL); Apply runs these, not a re-read of the file.
+        idx: Vec<usize>,
+        statements: Vec<String>,
     },
 }
 
@@ -474,7 +478,11 @@ impl DBreakApp {
             }
             ConfirmWhat::ApplyStructure { tab } => self.apply_structure(tab, true),
             ConfirmWhat::ApplyGenerated => self.apply_generated(Vec::new(), true),
-            ConfirmWhat::ApplyProposal { id } => self.apply_proposal(&id, true),
+            ConfirmWhat::ApplyProposal {
+                id,
+                idx,
+                statements,
+            } => self.apply_proposal(&id, Some((idx, statements))),
             ConfirmWhat::DeleteSource { id } => {
                 if let Some(si) = self.src_index(&id) {
                     self.delete_source(si);
