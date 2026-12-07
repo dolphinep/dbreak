@@ -292,3 +292,142 @@ fn ssh_system_tunnel_live() {
     }
     assert_eq!(ssh_system::running(), 0);
 }
+
+/// Review #23: system ssh next to a ControlMaster the user already runs.
+/// Needs `DBREAK_TEST_SSH=<alias>` and `DBREAK_SSH_PROGRAM` = a wrapper that
+/// adds `-F <temp config>` whose host sets `ControlMaster auto`,
+/// `ControlPersist` and a temp `ControlPath` (never the owner's
+/// `~/.ssh`). `DBREAK_TEST_SSH_FORWARD=host:port` is the forward target as
+/// seen from the SSH server (default `127.0.0.1:22`, the sshd itself).
+/// The test starts the master itself (`ssh -M -N -f`), shows that killing a
+/// plain `ssh -N -L` client leaves its forward in the master (the bug), then
+/// checks that a DBreak tunnel's forward is gone after disconnect while the
+/// master keeps running, with `ssh.use_control_master` on and off, and
+/// stops the master. `cargo test ssh_control_master_live -- --ignored`.
+#[test]
+#[ignore = "needs DBREAK_TEST_SSH, DBREAK_SSH_PROGRAM and an SSH server"]
+fn ssh_control_master_live() {
+    use dbreak_config::workspace::SshMode;
+    use std::process::{Command, Stdio};
+    let Some(alias) = dbreak_config::env::var("TEST_SSH") else {
+        eprintln!("DBREAK_TEST_SSH not set; skipped");
+        return;
+    };
+    let Some(program) = ssh_system::ssh_program() else {
+        eprintln!("no ssh program; skipped");
+        return;
+    };
+    let fwd = dbreak_config::env::var("TEST_SSH_FORWARD").unwrap_or("127.0.0.1:22".into());
+    let (fwd_host, fwd_port) = fwd.rsplit_once(':').expect("host:port");
+    let fwd_port: u16 = fwd_port.parse().expect("forward port");
+    let ssh = |args: &[&str]| {
+        Command::new(&program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("run ssh")
+            .success()
+    };
+    let accepts = |port: u16| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+    // The forward may take a moment to go away after a cancel.
+    let closes = |port: u16| {
+        (0..40).any(|_| {
+            let gone = !accepts(port);
+            if !gone {
+                thread::sleep(std::time::Duration::from_millis(50));
+            }
+            gone
+        })
+    };
+    let ours_left = |port: u16| {
+        Command::new("pgrep")
+            .args(["-f", "--", &format!("127.0.0.1:{port}:")])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap_or_default()
+    };
+    let free = || {
+        std::net::TcpListener::bind(("127.0.0.1", 0))
+            .and_then(|l| l.local_addr())
+            .map(|a| a.port())
+            .expect("free port")
+    };
+
+    assert!(
+        ssh(&["-M", "-N", "-f", "-o", "BatchMode=yes", "--", &alias]),
+        "start the master"
+    );
+    assert!(ssh(&["-O", "check", "--", &alias]), "master runs");
+
+    // The bug: a plain mux client's forward outlives the client.
+    let p = free();
+    let spec = format!("127.0.0.1:{p}:{fwd_host}:{fwd_port}");
+    let mut plain = Command::new(&program)
+        .args(["-N", "-L", &spec, "-o", "BatchMode=yes", "--", &alias])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("plain ssh -N -L");
+    assert!(
+        (0..100).any(|_| accepts(p) || {
+            thread::sleep(std::time::Duration::from_millis(50));
+            false
+        }),
+        "plain forward up"
+    );
+    plain.kill().expect("kill our plain client");
+    plain.wait().expect("reap");
+    thread::sleep(std::time::Duration::from_millis(300));
+    let leaked = accepts(p);
+    eprintln!("plain client killed: forward still accepts = {leaked}");
+    assert!(leaked, "the master keeps the forward of a killed client");
+    assert!(ssh(&["-O", "cancel", "-L", &spec, "--", &alias]));
+    assert!(closes(p), "manual cancel removes it");
+
+    let tunnel = SshTunnel {
+        host: alias.clone(),
+        port: 22,
+        user: String::new(),
+        key_path: String::new(),
+        mode: SshMode::System,
+    };
+    for use_master in [true, false] {
+        ssh_system::set_use_control_master(use_master);
+        let t = runtime()
+            .block_on(ssh_system::open(&tunnel, fwd_host, fwd_port))
+            .expect("tunnel");
+        let port = t.local_port;
+        assert!(
+            accepts(port),
+            "forward up (use_control_master = {use_master})"
+        );
+        assert_eq!(ssh_system::running(), 1);
+        // On: ssh handed the forward to the master and exited. Off: our
+        // own `ssh -N -L` holds it.
+        let held_by_child = !ours_left(port).is_empty();
+        assert_eq!(held_by_child, !use_master, "who holds the forward");
+        let started = Instant::now();
+        drop(t);
+        let close_ms = started.elapsed().as_millis();
+        assert!(
+            closes(port),
+            "forward gone (use_control_master = {use_master})"
+        );
+        assert_eq!(ssh_system::running(), 0);
+        assert_eq!(ours_left(port), "", "no ssh -N -L of ours is left");
+        assert!(ssh(&["-O", "check", "--", &alias]), "the master still runs");
+        eprintln!(
+            "use_control_master = {use_master}: forward held by {}, port {port} closed after \
+             disconnect ({close_ms} ms), master still running, no child left",
+            if held_by_child {
+                "our ssh child"
+            } else {
+                "the master"
+            }
+        );
+    }
+    ssh_system::set_use_control_master(true);
+    assert!(ssh(&["-O", "exit", "--", &alias]), "stop the master");
+}

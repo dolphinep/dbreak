@@ -432,6 +432,29 @@ async fn open_with(
     )
 }
 
+/// Whether the local end of the forward accepts a connection (300 ms).
+async fn accepts(local_port: u16) -> bool {
+    matches!(
+        tokio::time::timeout(
+            Duration::from_millis(300),
+            tokio::net::TcpStream::connect(("127.0.0.1", local_port)),
+        )
+        .await,
+        Ok(Ok(_))
+    )
+}
+
+/// The forward is up: from now on a ControlMaster may hold it, so closing
+/// the tunnel cancels it there first (`cancel` is `None` when
+/// `use_control_master` is off).
+fn arm_cancel(id: u64, program: &std::path::Path, cancel: Option<Vec<String>>) {
+    if let (Some(argv), Ok(mut m)) = (cancel, LIVE.lock())
+        && let Some(l) = m.get_mut(&id)
+    {
+        l.cancel = Some((program.to_path_buf(), argv));
+    }
+}
+
 async fn open_once(
     program: &std::path::Path,
     ssh: &SshTunnel,
@@ -442,7 +465,7 @@ async fn open_once(
     use_master: bool,
 ) -> Result<SystemTunnel, OpenFail> {
     let argv = args(ssh, local_port, db_host, db_port, use_master)?;
-    let cancel = if use_master {
+    let mut cancel = if use_master {
         Some(cancel_args(ssh, local_port, db_host, db_port)?)
     } else {
         None
@@ -501,6 +524,16 @@ async fn open_once(
                     }
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
+                // With a ControlMaster already running (and stdin closed)
+                // ssh hands the forward to the master and exits 0: the
+                // tunnel is up, held by the master.
+                if status.success() && accepts(local_port).await {
+                    tracing::info!(
+                        "system ssh: the forward on {local_port} is held by a running ControlMaster"
+                    );
+                    arm_cancel(id, program, cancel.take());
+                    return Ok(tunnel);
+                }
                 let text = stderr_buf.lock().map(|b| b.clone()).unwrap_or_default();
                 tracing::warn!("system ssh exited ({status}) before the forward was up");
                 let msg = explain(&text, dest);
@@ -517,19 +550,8 @@ async fn open_once(
             }
             Some(Ok(None)) => {}
         }
-        let probe = tokio::time::timeout(
-            Duration::from_millis(300),
-            tokio::net::TcpStream::connect(("127.0.0.1", local_port)),
-        )
-        .await;
-        if let Ok(Ok(_stream)) = probe {
-            // The forward is up: from now on a ControlMaster may hold it,
-            // so closing the tunnel cancels it there first.
-            if let (Some(argv), Ok(mut m)) = (cancel, LIVE.lock())
-                && let Some(l) = m.get_mut(&id)
-            {
-                l.cancel = Some((program.to_path_buf(), argv));
-            }
+        if accepts(local_port).await {
+            arm_cancel(id, program, cancel.take());
             return Ok(tunnel);
         }
         if started.elapsed() > OPEN_TIMEOUT {
@@ -744,7 +766,8 @@ mod tests {
     /// logs the local port it was given and then behaves as `mode` says:
     /// `bind-once` fails the first bind and listens on the second start,
     /// `bind-always` fails every bind, `denied` fails the login, `ok`
-    /// listens at once. `-O …` (the cancel) is logged and exits 0.
+    /// listens at once, `handoff` exits 0 like a client whose forward a
+    /// ControlMaster took over. `-O …` (the cancel) is logged and exits 0.
     #[cfg(unix)]
     struct FakeSsh {
         dir: PathBuf,
@@ -773,6 +796,7 @@ port=$(echo "$spec" | cut -d: -f2)
 case '{mode}' in
   denied) echo "tester@b: Permission denied (publickey)." >&2; exit 255;;
   ok) fail=0;;
+  handoff) echo "$port" > "$d/listen.tmp" && mv "$d/listen.tmp" "$d/listen"; exit 0;;
   bind-always) fail=1;;
   bind-once) if [ $n -eq 1 ]; then fail=1; else fail=0; fi;;
 esac
@@ -895,6 +919,39 @@ exec sleep 30
                 assert_eq!(cancel, None);
             }
         }
+    }
+
+    /// ssh with stdin closed exits 0 once a running ControlMaster holds
+    /// the forward: the tunnel is up, and closing it cancels the forward.
+    #[cfg(unix)]
+    #[test]
+    fn a_forward_handed_to_a_master_is_up_and_cancelled_on_close() {
+        let _serial = serial();
+        let fake = FakeSsh::new("handoff");
+        let listener = fake.listen_when_asked();
+        let t = crate::runtime()
+            .block_on(open_with(
+                &fake.program,
+                &t("b", 22, "", ""),
+                "db",
+                5432,
+                true,
+            ))
+            .expect("held by the master");
+        let port = t.local_port;
+        assert_eq!(
+            listener
+                .recv_timeout(Duration::from_secs(10))
+                .ok()
+                .flatten(),
+            Some(port)
+        );
+        drop(t);
+        let cancel = std::fs::read_to_string(fake.dir.join("cancel")).unwrap_or_default();
+        assert!(
+            cancel.starts_with(&format!("-O cancel -L 127.0.0.1:{port}:db:5432")),
+            "{cancel}"
+        );
     }
 
     #[cfg(unix)]

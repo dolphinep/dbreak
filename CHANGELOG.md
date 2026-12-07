@@ -11,6 +11,23 @@ long write-up of each phase with screenshots is in the git history of
 
 ### Review round: X8 – X9 (7 Dec 2026)
 
+#### Fixed (follow-up, owner decisions on #22 / #23)
+- System ssh: when ssh cannot bind the local forward port (another program
+  took it between the probe and ssh), DBreak retries on a new free port, 3
+  attempts in all; other ssh failures are not retried (#22).
+- System ssh and `ControlMaster`: tunnels pass `-o ControlMaster=no` (DBreak
+  never starts a master that `ControlPersist` keeps alive); a master the user
+  already runs is used, and on disconnect `ssh -O cancel -L …` removes
+  DBreak's forward from it before the child is killed (#23). A tunnel whose
+  forward was handed to a running master (ssh exits 0) now counts as up
+  instead of failing with "ssh exited without a message".
+
+#### Added
+- Settings → SSH: "Use an SSH ControlMaster that is already running"
+  (`ssh.use_control_master` in `settings.json`, default on; off adds
+  `-o ControlPath=none`). `docs/SSH.md` → ControlMaster.
+- Live test `ssh_control_master_live` (throwaway sshd + temp `-F` config).
+
 #### Changed
 - DuckDB is no longer a default feature of the app (owner decision after the
   review: release binary 61 → 126 MB). Build with `--features duckdb` or

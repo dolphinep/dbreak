@@ -19,8 +19,12 @@ DBreak runs the `ssh` program of the OS:
 ssh -N -L 127.0.0.1:<free port>:<db host>:<db port>
     -o ExitOnForwardFailure=yes -o BatchMode=yes
     -o ConnectTimeout=10 -o ServerAliveInterval=30
+    -o ControlMaster=no [-o ControlPath=none, when ssh.use_control_master = false]
     [-p <port, when not 22>] [-i <key file>] -- <user@host | host alias>
 ```
+
+When a port is taken between DBreak's probe and ssh's bind, ssh exits
+(`ExitOnForwardFailure`) and DBreak tries a new free port, 3 attempts in all.
 
 It waits up to 20 s until the local port accepts a connection, then connects
 the engine to it. The child process lives as long as the session. DBreak kills
@@ -31,8 +35,8 @@ What you get from the system client:
 
 * **`~/.ssh/config`:** type an alias (`bastion`) as the SSH host and leave
   user / key empty. `HostName`, `User`, `Port`, `IdentityFile`,
-  `ProxyJump` / `ProxyCommand`, `ControlMaster` and the rest apply as in your
-  terminal.
+  `ProxyJump` / `ProxyCommand` and the rest apply as in your terminal.
+  `ControlMaster` is the exception: see [ControlMaster](#controlmaster).
 * **ssh-agent:** keys with a passphrase work once they are in the agent
   (`ssh-add`). With 1Password / Secretive / gpg-agent as `IdentityAgent`, the
   agent prompts as usual.
@@ -50,6 +54,47 @@ the Test connection result and in Problems.
 
 `DBREAK_SSH_PROGRAM=/path/to/ssh` picks another binary, for example a wrapper
 with its own `-F` config. On Windows, `ssh.exe` (OpenSSH) must be on PATH.
+
+## ControlMaster
+
+With `ControlMaster auto` + `ControlPersist` in `~/.ssh/config`, ssh shares
+one login (the *master*) between commands, and a `-L` forward requested
+through a master lives **in the master**, not in the `ssh` process that asked
+for it. Killing that process leaves the forward listening until the master
+exits, which `ControlPersist` can delay for minutes or forever. (Checked
+against OpenSSH 10: with stdin closed, the client even exits at once and the
+master holds the port.)
+
+What DBreak does:
+
+* **Never creates a master.** Every tunnel passes `-o ControlMaster=no`, so
+  DBreak never leaves a persisting master of its own behind.
+* **Uses a master you already run.** `ControlPath` is left alone: when a
+  master for that host is up (an open terminal session), the tunnel rides on
+  it and needs no new login (no second touch of a hardware key, no second
+  bastion hop).
+* **Cancels its forward on disconnect.** Before it kills its child, DBreak
+  runs
+
+  ```text
+  ssh -O cancel -L 127.0.0.1:<port>:<db host>:<db port> -o BatchMode=yes
+      [-p <port>] [-i <key file>] -- <same destination>
+  ```
+
+  for at most 5 s. Without a master it fails at once and is ignored. The
+  master itself keeps running; only DBreak's forward goes.
+
+**Settings → SSH → "Use an SSH ControlMaster that is already running"**
+(`settings.json`: `"ssh": { "use_control_master": true }`, the default;
+missing in older files = on). Off adds `-o ControlPath=none`: every tunnel
+logs in on its own and nothing is ever shared with a master. Use it when a
+long-lived master should not carry database traffic, or when your
+`ControlPath` is shared with other tools. The switch applies to tunnels
+opened after the change.
+
+Why not always `ControlPath=none`: a master is what makes a hardware key,
+an OTP bastion or a slow multi-hop `ProxyJump` bearable, and the cancel
+closes the leak that made the shared master a problem.
 
 ## Built-in
 
@@ -118,7 +163,15 @@ take the user from `~/.ssh/config`.
 ## Tests
 
 `cargo test` covers the argument builder (`-p`, `-i` with `~`, IPv6
-brackets, refusing hosts that would read as options). `ssh_system_tunnel_live`
+brackets, refusing hosts that would read as options, `ControlMaster=no` /
+`ControlPath=none`, the cancel command) and, with a fake `ssh` script, the
+bind retry, the cancel on close and a forward handed to a master.
+`ssh_control_master_live` (also `#[ignore]`d) starts a master through the
+`DBREAK_SSH_PROGRAM` wrapper (`-F` config with `ControlMaster auto`,
+`ControlPersist 60` and a temp `ControlPath`), shows a plain client's forward
+outliving the client, then checks that a DBreak tunnel's forward is gone
+after disconnect with the setting on and off while the master keeps running.
+`ssh_system_tunnel_live`
 and `ssh_tunnel_live` in `crates/dbreak-driver/tests/live_pg.rs` are
 `#[ignore]`d. They run only with `DBREAK_TEST_SSH=user@host[:port]` or
 `DBREAK_TEST_SSH=<alias>`, plus `PG*` for the database as seen from the SSH

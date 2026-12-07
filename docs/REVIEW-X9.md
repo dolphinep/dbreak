@@ -15,14 +15,17 @@ the fix or by a run against the demo databases.
 | Severity | Found | Fixed | Open |
 |---|---|---|---|
 | High | 6 | 6 | 0 |
-| Medium | 12 | 10 | 2 |
+| Medium | 12 | 12 | 0 |
 | Low | 18 | 5 | 13 |
 | Nit | 3 | 0 | 3 |
-| **Total** | **39** | **21** | **18** |
+| **Total** | **39** | **23** | **16** |
 
 Fix commits: `0334686` (#1 – #6, #12 – #14), `9edc155` (#8), `285f606`
 (#9), `3a03f7f` (#10, #15, #21), `81308ec` (#11, #16), `4683d7e` (#17 –
 #20). Tests: 587 → 600 passing, 22 → 23 ignored (one new live test).
+Follow-up (same day, owner decisions): `f6bcc5c` (#22), `97b4c0c` and the
+live-test commit (#23); tests 594 → 602 passing, 23 → 24 ignored (one new
+live test, `ssh_control_master_live`, run green against a throwaway sshd).
 
 ## Findings
 
@@ -49,8 +52,8 @@ Fix commits: `0334686` (#1 – #6, #12 – #14), `9edc155` (#8), `285f606`
 | 19 | low | secrets | Fixed temp name `secrets.enc.tmp`, opened with truncate: two writers interleave into one file; a stale temp with other permissions is reused | fixed `4683d7e` (tested): unique name, `create_new` |
 | 20 | low | import | JDBC MySQL URLs (`sslMode=VERIFY_IDENTITY`, `useSSL` / `requireSSL` / `verifyServerCertificate`) import as `prefer` | fixed `4683d7e` (tested) |
 | 21 | medium | grid | NaN in a numeric column compares `Equal` to everything: not a total order, which Rust's sort may panic on (typed float lanes keep `NaN`) | fixed `3a03f7f` (tested): `total_cmp` |
-| 22 | medium | ssh | System ssh: `free_port` releases the port, ssh binds `-L` only after login; another local process can take the port meanwhile and the probe accepts it (`ssh_system.rs:233`, `:330`) | open: confirm ssh is the listener (`-v` "Local forwarding listening") or forward to a Unix socket in a 0700 dir |
-| 23 | medium | ssh | With `ControlMaster auto` + `ControlPersist` in `~/.ssh/config` the forward lives in the master and outlives the session (suspected from OpenSSH behaviour; `docs/SSH.md` says the user's ControlMaster applies) | open: owner decision — `-o ControlMaster=no -o ControlPath=none` vs keeping shared masters |
+| 22 | medium | ssh | System ssh: `free_port` releases the port, ssh binds `-L` only after login; another local process can take the port meanwhile and the probe accepts it (`ssh_system.rs:233`, `:330`) | fixed `f6bcc5c` (tested, fake ssh), owner's option b: a bind failure (ssh exits, stderr `bind` / `Address already in use` / `cannot listen` / master refused) retries on a new free port, 3 attempts; other failures are not retried. Left: a foreign listener that wins the race *and* answers before ssh exits is still accepted (PLAN follow-up) |
+| 23 | medium | ssh | With `ControlMaster auto` + `ControlPersist` in `~/.ssh/config` the forward lives in the master and outlives the session (suspected from OpenSSH behaviour; `docs/SSH.md` says the user's ControlMaster applies) | fixed `97b4c0c` + live-test commit (tested live, throwaway sshd), owner's option C: `-o ControlMaster=no` always, an existing master is used and `ssh -O cancel -L …` removes the forward on disconnect; setting `ssh.use_control_master` (off = `ControlPath=none`). Confirmed: a killed client's forward stays in the master. Also found: with stdin closed the client exits 0 once the master holds the forward, which DBreak reported as "ssh exited without a message" — now a working tunnel |
 | 24 | low | secrets | Password-command timeout kills `sh` only; a grandchild (`aws sso`, `op`) keeps the pipes, the two reader threads never end (`command.rs:221`) | open: `process_group(0)` + kill the group |
 | 25 | low | secrets | Windows `cmd /C`: std quoting turns `"` into `\"`, which cmd does not unescape (`command.rs:197`) | open: `CommandExt::raw_arg` (untested on Windows, see PLAN) |
 | 26 | nit | secrets | `'%HOSTNAME%'` inside single quotes becomes the literal `"$DBREAK_HOSTNAME"` | open: document "use double quotes" |
