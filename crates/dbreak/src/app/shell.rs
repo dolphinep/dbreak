@@ -1025,6 +1025,18 @@ impl DBreakApp {
                 if w::icon_button(ui, glyph, &tip).clicked() {
                     self.toggle_theme(ui.ctx());
                 }
+                // X11: the Assistant toggle sits beside the theme switch
+                // (it left the activity bar); docked right of the consoles.
+                if w::icon_toggle(
+                    ui,
+                    &mut self.show_assistant,
+                    icon::SPARKLE,
+                    &km::hint(ui.ctx(), "Assistant", km::Cmd::Assistant),
+                )
+                .clicked()
+                {
+                    self.focus_assistant = self.show_assistant;
+                }
                 w::icon_toggle(
                     ui,
                     &mut self.show_log,
@@ -1444,37 +1456,8 @@ impl DBreakApp {
             self.run_action(&ctx, Action::ShowErd);
         }
         self.terminal_button(ui);
-        let (rect, r) = ui.allocate_exact_size(vec2(ACTIVITY_BAR_W, 40.0), Sense::click());
-        let r = r.on_hover_text(km::hint(
-            ui.ctx(),
-            "Assistant (writes a query)",
-            km::Cmd::Assistant,
-        ));
-        if r.hovered() {
-            ui.painter()
-                .rect_filled(rect.shrink2(vec2(6.0, 2.0)), 6.0, p.surface2);
-        }
-        if self.show_assistant {
-            ui.painter().rect_filled(
-                egui::Rect::from_min_size(rect.left_top() + vec2(0.0, 8.0), vec2(2.0, 24.0)),
-                1.0,
-                p.accent,
-            );
-        }
-        w::activity_icon(
-            ui,
-            rect,
-            icon::SPARKLE,
-            if r.hovered() || self.show_assistant {
-                p.text
-            } else {
-                p.text_faint
-            },
-        );
-        if r.clicked() {
-            self.show_assistant = !self.show_assistant;
-            self.focus_assistant = self.show_assistant;
-        }
+        // X11: the Assistant toggle moved to the top bar, beside the theme
+        // switch (⌘⇧I and the palette still open it).
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
             let (rect, r) = ui.allocate_exact_size(vec2(ACTIVITY_BAR_W, 40.0), Sense::click());
             let r = r.on_hover_text(km::hint(ui.ctx(), "Settings", km::Cmd::Settings));
@@ -1518,13 +1501,20 @@ impl DBreakApp {
                 Some(si) => {
                     let st = &self.sources[si];
                     ui.label(small("●".into(), sources::src_color(&st.ds)));
-                    ui.label(small(st.ds.name.clone(), p.text));
                     let (c, t) = match &st.connected {
                         Some(l) => (p.text_dim, l.clone()),
                         None if st.connecting => (p.yolk_text, "connecting…".into()),
                         None => (p.text_faint, "offline".into()),
                     };
-                    ui.label(small(t, c));
+                    // X11: a narrow window keeps the connection in the
+                    // name's tooltip.
+                    let wide = ui.available_width() >= 1000.0;
+                    let name = ui.label(small(st.ds.name.clone(), p.text));
+                    if wide {
+                        ui.label(small(t, c));
+                    } else {
+                        name.on_hover_text(t);
+                    }
                     // X9 (3): which SSH client carries the session.
                     if let Some(ssh) = st.ds.ssh.as_ref().filter(|_| st.ds.kind.networked()) {
                         ui.label(small(
@@ -1677,6 +1667,21 @@ impl DBreakApp {
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // X11: the right-hand notes are drawn only while they fit
+                // what the left part left over (most useful first), so they
+                // never run into it on a narrow window.
+                let fits = |ui: &egui::Ui, text: &RichText| {
+                    let w = egui::WidgetText::from(text.clone())
+                        .into_galley(
+                            ui,
+                            Some(egui::TextWrapMode::Extend),
+                            f32::INFINITY,
+                            TextStyle::Body,
+                        )
+                        .size()
+                        .x;
+                    ui.available_width() >= w + 2.0 * S2 + 12.0
+                };
                 ui.label(small(format!("{}  ⌘K", icon::COMMAND), p.text_faint));
                 if let Some(h) = &self.mcp.http {
                     w::vsep(ui);
@@ -1693,40 +1698,58 @@ impl DBreakApp {
                         self.mcp.calls
                     ));
                 }
-                w::vsep(ui);
                 let glyph = if self.themes.is_dark() {
                     icon::MOON
                 } else {
                     icon::SUN
                 };
-                ui.label(small(
+                let theme = small(
                     format!("{glyph}  {}", self.themes.current.meta.name),
                     p.text_faint,
-                ));
+                );
+                if !fits(ui, &theme) {
+                    return;
+                }
+                w::vsep(ui);
+                ui.label(theme);
                 // The editor's caret and name make room for selection aggregates.
                 let stats_shown = c
                     .tabs
                     .get(c.active_tab)
                     .is_some_and(|t| t.sel_stats.is_some());
                 if !stats_shown {
-                    w::vsep(ui);
                     let (line, col) = caret_line_col(c);
-                    ui.label(small(format!("Ln {line}, Col {col}"), p.text_dim));
-                    if !c.carets.is_empty() {
-                        ui.label(small(
-                            format!("{} carets · Esc: one", c.carets.len() + 1),
-                            p.accent_text,
-                        ));
+                    let at = small(format!("Ln {line}, Col {col}"), p.text_dim);
+                    if !fits(ui, &at) {
+                        return;
                     }
                     w::vsep(ui);
-                    ui.label(small(c.name.clone(), p.text_faint));
+                    ui.label(at);
+                    if !c.carets.is_empty() {
+                        let carets = small(
+                            format!("{} carets · Esc: one", c.carets.len() + 1),
+                            p.accent_text,
+                        );
+                        if fits(ui, &carets) {
+                            ui.label(carets);
+                        }
+                    }
+                    let name = small(c.name.clone(), p.text_faint);
+                    if !fits(ui, &name) {
+                        return;
+                    }
+                    w::vsep(ui);
+                    ui.label(name);
                 }
                 if self.ws_name != crate::workspace::DEFAULT_WORKSPACE {
-                    w::vsep(ui);
-                    ui.label(small(
+                    let ws = small(
                         format!("{}  {}", icon::FOLDER_SIMPLE, self.ws_name),
                         p.text_faint,
-                    ));
+                    );
+                    if fits(ui, &ws) {
+                        w::vsep(ui);
+                        ui.label(ws);
+                    }
                 }
             });
         });

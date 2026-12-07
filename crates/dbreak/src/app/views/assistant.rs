@@ -847,23 +847,44 @@ impl DBreakApp {
         Frame::new()
             .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(icon::SPARKLE).color(p.accent_text));
-                    ui.label(RichText::new("Assistant").family(semibold()));
-                    w::chip(ui, None, &self.ai_model_label(), p.text_dim, p.surface2)
-                        .on_hover_text("provider and model: Settings → Assistant");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if w::icon_button(ui, icon::TRASH, "clear the conversation").clicked() {
-                            clear = true;
+                // X11: fits a narrow leaf: the model chip goes first (its
+                // text moves into the title's tooltip), then the title.
+                let model = self.ai_model_label();
+                crate::ui::fit::row(
+                    ui,
+                    egui::Id::unique("assistant_header"),
+                    egui::Id::unique(model.as_str()).value(),
+                    3,
+                    24.0,
+                    crate::ui::fit::Place::Edge,
+                    |ui, side, fit| match side {
+                        crate::ui::fit::Side::Left => {
+                            let tip = format!("{model} (provider and model: Settings → Assistant)");
+                            ui.label(RichText::new(icon::SPARKLE).color(p.accent_text))
+                                .on_hover_text(&tip);
+                            if fit.level < 2 {
+                                ui.label(RichText::new("Assistant").family(semibold()))
+                                    .on_hover_text(&tip);
+                            }
+                            if fit.level < 1 {
+                                w::chip(ui, None, &model, p.text_dim, p.surface2)
+                                    .on_hover_text("provider and model: Settings → Assistant");
+                            }
                         }
-                        w::icon_toggle(
-                            ui,
-                            &mut self.ai.share_sample_rows,
-                            icon::ROWS,
-                            "share sample rows: send the current result's columns and first 5 rows (off by default)",
-                        );
-                    });
-                });
+                        crate::ui::fit::Side::Right => {
+                            w::icon_toggle(
+                                ui,
+                                &mut self.ai.share_sample_rows,
+                                icon::ROWS,
+                                "share sample rows: send the current result's columns and first 5 rows (off by default)",
+                            );
+                            if w::icon_button(ui, icon::TRASH, "clear the conversation").clicked() {
+                                clear = true;
+                            }
+                        }
+                        crate::ui::fit::Side::Rest => {}
+                    },
+                );
             });
         let line_y = ui.min_rect().bottom();
         ui.painter()
@@ -968,15 +989,27 @@ impl DBreakApp {
                             || i.consume_key(Modifiers::CTRL, Key::Enter)
                     });
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "{}  sends schema + console of {}",
-                            icon::LOCK_SIMPLE,
-                            self.source_name(self.active)
-                        ))
-                        .size(FS_SMALL)
-                        .color(p.text_faint),
-                    );
+                    // X11: the note is elided (full text on hover) so it
+                    // never runs under the Send / Stop button.
+                    let button_w = if running { 96.0 } else { 80.0 };
+                    let room = ui.available_width() - button_w;
+                    if room > 40.0 {
+                        ui.scope(|ui| {
+                            ui.set_max_width(room);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "{}  sends schema + console of {}",
+                                        icon::LOCK_SIMPLE,
+                                        self.source_name(self.active)
+                                    ))
+                                    .size(FS_SMALL)
+                                    .color(p.text_faint),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if running {
                             if ui.button(format!("{}  Stop", icon::STOP)).clicked() {
@@ -1382,14 +1415,17 @@ fn message(
         }
         Role::Assistant => {
             if let Some(chip) = &m.chip {
-                ui.horizontal(|ui| {
-                    ui.label(
+                // X11: wraps in a narrow leaf (a line that does not would
+                // widen the whole chat past the leaf's edge).
+                ui.add(
+                    egui::Label::new(
                         RichText::new(format!("{}  {chip}", icon::DATABASE))
                             .size(FS_SMALL)
                             .color(p.text_faint),
                     )
-                    .on_hover_text("what was sent with this question");
-                });
+                    .wrap(),
+                )
+                .on_hover_text("what was sent with this question");
             }
             let mut prev = 0;
             for card in &m.tools {
@@ -1479,10 +1515,13 @@ fn message(
             }
             foot.extend(m.notes.iter().cloned());
             if !foot.is_empty() {
-                ui.label(
-                    RichText::new(foot.join(" · "))
-                        .size(FS_SMALL)
-                        .color(p.text_faint),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(foot.join(" · "))
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
+                    )
+                    .wrap(),
                 );
             }
         }
@@ -1541,9 +1580,15 @@ fn tool_card(ui: &mut egui::Ui, c: &ToolCard) -> Option<String> {
         Some(o) => (o.summary.clone(), p.text_dim),
     };
     let ms = c.ms.map(|ms| format!(" · {ms} ms")).unwrap_or_default();
-    let title = RichText::new(format!("{}  {} · {status}{ms}", icon::WRENCH, c.name))
-        .size(FS_SMALL)
-        .color(col);
+    // X11: the one-line title is clipped to the leaf (about 6.5 px a
+    // character at the small size), never wider than the chat.
+    let room = ((ui.available_width() - 90.0) / 6.5).max(12.0) as usize;
+    let title = RichText::new(clip(
+        &format!("{}  {} · {status}{ms}", icon::WRENCH, c.name),
+        room,
+    ))
+    .size(FS_SMALL)
+    .color(col);
     Frame::new()
         .fill(p.surface2)
         .stroke(Stroke::new(1.0, p.border))
