@@ -507,7 +507,7 @@ impl DBreakApp {
     #[cfg(feature = "demo")]
     /// W2a demos. `terminal`: a tab for the demo source, `psql` (env only,
     /// password from a throwaway `.pgpass`) and `\dt`. `terminal-colors`:
-    /// the colour test. demo_state 3 = ready for the shot.
+    /// the colour test. `DemoStep::Ready` = ready for the shot.
     pub(super) fn term_demo(&mut self, mode: &str) {
         let screen_has = |app: &Self, needle: &str| {
             app.terms.get(app.term_active).is_some_and(|t| {
@@ -516,7 +516,7 @@ impl DBreakApp {
             })
         };
         match self.demo_state {
-            0 => {
+            DemoStep::Start => {
                 let env = if mode == "terminal" {
                     if self.tables().is_empty() {
                         return;
@@ -562,14 +562,15 @@ impl DBreakApp {
                 }
                 self.tool_top_fraction = Some(if mode == "terminal" { 0.34 } else { 0.2 });
                 self.spawn_term(spec);
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
             }
             // Start typing once the grid follows the pane (no resize mid-shot).
-            1 if screen_has(self, "dbreak $")
-                && self
-                    .terms
-                    .get(self.term_active)
-                    .is_some_and(|t| Some(t.term.size()) == self.term_last_size) =>
+            DemoStep::Step(1)
+                if screen_has(self, "dbreak $")
+                    && self
+                        .terms
+                        .get(self.term_active)
+                        .is_some_and(|t| Some(t.term.size()) == self.term_last_size) =>
             {
                 let line: &[u8] = if mode == "terminal" {
                     b"psql\r"
@@ -577,14 +578,18 @@ impl DBreakApp {
                     b"clear; sh colors.sh\r"
                 };
                 self.terms[self.term_active].term.write(line);
-                self.demo_state = 2;
+                self.demo_state = DemoStep::Step(2);
             }
-            2 if mode == "terminal" && (screen_has(self, "=>") || screen_has(self, "=#")) => {
+            DemoStep::Step(2)
+                if mode == "terminal" && (screen_has(self, "=>") || screen_has(self, "=#")) =>
+            {
                 self.terms[self.term_active].term.write(b"\\dt\r");
-                self.demo_state = 4;
+                self.demo_state = DemoStep::Step(4);
             }
-            2 if mode != "terminal" && screen_has(self, "24-bit") => self.demo_state = 3,
-            4 if screen_has(self, "rows)") => self.demo_state = 3,
+            DemoStep::Step(2) if mode != "terminal" && screen_has(self, "24-bit") => {
+                self.demo_state = DemoStep::Ready
+            }
+            DemoStep::Step(4) if screen_has(self, "rows)") => self.demo_state = DemoStep::Ready,
             _ => {}
         }
         // Shells answer on their own thread; keep polling.

@@ -82,6 +82,15 @@ fn env_sources() -> Vec<backend::Source> {
     out
 }
 
+/// `ssh.use_control_master` of a settings.json text; missing or unreadable
+/// = the app's default (on).
+fn use_control_master(settings_json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(settings_json)
+        .ok()
+        .and_then(|v| v.get("ssh")?.get("use_control_master")?.as_bool())
+        .unwrap_or(true)
+}
+
 /// `dbreak --mcp [--workspace <name>]`: no window; the workspace's saved
 /// sources (passwords from the keychain) plus any from the environment.
 /// stdout carries the protocol, so everything else goes to stderr.
@@ -90,6 +99,12 @@ pub fn run_headless(ws_name: &str) -> Result<(), String> {
     let mut sources = env_sources();
     if let Some(root) = wsp::config_root() {
         let dir = wsp::workspace_dir(&root, ws_name);
+        // The workspace's settings.json, as the app reads it: today only
+        // `ssh.use_control_master` matters here (AI privacy and access live
+        // per source in workspace.toml and are already applied).
+        if let Ok(text) = std::fs::read_to_string(dir.join("settings.json")) {
+            crate::driver::ssh_system::set_use_control_master(use_control_master(&text));
+        }
         let file = std::fs::read_to_string(dir.join("workspace.toml"))
             .ok()
             .and_then(|t| wsp::WorkspaceFile::from_toml(&t).ok())
@@ -163,4 +178,20 @@ pub fn setup_snippets(exe: &str, ws: &str, http: Option<&str>) -> Vec<(&'static 
         ));
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn headless_reads_use_control_master_from_settings() {
+        assert!(!use_control_master(
+            r#"{"theme":"x","ssh":{"use_control_master":false}}"#
+        ));
+        assert!(use_control_master(r#"{"ssh":{"use_control_master":true}}"#));
+        // Older files without the key, and broken files, keep the default.
+        assert!(use_control_master(r#"{"theme":"x"}"#));
+        assert!(use_control_master("not json"));
+    }
 }

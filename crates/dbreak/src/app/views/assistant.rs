@@ -680,54 +680,58 @@ impl DBreakApp {
         let reply_done =
             |a: &Assistant| a.job.is_none() && a.messages.last().is_some_and(|m| m.sql.is_some());
         match (mode, self.demo_state) {
-            ("assistant", 0) => {
+            ("assistant", DemoStep::Start) => {
                 self.consoles[self.active].editor = "-- this week's best sellers\n".into();
                 self.ai_send(
                     "Top 5 menu items by quantity sold in the last 7 days, with revenue".into(),
                 );
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
             }
-            ("assistant", 1) if reply_done(&self.assistant) => {
+            ("assistant", DemoStep::Step(1)) if reply_done(&self.assistant) => {
                 if let Some(sql) = self.assistant.messages.last().and_then(|m| m.sql.clone()) {
                     self.ai_run(&sql);
                 }
-                self.demo_state = 2;
+                self.demo_state = DemoStep::Step(2);
             }
-            ("assistant", 2) => {
+            ("assistant", DemoStep::Step(2)) => {
                 let c = &self.consoles[self.active];
                 if c.tabs
                     .iter()
                     .any(|t| !t.running && (t.page.is_some() || t.error.is_some()))
                 {
-                    self.demo_state = 3;
+                    self.demo_state = DemoStep::Ready;
                 }
             }
-            ("ai-error", 0) => {
+            ("ai-error", DemoStep::Start) => {
                 let c = &mut self.consoles[self.active];
                 c.editor = "select nme, price from menu where calories > 300".into();
                 c.cursor = Some(3..3);
                 self.execute_at_caret();
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
             }
-            ("ai-error", 1) => {
+            ("ai-error", DemoStep::Step(1)) => {
                 let c = &self.consoles[self.active];
                 if c.tabs.iter().any(|t| t.error.is_some()) {
                     self.ask(Ask::FixError);
                     // The error is on screen already; keep the shot clean.
                     self.toasts.clear();
-                    self.demo_state = 2;
+                    self.demo_state = DemoStep::Step(2);
                 }
             }
-            ("ai-error", 2) if reply_done(&self.assistant) => self.demo_state = 3,
-            ("assistant-tools", 0) => {
+            ("ai-error", DemoStep::Step(2)) if reply_done(&self.assistant) => {
+                self.demo_state = DemoStep::Ready
+            }
+            ("assistant-tools", DemoStep::Start) => {
                 self.consoles[self.active].editor = "-- orders by status\n".into();
                 // Room for the chat: fold the tool window away.
                 self.tool_collapse = Some(Some(true));
                 self.ai_send(ai::fake::TOOLS_DEMO_PROMPT.into());
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
             }
-            ("assistant-tools", 1) if reply_done(&self.assistant) => self.demo_state = 3,
-            ("assistant-inline", 0) => {
+            ("assistant-tools", DemoStep::Step(1)) if reply_done(&self.assistant) => {
+                self.demo_state = DemoStep::Ready
+            }
+            ("assistant-inline", DemoStep::Start) => {
                 let text = "-- orders dashboard\n\
                             -- (⌘I on the statement below: edit with AI, nothing runs)\n\
                             \n\
@@ -753,31 +757,31 @@ impl DBreakApp {
                     st.prompt = "only the last 7 days, newest first, and name the columns".into();
                     st.focus = false;
                 }
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
             }
-            ("assistant-inline", 1) => {
+            ("assistant-inline", DemoStep::Step(1)) => {
                 self.inline_demo_ask();
-                self.demo_state = 2;
+                self.demo_state = DemoStep::Step(2);
             }
-            ("assistant-inline", 2)
+            ("assistant-inline", DemoStep::Step(2))
                 if self.inline.as_ref().is_some_and(|s| s.proposed.is_some()) =>
             {
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
-            ("settings-privacy", 0) => {
+            ("settings-privacy", DemoStep::Start) => {
                 // In memory only: demo runs never save the workspace.
                 if let Some(si) = self.csrc(self.active) {
                     self.sources[si].ds.ai.privacy = Some(wsp::AiPrivacy::SchemaOnly);
                 }
                 self.open_settings(Some(settings_page::Page::Ai));
                 self.tool_collapse = Some(Some(true));
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
-            ("settings-ai", 0) => {
+            ("settings-ai", DemoStep::Start) => {
                 self.open_settings(Some(settings_page::Page::Ai));
                 self.show_assistant = true;
                 self.assistant.key_note = Some("demo run: nothing is stored, no network".into());
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             _ => {}
         }

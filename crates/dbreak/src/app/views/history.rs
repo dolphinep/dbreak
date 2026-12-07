@@ -651,7 +651,7 @@ impl DBreakApp {
     pub(super) fn history_demo(&mut self, ctx: &egui::Context) {
         let ci = self.active;
         match self.demo_state {
-            0 if !self.tables().is_empty() => {
+            DemoStep::Start if !self.tables().is_empty() => {
                 self.show_history = true;
                 let src = self.source_name(ci);
                 let day = |d: i64| {
@@ -686,9 +686,9 @@ impl DBreakApp {
                 c.editor = text.into();
                 c.ignore_errors = true;
                 self.run_statements(sql::split(text));
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
             }
-            1 => {
+            DemoStep::Step(1) => {
                 let c = &self.consoles[self.active];
                 if c.chain_id.is_none() && c.queue.is_empty() {
                     if let Some(e) = self.history.iter().find(|e| e.sql.contains("price > 80")) {
@@ -699,7 +699,7 @@ impl DBreakApp {
                         });
                     }
                     self.hist.filter.since = Since::Week;
-                    self.demo_state = 3;
+                    self.demo_state = DemoStep::Ready;
                 }
             }
             _ => {}

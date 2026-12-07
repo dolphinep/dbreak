@@ -1767,7 +1767,7 @@ impl DBreakApp {
     /// quits.
     pub(super) fn erd_demo(&mut self, ctx: &egui::Context, mode: &str) {
         match self.demo_state {
-            0 => {
+            DemoStep::Start => {
                 let has_shop = |s: &SourceState| s.tables.iter().any(|t| t.schema == "shop");
                 // W1b `erd`: wait for both demo sources, draw the prod one.
                 let want_prod = mode == "erd" && self.sources.len() > 1;
@@ -1797,9 +1797,9 @@ impl DBreakApp {
                     _ => (Scope::Schema("shop".into()), Mode::Diagram),
                 };
                 self.open_erd(&id, scope, m, Some("shop.orders".into()));
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
             }
-            1 => {
+            DemoStep::Step(1) => {
                 if !self.erds.last().is_some_and(ErdView::settled) {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     return;
@@ -1843,18 +1843,18 @@ impl DBreakApp {
                         start_present(v);
                     }
                     v.frames = 0;
-                    self.demo_state = 2;
+                    self.demo_state = DemoStep::Step(2);
                     return;
                 }
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
-            2 => {
+            DemoStep::Step(2) => {
                 let done = self
                     .erds
                     .last()
                     .is_some_and(|v| v.frames > 8 && v.present.as_ref().is_none_or(|p| !p.moving));
                 if done {
-                    self.demo_state = 3;
+                    self.demo_state = DemoStep::Ready;
                 } else {
                     ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 }

@@ -448,39 +448,41 @@ impl DBreakApp {
         let ready_conn = !self.tables().is_empty() && self.consoles[self.active].connected;
         if mode == "pinned" {
             match self.demo_state {
-                0 if ready_conn => {
+                DemoStep::Start if ready_conn => {
                     self.consoles[self.active].editor = Q1.into();
                     self.execute_at_caret();
-                    self.demo_state = 1;
+                    self.demo_state = DemoStep::Step(1);
                 }
-                1 => {
+                DemoStep::Step(1) => {
                     if let Some(i) = self.demo_console_tab(Q1) {
                         self.consoles[self.active].tabs[i].pinned = true;
                         self.consoles[self.active].editor = Q2.into();
                         self.execute_at_caret();
-                        self.demo_state = 2;
+                        self.demo_state = DemoStep::Step(2);
                     }
                 }
-                2 => {
+                DemoStep::Step(2) => {
                     if self.demo_console_tab(Q2).is_some() {
                         self.consoles[self.active].editor = Q3.into();
                         self.execute_at_caret();
-                        self.demo_state = 4;
+                        self.demo_state = DemoStep::Step(4);
                     }
                 }
-                4 if self.demo_console_tab(Q3).is_some() => self.demo_state = 3,
+                DemoStep::Step(4) if self.demo_console_tab(Q3).is_some() => {
+                    self.demo_state = DemoStep::Ready
+                }
                 _ => {}
             }
             self.ctx.request_repaint();
             return;
         }
         match self.demo_state {
-            0 if ready_conn => {
+            DemoStep::Start if ready_conn => {
                 self.open_table("cafe".into(), "specials".into());
                 self.tool_collapse = Some(Some(true));
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
             }
-            1 => {
+            DemoStep::Step(1) => {
                 let Some(tab) = self.consoles[self.active].tabs.iter().position(|t| {
                     t.table()
                         .is_some_and(|(s, n, _)| s == "cafe" && n == "specials")
@@ -526,10 +528,12 @@ impl DBreakApp {
                     }
                 }
                 self.demo_t0 = self.ctx.input(|i| i.time);
-                self.demo_state = 4;
+                self.demo_state = DemoStep::Step(4);
             }
             // A few frames so the popup / viewer has laid out.
-            4 if self.ctx.input(|i| i.time) - self.demo_t0 > 0.4 => self.demo_state = 3,
+            DemoStep::Step(4) if self.ctx.input(|i| i.time) - self.demo_t0 > 0.4 => {
+                self.demo_state = DemoStep::Ready
+            }
             _ => {}
         }
         self.ctx.request_repaint();

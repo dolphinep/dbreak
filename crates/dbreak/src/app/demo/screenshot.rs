@@ -9,7 +9,7 @@ impl DBreakApp {
         };
         let ready = match self.demo.as_deref() {
             // stage: shot once the edits are staged; submit: once the page reloaded.
-            Some("stage") => self.demo_state == 1,
+            Some("stage") => self.demo_state == DemoStep::Step(1),
             Some(m)
                 if m.starts_with("table:")
                     || m.starts_with("ddl:")
@@ -115,10 +115,10 @@ impl DBreakApp {
                     ]
                     .contains(&m) =>
             {
-                self.demo_state == 3
+                self.demo_state == DemoStep::Ready
             }
             Some("submit") => {
-                self.demo_state == 2
+                self.demo_state == DemoStep::Step(2)
                     && self.consoles[self.active].tabs.iter().any(|t| {
                         !t.running
                             && t.pending.is_empty()

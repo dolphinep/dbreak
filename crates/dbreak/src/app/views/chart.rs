@@ -400,15 +400,15 @@ impl DBreakApp {
         const Q: &str = "select kind, count(*) as dishes, count(*) filter (where active) as active\nfrom cafe.specials\ngroup by kind\norder by dishes desc, kind";
         let ready_conn = !self.tables().is_empty() && self.consoles[self.active].connected;
         match self.demo_state {
-            0 if ready_conn => {
+            DemoStep::Start if ready_conn => {
                 self.consoles[self.active].editor = format!("{Q};\n");
                 self.execute_at_caret();
                 // chart: give the Results pane most of the height;
                 // ask-result: keep room for the Assistant's reply above.
                 self.tool_top_fraction = Some(if mode == "chart" { 0.26 } else { 0.6 });
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
             }
-            1 => {
+            DemoStep::Step(1) => {
                 let Some(i) = self.consoles[self.active].tabs.iter().position(|t| {
                     t.sql.trim_end_matches(';') == Q && t.page.is_some() && !t.running
                 }) else {
@@ -427,16 +427,16 @@ impl DBreakApp {
                     cv.kind = ChartKind::Bar;
                     t.chart = Some(cv);
                     self.demo_t0 = self.ctx.input(|i| i.time);
-                    self.demo_state = 4;
+                    self.demo_state = DemoStep::Step(4);
                 } else {
                     // Sharing sample rows is a per-run choice here (demo runs
                     // never save settings).
                     self.ai.share_sample_rows = true;
                     self.ask_about_result(i);
-                    self.demo_state = 2;
+                    self.demo_state = DemoStep::Step(2);
                 }
             }
-            2 => {
+            DemoStep::Step(2) => {
                 let done = self.assistant.job.is_none()
                     && self
                         .assistant
@@ -450,10 +450,12 @@ impl DBreakApp {
                     };
                     self.apply_chart(&spec, about);
                     self.demo_t0 = self.ctx.input(|i| i.time);
-                    self.demo_state = 4;
+                    self.demo_state = DemoStep::Step(4);
                 }
             }
-            4 if self.ctx.input(|i| i.time) - self.demo_t0 > 0.5 => self.demo_state = 3,
+            DemoStep::Step(4) if self.ctx.input(|i| i.time) - self.demo_t0 > 0.5 => {
+                self.demo_state = DemoStep::Ready
+            }
             _ => {}
         }
         self.ctx.request_repaint();

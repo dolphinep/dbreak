@@ -367,7 +367,7 @@ impl DBreakApp {
     /// Demo "keymap": the page open, one changed binding that clashes and a
     /// chord being recorded (in memory only).
     pub(super) fn keymap_demo(&mut self) {
-        if self.demo_state != 0 {
+        if self.demo_state != DemoStep::Start {
             return;
         }
         let mut k = Keymap::default();
@@ -380,7 +380,7 @@ impl DBreakApp {
         km::install(&self.ctx, k);
         self.keymap_page.open = true;
         self.keymap_page.capture = Some((Cmd::FormatStatement, Some(0)));
-        self.demo_state = 3;
+        self.demo_state = DemoStep::Ready;
     }
 }
 

@@ -131,19 +131,19 @@ impl DBreakApp {
         }
         // W3b "compare-window": the Compare schemas window from `shop`.
         if mode == "compare-window" {
-            if self.demo_state == 0
+            if self.demo_state == DemoStep::Start
                 && let Some(si) = self
                     .sources
                     .iter()
                     .position(|s| s.tables.iter().any(|t| t.schema == "shop"))
             {
                 self.open_compare(Some((si, Some("shop".into()))));
-                self.demo_state = 7;
+                self.demo_state = DemoStep::Step(7);
             }
-            if (7..13).contains(&self.demo_state) {
-                self.demo_state += 1;
-                if self.demo_state == 13 {
-                    self.demo_state = 3;
+            if matches!(self.demo_state, DemoStep::Step(7..=12)) {
+                self.demo_state = self.demo_state.next();
+                if self.demo_state == DemoStep::Step(13) {
+                    self.demo_state = DemoStep::Ready;
                 }
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
@@ -180,7 +180,7 @@ impl DBreakApp {
         // W1a "highlight": three statements, the caret in the second; its
         // tint + gutter bar show what Cmd+Enter runs (and it is run).
         if mode == "highlight" {
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 let text = "-- Cmd+Enter runs the tinted statement\n\
                             select id, name, price from menu where price > 80 order by price;\n\n\
                             select m.name, count(o.id) as orders\n  \
@@ -195,21 +195,21 @@ impl DBreakApp {
                 c.editor = text.into();
                 c.cursor = Some(caret..caret);
                 self.execute_at_caret();
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
         // W1a "confirm": a DELETE without WHERE from the console stops at the
         // confirmation dialog (red linter warning, SQL, source). Nothing runs.
         if mode == "confirm" {
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 let text = "-- tidy up the test orders\ndelete from orders;\n";
                 let caret = text.find("orders;").unwrap_or(0);
                 let c = &mut self.consoles[self.active];
                 c.editor = text.into();
                 c.cursor = Some(caret..caret);
                 self.execute_at_caret();
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
@@ -217,7 +217,7 @@ impl DBreakApp {
         // a query's result in the bottom Results pane, a linter finding in
         // Problems.
         if mode == "layout" {
-            if self.demo_state == 0
+            if self.demo_state == DemoStep::Start
                 && !self.tables().is_empty()
                 && self.consoles[self.active].connected
             {
@@ -236,8 +236,8 @@ impl DBreakApp {
                 c.editor = text.into();
                 c.cursor = Some(3..3);
                 self.execute_at_caret();
-                self.demo_state = 1;
-            } else if self.demo_state == 1
+                self.demo_state = DemoStep::Step(1);
+            } else if self.demo_state == DemoStep::Step(1)
                 && self.consoles[self.active]
                     .tabs
                     .iter()
@@ -245,17 +245,17 @@ impl DBreakApp {
                 && self.consoles[self.active].pending.is_empty()
             {
                 self.focus_console = Some(self.consoles[self.active].uid);
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
         // W2b "menus:rename": Rename… on public.menu → menus stops at the
         // confirmation dialog (nothing runs).
         if mode == "menus:rename" {
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 let text = menus::rename_sql(self.sources[0].ds.kind, "public", "menu", "menus");
                 self.run_explorer_write(0, text, "Rename table?");
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
@@ -264,12 +264,12 @@ impl DBreakApp {
         // between steps so the popup has its size before the shot.
         if menus::demo_menu_of(&mode).is_some() {
             let now = ctx.input(|i| i.time);
-            if self.demo_state == 0 && !self.tables().is_empty() {
-                self.demo_state = 1;
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
+                self.demo_state = DemoStep::Step(1);
                 self.demo_t0 = now;
-            } else if self.demo_state == 1 && now - self.demo_t0 > 0.6 {
+            } else if self.demo_state == DemoStep::Step(1) && now - self.demo_t0 > 0.6 {
                 // The popup has faded in.
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             ctx.request_repaint();
             return;
@@ -277,18 +277,20 @@ impl DBreakApp {
         // W2c "import": the Import window on demo/import-sample.csv → a new
         // table in public, mapping + preview on screen. Nothing is imported.
         if mode == "import" {
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 let path = std::path::PathBuf::from("demo/import-sample.csv");
                 self.open_import(
                     0,
                     import_dialog::ImportInto::NewIn("public".into()),
                     Some(path),
                 );
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
                 self.demo_t0 = ctx.input(|i| i.time);
-            } else if self.demo_state == 1 && ctx.input(|i| i.time) - self.demo_t0 > 0.6 {
+            } else if self.demo_state == DemoStep::Step(1)
+                && ctx.input(|i| i.time) - self.demo_t0 > 0.6
+            {
                 // The window has settled on its size.
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             ctx.request_repaint();
             return;
@@ -300,12 +302,12 @@ impl DBreakApp {
         // with the column scrolled into view and its header flashing.
         if mode == "goto-col" {
             let now = ctx.input(|i| i.time);
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 self.goto_column(0, "shop", "reviews", "body");
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
                 self.demo_t0 = now;
-            } else if self.demo_state == 1 && now - self.demo_t0 > 0.5 {
-                self.demo_state = 3;
+            } else if self.demo_state == DemoStep::Step(1) && now - self.demo_t0 > 0.5 {
+                self.demo_state = DemoStep::Ready;
             }
             ctx.request_repaint();
             return;
@@ -313,7 +315,10 @@ impl DBreakApp {
         if mode == "find" || mode == "goto" {
             let now = ctx.input(|i| i.time);
             let routines = self.sources.first().is_some_and(|s| !s.routines.is_empty());
-            if self.demo_state == 0 && !self.tables().is_empty() && (routines || now > 6.0) {
+            if self.demo_state == DemoStep::Start
+                && !self.tables().is_empty()
+                && (routines || now > 6.0)
+            {
                 if mode == "find" {
                     let text = "-- weekly report\n\
                                 select m.name, m.price, sum(o.qty) as sold\n\
@@ -330,16 +335,16 @@ impl DBreakApp {
                 } else {
                     self.palette.open_with("price");
                 }
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
                 self.demo_t0 = now;
-            } else if self.demo_state == 1
+            } else if self.demo_state == DemoStep::Step(1)
                 && self.find.running.is_none()
                 && now - self.demo_t0 > 0.8
             {
                 if mode == "find" {
                     self.find.sel = 1;
                 }
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             ctx.request_repaint();
             return;
@@ -348,7 +353,7 @@ impl DBreakApp {
         // "theme-editor": the editor on a copy of DBreak Dark with two
         // edits (one that fails contrast) previewing live. Nothing is saved.
         if mode == "settings" || mode == "theme-editor" {
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 self.open_settings(Some(settings_page::Page::Appearance));
                 if mode == "theme-editor" {
                     self.start_theme_editor();
@@ -363,7 +368,7 @@ impl DBreakApp {
                 self.show_log = false;
                 // The page gets the height; the empty tool window folds.
                 self.tool_collapse = Some(Some(true));
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             ctx.request_repaint();
             return;
@@ -371,35 +376,35 @@ impl DBreakApp {
         // X2 "welcome": first run, no data source (PG* ignored), the
         // Welcome tab after a few frames (fonts and logo loaded).
         if mode == "welcome" {
-            if self.demo_state == 0 && ctx.input(|i| i.time) > 1.0 {
+            if self.demo_state == DemoStep::Start && ctx.input(|i| i.time) > 1.0 {
                 self.show_log = false;
                 self.tool_collapse = Some(Some(true));
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             ctx.request_repaint();
             return;
         }
         // X2 "cheat-sheet": the ⌘? overlay over the connected shell.
         if mode == "cheat-sheet" {
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 self.cheat_sheet = true;
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
         // W1a "about": the About window over the connected shell.
         if mode == "about" {
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 self.about_open = true;
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
         // "ddl:<name>": open the DDL tab of a public table.
         if let Some(name) = mode.strip_prefix("ddl:") {
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 self.open_ddl("public", name);
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
@@ -446,12 +451,12 @@ impl DBreakApp {
                     .is_some_and(|t| t.page.is_some() && !t.running)
             };
             match self.demo_state {
-                0 if !self.tables().is_empty() => {
+                DemoStep::Start if !self.tables().is_empty() => {
                     self.page_size = 200;
                     self.open_table("public".into(), "orders".into());
-                    self.demo_state = 1;
+                    self.demo_state = DemoStep::Step(1);
                 }
-                1 | 2 if ready(self) => {
+                DemoStep::Step(1) | DemoStep::Step(2) if ready(self) => {
                     let i = self.consoles[self.active].tabs.len() - 1;
                     let next = self.consoles[self.active].tabs[i]
                         .page
@@ -459,14 +464,18 @@ impl DBreakApp {
                         .map_or(0, |p| p.offset + p.rows.len());
                     self.consoles[self.active].tabs[i].append_next = true;
                     self.reload_page(i, next);
-                    self.demo_state = if self.demo_state == 1 { 2 } else { 4 };
+                    self.demo_state = if self.demo_state == DemoStep::Step(1) {
+                        DemoStep::Step(2)
+                    } else {
+                        DemoStep::Step(4)
+                    };
                 }
-                4 if ready(self) => {
+                DemoStep::Step(4) if ready(self) => {
                     let i = self.consoles[self.active].tabs.len() - 1;
                     let t = &mut self.consoles[self.active].tabs[i];
                     t.scroll_to = Some(590);
                     t.selected = Some((590, 1));
-                    self.demo_state = 3;
+                    self.demo_state = DemoStep::Ready;
                 }
                 _ => {}
             }
@@ -475,7 +484,7 @@ impl DBreakApp {
         // X6 "generator": Generate data… on shop.orders with its parents
         // switched on (window only: nothing is applied).
         if mode == "generator" {
-            if self.demo_state == 0
+            if self.demo_state == DemoStep::Start
                 && let Some(si) = self.csrc(self.active)
                 && self.sources[si]
                     .tables
@@ -491,7 +500,7 @@ impl DBreakApp {
                     g.plan.batch = 50;
                     g.dirty = true;
                 }
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
@@ -501,28 +510,29 @@ impl DBreakApp {
         if mode == "index-advice" {
             const Q: &str = "select id, customer_id, placed_at from shop.orders where status = 'new' order by placed_at desc limit 20";
             match self.demo_state {
-                0 if !self.tables().is_empty() => {
+                DemoStep::Start if !self.tables().is_empty() => {
                     self.consoles[self.active].editor = Q.into();
                     self.consoles[self.active].cursor = Some(5..5);
                     self.explain_at_caret(false);
-                    self.demo_state = 1;
+                    self.demo_state = DemoStep::Step(1);
                 }
-                1 => {
+                DemoStep::Step(1) => {
                     let c = &self.consoles[self.active];
                     if let Some(i) = c.tabs.iter().position(|t| {
                         t.plan.is_some() && !t.running && t.sql.contains("status = 'new'")
                     }) {
                         self.consoles[self.active].active_tab = i;
                         self.suggest_indexes(i);
-                        self.demo_state = 2;
+                        self.demo_state = DemoStep::Step(2);
                     }
                 }
-                2 if self
-                    .index_advice
-                    .as_ref()
-                    .is_some_and(|a| a.result.is_some()) =>
+                DemoStep::Step(2)
+                    if self
+                        .index_advice
+                        .as_ref()
+                        .is_some_and(|a| a.result.is_some()) =>
                 {
-                    self.demo_state = 3;
+                    self.demo_state = DemoStep::Ready;
                 }
                 _ => {}
             }
@@ -542,19 +552,19 @@ impl DBreakApp {
                     .any(|t| t.plan.is_some() && !t.running && t.sql.contains(needle))
             };
             match self.demo_state {
-                0 if !self.tables().is_empty() => {
+                DemoStep::Start if !self.tables().is_empty() => {
                     self.consoles[self.active].editor = A.into();
                     self.consoles[self.active].cursor = Some(5..5);
                     self.explain_at_caret(true);
-                    self.demo_state = 1;
+                    self.demo_state = DemoStep::Step(1);
                 }
-                1 if has_plan(self, "o.qty > 1 group") => {
+                DemoStep::Step(1) if has_plan(self, "o.qty > 1 group") => {
                     let c = &mut self.consoles[self.active];
                     if mode == "explain-graph" {
                         if let Some(t) = c.tabs.iter_mut().rev().find(|t| t.plan.is_some()) {
                             t.plan_ui.mode = plan_graph::PlanMode::Graph;
                         }
-                        self.demo_state = 3;
+                        self.demo_state = DemoStep::Ready;
                     } else {
                         if let Some(t) = c.tabs.iter().rev().find(|t| t.plan.is_some())
                             && let Some(p) = &t.plan
@@ -564,15 +574,15 @@ impl DBreakApp {
                         c.editor = B.into();
                         c.cursor = Some(5..5);
                         self.explain_at_caret(true);
-                        self.demo_state = 2;
+                        self.demo_state = DemoStep::Step(2);
                     }
                 }
-                2 if has_plan(self, "m.id < 40") => {
+                DemoStep::Step(2) if has_plan(self, "m.id < 40") => {
                     let c = &mut self.consoles[self.active];
                     if let Some(t) = c.tabs.iter_mut().rev().find(|t| t.plan.is_some()) {
                         t.plan_ui.mode = plan_graph::PlanMode::Compare;
                     }
-                    self.demo_state = 3;
+                    self.demo_state = DemoStep::Ready;
                 }
                 _ => {}
             }
@@ -580,44 +590,46 @@ impl DBreakApp {
         }
         // "plan": explain analyze a join, screenshot the plan tab.
         if mode == "plan" {
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 self.consoles[self.active].editor =
                     "select m.name, count(*) from orders o join menu m on m.id = o.menu_id where o.qty > 1 group by m.name order by 2 desc".into();
                 self.consoles[self.active].cursor = Some(5..5);
                 self.explain_at_caret(true);
-                self.demo_state = 1;
-            } else if self.demo_state == 1
+                self.demo_state = DemoStep::Step(1);
+            } else if self.demo_state == DemoStep::Step(1)
                 && self.consoles[self.active]
                     .tabs
                     .last()
                     .is_some_and(|t| t.plan.is_some())
             {
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
         // "chain": three statements, the second fails → Stop/Retry/Ignore prompt,
         // results shown under the editor.
         if mode == "chain" {
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 self.results_in_editor = true;
                 self.consoles[self.active].editor =
                     "select id, name, price from menu order by price desc limit 5;\nselect * from no_such_table;\nselect count(*) from orders;".into();
                 let st = sql::split(&self.consoles[self.active].editor);
                 self.run_statements(st);
-                self.demo_state = 1;
-            } else if self.demo_state == 1 && self.consoles[self.active].chain_error.is_some() {
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Step(1);
+            } else if self.demo_state == DemoStep::Step(1)
+                && self.consoles[self.active].chain_error.is_some()
+            {
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
         // "palette": the command palette over a loaded schema, filtered to "men".
         if mode == "palette" {
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 self.palette.open_with("men");
-                self.demo_state = 1;
-            } else if self.demo_state == 1 {
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Step(1);
+            } else if self.demo_state == DemoStep::Step(1) {
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
@@ -626,20 +638,20 @@ impl DBreakApp {
         if mode == "structure" {
             let now = ctx.input(|i| i.time);
             let ci = self.active;
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 self.open_table("shop".into(), "orders".into());
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
                 self.demo_t0 = now;
-            } else if self.demo_state == 1
+            } else if self.demo_state == DemoStep::Step(1)
                 && let Some(t) = self.consoles[ci]
                     .tabs
                     .iter_mut()
                     .find(|t| t.page.is_some() && !t.running)
             {
                 t.view = structure::View::Structure;
-                self.demo_state = 2;
+                self.demo_state = DemoStep::Step(2);
                 self.demo_t0 = now;
-            } else if self.demo_state == 2 && now - self.demo_t0 > 0.6 {
+            } else if self.demo_state == DemoStep::Step(2) && now - self.demo_t0 > 0.6 {
                 if let Some(v) = self.consoles[ci]
                     .tabs
                     .iter_mut()
@@ -647,10 +659,10 @@ impl DBreakApp {
                 {
                     structure::demo_edits(v);
                 }
-                self.demo_state = 4;
+                self.demo_state = DemoStep::Step(4);
                 self.demo_t0 = now;
-            } else if self.demo_state == 4 && now - self.demo_t0 > 1.0 {
-                self.demo_state = 3;
+            } else if self.demo_state == DemoStep::Step(4) && now - self.demo_t0 > 1.0 {
+                self.demo_state = DemoStep::Ready;
             }
             ctx.request_repaint();
             return;
@@ -667,11 +679,11 @@ impl DBreakApp {
                 "orders"
             };
             let ci = self.active;
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 self.open_table("shop".into(), table.into());
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
                 self.demo_t0 = now;
-            } else if self.demo_state == 1
+            } else if self.demo_state == DemoStep::Step(1)
                 && let Some(t) = self.consoles[ci]
                     .tabs
                     .iter_mut()
@@ -684,9 +696,9 @@ impl DBreakApp {
                     }
                     t.row_dirty_at = Some(f64::MIN);
                 }
-                self.demo_state = 2;
+                self.demo_state = DemoStep::Step(2);
                 self.demo_t0 = now;
-            } else if self.demo_state == 2 && now - self.demo_t0 > 1.2 {
+            } else if self.demo_state == DemoStep::Step(2) && now - self.demo_t0 > 1.2 {
                 if mode == "filter-values" {
                     let d = self.dialect();
                     if let Some(t) = self.consoles[ci].tabs.iter_mut().find(|t| t.page.is_some()) {
@@ -714,10 +726,10 @@ impl DBreakApp {
                         }
                     }
                 }
-                self.demo_state = 4;
+                self.demo_state = DemoStep::Step(4);
                 self.demo_t0 = now;
-            } else if self.demo_state == 4 && now - self.demo_t0 > 1.0 {
-                self.demo_state = 3;
+            } else if self.demo_state == DemoStep::Step(4) && now - self.demo_t0 > 1.0 {
+                self.demo_state = DemoStep::Ready;
             }
             ctx.request_repaint();
             return;
@@ -729,11 +741,11 @@ impl DBreakApp {
         if mode == "aggregate" || mode == "paste-rows" {
             let now = ctx.input(|i| i.time);
             let ci = self.active;
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 self.open_table("shop".into(), "products".into());
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
                 self.demo_t0 = now;
-            } else if self.demo_state == 1
+            } else if self.demo_state == DemoStep::Step(1)
                 && let Some(ti) = self.consoles[ci]
                     .tabs
                     .iter()
@@ -775,25 +787,27 @@ impl DBreakApp {
                     t.sel_end = None;
                 }
                 self.focus_result = Some(t.uid);
-                self.demo_state = 2;
+                self.demo_state = DemoStep::Step(2);
                 self.demo_t0 = now;
-            } else if self.demo_state == 2 && now - self.demo_t0 > 1.2 {
-                self.demo_state = 3;
+            } else if self.demo_state == DemoStep::Step(2) && now - self.demo_t0 > 1.2 {
+                self.demo_state = DemoStep::Ready;
             }
             ctx.request_repaint();
             return;
         }
         // X1 "suggest-join": the FK join condition offered right after ON.
         if mode == "suggest-join" {
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 let text =
                     "select o.id, c.name, o.status\nfrom shop.orders o\njoin shop.customers c on ";
                 self.consoles[self.active].editor = text.into();
                 self.consoles[self.active].cursor = Some(text.len()..text.len());
                 self.demo_force_complete = true;
-                self.demo_state = 1;
-            } else if self.demo_state == 1 && self.consoles[self.active].completion.is_some() {
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Step(1);
+            } else if self.demo_state == DemoStep::Step(1)
+                && self.consoles[self.active].completion.is_some()
+            {
+                self.demo_state = DemoStep::Ready;
             }
             ctx.request_repaint();
             return;
@@ -810,11 +824,11 @@ impl DBreakApp {
                     "status".to_owned(),
                 )
             };
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 self.open_table("shop".into(), "orders".into());
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
                 self.demo_t0 = now;
-            } else if self.demo_state == 1 {
+            } else if self.demo_state == DemoStep::Step(1) {
                 let ci = self.active;
                 if let Some(t) = self.consoles[ci].tabs.iter_mut().find(|t| t.page.is_some()) {
                     t.filter_open = true;
@@ -829,10 +843,10 @@ impl DBreakApp {
                     st.store(ctx, id);
                     ctx.memory_mut(|m| m.request_focus(id));
                     self.want_values(Some(("shop".into(), "orders".into(), "status".into())));
-                    self.demo_state = 2;
+                    self.demo_state = DemoStep::Step(2);
                     self.demo_t0 = now;
                 }
-            } else if self.demo_state == 2
+            } else if self.demo_state == DemoStep::Step(2)
                 && (self.value_cache.contains_key(&key(self)) || now - self.demo_t0 > 3.0)
             {
                 let ci = self.active;
@@ -870,9 +884,9 @@ impl DBreakApp {
                         ctx.memory_mut(|m| m.request_focus(table::where_input_id(t.uid)));
                     }
                 }
-                self.demo_state = 4;
+                self.demo_state = DemoStep::Step(4);
                 self.demo_t0 = now;
-            } else if self.demo_state == 4 {
+            } else if self.demo_state == DemoStep::Step(4) {
                 if let Some(t) = self.consoles[self.active]
                     .tabs
                     .iter()
@@ -881,7 +895,7 @@ impl DBreakApp {
                     ctx.memory_mut(|m| m.request_focus(table::where_input_id(t.uid)));
                 }
                 if now - self.demo_t0 > 0.5 {
-                    self.demo_state = 3;
+                    self.demo_state = DemoStep::Ready;
                 }
             }
             ctx.request_repaint();
@@ -889,14 +903,16 @@ impl DBreakApp {
         }
         // "complete": type `select m. from menu m` and open the popup after `m.`.
         if mode == "complete" {
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 self.consoles[self.active].editor =
                     "select m. from menu m join orders o on o.menu_id = m.id".into();
                 self.consoles[self.active].cursor = Some(9..9);
                 self.demo_force_complete = true;
-                self.demo_state = 1;
-            } else if self.demo_state == 1 && self.consoles[self.active].completion.is_some() {
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Step(1);
+            } else if self.demo_state == DemoStep::Step(1)
+                && self.consoles[self.active].completion.is_some()
+            {
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
@@ -905,7 +921,7 @@ impl DBreakApp {
             let Some(si) = self.csrc(self.active) else {
                 return;
             };
-            if self.demo_state == 0
+            if self.demo_state == DemoStep::Start
                 && !self.sources[si].tables.is_empty()
                 && self.consoles[self.active].connected
             {
@@ -918,12 +934,12 @@ impl DBreakApp {
                     crate::ui::canvas::Mode::Diagram,
                     Some("main.orders".into()),
                 );
-                self.demo_state = 1;
-            } else if self.demo_state == 1
+                self.demo_state = DemoStep::Step(1);
+            } else if self.demo_state == DemoStep::Step(1)
                 && self.demo_ready_tab().is_some()
                 && self.erds.last().is_some_and(erd::ErdView::settled)
             {
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
@@ -932,25 +948,25 @@ impl DBreakApp {
             let Some(si) = self.csrc(self.active) else {
                 return;
             };
-            if self.demo_state == 0
+            if self.demo_state == DemoStep::Start
                 && !self.sources[si].tables.is_empty()
                 && self.consoles[self.active].connected
             {
                 self.show_log = false;
                 let schema = self.sources[si].ds.database.clone();
                 self.open_table(schema, "orders".into());
-                self.demo_state = 1;
-            } else if self.demo_state == 1 && self.demo_ready_tab().is_some() {
+                self.demo_state = DemoStep::Step(1);
+            } else if self.demo_state == DemoStep::Step(1) && self.demo_ready_tab().is_some() {
                 self.consoles[self.active].cursor = Some(5..5);
                 self.explain_at_caret(false);
-                self.demo_state = 2;
-            } else if self.demo_state == 2
+                self.demo_state = DemoStep::Step(2);
+            } else if self.demo_state == DemoStep::Step(2)
                 && self.consoles[self.active]
                     .tabs
                     .last()
                     .is_some_and(|t| t.plan.is_some())
             {
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
@@ -958,53 +974,57 @@ impl DBreakApp {
         if mode == "engines" {
             let all = self.sources.len() >= 3
                 && self.sources.iter().all(|s| !s.tables.is_empty() || s.saved);
-            if self.demo_state == 0 && all && self.consoles[self.active].connected {
+            if self.demo_state == DemoStep::Start && all && self.consoles[self.active].connected {
                 self.show_log = false;
                 self.execute_at_caret();
-                self.demo_state = 1;
-            } else if self.demo_state == 1 && self.demo_ready_tab().is_some() {
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Step(1);
+            } else if self.demo_state == DemoStep::Step(1) && self.demo_ready_tab().is_some() {
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
         // V3: two data sources (dev + prod, same demo DB), a console bound to dev.
         if mode == "sources" {
             let both = self.sources.len() >= 2 && self.sources.iter().all(|s| !s.tables.is_empty());
-            if self.demo_state == 0 && both && self.consoles[self.active].connected {
+            if self.demo_state == DemoStep::Start && both && self.consoles[self.active].connected {
                 self.execute_at_caret();
-                self.demo_state = 1;
-            } else if self.demo_state == 1 && self.demo_ready_tab().is_some() {
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Step(1);
+            } else if self.demo_state == DemoStep::Step(1) && self.demo_ready_tab().is_some() {
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
         // V3: a console bound to the prod source refuses an UPDATE.
         if mode == "readonly" {
-            if self.demo_state == 0 && self.consoles[self.active].connected {
+            if self.demo_state == DemoStep::Start && self.consoles[self.active].connected {
                 self.consoles[self.active].editor =
                     "update menu set price = price * 1.1\nwhere category = 'drinks';\n".into();
                 self.consoles[self.active].cursor = Some(3..3);
                 self.execute_at_caret();
-                self.demo_state = 1;
-            } else if self.demo_state == 1 && self.consoles[self.active].guard_block.is_some() {
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Step(1);
+            } else if self.demo_state == DemoStep::Step(1)
+                && self.consoles[self.active].guard_block.is_some()
+            {
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
         // V3 smoke test: refuse, allow writes, re-run (the server session
         // must have left read-only mode). Touches no rows.
         if mode == "readonly-allow" {
-            if self.demo_state == 0 && self.consoles[self.active].connected {
+            if self.demo_state == DemoStep::Start && self.consoles[self.active].connected {
                 self.consoles[self.active].editor =
                     "update menu set price = price where id = -1".into();
                 self.execute_at_caret();
-                self.demo_state = 1;
-            } else if self.demo_state == 1 && self.consoles[self.active].guard_block.is_some() {
+                self.demo_state = DemoStep::Step(1);
+            } else if self.demo_state == DemoStep::Step(1)
+                && self.consoles[self.active].guard_block.is_some()
+            {
                 if let Some(si) = self.csrc(self.active) {
                     self.guard_confirm = Some((si, Some(self.consoles[self.active].uid)));
                 }
-                self.demo_state = 2;
-            } else if self.demo_state == 2 && self.guard_confirm.is_some() {
+                self.demo_state = DemoStep::Step(2);
+            } else if self.demo_state == DemoStep::Step(2) && self.guard_confirm.is_some() {
                 // Press the dialog's button: same path as a click.
                 let (si, uid) = self.guard_confirm.take().unwrap_or((0, None));
                 self.allow_writes(si);
@@ -1013,35 +1033,35 @@ impl DBreakApp {
                 {
                     self.run_bound(b.statements);
                 }
-            } else if self.demo_state == 2
+            } else if self.demo_state == DemoStep::Step(2)
                 && self.consoles[self.active]
                     .tabs
                     .last()
                     .is_some_and(|t| t.affected.is_some() || t.error.is_some())
             {
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
         // V3: the connection editor with a finished "Test connection".
         if mode == "editor" {
-            if self.demo_state == 0 && self.source_editor.is_some() {
+            if self.demo_state == DemoStep::Start && self.source_editor.is_some() {
                 self.start_test();
-                self.demo_state = 1;
-            } else if self.demo_state == 1
+                self.demo_state = DemoStep::Step(1);
+            } else if self.demo_state == DemoStep::Step(1)
                 && self
                     .source_editor
                     .as_ref()
                     .is_some_and(|e| matches!(e.test, sources::TestState::Done(_)))
             {
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
         // X6b: the New data source window (password choice, default Ask)
         // and the password prompt over the env source. Nothing is saved.
         if mode == "source-new" {
-            if self.demo_state == 0 {
+            if self.demo_state == DemoStep::Start {
                 self.open_editor_new();
                 if let Some(e) = self.source_editor.as_mut() {
                     e.draft.name = "staging".into();
@@ -1049,7 +1069,7 @@ impl DBreakApp {
                     e.draft.user = "app".into();
                     e.draft.database = "shop".into();
                 }
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
@@ -1057,7 +1077,7 @@ impl DBreakApp {
         // through the system ssh client (an ~/.ssh/config alias). Nothing
         // connects or is saved.
         if mode == "source-ssh" {
-            if self.demo_state == 0 {
+            if self.demo_state == DemoStep::Start {
                 self.open_editor_new();
                 if let Some(e) = self.source_editor.as_mut() {
                     e.draft.name = "orders-prod".into();
@@ -1069,7 +1089,7 @@ impl DBreakApp {
                     e.ssh.host = "bastion".into();
                     e.ssh.user = String::new();
                 }
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
@@ -1078,7 +1098,7 @@ impl DBreakApp {
         // them (read-only; the files are only read).
         if mode == "duckdb-file" {
             match self.demo_state {
-                0 => {
+                DemoStep::Start => {
                     let dir = std::env::current_dir()
                         .unwrap_or_default()
                         .join("demo/data");
@@ -1086,9 +1106,9 @@ impl DBreakApp {
                         dir.join("cafe-sales.csv"),
                         dir.join("cafe-menu.parquet"),
                     ]);
-                    self.demo_state = 1;
+                    self.demo_state = DemoStep::Step(1);
                 }
-                1 => {
+                DemoStep::Step(1) => {
                     let Some(si) = self.csrc(self.active) else {
                         return;
                     };
@@ -1105,10 +1125,12 @@ impl DBreakApp {
                             .into();
                         c.cursor = Some(60..60);
                         self.execute_at_caret();
-                        self.demo_state = 2;
+                        self.demo_state = DemoStep::Step(2);
                     }
                 }
-                2 if self.demo_ready_tab().is_some() => self.demo_state = 3,
+                DemoStep::Step(2) if self.demo_ready_tab().is_some() => {
+                    self.demo_state = DemoStep::Ready
+                }
                 _ => {}
             }
             ctx.request_repaint();
@@ -1117,7 +1139,7 @@ impl DBreakApp {
         // X8 "source-command": the New data source window with the
         // password command of an RDS IAM source (nothing runs or is saved).
         if mode == "source-command" {
-            if self.demo_state == 0 {
+            if self.demo_state == DemoStep::Start {
                 self.open_editor_new();
                 if let Some(e) = self.source_editor.as_mut() {
                     e.draft.name = "orders-rds".into();
@@ -1128,14 +1150,14 @@ impl DBreakApp {
                     e.pw_kind = crate::workspace::PwKind::Command;
                     e.pw_cmd = "aws rds generate-db-auth-token --hostname %HOSTNAME% --port %PORT% --username %USERNAME% --region ap-southeast-1".into();
                 }
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
         // X8 "import-preview": Import connections over the DBeaver fixture
         // (never the owner's files; nothing is imported).
         if mode == "import-preview" {
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 self.open_settings(Some(settings_page::Page::DataSources));
                 self.conn_import = Some(security::ConnImport {
                     app: crate::connimport::App::DBeaver,
@@ -1147,7 +1169,7 @@ impl DBreakApp {
                 self.load_conn_import();
                 self.show_log = false;
                 self.tool_collapse = Some(Some(true));
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             ctx.request_repaint();
             return;
@@ -1156,7 +1178,7 @@ impl DBreakApp {
         // file that does not exist yet (a fresh temp path) and the "Set a
         // master password" prompt; nothing is written.
         if mode == "settings-security" {
-            if self.demo_state == 0 && !self.tables().is_empty() {
+            if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 // Under target/ (git-ignored); never written by the demo.
                 let path = std::path::Path::new("target")
                     .join(format!("dbreak-demo-secrets-{}", std::process::id()))
@@ -1176,19 +1198,19 @@ impl DBreakApp {
                 }
                 self.show_log = false;
                 self.tool_collapse = Some(Some(true));
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             ctx.request_repaint();
             return;
         }
         if mode == "password-prompt" {
-            if self.demo_state == 0 && !self.sources.is_empty() {
+            if self.demo_state == DemoStep::Start && !self.sources.is_empty() {
                 let si = 0;
                 self.sources[si].ds.password_mode = crate::workspace::PasswordMode::Ask;
                 let id = self.sources[si].ds.id.clone();
                 self.secrets.forget(&id);
                 self.open_password_prompt(si);
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             return;
         }
@@ -1234,11 +1256,11 @@ impl DBreakApp {
                     .is_some_and(|t| t.page.is_some() && !t.running)
             };
             match self.demo_state {
-                0 if !self.tables().is_empty() => {
+                DemoStep::Start if !self.tables().is_empty() => {
                     self.open_table("public".into(), "menu".into());
-                    self.demo_state = 1;
+                    self.demo_state = DemoStep::Step(1);
                 }
-                1 if loaded(self) => {
+                DemoStep::Step(1) if loaded(self) => {
                     let i = self.consoles[self.active].tabs.len() - 1;
                     let t = &mut self.consoles[self.active].tabs[i];
                     if let Source::Table { filter, .. } = &mut t.source {
@@ -1247,9 +1269,9 @@ impl DBreakApp {
                     t.filter_open = true;
                     t.find = Some(table::Find::default());
                     self.load(i, None);
-                    self.demo_state = 2;
+                    self.demo_state = DemoStep::Step(2);
                 }
-                2 if loaded(self) => self.demo_state = 3,
+                DemoStep::Step(2) if loaded(self) => self.demo_state = DemoStep::Ready,
                 _ => {}
             }
             return;
@@ -1258,14 +1280,15 @@ impl DBreakApp {
         // filter, sort, then jump to the last page.
         if let Some(name) = mode.strip_prefix("table:") {
             match self.demo_state {
-                0 if !self.tables().is_empty() => {
+                DemoStep::Start if !self.tables().is_empty() => {
                     self.open_table("public".into(), name.to_owned());
-                    self.demo_state = 1;
+                    self.demo_state = DemoStep::Step(1);
                 }
-                1 if self.consoles[self.active]
-                    .tabs
-                    .last()
-                    .is_some_and(|t| t.page.is_some() && !t.running) =>
+                DemoStep::Step(1)
+                    if self.consoles[self.active]
+                        .tabs
+                        .last()
+                        .is_some_and(|t| t.page.is_some() && !t.running) =>
                 {
                     let i = self.consoles[self.active].tabs.len() - 1;
                     if let Source::Table { order, filter, .. } =
@@ -1275,20 +1298,21 @@ impl DBreakApp {
                         *filter = "calories is not null".into();
                     }
                     self.load(i, None);
-                    self.demo_state = 2;
+                    self.demo_state = DemoStep::Step(2);
                 }
-                2 if self.consoles[self.active]
-                    .tabs
-                    .last()
-                    .is_some_and(|t| t.page.is_some() && !t.running) =>
+                DemoStep::Step(2)
+                    if self.consoles[self.active]
+                        .tabs
+                        .last()
+                        .is_some_and(|t| t.page.is_some() && !t.running) =>
                 {
-                    self.demo_state = 3;
+                    self.demo_state = DemoStep::Ready;
                 }
                 _ => {}
             }
             return;
         }
-        if self.demo_state != 0 {
+        if self.demo_state != DemoStep::Start {
             return;
         }
         if !self.consoles[self.active]
@@ -1338,10 +1362,10 @@ impl DBreakApp {
             Err(e) => e,
         };
         self.consoles[self.active].tabs[tab].preview = Some(preview);
-        self.demo_state = 1;
+        self.demo_state = DemoStep::Step(1);
         if mode == "submit" {
             self.submit_checked(tab, true, None);
-            self.demo_state = 2;
+            self.demo_state = DemoStep::Step(2);
         }
     }
 
@@ -1362,13 +1386,13 @@ impl DBreakApp {
         };
         let last = |app: &Self| app.consoles[app.active].tabs.len().saturating_sub(1);
         match (mode, self.demo_state) {
-            ("access-modes", 0) if !self.tables().is_empty() => {
+            ("access-modes", DemoStep::Start) if !self.tables().is_empty() => {
                 self.open_settings(Some(settings_page::Page::DataSources));
                 self.show_log = false;
                 self.tool_collapse = Some(Some(true));
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
-            ("more-available", 0) if self.consoles[self.active].connected => {
+            ("more-available", DemoStep::Start) if self.consoles[self.active].connected => {
                 let c = &mut self.consoles[self.active];
                 c.editor = "-- ten million rows: DBreak reads the first page and stops\n\
                             select n, md5(n::text) as hash\n\
@@ -1376,10 +1400,12 @@ impl DBreakApp {
                     .into();
                 c.cursor = Some(70..70);
                 self.execute_at_caret();
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
             }
-            ("more-available", 1) if self.demo_ready_tab().is_some() => self.demo_state = 3,
-            ("proposal-preview", 0) if !self.tables().is_empty() => {
+            ("more-available", DemoStep::Step(1)) if self.demo_ready_tab().is_some() => {
+                self.demo_state = DemoStep::Ready
+            }
+            ("proposal-preview", DemoStep::Start) if !self.tables().is_empty() => {
                 let Some(si) = self.csrc(self.active) else {
                     return;
                 };
@@ -1403,23 +1429,23 @@ impl DBreakApp {
                     Ok(p) => {
                         self.tool_collapse = Some(Some(true));
                         self.open_proposals(Some(p.id));
-                        self.demo_state = 1;
+                        self.demo_state = DemoStep::Step(1);
                     }
                     Err(e) => {
                         self.log(format!("demo: {e}"), true);
-                        self.demo_state = 3;
+                        self.demo_state = DemoStep::Ready;
                     }
                 }
             }
-            ("proposal-preview", 1)
+            ("proposal-preview", DemoStep::Step(1))
                 if self.proposals_ui.selected.as_ref().is_some_and(|id| {
                     self.proposals_ui.estimates.contains_key(&(id.clone(), 1))
                 }) =>
             {
                 self.toasts.clear();
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
-            ("commit-preview" | "export-ask", 0) if !self.tables().is_empty() => {
+            ("commit-preview" | "export-ask", DemoStep::Start) if !self.tables().is_empty() => {
                 self.page_size = 200;
                 let table = if mode == "export-ask" {
                     "orders"
@@ -1427,9 +1453,9 @@ impl DBreakApp {
                     "menu"
                 };
                 self.open_table("public".into(), table.into());
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
             }
-            ("commit-preview", 1)
+            ("commit-preview", DemoStep::Step(1))
                 if ready(self) && self.consoles[self.active].tabs[last(self)].pk.is_some() =>
             {
                 let i = last(self);
@@ -1454,9 +1480,9 @@ impl DBreakApp {
                 {
                     d.on = false;
                 }
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
-            ("export-ask", 1) if ready(self) => {
+            ("export-ask", DemoStep::Step(1)) if ready(self) => {
                 let i = last(self);
                 let uid = self.consoles[self.active].tabs[i].uid;
                 let mut dlg = export_dialog::ExportDialog::new(uid);
@@ -1464,16 +1490,16 @@ impl DBreakApp {
                 let ci = self.active;
                 self.begin_export_ask(ci, i, &mut dlg, &export::Format::Csv, true);
                 self.export_dlg = Some(dlg);
-                self.demo_state = 2;
+                self.demo_state = DemoStep::Step(2);
             }
-            ("export-ask", 2)
+            ("export-ask", DemoStep::Step(2))
                 if self
                     .export_dlg
                     .as_ref()
                     .and_then(|d| d.ask.as_ref())
                     .is_some_and(|a| a.estimate.is_some()) =>
             {
-                self.demo_state = 3;
+                self.demo_state = DemoStep::Ready;
             }
             _ => {}
         }
@@ -1495,10 +1521,10 @@ impl DBreakApp {
             .unwrap_or(0)
     }
 
-    /// Scripted V2 screens: state 0 → open/run, 1 → act on the loaded
-    /// page, 2 → wait for a second response, 3 → ready for the shot.
+    /// Scripted V2 screens: `Start` → open/run, `Step(1)` → act on the
+    /// loaded page, `Step(2)` → wait for a second response, `Ready` → shoot.
     pub(super) fn v2_demo(&mut self, mode: &str) {
-        if self.demo_state == 0 {
+        if self.demo_state == DemoStep::Start {
             if self.tables().is_empty() || !self.consoles[self.active].connected {
                 return;
             }
@@ -1537,7 +1563,7 @@ impl DBreakApp {
                     }
                 }
             }
-            self.demo_state = 1;
+            self.demo_state = DemoStep::Step(1);
             return;
         }
         let Some(tab) = self.demo_ready_tab() else {
@@ -1545,7 +1571,7 @@ impl DBreakApp {
         };
         let ci = self.active;
         let si = self.csrc(ci);
-        if self.demo_state == 1 {
+        if self.demo_state == DemoStep::Step(1) {
             let tags = self.demo_col(tab, "tags");
             let name = self.demo_col(tab, "name");
             let note = self.demo_col(tab, "note");
@@ -1554,7 +1580,7 @@ impl DBreakApp {
             let photo = self.demo_col(tab, "photo");
             let uid = self.consoles[ci].tabs[tab].uid;
             self.focus_result = Some(uid);
-            let mut state = 3;
+            let mut state = DemoStep::Ready;
             {
                 let t = &mut self.consoles[ci].tabs[tab];
                 match mode {
@@ -1590,7 +1616,7 @@ impl DBreakApp {
                             value: "300".into(),
                         }];
                         t.transpose = true;
-                        state = 2;
+                        state = DemoStep::Step(2);
                     }
                     "record" => {
                         // W1b Record view: one row as column | value.
@@ -1621,9 +1647,9 @@ impl DBreakApp {
                                 value: "เมนู 4".into(),
                             },
                         ];
-                        state = 2;
+                        state = DemoStep::Step(2);
                     }
-                    "export" => state = 2,
+                    "export" => state = DemoStep::Step(2),
                     "fk" => {
                         // id = 8 is referenced by orders: the submit fails.
                         if let Some(r) = t.page.as_ref().and_then(|p| {
@@ -1635,7 +1661,7 @@ impl DBreakApp {
                             t.selected = Some((r, name));
                             t.scroll_to = Some(r);
                         }
-                        state = 2;
+                        state = DemoStep::Step(2);
                     }
                     _ => {}
                 }
@@ -1657,12 +1683,12 @@ impl DBreakApp {
             self.demo_state = state;
             return;
         }
-        if self.demo_state == 4 {
+        if self.demo_state == DemoStep::Step(4) {
             // One frame for the find jump to scroll.
-            self.demo_state = 3;
+            self.demo_state = DemoStep::Ready;
             return;
         }
-        if self.demo_state == 2 {
+        if self.demo_state == DemoStep::Step(2) {
             let t = &mut self.consoles[ci].tabs[tab];
             match mode {
                 "filter" => {
@@ -1672,21 +1698,21 @@ impl DBreakApp {
                         focus: false,
                         jump: true,
                     });
-                    self.demo_state = 4;
+                    self.demo_state = DemoStep::Step(4);
                 }
-                "export" => self.demo_state = 3,
+                "export" => self.demo_state = DemoStep::Ready,
                 "transpose" => {
                     let name = self.demo_col(tab, "name");
                     let t = &mut self.consoles[ci].tabs[tab];
                     set_cell(t, 2, name, Some("ข้าวไข่เจียว".into()));
                     t.selected = Some((2, name));
-                    self.demo_state = 3;
+                    self.demo_state = DemoStep::Ready;
                 }
                 "fk" if t.banner.is_some() => {
                     if let Some(b) = &mut t.banner {
                         b.open = true;
                     }
-                    self.demo_state = 3;
+                    self.demo_state = DemoStep::Ready;
                 }
                 _ => {}
             }

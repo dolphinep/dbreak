@@ -627,12 +627,14 @@ impl DBreakApp {
             "orders"
         };
         match self.demo_state {
-            0 if !self.tables().is_empty() && self.consoles[self.active].connected => {
+            DemoStep::Start
+                if !self.tables().is_empty() && self.consoles[self.active].connected =>
+            {
                 self.open_table("shop".into(), first.into());
                 self.tool_collapse = Some(Some(true));
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
             }
-            1 => {
+            DemoStep::Step(1) => {
                 let Some(tab) = self.demo_table_tab("shop", first) else {
                     return;
                 };
@@ -657,9 +659,9 @@ impl DBreakApp {
                         self.compute_stats(tab, c);
                     }
                 }
-                self.demo_state = 2;
+                self.demo_state = DemoStep::Step(2);
             }
-            2 => {
+            DemoStep::Step(2) => {
                 let ready = match mode {
                     "fk-nav" => self
                         .demo_table_tab("shop", "customers")
@@ -676,14 +678,16 @@ impl DBreakApp {
                 if ready {
                     if mode == "fk-nav" {
                         self.demo_t0 = self.ctx.input(|i| i.time);
-                        self.demo_state = 4;
+                        self.demo_state = DemoStep::Step(4);
                     } else {
-                        self.demo_state = 3;
+                        self.demo_state = DemoStep::Ready;
                     }
                 }
             }
             // fk-nav: a few frames so the new tab is in front, still glowing.
-            4 if self.ctx.input(|i| i.time) - self.demo_t0 > 0.35 => self.demo_state = 3,
+            DemoStep::Step(4) if self.ctx.input(|i| i.time) - self.demo_t0 > 0.35 => {
+                self.demo_state = DemoStep::Ready
+            }
             _ => {}
         }
         self.ctx.request_repaint();

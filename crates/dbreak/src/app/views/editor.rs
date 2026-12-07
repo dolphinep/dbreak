@@ -649,7 +649,7 @@ impl DBreakApp {
     /// runs against the database.
     pub(super) fn editor_demo(&mut self, ctx: &egui::Context, mode: &str) {
         match (mode, self.demo_state) {
-            ("format", 0) if !self.tables().is_empty() => {
+            ("format", DemoStep::Start) if !self.tables().is_empty() => {
                 let ci = self.active;
                 self.consoles[ci].name = "before".into();
                 self.set_editor(ctx, ci, UGLY.into(), Sel::caret(0));
@@ -661,23 +661,23 @@ impl DBreakApp {
                 // Room for both: no side panel, tool window collapsed.
                 self.side = None;
                 self.tool_collapse = Some(None);
-                self.demo_state = 7;
+                self.demo_state = DemoStep::Step(7);
             }
-            ("format", 7) => {
+            ("format", DemoStep::Step(7)) => {
                 let uid = self.consoles[self.active].uid;
                 if self.split_console_right(uid) {
-                    self.demo_state = 8;
+                    self.demo_state = DemoStep::Step(8);
                 }
                 ctx.request_repaint();
             }
-            ("format", s) if (8..14).contains(&s) => {
-                self.demo_state += 1;
-                if self.demo_state == 14 {
-                    self.demo_state = 3;
+            ("format", DemoStep::Step(8..=13)) => {
+                self.demo_state = self.demo_state.next();
+                if self.demo_state == DemoStep::Step(14) {
+                    self.demo_state = DemoStep::Ready;
                 }
                 ctx.request_repaint_after(std::time::Duration::from_millis(80));
             }
-            ("multicursor", 0) if !self.tables().is_empty() => {
+            ("multicursor", DemoStep::Start) if !self.tables().is_empty() => {
                 ctx.all_styles_mut(|s| s.visuals.text_cursor.blink = false);
                 let ci = self.active;
                 // Caret before `name`, then two more below (before price, category).
@@ -689,12 +689,12 @@ impl DBreakApp {
                 all.push(self.editor_sel(ctx, ci));
                 let (text, sels) = editing::insert_all(&self.consoles[ci].editor, &all, "m.");
                 self.set_carets(ctx, ci, text, sels);
-                self.demo_state = 7;
+                self.demo_state = DemoStep::Step(7);
             }
-            ("multicursor", s) if (7..13).contains(&s) => {
-                self.demo_state += 1;
-                if self.demo_state == 13 {
-                    self.demo_state = 3;
+            ("multicursor", DemoStep::Step(7..=12)) => {
+                self.demo_state = self.demo_state.next();
+                if self.demo_state == DemoStep::Step(13) {
+                    self.demo_state = DemoStep::Ready;
                 }
                 ctx.request_repaint_after(std::time::Duration::from_millis(80));
             }

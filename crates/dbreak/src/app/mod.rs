@@ -144,6 +144,34 @@ const DEFAULT_TEXT: &str = "<default>";
 
 use dbreak_config::history::{self as history_file, HistoryEntry};
 
+/// Where a demo / screenshot run is (`DBREAK_DEMO`). Every mode starts at
+/// [`DemoStep::Start`] and the screenshot is taken at [`DemoStep::Ready`];
+/// the steps in between belong to the mode (a numbered step per wait, plus
+/// a few counted frames for panels to settle).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum DemoStep {
+    #[default]
+    Start,
+    /// A mode's own intermediate step (never 0 or 3, which are the named
+    /// ones, for the screenshot table's sake).
+    Step(u8),
+    Ready,
+}
+
+impl DemoStep {
+    /// The following numbered step: frame counters walk `Step(7)` →
+    /// `Step(8)` … and the mode turns the last one into `Ready`.
+    #[cfg_attr(not(feature = "demo"), allow(dead_code))]
+    fn next(self) -> Self {
+        match self {
+            Self::Start => Self::Step(1),
+            Self::Step(2) => Self::Ready,
+            Self::Step(n) => Self::Step(n.saturating_add(1)),
+            Self::Ready => Self::Step(4),
+        }
+    }
+}
+
 pub struct DBreakApp {
     explorer_filter: String,
 
@@ -209,7 +237,7 @@ pub struct DBreakApp {
     /// DBREAK_DEMO=stage|submit: stage a few edits on the first editable
     /// result (and submit them) — used for screenshots and smoke tests.
     demo: Option<String>,
-    demo_state: u8,
+    demo_state: DemoStep,
     demo_force_complete: bool,
     /// Completion labels chosen recently, most recent first (ranking bonus).
     recent_completions: Vec<String>,
@@ -675,7 +703,7 @@ impl DBreakApp {
             screenshot_path: crate::env::var("SCREENSHOT"),
             screenshot_requested: false,
             demo,
-            demo_state: 0,
+            demo_state: DemoStep::Start,
             demo_t0: 0.0,
             demo_force_complete: false,
             recent_completions: Vec::new(),
@@ -1308,6 +1336,20 @@ fn save_history(h: &[HistoryEntry]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn demo_steps_count_like_the_old_numbers() {
+        assert_eq!(DemoStep::default(), DemoStep::Start);
+        assert_eq!(DemoStep::Start.next(), DemoStep::Step(1));
+        assert_eq!(DemoStep::Step(2).next(), DemoStep::Ready);
+        assert_eq!(DemoStep::Ready.next(), DemoStep::Step(4));
+        // Settle counters: 7 … 12 walk to 13, which the mode turns Ready.
+        let mut s = DemoStep::Step(7);
+        for _ in 0..6 {
+            s = s.next();
+        }
+        assert_eq!(s, DemoStep::Step(13));
+    }
 
     fn paste_tab() -> ResultTab {
         let col = |n: &str| db::Column {

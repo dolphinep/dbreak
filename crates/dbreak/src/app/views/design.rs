@@ -1446,7 +1446,7 @@ impl DBreakApp {
     /// (seeded from `shop`, one column renamed and one added).
     pub(super) fn design_demo(&mut self, ctx: &egui::Context, mode: &str) {
         match self.demo_state {
-            0 => {
+            DemoStep::Start => {
                 let need_shop = mode != "design";
                 let Some(si) = self.sources.iter().position(|s| {
                     !s.tables.is_empty()
@@ -1463,9 +1463,9 @@ impl DBreakApp {
                     erd::Scope::Default
                 };
                 self.open_erd(&id, scope, Mode::Diagram, None);
-                self.demo_state = 1;
+                self.demo_state = DemoStep::Step(1);
             }
-            1 => {
+            DemoStep::Step(1) => {
                 let Some(vi) = self.erds.len().checked_sub(1) else {
                     return;
                 };
@@ -1555,7 +1555,7 @@ impl DBreakApp {
                             d.select(3);
                         }
                         self.erds[vi].frames = 0;
-                        self.demo_state = 5;
+                        self.demo_state = DemoStep::Step(5);
                         return;
                     }
                     if let Some(d) = self.migrations_dlg.take() {
@@ -1614,9 +1614,9 @@ impl DBreakApp {
                     }
                 }
                 self.erds[vi].canvas.fit_pending = true;
-                self.demo_state = 2;
+                self.demo_state = DemoStep::Step(2);
             }
-            2 => {
+            DemoStep::Step(2) => {
                 let ready = self.erds.last().is_some_and(|v| {
                     !v.canvas.fit_pending && v.design.as_ref().is_some_and(|d| d.frames > 6)
                 });
@@ -1642,7 +1642,7 @@ impl DBreakApp {
                     }
                     ds.frames = 0;
                     v.side = false;
-                    self.demo_state = 4;
+                    self.demo_state = DemoStep::Step(4);
                 } else if ready && mode == "design-groups" {
                     // Close enough to read the cards, nodes and labels.
                     let v = self.erds.last_mut().expect("erd");
@@ -1651,29 +1651,29 @@ impl DBreakApp {
                     if let Some(ds) = v.design.as_mut() {
                         ds.frames = 0;
                     }
-                    self.demo_state = 4;
+                    self.demo_state = DemoStep::Step(4);
                 } else if ready {
-                    self.demo_state = 3;
+                    self.demo_state = DemoStep::Ready;
                 } else {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
             }
-            5 => {
+            DemoStep::Step(5) => {
                 // The migrations window: a few frames to lay out.
                 if self.erds.last().is_some_and(|v| v.frames > 8) {
-                    self.demo_state = 3;
+                    self.demo_state = DemoStep::Ready;
                 } else {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
             }
-            4 => {
+            DemoStep::Step(4) => {
                 if self
                     .erds
                     .last()
                     .and_then(|v| v.design.as_ref())
                     .is_some_and(|d| d.frames > 6)
                 {
-                    self.demo_state = 3;
+                    self.demo_state = DemoStep::Ready;
                 } else {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }

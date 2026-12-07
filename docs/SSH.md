@@ -90,7 +90,8 @@ missing in older files = on). Off adds `-o ControlPath=none`: every tunnel
 logs in on its own and nothing is ever shared with a master. Use it when a
 long-lived master should not carry database traffic, or when your
 `ControlPath` is shared with other tools. The switch applies to tunnels
-opened after the change.
+opened after the change. `dbreak --mcp` reads the same key from the
+workspace's `settings.json` at start.
 
 Why not always `ControlPath=none`: a master is what makes a hardware key,
 an OTP bastion or a slow multi-hop `ProxyJump` bearable, and the cancel

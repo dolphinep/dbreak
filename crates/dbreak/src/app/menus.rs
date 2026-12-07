@@ -140,7 +140,7 @@ pub(super) fn menu_on(r: &Response, force: bool, add: impl FnOnce(&mut egui::Ui)
 impl DBreakApp {
     /// The menu a `menus` demo holds open, once its tree is on screen.
     pub(super) fn demo_menu(&self) -> Option<DemoMenu> {
-        if self.demo_state == 0 {
+        if self.demo_state == DemoStep::Start {
             return None;
         }
         demo_menu_of(self.demo.as_deref()?)

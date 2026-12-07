@@ -824,7 +824,7 @@ impl DBreakApp {
     pub(super) fn compare_demo(&mut self, ctx: &egui::Context) {
         let repaint = || ctx.request_repaint_after(std::time::Duration::from_millis(100));
         match self.demo_state {
-            0 => {
+            DemoStep::Start => {
                 let Some(si) = self.sources.iter().position(|s| {
                     s.ds.kind == wsp::Kind::Postgres && s.tables.iter().any(|t| t.schema == "shop")
                 }) else {
@@ -881,16 +881,16 @@ impl DBreakApp {
                     transactional: true,
                 });
                 self.demo_db = Some((si, h));
-                self.demo_state = 4;
+                self.demo_state = DemoStep::Step(4);
                 repaint();
             }
-            4 => {
+            DemoStep::Step(4) => {
                 let Some((si, h)) = &self.demo_db else { return };
                 let si = *si;
                 match h.try_recv() {
                     Some(Response::DdlApplied { failed: None, .. }) => {
                         self.reload_schema(si);
-                        self.demo_state = 5;
+                        self.demo_state = DemoStep::Step(5);
                     }
                     Some(Response::DdlApplied {
                         failed: Some(e), ..
@@ -902,7 +902,7 @@ impl DBreakApp {
                 }
                 repaint();
             }
-            5 => {
+            DemoStep::Step(5) => {
                 let Some((si, _)) = &self.demo_db else { return };
                 let si = *si;
                 if !self.sources[si]
@@ -941,10 +941,10 @@ impl DBreakApp {
                         transactional: true,
                     });
                 }
-                self.demo_state = 6;
+                self.demo_state = DemoStep::Step(6);
                 repaint();
             }
-            6 => {
+            DemoStep::Step(6) => {
                 let done = self
                     .demo_db
                     .as_ref()
@@ -952,15 +952,15 @@ impl DBreakApp {
                     .is_some_and(|r| matches!(r, Response::DdlApplied { id: 2, .. }));
                 if done {
                     self.demo_db = None;
-                    self.demo_state = 7;
+                    self.demo_state = DemoStep::Step(7);
                 }
                 repaint();
             }
-            7..=12 => {
+            DemoStep::Step(7..=12) => {
                 // A few frames for the panels to settle.
-                self.demo_state += 1;
-                if self.demo_state == 13 {
-                    self.demo_state = 3;
+                self.demo_state = self.demo_state.next();
+                if self.demo_state == DemoStep::Step(13) {
+                    self.demo_state = DemoStep::Ready;
                 }
                 repaint();
             }
