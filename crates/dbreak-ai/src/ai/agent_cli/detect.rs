@@ -218,7 +218,9 @@ pub fn check_program(kind: CliKind, program: PathBuf) -> Status {
             Ok((false, _)) => Login::NotLoggedIn,
             Err(e) => Login::Unknown(e),
         },
-        CliKind::Copilot => Login::Unknown("no status command; the first question tells".into()),
+        CliKind::Copilot | CliKind::Gemini => {
+            Login::Unknown("no status command; the first question tells".into())
+        }
     };
     Status {
         program: Some(program),

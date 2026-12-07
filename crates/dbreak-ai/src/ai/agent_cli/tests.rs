@@ -262,6 +262,17 @@ fn plans_point_every_cli_at_the_per_run_server_only() {
                         .any(|w| w[0] == "--deny-tool" && w[1] == "shell")
                 );
             }
+            CliKind::Gemini => {
+                assert_eq!(p.cwd, PathBuf::from("work"));
+                let s: Value = serde_json::from_str(&p.files[0].1).unwrap();
+                assert_eq!(s["mcpServers"]["dbreak"]["trust"], true);
+                assert!(
+                    s["tools"]["exclude"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("run_shell_command"))
+                );
+            }
         }
         // Without tools: no MCP server at all.
         let p = cli.plan(&PlanIn {
@@ -427,7 +438,10 @@ mod fake_cli {
                     p.display()
                 );
             }
-            if matches!(kind, CliKind::ClaudeCode | CliKind::Copilot) {
+            if matches!(
+                kind,
+                CliKind::ClaudeCode | CliKind::Copilot | CliKind::Gemini
+            ) {
                 assert_eq!(written.len(), 1, "{kind:?}: {written:?}");
             }
             // The prompt went in on stdin (Copilot: as an argument).

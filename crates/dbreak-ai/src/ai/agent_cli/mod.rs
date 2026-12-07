@@ -20,6 +20,7 @@ pub mod claude_code;
 pub mod codex;
 pub mod copilot;
 pub mod detect;
+pub mod gemini;
 pub mod process;
 
 use std::any::Any;
@@ -49,10 +50,18 @@ pub enum CliKind {
     ClaudeCode,
     Codex,
     Copilot,
+    /// Gemini CLI (Antigravity's CLI is not driven yet). Off by default:
+    /// using a consumer Google login from another app is a grey area.
+    Gemini,
 }
 
 impl CliKind {
-    pub const ALL: [CliKind; 3] = [CliKind::ClaudeCode, CliKind::Codex, CliKind::Copilot];
+    pub const ALL: [CliKind; 4] = [
+        CliKind::ClaudeCode,
+        CliKind::Codex,
+        CliKind::Copilot,
+        CliKind::Gemini,
+    ];
 
     /// Settings key.
     pub fn id(self) -> &'static str {
@@ -60,6 +69,7 @@ impl CliKind {
             CliKind::ClaudeCode => "claude-code",
             CliKind::Codex => "codex",
             CliKind::Copilot => "copilot",
+            CliKind::Gemini => "gemini",
         }
     }
 
@@ -68,6 +78,7 @@ impl CliKind {
             CliKind::ClaudeCode => "Claude Code",
             CliKind::Codex => "Codex CLI",
             CliKind::Copilot => "GitHub Copilot CLI",
+            CliKind::Gemini => "Gemini CLI",
         }
     }
 
@@ -77,6 +88,7 @@ impl CliKind {
             CliKind::ClaudeCode => &["claude"],
             CliKind::Codex => &["codex"],
             CliKind::Copilot => &["copilot"],
+            CliKind::Gemini => &["gemini"],
         }
     }
 
@@ -87,6 +99,8 @@ impl CliKind {
             CliKind::Codex => "codex login",
             // Interactive; then `/login` inside it.
             CliKind::Copilot => "copilot",
+            // Interactive; pick "Login with Google".
+            CliKind::Gemini => "gemini",
         }
     }
 
@@ -95,6 +109,7 @@ impl CliKind {
             CliKind::ClaudeCode => "https://code.claude.com/docs/en/setup",
             CliKind::Codex => "npm i -g @openai/codex (or brew install codex)",
             CliKind::Copilot => "npm i -g @github/copilot",
+            CliKind::Gemini => "npm i -g @google/gemini-cli (or brew install gemini-cli)",
         }
     }
 
@@ -104,12 +119,13 @@ impl CliKind {
             CliKind::ClaudeCode => "code.claude.com/docs/en/legal-and-compliance",
             CliKind::Codex => "developers.openai.com/codex/auth",
             CliKind::Copilot => "github.blog: Copilot SDK generally available (2026-06-02)",
+            CliKind::Gemini => "geminicli.com: Terms of Service and Privacy Notice",
         }
     }
 
     /// Needs an explicit opt-in in Settings → AI.
     pub fn off_by_default(self) -> bool {
-        false
+        self == CliKind::Gemini
     }
 }
 
@@ -397,6 +413,7 @@ impl AgentCli {
             CliKind::ClaudeCode => claude_code::plan(input),
             CliKind::Codex => codex::plan(input),
             CliKind::Copilot => copilot::plan(input),
+            CliKind::Gemini => gemini::plan(input),
         }
     }
 
@@ -405,6 +422,7 @@ impl AgentCli {
             CliKind::ClaudeCode => Box::<claude_code::Parser>::default(),
             CliKind::Codex => Box::<codex::Parser>::default(),
             CliKind::Copilot => Box::<copilot::Parser>::default(),
+            CliKind::Gemini => Box::<gemini::Parser>::default(),
         }
     }
 
@@ -669,6 +687,7 @@ pub fn fixture(kind: CliKind) -> &'static str {
         CliKind::ClaudeCode => include_str!("../../../tests/fixtures/claude-code-stream.jsonl"),
         CliKind::Codex => include_str!("../../../tests/fixtures/codex-exec.jsonl"),
         CliKind::Copilot => include_str!("../../../tests/fixtures/copilot-json.jsonl"),
+        CliKind::Gemini => include_str!("../../../tests/fixtures/gemini-stream.jsonl"),
     }
 }
 
