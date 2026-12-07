@@ -78,6 +78,33 @@ pub(super) fn revert_row(t: &mut ResultTab, row: usize) {
     }
 }
 
+/// Drop every staged change of the tab (the toolbar's Revert all), and
+/// whatever pointed at a staged row: the selection, a range end, an open
+/// editor, a cell viewer or a pending scroll on an insert that is gone.
+pub(super) fn revert_all(t: &mut ResultTab) {
+    t.pending.clear();
+    t.editing = None;
+    t.record_edit = None;
+    t.preview = None;
+    t.error = None;
+    t.banner = None;
+    let n = t.page.as_ref().map(|p| p.rows.len()).unwrap_or(0);
+    let gone = |cell: Option<(usize, usize)>| cell.is_some_and(|(r, _)| r >= n);
+    if gone(t.selected) || gone(t.sel_end) {
+        t.selected = None;
+        t.sel_end = None;
+    }
+    if t.scroll_to.is_some_and(|r| r >= n) {
+        t.scroll_to = None;
+    }
+    if t.viewer.as_ref().is_some_and(|v| v.row >= n) {
+        t.viewer = None;
+    }
+    if t.flash_row.is_some_and(|(r, _)| r >= n) {
+        t.flash_row = None;
+    }
+}
+
 /// Where a new row shows: below the selected row (a staged insert keeps
 /// its own place), else at the top.
 pub(super) fn insert_anchor(t: &ResultTab) -> Option<usize> {

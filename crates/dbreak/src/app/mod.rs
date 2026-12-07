@@ -1524,6 +1524,87 @@ mod tests {
         assert!(t.no_row_identity().is_none() && t.editable());
     }
 
+    /// Owner's crash (cleanup round): after Revert all, every row the grid
+    /// is asked to draw exists, and nothing points at a staged row.
+    fn assert_reverted(t: &ResultTab) {
+        let n = t.page.as_ref().map(|p| p.rows.len()).unwrap_or(0);
+        assert!(t.pending.is_empty());
+        assert!(t.pending.inserted_after.is_empty());
+        let view = grid::display_rows(t, true);
+        assert_eq!(view.len(), n);
+        assert!(view.iter().all(|&r| r < n), "{view:?} vs {n} rows");
+        for cell in [t.selected, t.sel_end].into_iter().flatten() {
+            assert!(cell.0 < n, "selection {cell:?} past {n} rows");
+        }
+        assert!(t.scroll_to.is_none_or(|r| r < n));
+        assert!(t.editing.is_none() && t.record_edit.is_none());
+    }
+
+    #[test]
+    fn revert_all_after_an_edit_an_insert_a_delete_and_a_mix() {
+        let s = |v: &str| Some(v.to_owned());
+        // An edited cell, selected.
+        let mut t = edit_tab(&["a"], &["a", "b"]);
+        t.pending.cells.insert((1, 1), s("x"));
+        t.selected = Some((1, 1));
+        let _ = grid::display_rows(&t, true);
+        revert_all(&mut t);
+        assert_reverted(&t);
+        assert_eq!(t.selected, Some((1, 1)), "a real row stays selected");
+        // A new row, selected and in edit mode (what Add row leaves).
+        let mut t = edit_tab(&["a"], &["a", "b"]);
+        insert_row(&mut t, &HashMap::new());
+        assert_eq!(grid::display_rows(&t, true).len(), 5);
+        assert!(t.editing.is_some() && t.scroll_to == Some(4));
+        t.selected = Some((4, 0));
+        t.sel_end = Some((4, 1));
+        revert_all(&mut t);
+        assert_reverted(&t);
+        assert_eq!(t.selected, None);
+        // A deleted row.
+        let mut t = edit_tab(&["a"], &["a", "b"]);
+        delete_row(&mut t, 2);
+        revert_all(&mut t);
+        assert_reverted(&t);
+        // All of them, inserts anchored below rows, a client sort on top.
+        let mut t = edit_tab(&["a"], &["a", "b"]);
+        t.sort = vec![view::SortKey { col: 0, asc: false }];
+        t.pending.cells.insert((0, 1), s("x"));
+        delete_row(&mut t, 3);
+        t.selected = Some((1, 0));
+        insert_row(&mut t, &HashMap::new());
+        insert_row(&mut t, &HashMap::new());
+        t.selected = Some((5, 1));
+        assert_eq!(grid::display_rows(&t, true).len(), 6);
+        revert_all(&mut t);
+        assert_reverted(&t);
+    }
+
+    #[test]
+    fn revert_all_after_a_partial_submit() {
+        let s = |v: &str| Some(v.to_owned());
+        let mut t = edit_tab(&["a"], &["a", "b"]);
+        t.pending.deleted.insert(0);
+        t.pending.cells.insert((2, 1), s("two"));
+        t.pending.push_insert(vec![s("8a"), s("8b")], Some(1));
+        t.pending.push_insert(vec![s("9a"), s("9b")], None);
+        // Send the delete and the first insert: the page now has 4 rows
+        // (3 left + the inserted one appended), one insert is still staged.
+        let sent: BTreeSet<Origin> = [Origin::Delete(0), Origin::Insert(0)].into();
+        apply_submitted(&mut t, &sent);
+        assert_eq!(t.page.as_ref().unwrap().rows.len(), 4);
+        assert_eq!(t.pending.inserted.len(), 1);
+        let view = grid::display_rows(&t, true);
+        assert_eq!(view.len(), 5);
+        assert!(
+            view.contains(&4),
+            "the staged insert is drawn after the page"
+        );
+        t.selected = Some((4, 0));
+        revert_all(&mut t);
+        assert_reverted(&t);
+    }
+
     #[test]
     fn partial_submit_keeps_unchecked_edits_staged() {
         let d: &'static dyn db::Dialect = &dbreak_core::dialect::postgres::PG;

@@ -799,7 +799,13 @@ impl Cells<'_> {
         // for the visible rows; text cells are borrowed from the page.
         let stored;
         let value: Option<&str> = if is_inserted {
-            self.pending.inserted[r - self.n_db][c].as_deref()
+            // A display order from before a revert may still name a staged
+            // row that is gone: draw it empty rather than index past it.
+            self.pending
+                .inserted
+                .get(r - self.n_db)
+                .and_then(|row| row.get(c))
+                .and_then(|v| v.as_deref())
         } else if let Some(v) = self.pending.cells.get(&(r, c)) {
             v.as_deref()
         } else {
@@ -2835,6 +2841,45 @@ mod kittest_tests {
         h.get_by_label("2b").click();
         h.run();
         assert_eq!(h.state().tab.selected, Some((1, 1)));
+    }
+
+    #[test]
+    fn a_display_order_naming_a_reverted_insert_draws_without_panicking() {
+        // Owner's crash: Revert all cleared the staged inserts after the
+        // frame had taken its display order, which still listed row 3
+        // (`n_db + 0`); the cell painter indexed `inserted[0]`.
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(800.0, 400.0))
+            .with_context_setup(|ctx| crate::ui::fonts::install(ctx, Default::default()))
+            .build_ui_state(
+                |ui, s: &mut State| {
+                    let view: Vec<usize> = (0..4).collect();
+                    let opts = GridOpts {
+                        editable: true,
+                        hidden: None,
+                        keys: &[KeyMark::None; 3],
+                        prefs: &mut s.prefs,
+                        freeze: false,
+                        compact: false,
+                        has_keys: true,
+                        sort: Vec::new(),
+                        table_name: "t".into(),
+                        transposed: false,
+                        fk_cols: &[false; 3],
+                        has_incoming: false,
+                        enums: &[None, None, None],
+                        filter_row: false,
+                    };
+                    let _ = grid(ui, &mut s.tab, opts, &view);
+                },
+                State {
+                    tab: tab(),
+                    prefs: shell::ColPrefs::default(),
+                    last: None,
+                },
+            );
+        h.run();
+        h.get_by_label("3a");
     }
 
     #[test]

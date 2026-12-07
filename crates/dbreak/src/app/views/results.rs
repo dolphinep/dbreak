@@ -363,7 +363,6 @@ impl DBreakApp {
                     .as_ref()
                     .map(|pg| pg.columns.clone())
                     .unwrap_or_default();
-                let view_rows = grid::display_rows(t, !server);
                 let filters_active = !t.chips.is_empty()
                     || matches!(&t.source, Source::Table { filter, .. } if !filter.trim().is_empty());
                 let share_rows = self.ai.share_sample_rows;
@@ -456,12 +455,7 @@ impl DBreakApp {
                         )
                         .clicked()
                         {
-                            t.pending.clear();
-                            t.editing = None;
-                            t.record_edit = None;
-                            t.preview = None;
-                            t.error = None;
-                            t.banner = None;
+                            revert_all(t);
                         }
                         if has_pending {
                             w::vsep(ui);
@@ -807,6 +801,11 @@ impl DBreakApp {
                 }
                 o.value_target = fo.value_target;
                 ui.add_space(S1);
+                // Taken after the toolbar (Revert all) and the filter bar,
+                // which change the staged rows and the chips: an order taken
+                // before them listed reverted inserts and the grid indexed
+                // past the staged rows (owner's crash). Cached, O(1).
+                let view_rows = grid::display_rows(t, !server);
                 // Find (Cmd+F).
                 if o.find
                     || (has_keys && crate::keymap::take(ui.ctx(), crate::keymap::Cmd::FindInResult))
