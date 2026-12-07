@@ -3,6 +3,68 @@
 
 use super::*;
 
+/// X11: height of the console toolbar row.
+const CONSOLE_ROW_H: f32 = 28.0;
+
+/// X11: the console toolbar's key hints at one collapse level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Hints {
+    /// "⌘↵ run · ⌃Space complete · :name parameter" when they fit after
+    /// the chips, else the `?` button.
+    Keys,
+    /// The `?` button (the hints in its tooltip) when it fits.
+    Help,
+    None,
+}
+
+/// X11: what the console toolbar row shows at one collapse level. Level 0
+/// is the wide row; each level gives up one more thing, in this order:
+/// 1. the key hints become the `?` button,
+/// 2. the session / read-only / transaction chips lose their words (icon,
+///    words in the tooltip),
+/// 3. the `?` goes; Explain, Commit, Rollback and Edit lose their labels and
+///    Auto | Manual becomes one button that flips the mode,
+/// 4. New console, Results in editor, Edit and Explain analyze move into
+///    the ⋯ menu; the source picker narrows,
+/// 5. Explain moves into ⋯ too; the source picker narrows again,
+///
+/// leaving Run, Stop, Auto / Manual, ⋯, the source picker and the chips;
+/// after that the source picker and the chips wrap onto a second row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ConsoleBar {
+    pub hints: Hints,
+    pub chip_text: bool,
+    pub run: shell::RunBar,
+    pub tools_in_row: bool,
+    pub combo_w: f32,
+}
+
+impl ConsoleBar {
+    pub const LEVELS: usize = 6;
+
+    pub fn at(level: usize) -> Self {
+        Self {
+            hints: match level {
+                0 => Hints::Keys,
+                1 | 2 => Hints::Help,
+                _ => Hints::None,
+            },
+            chip_text: level < 2,
+            run: shell::RunBar {
+                labels: level < 3,
+                explain_in_row: level < 5,
+                analyze_in_row: level < 4,
+            },
+            tools_in_row: level < 4,
+            combo_w: match level {
+                0..=3 => 150.0,
+                4 => 120.0,
+                _ => 96.0,
+            },
+        }
+    }
+}
+
 impl DBreakApp {
     pub(super) fn param_window(&mut self, ctx: &egui::Context) {
         let Some(statements) = self.param_prompt.clone() else {
@@ -101,92 +163,165 @@ impl DBreakApp {
             .fill(p.bg)
             .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.set_width(ui.available_width());
-                    // X2 slim top bar: Run / Explain / Auto-Manual live here.
-                    let slim = self.top_bar == appearance::TopBar::Slim;
-                    if slim {
-                        self.run_controls(ui);
-                        w::vsep(ui);
-                    }
-                    if w::icon_button(
-                        ui,
-                        icon::PLUS,
-                        &crate::keymap::hint(ui.ctx(), "New console: its own connection and transaction", crate::keymap::Cmd::NewConsole),
-                    )
-                    .clicked()
-                    {
-                        acts.push(ConsoleAction::NewConsole);
-                    }
-                    w::icon_toggle(
-                        ui,
-                        &mut self.results_in_editor,
-                        icon::NOTEBOOK,
-                        "Results in editor: each statement's result under the text, 8 rows each",
-                    );
-                    self.edit_menu(ui);
-                    w::vsep(ui);
-                    let current = self.consoles[self.active].source.clone();
-                    if let Some(id) = self.source_combo(ui, ("console_src", uid), &current) {
-                        acts.push(ConsoleAction::BindSource(id));
-                    }
-                    let c = &self.consoles[self.active];
-                    let (fg, bg, text) = if c.connected {
-                        (p.success, p.row_inserted, "session")
-                    } else if c.connecting {
-                        (p.yolk_text, p.cell_modified, "connecting")
-                    } else {
-                        (p.text_faint, p.surface2, "no session")
-                    };
-                    w::chip(ui, Some(icon::PLUG), text, fg, bg)
-                        .on_hover_text("each console has its own connection; switching the data source reconnects it");
-                    if let Some(si) = self.csrc(self.active) {
-                        self.guard_chip(ui, si);
-                    }
-                    if c.in_tx && !slim {
-                        w::chip(
-                            ui,
-                            Some(icon::CIRCLE_HALF),
-                            "in transaction",
-                            p.yolk_text,
-                            p.cell_modified,
-                        );
-                    }
-                    // Key hints on the right, only when they fit next to the
-                    // source picker and chips; otherwise one `?` with a tooltip.
-                    // Their width is measured when drawn and kept for the next frame.
-                    let width_id = egui::Id::unique("console_hint_width");
-                    let need: f32 = ui
-                        .ctx()
-                        .data(|d| d.get_temp(width_id))
-                        .unwrap_or(260.0);
-                    let room = ui.available_width();
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if room >= need + S2 {
-                            let start = ui.cursor().right();
-                            let hint = |ui: &mut egui::Ui, k: &str, what: &str| {
-                                ui.label(RichText::new(what).size(FS_SMALL).color(p.text_faint));
-                                w::key_hint(ui, k);
-                                ui.add_space(S1);
-                            };
-                            hint(ui, ":name", "parameter");
-                            hint(ui, &crate::keymap::label(ui.ctx(), crate::keymap::Cmd::Complete), "complete");
-                            hint(ui, &crate::keymap::label(ui.ctx(), crate::keymap::Cmd::Run), "run");
-                            let used = start - ui.cursor().right();
-                            ui.ctx().data_mut(|d| d.insert_temp(width_id, used));
-                        } else if room >= 24.0 {
-                            w::icon_button(
-                                ui,
-                                icon::QUESTION,
-                                &format!(
-                                    "{} run · {} complete · :name parameter",
-                                    crate::keymap::label(ui.ctx(), crate::keymap::Cmd::Run),
-                                    crate::keymap::label(ui.ctx(), crate::keymap::Cmd::Complete)
-                                ),
-                            );
+                // X11: the row fits its leaf at any width: key hints go
+                // first, then chip texts, then labels, then the console
+                // tools move into ⋯, and only then the source picker and
+                // chips wrap onto a second row ([`ConsoleBar::at`]).
+                let slim = self.top_bar == appearance::TopBar::Slim;
+                let c = &self.consoles[self.active];
+                let si = self.csrc(self.active);
+                let sig = egui::Id::unique((
+                    slim,
+                    c.in_tx,
+                    c.connected,
+                    c.connecting,
+                    self.tx_mode == TxMode::Auto,
+                    si.map(|i| self.sources[i].ds.guarded()),
+                    c.source.as_str(),
+                ))
+                .value();
+                let row_id = egui::Id::unique("console_toolbar");
+                crate::ui::fit::row(
+                    ui,
+                    row_id,
+                    sig,
+                    ConsoleBar::LEVELS,
+                    CONSOLE_ROW_H,
+                    crate::ui::fit::Place::Follow,
+                    |ui, side, fit| {
+                        use crate::keymap::Cmd;
+                        let bar = ConsoleBar::at(fit.level);
+                        match side {
+                            crate::ui::fit::Side::Left => {
+                                // X2 slim top bar: Run / Explain / Auto-Manual live here.
+                                if slim {
+                                    self.run_controls(ui, bar.run);
+                                    w::vsep(ui);
+                                }
+                                if bar.tools_in_row {
+                                    if w::icon_button(
+                                        ui,
+                                        icon::PLUS,
+                                        &crate::keymap::hint(
+                                            ui.ctx(),
+                                            "New console: its own connection and transaction",
+                                            Cmd::NewConsole,
+                                        ),
+                                    )
+                                    .clicked()
+                                    {
+                                        acts.push(ConsoleAction::NewConsole);
+                                    }
+                                    w::icon_toggle(
+                                        ui,
+                                        &mut self.results_in_editor,
+                                        icon::NOTEBOOK,
+                                        "Results in editor: each statement's result under the text, 8 rows each",
+                                    );
+                                    self.edit_menu(ui, bar.run.labels);
+                                } else {
+                                    self.console_more_menu(ui, bar, slim, &mut acts);
+                                }
+                            }
+                            crate::ui::fit::Side::Right => {
+                                if !fit.wrap {
+                                    w::vsep(ui);
+                                }
+                                let current = self.consoles[self.active].source.clone();
+                                if let Some(id) =
+                                    self.source_combo(ui, ("console_src", uid), &current, bar.combo_w)
+                                {
+                                    acts.push(ConsoleAction::BindSource(id));
+                                }
+                                let c = &self.consoles[self.active];
+                                let (fg, bg, text) = if c.connected {
+                                    (p.success, p.row_inserted, "session")
+                                } else if c.connecting {
+                                    (p.yolk_text, p.cell_modified, "connecting")
+                                } else {
+                                    (p.text_faint, p.surface2, "no session")
+                                };
+                                let in_tx = c.in_tx;
+                                w::chip(
+                                    ui,
+                                    Some(icon::PLUG),
+                                    if bar.chip_text { text } else { "" },
+                                    fg,
+                                    bg,
+                                )
+                                .on_hover_text(format!(
+                                    "{text}: each console has its own connection; switching the data source reconnects it"
+                                ));
+                                if let Some(si) = self.csrc(self.active) {
+                                    self.guard_chip(ui, si, bar.chip_text);
+                                }
+                                if in_tx && !slim {
+                                    w::chip(
+                                        ui,
+                                        Some(icon::CIRCLE_HALF),
+                                        if bar.chip_text { "in transaction" } else { "" },
+                                        p.yolk_text,
+                                        p.cell_modified,
+                                    )
+                                    .on_hover_text("a transaction is open on this console's session");
+                                }
+                            }
+                            crate::ui::fit::Side::Rest => {
+                                // Key hints on the right, only when they fit
+                                // after the chips; otherwise one `?` with a
+                                // tooltip. Their width is measured when drawn
+                                // and kept for the next frame.
+                                if bar.hints == Hints::None {
+                                    return;
+                                }
+                                let width_id = egui::Id::unique("console_hint_width");
+                                let need: f32 =
+                                    ui.ctx().data(|d| d.get_temp(width_id)).unwrap_or(260.0);
+                                let room = ui.available_width();
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if bar.hints == Hints::Keys && room >= need + S2 {
+                                            let start = ui.cursor().right();
+                                            let hint = |ui: &mut egui::Ui, k: &str, what: &str| {
+                                                ui.label(
+                                                    RichText::new(what)
+                                                        .size(FS_SMALL)
+                                                        .color(p.text_faint),
+                                                );
+                                                w::key_hint(ui, k);
+                                                ui.add_space(S1);
+                                            };
+                                            hint(ui, ":name", "parameter");
+                                            hint(
+                                                ui,
+                                                &crate::keymap::label(ui.ctx(), Cmd::Complete),
+                                                "complete",
+                                            );
+                                            hint(
+                                                ui,
+                                                &crate::keymap::label(ui.ctx(), Cmd::Run),
+                                                "run",
+                                            );
+                                            let used = start - ui.cursor().right();
+                                            ui.ctx().data_mut(|d| d.insert_temp(width_id, used));
+                                        } else if room >= 28.0 {
+                                            w::icon_button(
+                                                ui,
+                                                icon::QUESTION,
+                                                &format!(
+                                                    "{} run · {} complete · :name parameter",
+                                                    crate::keymap::label(ui.ctx(), Cmd::Run),
+                                                    crate::keymap::label(ui.ctx(), Cmd::Complete)
+                                                ),
+                                            );
+                                        }
+                                    },
+                                );
+                            }
                         }
-                    });
-                });
+                    },
+                );
             });
         let line_y = ui.min_rect().bottom();
         ui.painter().hline(
@@ -603,6 +738,73 @@ impl DBreakApp {
 
     /// Write the accepted item over the word being typed; its placeholders
     /// (if any) become Tab stops.
+    /// X11: the console toolbar's ⋯ menu on narrow leaves: what the row
+    /// gave up (New console, Results in editor, Edit, Explain [analyze]).
+    fn console_more_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        bar: ConsoleBar,
+        slim: bool,
+        acts: &mut Vec<ConsoleAction>,
+    ) {
+        use crate::keymap::Cmd;
+        let mut pick: Option<Cmd> = None;
+        let km = crate::keymap::of(ui.ctx());
+        ui.menu_button(w::icon_text(icon::DOTS_THREE), |ui| {
+            if slim && !bar.run.explain_in_row {
+                let can = self.csrc(self.active).is_some();
+                if ui
+                    .add_enabled(
+                        can,
+                        egui::Button::new(format!("{}  Explain", icon::TREE_STRUCTURE))
+                            .shortcut_text(km.label(Cmd::Explain)),
+                    )
+                    .clicked()
+                {
+                    self.explain_at_caret(false);
+                    ui.close();
+                }
+            }
+            if slim && !bar.run.analyze_in_row {
+                let can = self.csrc(self.active).is_some();
+                if ui
+                    .add_enabled(
+                        can,
+                        egui::Button::new(format!("{}  Explain analyze", icon::LIGHTNING)),
+                    )
+                    .on_hover_text(shell::ANALYZE_TIP)
+                    .clicked()
+                {
+                    self.explain_at_caret(true);
+                    ui.close();
+                }
+                ui.separator();
+            }
+            if ui
+                .add(
+                    egui::Button::new(format!("{}  New console", icon::PLUS))
+                        .shortcut_text(km.label(Cmd::NewConsole)),
+                )
+                .on_hover_text("its own connection and transaction")
+                .clicked()
+            {
+                acts.push(ConsoleAction::NewConsole);
+                ui.close();
+            }
+            ui.checkbox(&mut self.results_in_editor, "Results in editor")
+                .on_hover_text("each statement's result under the text, 8 rows each");
+            ui.menu_button(format!("{}  Edit", icon::PENCIL_SIMPLE_LINE), |ui| {
+                pick = self.edit_menu_items(ui);
+            });
+        })
+        .response
+        .on_hover_text("More: new console, results in editor, Edit, Explain");
+        if let Some(cmd) = pick {
+            let ctx = ui.ctx().clone();
+            self.editor_command(&ctx, cmd);
+        }
+    }
+
     pub(super) fn accept_completion(&mut self, ctx: &egui::Context, item: &complete::Candidate) {
         self.recent_completions.retain(|l| *l != item.label);
         self.recent_completions.insert(0, item.label.clone());
@@ -679,6 +881,53 @@ impl DBreakApp {
         });
         if let Some(a) = action {
             self.apply_chain(ci, a);
+        }
+    }
+}
+
+#[cfg(test)]
+mod console_bar_tests {
+    use super::{ConsoleBar, Hints};
+
+    #[test]
+    fn level_zero_is_the_wide_row() {
+        let b = ConsoleBar::at(0);
+        assert_eq!(b.hints, Hints::Keys);
+        assert!(b.chip_text && b.tools_in_row && b.run.labels);
+        assert!(b.run.explain_in_row && b.run.analyze_in_row);
+        assert_eq!(b.run, crate::app::shell::RunBar::FULL);
+        assert_eq!(b.combo_w, 150.0);
+    }
+
+    #[test]
+    fn hints_go_first_then_chip_words_then_labels() {
+        let (b1, b2, b3) = (ConsoleBar::at(1), ConsoleBar::at(2), ConsoleBar::at(3));
+        assert_eq!(b1.hints, Hints::Help);
+        assert!(b1.chip_text && b1.run.labels);
+        assert!(!b2.chip_text && b2.run.labels);
+        assert_eq!(b3.hints, Hints::None);
+        assert!(!b3.run.labels && b3.tools_in_row);
+    }
+
+    #[test]
+    fn tools_move_into_the_menu_before_explain() {
+        let (b4, b5) = (ConsoleBar::at(4), ConsoleBar::at(5));
+        assert!(!b4.tools_in_row && !b4.run.analyze_in_row && b4.run.explain_in_row);
+        assert!(!b5.run.explain_in_row);
+        assert!(b5.combo_w < b4.combo_w && b4.combo_w < 150.0);
+    }
+
+    #[test]
+    fn nothing_comes_back_at_a_deeper_level() {
+        let rows: Vec<ConsoleBar> = (0..ConsoleBar::LEVELS).map(ConsoleBar::at).collect();
+        for pair in rows.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            assert!(a != b);
+            assert!(a.chip_text >= b.chip_text && a.tools_in_row >= b.tools_in_row);
+            assert!(a.run.labels >= b.run.labels);
+            assert!(a.run.explain_in_row >= b.run.explain_in_row);
+            assert!(a.run.analyze_in_row >= b.run.analyze_in_row);
+            assert!(a.combo_w >= b.combo_w);
         }
     }
 }

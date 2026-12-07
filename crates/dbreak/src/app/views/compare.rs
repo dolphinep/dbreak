@@ -331,7 +331,7 @@ impl DBreakApp {
         status: &Result<usize, String>,
     ) {
         let p = pal(ui);
-        if let Some(id) = self.source_combo(ui, (salt, "src"), &pick.source) {
+        if let Some(id) = self.source_combo(ui, (salt, "src"), &pick.source, 150.0) {
             pick.source = id;
             pick.schema.clear();
         }

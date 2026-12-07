@@ -1108,8 +1108,14 @@ impl DBreakApp {
         }
     }
 
-    /// "READ-ONLY" / "WRITES 9:41" chip for a guarded source.
-    pub(super) fn guard_chip(&self, ui: &mut egui::Ui, si: usize) -> Option<egui::Response> {
+    /// "READ-ONLY" / "WRITES 9:41" chip for a guarded source. X11: `text`
+    /// false = the lock icon only (the words move into the tooltip).
+    pub(super) fn guard_chip(
+        &self,
+        ui: &mut egui::Ui,
+        si: usize,
+        text: bool,
+    ) -> Option<egui::Response> {
         let s = self.sources.get(si)?;
         if !s.ds.guarded() {
             return None;
@@ -1118,24 +1124,27 @@ impl DBreakApp {
         Some(match s.writes_until.filter(|t| *t > Instant::now()) {
             Some(t) => {
                 let left = t.saturating_duration_since(Instant::now()).as_secs();
+                let label = format!("WRITES {}:{:02}", left / 60, left % 60);
                 w::chip(
                     ui,
                     Some(icon::LOCK_SIMPLE_OPEN),
-                    &format!("WRITES {}:{:02}", left / 60, left % 60),
+                    if text { &label } else { "" },
                     p.yolk_text,
                     p.cell_modified,
                 )
-                .on_hover_text("writes allowed on this data source until the timer runs out")
+                .on_hover_text(format!(
+                    "{label}: writes allowed on this data source until the timer runs out"
+                ))
             }
             None => w::chip(
                 ui,
                 Some(icon::LOCK_SIMPLE),
-                "READ-ONLY",
+                if text { "READ-ONLY" } else { "" },
                 p.danger,
                 p.danger_bg,
             )
             .on_hover_text(
-                "prod / read-only: DML and DDL are refused unless you allow writes for 10 minutes",
+                "READ-ONLY (prod / read-only): DML and DDL are refused unless you allow writes for 10 minutes",
             ),
         })
     }
@@ -2726,12 +2735,14 @@ impl DBreakApp {
         }
     }
 
-    /// Source dropdown (console header, top bar). Returns the picked id.
+    /// Source dropdown (console header, top bar) `width` wide (150 in
+    /// full). Returns the picked id.
     pub(super) fn source_combo(
         &self,
         ui: &mut egui::Ui,
         salt: impl std::hash::Hash + std::fmt::Debug,
         current: &str,
+        width: f32,
     ) -> Option<String> {
         let p = pal(ui);
         let cur = self.src_index(current);
@@ -2742,7 +2753,7 @@ impl DBreakApp {
         let mut picked = None;
         egui::ComboBox::from_id_salt(salt)
             .selected_text(text)
-            .width(150.0)
+            .width(width)
             .show_ui(ui, |ui| {
                 for s in &self.sources {
                     let mut job = source_job(&s.ds, p.text, 13.0);

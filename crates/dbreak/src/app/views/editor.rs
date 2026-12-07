@@ -446,53 +446,64 @@ impl DBreakApp {
         })
     }
 
-    /// The console header's Edit dropdown.
-    pub(super) fn edit_menu(&mut self, ui: &mut egui::Ui) {
+    /// The console header's Edit dropdown. X11: `label` false = the icon
+    /// only (narrow console toolbars).
+    pub(super) fn edit_menu(&mut self, ui: &mut egui::Ui, label: bool) {
         let mut pick: Option<Cmd> = None;
         let p = pal(ui);
-        ui.menu_button(
-            RichText::new(format!("{}  Edit", icon::PENCIL_SIMPLE_LINE)).color(p.text_dim),
-            |ui| {
-                ui.set_min_width(300.0);
-                for item in EDIT_MENU {
-                    match item {
-                        None => {
-                            ui.separator();
-                        }
-                        Some(cmd) => {
-                            let d = keymap::def(*cmd);
-                            if ui
-                                .add(
-                                    egui::Button::new(d.label)
-                                        .shortcut_text(keymap::label(ui.ctx(), *cmd)),
-                                )
-                                .clicked()
-                            {
-                                pick = Some(*cmd);
-                                ui.close();
-                            }
-                        }
-                    }
-                }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Keywords").size(FS_SMALL).color(p.text_faint));
-                    for case in [
-                        fmt::KeywordCase::Upper,
-                        fmt::KeywordCase::Lower,
-                        fmt::KeywordCase::Keep,
-                    ] {
-                        ui.selectable_value(&mut self.keyword_case, case, case.label());
-                    }
-                });
-            },
-        )
+        let text = if label {
+            format!("{}  Edit", icon::PENCIL_SIMPLE_LINE)
+        } else {
+            icon::PENCIL_SIMPLE_LINE.to_owned()
+        };
+        ui.menu_button(RichText::new(text).color(p.text_dim), |ui| {
+            pick = self.edit_menu_items(ui);
+        })
         .response
-        .on_hover_text("format, comment, duplicate, move lines, multi-caret…");
+        .on_hover_text("Edit: format, comment, duplicate, move lines, multi-caret…");
         if let Some(cmd) = pick {
             let ctx = ui.ctx().clone();
             self.editor_command(&ctx, cmd);
         }
+    }
+
+    /// The Edit menu's entries (the dropdown, or a submenu of the console's
+    /// ⋯ menu); returns the command picked.
+    pub(super) fn edit_menu_items(&mut self, ui: &mut egui::Ui) -> Option<Cmd> {
+        let mut pick: Option<Cmd> = None;
+        let p = pal(ui);
+        ui.set_min_width(300.0);
+        for item in EDIT_MENU {
+            match item {
+                None => {
+                    ui.separator();
+                }
+                Some(cmd) => {
+                    let d = keymap::def(*cmd);
+                    if ui
+                        .add(
+                            egui::Button::new(d.label).shortcut_text(keymap::label(ui.ctx(), *cmd)),
+                        )
+                        .clicked()
+                    {
+                        pick = Some(*cmd);
+                        ui.close();
+                    }
+                }
+            }
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Keywords").size(FS_SMALL).color(p.text_faint));
+            for case in [
+                fmt::KeywordCase::Upper,
+                fmt::KeywordCase::Lower,
+                fmt::KeywordCase::Keep,
+            ] {
+                ui.selectable_value(&mut self.keyword_case, case, case.label());
+            }
+        });
+        pick
     }
 
     /// The ⇧F6 popup under the caret: new name + Enter.

@@ -268,6 +268,30 @@ const TOOL_ORDER: [Tab; 5] = [
 /// Share of the height the editor area gets in a fresh layout.
 const EDITOR_FRACTION: f32 = 0.52;
 
+/// Tooltip of the Explain analyze button (and its ⋯ menu entry).
+pub(super) const ANALYZE_TIP: &str = "Explain analyze — runs the statement! (ANALYZE, BUFFERS)";
+
+/// X11: what [`DBreakApp::run_controls`] draws (the console toolbar gives
+/// these up as its leaf narrows; the top bar always draws them all).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RunBar {
+    /// "Explain", "Commit", "Rollback", "tx open" as words and Auto | Manual
+    /// as a segmented pair; false = icons and one Auto / Manual button.
+    pub labels: bool,
+    /// Explain in the row (false: in the console's ⋯ menu).
+    pub explain_in_row: bool,
+    /// Explain analyze in the row (false: in the console's ⋯ menu).
+    pub analyze_in_row: bool,
+}
+
+impl RunBar {
+    pub const FULL: Self = Self {
+        labels: true,
+        explain_in_row: true,
+        analyze_in_row: true,
+    };
+}
+
 /// The editor area above (consoles), the tool window below.
 pub(super) fn default_dock(first_console: u64) -> DockState<Tab> {
     let mut d = DockState::new(vec![Tab::Console(first_console)]);
@@ -986,7 +1010,7 @@ impl DBreakApp {
             } else {
                 self.source_chip(ui);
                 w::vsep(ui);
-                self.run_controls(ui);
+                self.run_controls(ui, RunBar::FULL);
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1173,8 +1197,10 @@ impl DBreakApp {
     }
 
     /// Run · Explain · Explain analyze · Auto / Manual · Commit / Rollback:
-    /// in the top bar (classic) or the console toolbar (slim, X2).
-    pub(super) fn run_controls(&mut self, ui: &mut egui::Ui) {
+    /// in the top bar (classic) or the console toolbar (slim, X2). X11:
+    /// `bar` says what a narrow console toolbar leaves out (see
+    /// [`RunBar`]); the top bar always draws [`RunBar::FULL`].
+    pub(super) fn run_controls(&mut self, ui: &mut egui::Ui, bar: RunBar) {
         let p = pal(ui);
         let can = self.csrc(self.active).is_some();
         if w::primary_button(ui, can, icon::PLAY, "Run")
@@ -1202,101 +1228,151 @@ impl DBreakApp {
         {
             self.cancel_running();
         }
-        w::toolbar_group(ui, |ui| {
-            if w::icon_label_button(
-                ui,
-                can,
-                icon::TREE_STRUCTURE,
-                "Explain",
-                &km::hint(
+        if bar.explain_in_row || bar.analyze_in_row {
+            w::toolbar_group(ui, |ui| {
+                let tip = km::hint(
                     ui.ctx(),
                     "EXPLAIN (FORMAT JSON) the statement at the caret",
                     km::Cmd::Explain,
-                ),
-            )
-            .clicked()
-            {
-                self.explain_at_caret(false);
-            }
-            if w::icon_button_enabled(
-                ui,
-                can,
-                icon::LIGHTNING,
-                "Explain analyze — runs the statement! (ANALYZE, BUFFERS)",
-            )
-            .clicked()
-            {
-                self.explain_at_caret(true);
-            }
-        });
+                );
+                let explain = if !bar.explain_in_row {
+                    None
+                } else if bar.labels {
+                    Some(w::icon_label_button(
+                        ui,
+                        can,
+                        icon::TREE_STRUCTURE,
+                        "Explain",
+                        &tip,
+                    ))
+                } else {
+                    Some(w::icon_button_enabled(
+                        ui,
+                        can,
+                        icon::TREE_STRUCTURE,
+                        &format!("Explain: {tip}"),
+                    ))
+                };
+                if explain.is_some_and(|r| r.clicked()) {
+                    self.explain_at_caret(false);
+                }
+                if bar.analyze_in_row
+                    && w::icon_button_enabled(ui, can, icon::LIGHTNING, ANALYZE_TIP).clicked()
+                {
+                    self.explain_at_caret(true);
+                }
+            });
+        }
         w::vsep(ui);
 
-        // Transaction mode as a segmented control.
-        w::toolbar_group(ui, |ui| {
-            for (mode, label, tip) in [
-                (TxMode::Auto, "Auto", "auto-commit every statement"),
-                (
-                    TxMode::Manual,
-                    "Manual",
-                    "submits stay open until Commit / Rollback",
-                ),
-            ] {
-                let on = self.tx_mode == mode;
-                let text =
-                    RichText::new(label)
-                        .size(12.0)
-                        .color(if on { p.text } else { p.text_dim });
-                if ui
-                    .add(
-                        egui::Button::new(text)
-                            .fill(if on { p.bg } else { Color32::TRANSPARENT })
-                            .frame_when_inactive(on)
-                            .min_size(vec2(0.0, 22.0)),
-                    )
-                    .on_hover_text(tip)
-                    .clicked()
-                {
-                    self.tx_mode = mode;
+        // Transaction mode as a segmented control (X11: one button that
+        // flips it when the toolbar is narrow).
+        if bar.labels {
+            w::toolbar_group(ui, |ui| {
+                for (mode, label, tip) in [
+                    (TxMode::Auto, "Auto", "auto-commit every statement"),
+                    (
+                        TxMode::Manual,
+                        "Manual",
+                        "submits stay open until Commit / Rollback",
+                    ),
+                ] {
+                    let on = self.tx_mode == mode;
+                    let text =
+                        RichText::new(label)
+                            .size(12.0)
+                            .color(if on { p.text } else { p.text_dim });
+                    if ui
+                        .add(
+                            egui::Button::new(text)
+                                .fill(if on { p.bg } else { Color32::TRANSPARENT })
+                                .frame_when_inactive(on)
+                                .min_size(vec2(0.0, 22.0)),
+                        )
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        self.tx_mode = mode;
+                    }
                 }
+            });
+        } else {
+            let (label, next, tip) = match self.tx_mode {
+                TxMode::Auto => (
+                    "Auto",
+                    TxMode::Manual,
+                    "Auto: auto-commit every statement (click: Manual)",
+                ),
+                TxMode::Manual => (
+                    "Manual",
+                    TxMode::Auto,
+                    "Manual: submits stay open until Commit / Rollback (click: Auto)",
+                ),
+            };
+            if ui
+                .add(
+                    egui::Button::new(RichText::new(label).size(12.0).color(p.text))
+                        .min_size(vec2(0.0, 22.0)),
+                )
+                .on_hover_text(tip)
+                .clicked()
+            {
+                self.tx_mode = next;
             }
-        });
+        }
         if self.consoles[self.active].in_tx {
             w::chip(
                 ui,
                 Some(icon::CIRCLE_HALF),
-                "tx open",
+                if bar.labels { "tx open" } else { "" },
                 p.yolk_text,
                 p.cell_modified,
-            );
-            if w::icon_label_button(
-                ui,
-                true,
-                icon::CHECK,
-                "Commit",
-                "commit the open transaction",
             )
-            .clicked()
-            {
+            .on_hover_text("a transaction is open on this console's session");
+            let commit = if bar.labels {
+                w::icon_label_button(
+                    ui,
+                    true,
+                    icon::CHECK,
+                    "Commit",
+                    "commit the open transaction",
+                )
+            } else {
+                w::icon_button(ui, icon::CHECK, "Commit the open transaction")
+            };
+            if commit.clicked() {
                 self.request_commit();
             }
-            if w::icon_label_button(
-                ui,
-                true,
-                icon::ARROW_COUNTER_CLOCKWISE,
-                "Rollback",
-                "roll back the open transaction",
-            )
-            .clicked()
-            {
-                self.consoles[self.active].db.send(Request::Rollback);
-                // Rolled-back data must be re-read.
-                let active = self.consoles[self.active].active_tab;
-                if let Some(t) = self.consoles[self.active].tabs.get_mut(active) {
-                    t.clear_on_load = true;
-                    let offset = t.page.as_ref().map(|p| p.offset).unwrap_or(0);
-                    self.reload_page(active, offset);
-                }
+            let rollback = if bar.labels {
+                w::icon_label_button(
+                    ui,
+                    true,
+                    icon::ARROW_COUNTER_CLOCKWISE,
+                    "Rollback",
+                    "roll back the open transaction",
+                )
+            } else {
+                w::icon_button(
+                    ui,
+                    icon::ARROW_COUNTER_CLOCKWISE,
+                    "Rollback the open transaction",
+                )
+            };
+            if rollback.clicked() {
+                self.rollback_console();
             }
+        }
+    }
+
+    /// Roll back the active console's open transaction; the shown page is
+    /// read again (rolled-back data must not stay on screen).
+    pub(super) fn rollback_console(&mut self) {
+        self.consoles[self.active].db.send(Request::Rollback);
+        let active = self.consoles[self.active].active_tab;
+        if let Some(t) = self.consoles[self.active].tabs.get_mut(active) {
+            t.clear_on_load = true;
+            let offset = t.page.as_ref().map(|p| p.offset).unwrap_or(0);
+            self.reload_page(active, offset);
         }
     }
 
