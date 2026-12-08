@@ -9,6 +9,41 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+## X13 (9 Dec 2026)
+
+Explorer selection, keyboard and refresh (`docs/KEYMAP.md` → "Explorer").
+
+- A click selects a row and gives the tree the keyboard focus; the row is
+  drawn in the theme's selection colour (dimmer while the focus is
+  elsewhere). Only the chevron opens or closes a node — a single click no
+  longer expands it. Double-click: a table opens, a source that is not
+  connected connects and opens, a routine shows its DDL (was: single click),
+  other nodes open / close. Right-click selects the row, then shows its menu.
+- Keyboard while the tree has the focus: ↑ / ↓, → (open / first child),
+  ← (close / parent), Home / End, Enter (open), Esc (clear the filter, else
+  the selection); typing a letter jumps to the filter box, ↓ there comes back.
+  The selected row stays scrolled into view.
+- New keymap area **Explorer**: `explorer.refresh` **Refresh selected**
+  (cmd+R, F5): a source, database or schema reloads its schema; a table also
+  reloads the page of every open tab of it (tabs with staged edits or a
+  running query are kept and named in a toast). Every node menu has Refresh
+  with its chord (replacing the source / schema "Reload"). F5 is shared with
+  the grid's Reload page on purpose: the tree's focus decides.
+- `explorer.collapse_all` **Collapse all** (cmd+shift+↑ and a header button)
+  closes every node, also the ones open by default.
+- `explorer.locate` **Locate** (cmd+shift+L, global) selects the active tab's
+  table: opens its path, clears a filter that hides it, scrolls it into view.
+  A crosshair toggle in the header, **Follow the active tab**, does it on every
+  tab switch; without it switching tabs leaves the selection alone. Opening a
+  table from anywhere (explorer, palette, ERD, a foreign-key jump…) selects it.
+- The open nodes, the selection, the Follow toggle and Collapse all are kept
+  per workspace in `layout.json` under a new `explorer` key (only written when
+  there is something to keep; older versions ignore it, older files load
+  unchanged). Sources restored open do not connect at start: they show
+  "not connected" with a **Connect** button. The same applies after
+  Disconnect, so an open node no longer reconnects right away.
+- Demo `explorer-selection` → `docs/screenshots/x13-explorer-selection.png`.
+
 ## X12 (8 Dec 2026)
 
 Server-level connect, part A: inline validation in the connection editor.

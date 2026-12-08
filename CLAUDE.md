@@ -291,7 +291,7 @@ the last frame) + `editor::cell` for content that can grow (errors, hints) — n
 `ConnTest.server` + `server_note`. App: `SourceState.parent` / `databases`, `is_server`, `secret_id` (children use the parent's
 password: keychain, prompt, MCP, Assistant), `tree_name`; `open_database`, `remove_children`, `sync_children`, `keeps_binding`
 (console bindings to a child are saved; `App::new` makes the child again); explorer `server_body` / `database_stub`
-(`database_node_id`, one id before and after opening), `menus::database_menu`. A child is never saved, has no access mode of
+(`NodeKey::Database`, one key before and after opening), `menus::database_menu`. A child is never saved, has no access mode of
 its own (`set_source_access` goes to the parent) and is removed when the parent's connection changes or it is deleted.
 Live tests `pg_live_server_source_lists_databases`, `mysql_live_server_source_lists_databases`. Demo `server-source`
 (the PG* source with the database cleared, `breakfast` opened, console bound to it → `x12-server-source.png`, read-only).
@@ -303,6 +303,15 @@ Live tests `pg_live_server_source_lists_databases`, `mysql_live_server_source_li
 `FieldError.severity` (`Severity::Warning` = duplicate name, `yolk`, never blocks; `errors()` = blocking only,
 `problems()` = all), `SourceEditor.url_error`, `taken_names`; the form is in a `ScrollArea`. Demo `source-browse`
 (→ `x12-source-browse.png`, needs the demo PG, read-only).
+**X13 explorer selection:** `crates/dbreak/src/app/views/sources/tree.rs` (pure: `NodeKey` = stable node key, also the
+`layout.json` form; `ExplorerTree` = open map + `collapse_all` (`defaults_off`) + `sel` + `rows` (the visible rows drawn
+last frame, built while drawing) + scroll requests + `locate` / `followed` + `held` sources (restored open or disconnected
+by hand: a Connect row, no auto-connect); `step` for arrow keys, `refresh_of`, `SavedTree` with lenient keys). Explorer
+`mod.rs`: every row goes through `tree_row` (`Sense::click`, chevron = the only toggle, selection fill `row_selected` /
+`selection_inactive`), the tree is one focusable widget `tree_id()` (focus lock filter for arrows / Esc), keys in
+`tree_keys` (Explorer area of the keymap, `docs/KEYMAP.md`), `refresh_node`, `active_table`, `locate_table` / `locate_active`.
+`shell.rs` `layout_json` / `parse_explorer` / `load_explorer` (`explorer` key beside the dock state). Demo `explorer-selection`
+(public.menu opened + located, Follow on, tree focused → `x13-explorer-selection.png`, read-only).
 Cleanup round (7 Dec): demo `find-in-result` (public.menu, filter `id < 40`, Find in page open → `c1-find-in-result.png`,
 read-only; the shot for the centred single-line inputs).
 **X10 agent CLI providers (`docs/ASSISTANT.md` → "Using your subscription via an agent CLI"):** `ProviderKind::AgentCli`
@@ -357,7 +366,7 @@ bars, egui_dock layout (W1b: editor area + tool window, layout migration) + pers
 stats) · `crates/dbreak/src/app/views/table.rs` (filter bar, find, pager, banner, cell viewer, record form) ·
 `crates/dbreak/src/app/views/sources/` (data sources: `mod.rs` explorer roots, console binding, prod guard; the connection
 editor window `editor.rs` with its sections `password.rs` / `ssh.rs` / `test.rs`, X12 inline errors `validate.rs`; X12 B server
-sources: databases as run-time child sources) · `crates/dbreak/src/app/views/results/` (result tabs: `mod.rs` entry
+sources: databases as run-time child sources; X13 `tree.rs` = pure explorer tree model: `NodeKey`, selection, keyboard steps, refresh targets, `SavedTree`) · `crates/dbreak/src/app/views/results/` (result tabs: `mod.rs` entry
 `result_view` + glue, `bar.rs` toolbar / status chips / `ResultsBar::at`, `body.rs` per view mode + find + strips, `paging.rs`, `actions.rs` grid actions / export / row count) ·
 `crates/dbreak/src/app/views/console.rs` (console tab: `console_view` = toolbar / editor keys / editor area / panels / completion pass) · `crates/dbreak/src/app/views/files.rs` (consoles as .sql files, Queries panel, snippets, workspace switch) ·
 `crates/dbreak/src/app/views/erd.rs` (ERD dock tab: toolbar, side pane, positions in `<ws>/erd/<source>.json`, export, demos) ·

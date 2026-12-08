@@ -40,6 +40,7 @@ pub(super) const MODES: &[&str] = &[
     "erd-present",
     "explain-compare",
     "explain-graph",
+    "explorer-selection",
     "export",
     "export-ask",
     "export-migration",
@@ -1098,6 +1099,33 @@ impl DBreakApp {
                     e.draft.database = "shop".into();
                 }
                 self.demo_state = DemoStep::Ready;
+            }
+            return;
+        }
+        // X13 "explorer-selection": public.menu opened from the explorer is
+        // the selection (its schema open, Follow the active tab on), the
+        // tree has the keyboard focus. Read-only.
+        if mode == "explorer-selection" {
+            if self.demo_state == DemoStep::Start
+                && self.consoles[self.active].connected
+                && !self.tables().is_empty()
+            {
+                self.show_log = false;
+                self.open_table("public".into(), "menu".into());
+                let src = self.consoles[self.active].source.clone();
+                self.locate_table(&src, "public", "menu");
+                self.tree.locate = true;
+                self.demo_state = DemoStep::Step(1);
+            } else if self.demo_state == DemoStep::Step(1) && self.demo_ready_tab().is_some() {
+                self.ctx.memory_mut(|m| m.request_focus(sources::tree_id()));
+                self.demo_state = DemoStep::Step(7);
+            } else if matches!(self.demo_state, DemoStep::Step(7..=10)) {
+                // A few frames for the focus and the scroll to settle.
+                self.demo_state = self.demo_state.next();
+                if self.demo_state == DemoStep::Step(11) {
+                    self.demo_state = DemoStep::Ready;
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
             return;
         }

@@ -289,6 +289,9 @@ const SHOTS: &[Shot] = &[
     // X12: a server source (no database) with its databases, one opened
     // and a console bound to it (read-only)
     s("server-source", "x12-server-source", PG),
+    // X13: a table opened from the explorer selected in it (schema open,
+    // header buttons, the tree focused); read-only
+    s("explorer-selection", "x13-explorer-selection", PG),
     // X11: toolbars of a narrow leaf beside the docked Assistant (console
     // with its result under the editor; an explorer table at the minimum
     // window width); read-only, Fake provider

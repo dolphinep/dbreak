@@ -1271,6 +1271,17 @@ mod tests {
         );
     }
 
+    /// docs/KEYMAP.md lists every Explorer command and the F5 pair.
+    #[test]
+    fn keymap_doc_lists_the_explorer_commands() {
+        let doc = include_str!("../../../docs/KEYMAP.md");
+        for d in DEFS.iter().filter(|d| d.area == Area::Explorer) {
+            assert!(doc.contains(&format!("`{}`", d.id)), "{} missing", d.id);
+        }
+        assert!(doc.contains(&format!("`{}`", def(Cmd::ExplorerLocate).id)));
+        assert!(doc.contains(&format!("`{}`", def(Cmd::ReloadPage).id)));
+    }
+
     #[test]
     fn chord_round_trips_through_config_text() {
         for s in [
