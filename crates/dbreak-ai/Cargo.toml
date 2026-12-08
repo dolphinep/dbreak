@@ -8,6 +8,11 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Recorded agent-CLI streams for the app's demo mode (`agent_cli::fixture`);
+# turned on by the `dbreak` crate's `demo` feature.
+demo = []
+
 [dependencies]
 dbreak-core.workspace = true
 reqwest.workspace = true

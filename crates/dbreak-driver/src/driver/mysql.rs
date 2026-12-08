@@ -213,8 +213,7 @@ fn options(info: &ConnectionInfo, host: &str, port: u16, tls: Option<SslOpts>) -
     b.into()
 }
 
-async fn open(info: &ConnectionInfo, opts: Opts) -> DbResult<Conn> {
-    let _ = info;
+async fn open(opts: Opts) -> DbResult<Conn> {
     match tokio::time::timeout(std::time::Duration::from_secs(10), Conn::new(opts)).await {
         Ok(r) => Ok(r?),
         Err(_) => bail!("connection timed out after 10 s"),
@@ -237,28 +236,28 @@ async fn connect(info: &ConnectionInfo) -> DbResult<(Conn, Option<Tunnel>, Opts)
     let (conn, opts) = match info.ssl {
         SslMode::Disable => {
             let o = options(info, &host, port, None);
-            (open(info, o.clone()).await?, o)
+            (open(o.clone()).await?, o)
         }
         SslMode::Require => {
             let o = options(info, &host, port, Some(lax));
-            (open(info, o.clone()).await?, o)
+            (open(o.clone()).await?, o)
         }
         SslMode::VerifyFull => {
             // Through a tunnel the TLS peer is 127.0.0.1; check the chain only.
             let tls = SslOpts::default().with_danger_skip_domain_validation(tunnel.is_some());
             let o = options(info, &host, port, Some(tls));
-            (open(info, o.clone()).await?, o)
+            (open(o.clone()).await?, o)
         }
         SslMode::Prefer => {
             // TLS when the server offers it (MySQL 8 does, self-signed),
             // plain otherwise.
             let o = options(info, &host, port, Some(lax));
-            match open(info, o.clone()).await {
+            match open(o.clone()).await {
                 Ok(c) => (c, o),
                 Err(e) => {
                     tracing::info!("TLS not available ({e}); connecting without");
                     let o = options(info, &host, port, None);
-                    (open(info, o.clone()).await?, o)
+                    (open(o.clone()).await?, o)
                 }
             }
         }

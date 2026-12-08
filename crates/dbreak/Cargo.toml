@@ -12,7 +12,7 @@ publish.workspace = true
 default = ["demo"]
 # Demo / screenshot mode (`DBREAK_DEMO`, `cargo xtask shots`). Off in a
 # build that should not carry it: `--no-default-features`.
-demo = []
+demo = ["dbreak-ai/demo"]
 # X9 (3): the DuckDB engine and "Open data file" (CSV / Parquet / JSON).
 # Optional since the review round (owner, 7 Dec 2026): bundled DuckDB roughly
 # doubles the release binary (61 → 126 MB) and compiles C++ for ~2 min, so it

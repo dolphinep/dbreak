@@ -441,7 +441,7 @@ pub fn to_design(doc: &Document, prev: &Design) -> Mapped {
         for (j, (c, local)) in f.columns.iter().enumerate() {
             let cid = col_ids[j].unwrap_or_else(|| d.fresh_id());
             let prev_col = old.and_then(|o| o.col(cid));
-            let mut col = column(c, prev.engine);
+            let mut col = column(c);
             col.id = cid;
             if let Some(p) = prev_col {
                 col.origin = p.origin.clone();
@@ -851,7 +851,7 @@ pub fn to_design(doc: &Document, prev: &Design) -> Mapped {
 }
 
 /// One DBML column → a design column (id 0).
-fn column(c: &Column, engine: crate::model::Engine) -> DColumn {
+fn column(c: &Column) -> DColumn {
     let s = &c.settings;
     let has = |k: &str| setting(s, k).is_some();
     let pk = has("pk") || has("primary key");
@@ -861,7 +861,6 @@ fn column(c: &Column, engine: crate::model::Engine) -> DColumn {
         "bigserial" => (PType::BigSerial, String::new()),
         _ => (PType::parse(&c.ty), c.ty.clone()),
     };
-    let _ = engine;
     DColumn {
         id: 0,
         origin: None,

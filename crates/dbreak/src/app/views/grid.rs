@@ -203,7 +203,7 @@ pub(super) fn plan_view(ui: &mut egui::Ui, t: &ResultTab, compact: bool) {
                             } else {
                                 label.color(c.text)
                             };
-                            let mut r = ui.label(label);
+                            let r = ui.label(label);
                             if !n.extras.is_empty() {
                                 let tip = n
                                     .extras
@@ -211,7 +211,7 @@ pub(super) fn plan_view(ui: &mut egui::Ui, t: &ResultTab, compact: bool) {
                                     .map(|(k, v)| format!("{k}: {v}"))
                                     .collect::<Vec<_>>()
                                     .join("\n");
-                                r = r.on_hover_text(tip);
+                                r.on_hover_text(tip);
                             }
                             if !compact && let Some((k, v)) = n.extras.first() {
                                 ui.label(
@@ -220,7 +220,6 @@ pub(super) fn plan_view(ui: &mut egui::Ui, t: &ResultTab, compact: bool) {
                                         .color(c.text_faint),
                                 );
                             }
-                            let _ = r;
                         });
                     });
                     if costs {

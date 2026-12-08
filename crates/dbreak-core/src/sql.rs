@@ -193,7 +193,7 @@ pub fn simple_table(text: &str) -> Option<(Option<String>, String)> {
     if words.next()? != "select" || words.next()? != "*" || words.next()? != "from" {
         return None;
     }
-    let target = words.next()?;
+    words.next()?; // the table name
     // Anything after the table name must be a WHERE / ORDER BY tail, not a join.
     let rest: Vec<&str> = words.collect();
     if let Some(first) = rest.first()
@@ -206,7 +206,6 @@ pub fn simple_table(text: &str) -> Option<(Option<String>, String)> {
     }
     let orig = text.trim().trim_end_matches(';');
     let target_orig = orig.split_whitespace().nth(3)?;
-    let _ = target;
     let mut parts = target_orig.split('.').map(unquote_ident);
     let a = parts.next()?;
     match parts.next() {

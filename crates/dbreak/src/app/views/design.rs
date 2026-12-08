@@ -695,7 +695,7 @@ impl DBreakApp {
                         if ds.sel_obj.is_some() && sel.is_none() && ds.side_tab == SideTab::Table {
                             obj_editor(ui, ds)
                         } else {
-                            design_side(ui, ds, sel, &mut acts)
+                            design_side(ui, ds, sel)
                         };
                     if r.is_some() {
                         edit_key = r;
@@ -2209,7 +2209,7 @@ fn relation_form(
                         .desired_width(200.0)
                         .id_salt(("rel_name", compact)),
                 );
-                field(ui, r, &mut out.key);
+                field(r, &mut out.key);
                 ui.end_row();
             }
             if f.columns.len() == 1 {
@@ -2702,13 +2702,7 @@ fn pending_pane(
 
 /// The editor of the selected FK or table. Returns the id of the text field
 /// being edited (one undo step per field).
-fn design_side(
-    ui: &mut egui::Ui,
-    ds: &mut DesignState,
-    sel: Option<usize>,
-    acts: &mut Vec<DesignAct>,
-) -> Option<egui::Id> {
-    let _ = acts;
+fn design_side(ui: &mut egui::Ui, ds: &mut DesignState, sel: Option<usize>) -> Option<egui::Id> {
     let mut key = None;
     egui::ScrollArea::vertical()
         .id_salt("erd_design_side_scroll")
@@ -2826,11 +2820,10 @@ fn design_summary(ui: &mut egui::Ui, ds: &mut DesignState) {
 }
 
 /// Track the focused text field so its keystrokes coalesce.
-fn field(ui: &mut egui::Ui, r: egui::Response, key: &mut Option<egui::Id>) -> bool {
+fn field(r: egui::Response, key: &mut Option<egui::Id>) -> bool {
     if r.changed() {
         *key = Some(r.id);
     }
-    let _ = ui;
     r.changed()
 }
 
@@ -2908,7 +2901,7 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
                     .font(egui::FontId::new(15.0, semibold()))
                     .desired_width(220.0),
             );
-            field(ui, r, &mut key);
+            field(r, &mut key);
         });
         let mut meta = format!("{} · {}", t.schema, engine.label());
         meta.push_str(match (&t.origin, &renamed) {
@@ -2926,7 +2919,7 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
                 .hint_text("comment")
                 .desired_width(f32::INFINITY),
         );
-        if field(ui, r, &mut key) {
+        if field(r, &mut key) {
             t.comment = Some(comment).filter(|c| !c.is_empty());
         }
         // X4: DBML `headercolor`.
@@ -2966,7 +2959,7 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
                     [110.0, 22.0],
                     egui::TextEdit::singleline(&mut c.name).id_salt(("col_name", cid)),
                 );
-                field(ui, r, &mut key);
+                field(r, &mut key);
                 ui.push_id((cid, "ty"), |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
@@ -2976,7 +2969,7 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
                                 .font(TextStyle::Monospace)
                                 .desired_width(96.0),
                         );
-                        if field(ui, r, &mut key) {
+                        if field(r, &mut key) {
                             c.ty = PType::parse(&text);
                             c.raw = text;
                         }
@@ -3015,7 +3008,7 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
                         .hint_text("default")
                         .font(TextStyle::Monospace),
                 );
-                if field(ui, r, &mut key) {
+                if field(r, &mut key) {
                     c.default = Some(d).filter(|x| !x.trim().is_empty());
                 }
                 ui.horizontal(|ui| {
@@ -3101,7 +3094,7 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(icon::LIST_MAGNIFYING_GLASS).color(p.text_dim));
                     let r = ui.add(egui::TextEdit::singleline(&mut ix.name).desired_width(170.0));
-                    field(ui, r, &mut key);
+                    field(r, &mut key);
                     ui.checkbox(&mut ix.unique, "unique");
                     if ui.add(egui::Button::new(icon::TRASH).small()).clicked() {
                         drop_idx = Some(ix.id);
@@ -3470,7 +3463,7 @@ fn obj_editor(ui: &mut egui::Ui, ds: &mut DesignState) -> Option<egui::Id> {
                             .font(egui::FontId::new(15.0, semibold()))
                             .desired_width(220.0),
                     );
-                    field(ui, r, &mut key);
+                    field(r, &mut key);
                 });
                 ui.label(dim("table group · drag its label to move all its tables"));
                 ui.add_space(S2);
@@ -3496,7 +3489,7 @@ fn obj_editor(ui: &mut egui::Ui, ds: &mut DesignState) -> Option<egui::Id> {
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );
-                if field(ui, r, &mut key) {
+                if field(r, &mut key) {
                     g.note = Some(note).filter(|n| !n.is_empty());
                 }
                 ui.add_space(S2);
@@ -3515,7 +3508,7 @@ fn obj_editor(ui: &mut egui::Ui, ds: &mut DesignState) -> Option<egui::Id> {
                             .font(egui::FontId::new(15.0, semibold()))
                             .desired_width(220.0),
                     );
-                    field(ui, r, &mut key);
+                    field(r, &mut key);
                 });
                 ui.label(dim("sticky note · DBML `Note name { '…' }`"));
                 ui.add_space(S2);
@@ -3524,7 +3517,7 @@ fn obj_editor(ui: &mut egui::Ui, ds: &mut DesignState) -> Option<egui::Id> {
                         .desired_rows(5)
                         .desired_width(f32::INFINITY),
                 );
-                field(ui, r, &mut key);
+                field(r, &mut key);
                 ui.add_space(S2);
                 ui.label(dim("colour"));
                 color_field(ui, ("note_color", id), &mut n.color, &mut key);
@@ -3542,7 +3535,7 @@ fn obj_editor(ui: &mut egui::Ui, ds: &mut DesignState) -> Option<egui::Id> {
                             .font(egui::FontId::new(15.0, semibold()))
                             .desired_width(220.0),
                     );
-                    field(ui, r, &mut key);
+                    field(r, &mut key);
                 });
                 ui.label(dim(&format!(
                     "enum type in {} · columns use it by name",
@@ -3561,7 +3554,7 @@ fn obj_editor(ui: &mut egui::Ui, ds: &mut DesignState) -> Option<egui::Id> {
                                 .id_salt(("enum_val", id, k))
                                 .desired_width(200.0),
                         );
-                        field(ui, r, &mut key);
+                        field(r, &mut key);
                         if w::icon_button(ui, icon::X, "remove this value").clicked() {
                             remove = Some(k);
                         }

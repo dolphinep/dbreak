@@ -247,7 +247,7 @@ pub fn compare(
     let drops_left_out = all - changes.len();
     let dialect = crate::dialect::dialect(engine);
     let mut stmts = ddl_gen::ddl_for(&changes, dialect);
-    stmts.extend(notes(&s, &t, engine, opt));
+    stmts.extend(notes(&s, &t, opt));
 
     let mut cmp = Comparison {
         left: left.clone(),
@@ -978,9 +978,8 @@ fn is_drop(c: &Change, all: &[Change], t: &Design) -> bool {
 }
 
 /// Differences the script does not change: auto-increment, column order.
-fn notes(s: &Design, t: &Design, e: Engine, opt: &Options) -> Vec<Statement> {
+fn notes(s: &Design, t: &Design, opt: &Options) -> Vec<Statement> {
     let mut out = Vec::new();
-    let _ = e;
     for st in &s.tables {
         let Some(tt) = t.tables.iter().find(|x| x.name == st.name) else {
             continue;

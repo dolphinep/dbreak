@@ -802,7 +802,9 @@ impl AiProvider for AgentCli {
     }
 }
 
-/// A recorded stream for tests and the `assistant-cli` demo.
+/// A recorded stream for tests and the `assistant-cli` demo (review S20:
+/// not in a build without the `demo` feature).
+#[cfg(any(test, feature = "demo"))]
 pub fn fixture(kind: CliKind) -> &'static str {
     match kind {
         CliKind::ClaudeCode => include_str!("../../../tests/fixtures/claude-code-stream.jsonl"),
@@ -812,8 +814,9 @@ pub fn fixture(kind: CliKind) -> &'static str {
     }
 }
 
-/// Parse a whole recorded stream (tests, demo). Pure.
-pub fn parse_all(kind: CliKind, text: &str) -> Vec<CliEv> {
+/// Parse a whole recorded stream (tests only). Pure.
+#[cfg(test)]
+fn parse_all(kind: CliKind, text: &str) -> Vec<CliEv> {
     let cli = AgentCli::new(kind, PathBuf::new());
     let mut p = cli.parser();
     let mut out = Vec::new();
