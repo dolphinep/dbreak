@@ -1248,7 +1248,7 @@ impl DBreakApp {
             self.chart_demo(&mode);
             return;
         }
-        // W4b cell editor demos (see `editors::editors_demo`).
+        // W4b cell editor demos (see `cell_editors::editors_demo`).
         if matches!(mode.as_str(), "editors" | "json-tree" | "pinned") {
             self.editors_demo(&mode);
             return;

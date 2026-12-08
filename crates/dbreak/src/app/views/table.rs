@@ -1145,7 +1145,7 @@ pub(super) struct CellViewer {
     /// W4b: the JSON value behind the Tree tab (None = raw text invalid).
     pub tree: Option<serde_json::Value>,
     /// W4b: key being renamed in the tree, with its text.
-    pub key_edit: Option<editors::TreeEdit>,
+    pub key_edit: Option<cell_editors::TreeEdit>,
     /// W4b: bytes asked for: upload a file / save to a file (app handles).
     pub want_upload: bool,
     pub want_download: bool,
@@ -1422,8 +1422,12 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
                                 .max_height(body_h - 20.0)
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
-                                    changed =
-                                        editors::json_tree(ui, root, editable, &mut v.key_edit);
+                                    changed = cell_editors::json_tree(
+                                        ui,
+                                        root,
+                                        editable,
+                                        &mut v.key_edit,
+                                    );
                                 });
                         }
                         None => {

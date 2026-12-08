@@ -132,7 +132,7 @@ parse, column-stats plans with `TABLESAMPLE` / `LIMIT` sampling + parse) + `crat
 Related rows popover, explorer table tooltip, whole-table statistics pane; one-off requests ride the console session
 via `Console.aux`, table stats / enum labels the source's introspection session; demos `fk-nav` / `related` /
 `colstats`) + `crates/dbreak-core/src/celledit.rs` (pure: editor per type, date parts / month grid, bool cycle, MySQL enum labels, JSON
-tree path ops, hex literal / head, Thai-safe `clip_chars`) + `crates/dbreak/src/app/views/editors.rs` (PG enum catalog query, enum labels
+tree path ops, hex literal / head, Thai-safe `clip_chars`) + `crates/dbreak/src/app/views/cell_editors.rs` (PG enum catalog query, enum labels
 per result column, JSON Tree tab widget, bytea upload / download, `drop_unpinned` for pinned results; demos `editors` /
 `json-tree` / `pinned`) + the grid's `special_editor` (calendar / bool / enum popups) + `crates/dbreak-core/src/chartspec.rs` (pure: chart
 spec, series builder, the Assistant's fenced `{"chart": …}` parser) + `crates/dbreak/src/app/views/chart.rs` (chart view with
@@ -339,7 +339,7 @@ editor) · `crates/dbreak/src/app/views/files.rs` (consoles as .sql files, Queri
 `crates/dbreak/src/app/views/editor.rs` (W4a console editor commands, multi-caret, read-only tint) · `crates/dbreak/src/app/views/history.rs` (W4a history
 panel + favorites + ⌘E) · `crates/dbreak/src/app/views/keymap_page.rs` (W4a Keymap window) · `crates/dbreak-ui/src/keymap.rs` (W4a shortcut registry) ·
 `crates/dbreak-core/src/format.rs` (W4a SQL formatter, pure) · `crates/dbreak-core/src/editing.rs` (W4a editing commands, pure) ·
-`crates/dbreak-core/src/datanav.rs` · `crates/dbreak-core/src/celledit.rs` · `crates/dbreak-core/src/chartspec.rs` (W4b, pure) · `crates/dbreak/src/app/views/navigate.rs` · `crates/dbreak/src/app/views/editors.rs` ·
+`crates/dbreak-core/src/datanav.rs` · `crates/dbreak-core/src/celledit.rs` · `crates/dbreak-core/src/chartspec.rs` (W4b, pure) · `crates/dbreak/src/app/views/navigate.rs` · `crates/dbreak/src/app/views/cell_editors.rs` (was `editors.rs`; not the console `editor.rs`) ·
 `crates/dbreak/src/app/views/chart.rs` (W4b data navigation, cell editors / pinned results, charts + Ask about this result) ·
 `crates/dbreak-erd/src/erd/` (V4, pure + tested: `model.rs` schema → tables + relations, `layout.rs` layered auto-layout,
 `geom.rs` cards / edges / crow's feet, `graph.rs` force layout, `svg.rs`, `png.rs` via resvg; `canvas.rs` egui painter;

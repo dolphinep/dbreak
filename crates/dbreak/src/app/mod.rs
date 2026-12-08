@@ -32,6 +32,8 @@ mod about;
 mod appearance;
 #[path = "views/assistant.rs"]
 mod assistant;
+#[path = "views/cell_editors.rs"]
+mod cell_editors;
 #[path = "views/chart.rs"]
 mod chart;
 #[path = "views/cli_provider.rs"]
@@ -54,8 +56,6 @@ mod design;
 mod design_code;
 #[path = "views/editor.rs"]
 mod editor;
-#[path = "views/editors.rs"]
-mod editors;
 #[path = "views/erd.rs"]
 mod erd;
 #[path = "views/export_dialog.rs"]
