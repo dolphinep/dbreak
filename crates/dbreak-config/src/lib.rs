@@ -9,6 +9,7 @@ pub mod env;
 pub mod history;
 pub mod secrets;
 pub mod semantics;
+pub mod settings;
 pub mod snippets;
 pub mod workspace;
 

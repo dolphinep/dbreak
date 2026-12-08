@@ -943,6 +943,128 @@ fn decode(s: &str) -> ConfigResult<String> {
     String::from_utf8(out).map_err(|_| "escape is not UTF-8".into())
 }
 
+// ------------------------------------------------------- environment sources
+
+/// libpq-style `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`,
+/// `PGSSLMODE` (missing or empty = libpq's defaults). The driver's
+/// `ConnectionInfo::from_env` and [`env_sources`] both read this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgEnv {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub password: String,
+    pub database: String,
+    pub ssl: SslMode,
+}
+
+impl PgEnv {
+    /// From the process environment.
+    pub fn read() -> Self {
+        Self::from_vars(&|k| std::env::var(k).ok())
+    }
+
+    /// From `get` (a variable name → its value).
+    pub fn from_vars(get: &dyn Fn(&str) -> Option<String>) -> Self {
+        let var = |k: &str| get(k).filter(|v| !v.is_empty());
+        let d = DataSource::default();
+        Self {
+            host: var("PGHOST").unwrap_or(d.host),
+            port: var("PGPORT").and_then(|p| p.parse().ok()).unwrap_or(d.port),
+            user: var("PGUSER").unwrap_or(d.user),
+            password: var("PGPASSWORD").unwrap_or_default(),
+            database: var("PGDATABASE").unwrap_or(d.database),
+            ssl: var("PGSSLMODE")
+                .and_then(|m| SslMode::parse(&m))
+                .unwrap_or(d.ssl),
+        }
+    }
+}
+
+/// An unsaved source from the environment with its password (kept in
+/// memory only, never written to a store).
+#[derive(Debug, Clone)]
+pub struct EnvSource {
+    pub ds: DataSource,
+    pub password: String,
+}
+
+/// The sources the environment adds, in this order (review S11: the app and
+/// `dbreak --mcp` both use this):
+/// - id `env`: PostgreSQL from `PG*` when `PGHOST` is set (named after the
+///   database);
+/// - id `env-sqlite`: `DBREAK_SQLITE=<file|:memory:>`;
+/// - id `env-mysql`: `DBREAK_MYSQL=mysql://user:pass@host:port/db` (a URL
+///   that does not parse is skipped with a warning).
+pub fn env_sources() -> Vec<EnvSource> {
+    env_sources_from(&|k| std::env::var(k).ok(), &crate::env::var)
+}
+
+/// [`env_sources`] over `os` (plain names such as `PGHOST`) and `dbreak`
+/// (`DBREAK_*` names without the prefix, as [`crate::env::var`] takes them).
+pub fn env_sources_from(
+    os: &dyn Fn(&str) -> Option<String>,
+    dbreak: &dyn Fn(&str) -> Option<String>,
+) -> Vec<EnvSource> {
+    let mut out = Vec::new();
+    if os("PGHOST").is_some() {
+        let pg = PgEnv::from_vars(os);
+        out.push(EnvSource {
+            ds: DataSource {
+                id: "env".into(),
+                name: pg.database.clone(),
+                host: pg.host,
+                port: pg.port,
+                user: pg.user,
+                database: pg.database,
+                ssl: pg.ssl,
+                ..Default::default()
+            },
+            password: pg.password,
+        });
+    }
+    if let Some(path) = dbreak("SQLITE").filter(|p| !p.is_empty()) {
+        out.push(EnvSource {
+            ds: DataSource {
+                id: "env-sqlite".into(),
+                name: file_label(&path),
+                kind: Kind::Sqlite,
+                path,
+                port: 0,
+                ..Default::default()
+            },
+            password: String::new(),
+        });
+    }
+    if let Some(url) = dbreak("MYSQL").filter(|u| !u.is_empty()) {
+        match parse_url(&url) {
+            Ok(u) => {
+                let database = u.database.unwrap_or_default();
+                out.push(EnvSource {
+                    ds: DataSource {
+                        id: "env-mysql".into(),
+                        name: if database.is_empty() {
+                            "mysql".into()
+                        } else {
+                            database.clone()
+                        },
+                        kind: Kind::Mysql,
+                        host: u.host.unwrap_or_else(|| "127.0.0.1".into()),
+                        port: u.port.unwrap_or(3306),
+                        user: u.user.unwrap_or_else(|| "root".into()),
+                        database,
+                        ssl: u.ssl.unwrap_or_default(),
+                        ..Default::default()
+                    },
+                    password: u.password.unwrap_or_default(),
+                });
+            }
+            Err(e) => tracing::warn!("DBREAK_MYSQL ignored: {e}"),
+        }
+    }
+    out
+}
+
 // --------------------------------------------------------------- snippets
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1000,6 +1122,82 @@ pub fn default_snippets() -> Vec<Snippet> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn vars(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |k| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| (*v).to_owned())
+        }
+    }
+
+    #[test]
+    fn env_sources_pg_sqlite_mysql_in_order() {
+        let os = vars(&[
+            ("PGHOST", "127.0.0.1"),
+            ("PGPORT", "55439"),
+            ("PGUSER", "breakfast"),
+            ("PGPASSWORD", "pw"),
+            ("PGDATABASE", "breakfast"),
+            ("PGSSLMODE", "disable"),
+        ]);
+        let db = vars(&[
+            ("SQLITE", "demo/shop.sqlite"),
+            ("MYSQL", "mysql://me:secret@db.local:33069/cafe"),
+        ]);
+        let got = env_sources_from(&os, &db);
+        let ids: Vec<&str> = got.iter().map(|s| s.ds.id.as_str()).collect();
+        assert_eq!(ids, ["env", "env-sqlite", "env-mysql"]);
+        let pg = &got[0];
+        assert_eq!(pg.ds.name, "breakfast");
+        assert_eq!((pg.ds.host.as_str(), pg.ds.port), ("127.0.0.1", 55439));
+        assert_eq!(pg.ds.user, "breakfast");
+        assert_eq!(pg.ds.ssl, SslMode::Disable);
+        assert_eq!(pg.password, "pw");
+        assert_eq!(pg.ds.kind, Kind::Postgres);
+        let lite = &got[1];
+        assert_eq!(lite.ds.kind, Kind::Sqlite);
+        assert_eq!(lite.ds.path, "demo/shop.sqlite");
+        assert_eq!(lite.ds.port, 0);
+        assert_eq!(lite.ds.name, file_label("demo/shop.sqlite"));
+        let my = &got[2];
+        assert_eq!(my.ds.kind, Kind::Mysql);
+        assert_eq!(my.ds.name, "cafe");
+        assert_eq!((my.ds.host.as_str(), my.ds.port), ("db.local", 33069));
+        assert_eq!(
+            (my.ds.user.as_str(), my.password.as_str()),
+            ("me", "secret")
+        );
+        // Environment sources are never prod, read-only or guarded.
+        for s in &got {
+            assert_eq!(s.ds.group, Group::None);
+            assert!(!s.ds.read_only);
+        }
+    }
+
+    #[test]
+    fn env_sources_defaults_and_skips() {
+        // PGHOST present but empty still adds the source, with libpq defaults.
+        let got = env_sources_from(&vars(&[("PGHOST", "")]), &vars(&[("SQLITE", "")]));
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].ds.host, "localhost");
+        assert_eq!(
+            (got[0].ds.port, got[0].ds.name.as_str()),
+            (5432, "postgres")
+        );
+        assert_eq!(got[0].ds.user, "postgres");
+        assert!(got[0].password.is_empty());
+        // MySQL URL without user / host / port / database.
+        let my = env_sources_from(&vars(&[]), &vars(&[("MYSQL", "mysql://")]));
+        assert_eq!(my.len(), 1);
+        assert_eq!(my[0].ds.name, "mysql");
+        assert_eq!((my[0].ds.host.as_str(), my[0].ds.port), ("127.0.0.1", 3306));
+        assert_eq!(my[0].ds.user, "root");
+        // A URL that does not parse adds nothing.
+        assert!(env_sources_from(&vars(&[]), &vars(&[("MYSQL", "ftp://x")])).is_empty());
+        assert!(env_sources_from(&vars(&[]), &vars(&[])).is_empty());
+    }
 
     #[test]
     fn swatches_are_hex_colours_and_win_over_the_group() {

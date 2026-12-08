@@ -456,7 +456,7 @@ impl DBreakApp {
             None => Settings::default(),
         };
         // Before any source connects (review #23).
-        dbreak_driver::ssh_system::set_use_control_master(settings.ssh.use_control_master);
+        dbreak_driver::ssh_system::set_use_control_master(settings.base.ssh.use_control_master);
         bench::phase("config dir + settings.json");
         let themes = appearance::Themes::from_settings(&settings, ws_dir.is_some());
         themes.apply(egui_ctx);
@@ -467,9 +467,9 @@ impl DBreakApp {
         } else {
             None
         };
-        let settings_terminal = settings.terminal.clone();
+        let settings_terminal = settings.base.terminal.clone();
         let settings_top_bar = settings.top_bar;
-        let settings_export_dir = settings.export_dir.clone();
+        let settings_export_dir = settings.base.export_dir.clone();
         let settings_ai = settings.ai.clone();
         let settings_mcp = settings.mcp.clone();
 
@@ -504,21 +504,28 @@ impl DBreakApp {
             .iter()
             .map(|d| SourceState::new(d.clone(), true, &ctx))
             .collect();
-        // X2 demo `welcome` starts without any source (PG* ignored).
-        let env = std::env::var_os("PGHOST").is_some() && demo.as_deref() != Some("welcome");
-        if env {
-            let info = ConnectionInfo::from_env();
-            let ds = DataSource {
-                id: "env".into(),
-                name: info.database.clone(),
-                host: info.host.clone(),
-                port: info.port,
-                user: info.user.clone(),
-                database: info.database.clone(),
-                ssl: info.ssl,
-                ..Default::default()
-            };
-            secrets.remember("env", info.password.clone());
+        // Environment sources (review S11: one parser with `dbreak --mcp`):
+        // PG* first, then DBREAK_SQLITE and DBREAK_MYSQL, all unsaved, before
+        // the saved ones; passwords in memory only. X2 demo `welcome` starts
+        // without any source (PG* ignored).
+        let mut env = false;
+        let mut unsaved = 0;
+        for e in wsp::env_sources() {
+            let wsp::EnvSource { ds, password } = e;
+            if ds.id != "env" {
+                if ds.kind != wsp::Kind::Sqlite {
+                    secrets.remember(&ds.id, password);
+                }
+                sources.insert(unsaved, SourceState::new(ds, false, &ctx));
+                unsaved += 1;
+                continue;
+            }
+            if demo.as_deref() == Some("welcome") {
+                continue;
+            }
+            env = true;
+            let database = ds.database.clone();
+            secrets.remember("env", password.clone());
             // Demo modes with two sources: the same DB as dev + prod (W1b
             // `erd` draws the prod one, red badge).
             if matches!(
@@ -526,64 +533,25 @@ impl DBreakApp {
                 Some("sources" | "readonly" | "readonly-allow" | "erd")
             ) {
                 let mut dev = ds.clone();
-                dev.name = format!("{}-dev", info.database);
+                dev.name = format!("{database}-dev");
                 dev.group = Group::Dev;
-                let mut prod = ds.clone();
+                let mut prod = ds;
                 prod.id = "env-prod".into();
-                prod.name = format!("{}-prod", info.database);
+                prod.name = format!("{database}-prod");
                 prod.group = Group::Prod;
                 prod.read_only = true;
-                secrets.remember("env-prod", info.password.clone());
-                sources.insert(0, SourceState::new(prod, false, &ctx));
-                sources.insert(0, SourceState::new(dev, false, &ctx));
+                secrets.remember("env-prod", password);
+                sources.insert(unsaved, SourceState::new(dev, false, &ctx));
+                sources.insert(unsaved + 1, SourceState::new(prod, false, &ctx));
+                unsaved += 2;
             } else {
                 let mut ds = ds;
                 if demo.as_deref() == Some("terminal") {
-                    ds.name = format!("{}-prod", info.database);
+                    ds.name = format!("{database}-prod");
                     ds.group = Group::Prod;
                 }
-                sources.insert(0, SourceState::new(ds, false, &ctx));
-            }
-        }
-        // V5: DBREAK_SQLITE=<file|:memory:> adds an unsaved SQLite source.
-        if let Some(path) = crate::env::var("SQLITE").filter(|p| !p.is_empty()) {
-            let ds = DataSource {
-                id: "env-sqlite".into(),
-                name: wsp::file_label(&path),
-                kind: wsp::Kind::Sqlite,
-                path,
-                port: 0,
-                ..Default::default()
-            };
-            let at = sources.iter().take_while(|s| !s.saved).count();
-            sources.insert(at, SourceState::new(ds, false, &ctx));
-        }
-        // V5: DBREAK_MYSQL=mysql://user:pass@host:port/db adds an unsaved
-        // MySQL source (password kept in memory only, like PGPASSWORD).
-        if let Some(url) = crate::env::var("MYSQL").filter(|u| !u.is_empty()) {
-            match wsp::parse_url(&url) {
-                Ok(u) => {
-                    let database = u.database.unwrap_or_default();
-                    let ds = DataSource {
-                        id: "env-mysql".into(),
-                        name: if database.is_empty() {
-                            "mysql".into()
-                        } else {
-                            database.clone()
-                        },
-                        kind: wsp::Kind::Mysql,
-                        host: u.host.unwrap_or_else(|| "127.0.0.1".into()),
-                        port: u.port.unwrap_or(3306),
-                        user: u.user.unwrap_or_else(|| "root".into()),
-                        database,
-                        ssl: u.ssl.unwrap_or_default(),
-                        ..Default::default()
-                    };
-                    secrets.remember("env-mysql", u.password.unwrap_or_default());
-                    let at = sources.iter().take_while(|s| !s.saved).count();
-                    sources.insert(at, SourceState::new(ds, false, &ctx));
-                }
-                Err(e) => tracing::warn!("DBREAK_MYSQL ignored: {e}"),
+                sources.insert(unsaved, SourceState::new(ds, false, &ctx));
+                unsaved += 1;
             }
         }
         let show_welcome = sources.is_empty() && matches!(demo.as_deref(), None | Some("welcome"));
@@ -693,10 +661,10 @@ impl DBreakApp {
             hist_pending: HashMap::new(),
             recent: None,
             keymap_page: Default::default(),
-            keyword_case: settings.keyword_case,
-            code_pane_w: settings.code_pane_w,
-            cursor_idle_min: settings.cursor_idle_min,
-            ssh_settings: settings.ssh,
+            keyword_case: settings.base.keyword_case,
+            code_pane_w: settings.base.code_pane_w,
+            cursor_idle_min: settings.base.cursor_idle_min,
+            ssh_settings: settings.base.ssh,
             drew_once: false,
             rename: None,
             param_prompt: None,
@@ -706,12 +674,12 @@ impl DBreakApp {
             results_placement: match crate::env::var("RESULTS").as_deref() {
                 Some("inline") => ResultsPlacement::Inline,
                 Some("bottom") => ResultsPlacement::Bottom,
-                _ => settings.results_placement,
+                _ => settings.base.results_placement,
             },
             focus_table: None,
             focus_tool: None,
-            placement_applied: settings.results_placement,
-            native_title_bar: settings.native_title_bar,
+            placement_applied: settings.base.results_placement,
+            native_title_bar: settings.base.native_title_bar,
             titlebar: titlebar::resolve(&ws_name),
             tool_collapse: None,
             log: Vec::new(),
@@ -733,7 +701,7 @@ impl DBreakApp {
             themes,
             dock: Some(dock),
             // X2: Settings left the side panel for a tab.
-            side: settings.side.map(|v| {
+            side: settings.base.side.map(|v| {
                 if v == SideView::Settings {
                     SideView::Explorer
                 } else {
@@ -752,7 +720,7 @@ impl DBreakApp {
             persist,
             layout_saved: String::new(),
             layout_checked_at: 0.0,
-            grid_prefs: settings.grid.clone(),
+            grid_prefs: settings.base.grid.clone(),
             settings_saved: settings,
             notebook_applied: false,
             focus_result: None,

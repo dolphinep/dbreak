@@ -434,27 +434,16 @@ impl ConnectionInfo {
     /// Read libpq-style `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`,
     /// `PGDATABASE`, `PGSSLMODE`.
     pub fn from_env() -> Self {
-        let mut c = Self::default();
-        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-        if let Some(h) = var("PGHOST") {
-            c.host = h;
+        let pg = crate::workspace::PgEnv::read();
+        Self {
+            host: pg.host,
+            port: pg.port,
+            user: pg.user,
+            password: pg.password,
+            database: pg.database,
+            ssl: pg.ssl,
+            ..Self::default()
         }
-        if let Some(p) = var("PGPORT").and_then(|p| p.parse().ok()) {
-            c.port = p;
-        }
-        if let Some(u) = var("PGUSER") {
-            c.user = u;
-        }
-        if let Some(p) = var("PGPASSWORD") {
-            c.password = p;
-        }
-        if let Some(d) = var("PGDATABASE") {
-            c.database = d;
-        }
-        if let Some(m) = var("PGSSLMODE").and_then(|m| SslMode::parse(&m)) {
-            c.ssl = m;
-        }
-        c
     }
 
     pub fn from_source(ds: &DataSource, password: String) -> Self {
@@ -666,8 +655,10 @@ pub struct DbHandle {
     idle_ms: Arc<AtomicU64>,
 }
 
-/// X9 (2): default for [`DbHandle::set_cursor_idle`]: 5 minutes.
-pub const DEFAULT_CURSOR_IDLE: std::time::Duration = std::time::Duration::from_secs(300);
+/// X9 (2): default for [`DbHandle::set_cursor_idle`] (5 minutes, the
+/// settings.json default `cursor_idle_min`).
+pub const DEFAULT_CURSOR_IDLE: std::time::Duration =
+    std::time::Duration::from_secs(dbreak_config::settings::DEFAULT_CURSOR_IDLE_MIN as u64 * 60);
 
 impl DbHandle {
     pub fn spawn(repaint: impl Fn() + Send + 'static) -> Self {

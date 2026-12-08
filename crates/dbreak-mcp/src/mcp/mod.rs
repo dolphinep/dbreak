@@ -21,7 +21,7 @@ use std::sync::Arc;
 pub use error::{McpError, McpResult};
 
 use crate::secrets::Secrets;
-use crate::workspace::{self as wsp, DataSource};
+use crate::workspace as wsp;
 
 /// Default port of the in-app HTTP server.
 pub const DEFAULT_PORT: u16 = 7341;
@@ -29,70 +29,13 @@ pub const DEFAULT_PORT: u16 = 7341;
 /// Sources from the environment, as the app adds them (PG*, DBREAK_SQLITE,
 /// DBREAK_MYSQL), with their passwords.
 fn env_sources() -> Vec<backend::Source> {
-    let mut out = Vec::new();
-    if std::env::var_os("PGHOST").is_some() {
-        let info = crate::driver::ConnectionInfo::from_env();
-        out.push(backend::Source {
-            ds: DataSource {
-                id: "env".into(),
-                name: info.database.clone(),
-                host: info.host.clone(),
-                port: info.port,
-                user: info.user.clone(),
-                database: info.database.clone(),
-                ssl: info.ssl,
-                ..Default::default()
-            },
-            password: info.password,
-        });
-    }
-    if let Some(path) = crate::env::var("SQLITE").filter(|p| !p.is_empty()) {
-        out.push(backend::Source {
-            ds: DataSource {
-                id: "env-sqlite".into(),
-                name: wsp::file_label(&path),
-                kind: wsp::Kind::Sqlite,
-                path,
-                port: 0,
-                ..Default::default()
-            },
-            password: String::new(),
-        });
-    }
-    if let Some(Ok(u)) = crate::env::var("MYSQL")
-        .filter(|u| !u.is_empty())
-        .map(|u| wsp::parse_url(&u))
-    {
-        let database = u.database.unwrap_or_default();
-        out.push(backend::Source {
-            ds: DataSource {
-                id: "env-mysql".into(),
-                name: if database.is_empty() {
-                    "mysql".into()
-                } else {
-                    database.clone()
-                },
-                kind: wsp::Kind::Mysql,
-                host: u.host.unwrap_or_else(|| "127.0.0.1".into()),
-                port: u.port.unwrap_or(3306),
-                user: u.user.unwrap_or_else(|| "root".into()),
-                database,
-                ssl: u.ssl.unwrap_or_default(),
-                ..Default::default()
-            },
-            password: u.password.unwrap_or_default(),
-        });
-    }
-    out
-}
-
-/// `ssh.use_control_master` of a settings.json text; missing or unreadable
-/// = the app's default (on).
-fn use_control_master(settings_json: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(settings_json)
-        .ok()
-        .and_then(|v| v.get("ssh")?.get("use_control_master")?.as_bool())
-        .unwrap_or(true)
+    wsp::env_sources()
+        .into_iter()
+        .map(|e| backend::Source {
+            ds: e.ds,
+            password: e.password,
+        })
+        .collect()
 }
 
 /// The workspace's saved sources for `--mcp` under config root `root`. No
@@ -101,12 +44,11 @@ fn use_control_master(settings_json: &str) -> bool {
 /// time it connects ([`backend::DbBackend::with_password_lookup`]).
 fn saved_sources(root: &std::path::Path, ws_name: &str) -> Vec<backend::Source> {
     let dir = wsp::workspace_dir(root, ws_name);
-    // The workspace's settings.json, as the app reads it: today only
-    // `ssh.use_control_master` matters here (AI privacy and access live
-    // per source in workspace.toml and are already applied).
-    if let Ok(text) = std::fs::read_to_string(dir.join("settings.json")) {
-        crate::driver::ssh_system::set_use_control_master(use_control_master(&text));
-    }
+    // The workspace's settings.json through the app's own schema (review
+    // S12): today only `ssh.use_control_master` matters here (AI privacy and
+    // access live per source in workspace.toml and are already applied).
+    let settings = dbreak_config::settings::Settings::load(&dir);
+    crate::driver::ssh_system::set_use_control_master(settings.ssh.use_control_master);
     let file = std::fs::read_to_string(dir.join("workspace.toml"))
         .ok()
         .and_then(|t| wsp::WorkspaceFile::from_toml(&t).ok())
@@ -204,17 +146,6 @@ pub fn setup_snippets(exe: &str, ws: &str, http: Option<&str>) -> Vec<(&'static 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn headless_reads_use_control_master_from_settings() {
-        assert!(!use_control_master(
-            r#"{"theme":"x","ssh":{"use_control_master":false}}"#
-        ));
-        assert!(use_control_master(r#"{"ssh":{"use_control_master":true}}"#));
-        // Older files without the key, and broken files, keep the default.
-        assert!(use_control_master(r#"{"theme":"x"}"#));
-        assert!(use_control_master("not json"));
-    }
 
     #[test]
     fn headless_start_reads_no_password() {

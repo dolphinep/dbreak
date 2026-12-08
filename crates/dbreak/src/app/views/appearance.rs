@@ -24,13 +24,7 @@ pub(super) enum TopBar {
     Classic,
 }
 
-pub(super) fn default_dark() -> String {
-    "dbreak-dark".into()
-}
-
-pub(super) fn default_light() -> String {
-    "dbreak-light".into()
-}
+pub(super) use dbreak_config::settings::{default_dark, default_light};
 
 pub(super) struct Themes {
     /// The theme on screen (the editor's working copy while it previews).
@@ -65,10 +59,10 @@ impl Themes {
         let fingerprint = dir.as_deref().map(th::scan).unwrap_or_default();
         let mut t = Themes {
             current: th::fallback(Kind::Dark).clone(),
-            selected: th::normalize_id(&s.theme),
-            follow_os: s.follow_os,
-            dark_id: s.theme_dark.clone(),
-            light_id: s.theme_light.clone(),
+            selected: th::normalize_id(&s.base.theme),
+            follow_os: s.base.follow_os,
+            dark_id: s.base.theme_dark.clone(),
+            light_id: s.base.theme_light.clone(),
             appearance: s.appearance.clamped(),
             user,
             dir,

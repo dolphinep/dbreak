@@ -55,183 +55,31 @@ pub(super) enum Tab {
     Welcome,
 }
 
-/// Left side panel views (activity bar).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
-pub(super) enum SideView {
-    Explorer,
-    Queries,
-    Settings,
-}
+// Review S12: the settings.json schema lives in `dbreak-config`; the app adds
+// the fields typed by its UI crates.
+pub(super) use dbreak_config::settings::{
+    ColPrefs, GridPrefs, ResultsPlacement, SideView, SshSettings,
+};
 
-/// Saved between runs in `~/.config/dbreak/settings.json`.
-#[derive(serde::Serialize, serde::Deserialize, PartialEq, Clone)]
+/// Saved between runs in `<workspace>/settings.json`: the shared schema
+/// ([`dbreak_config::settings::Settings`], flattened in, so the file stays
+/// one object) plus the fields typed by the UI crates.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Clone, Default)]
 pub(super) struct Settings {
-    /// X2: theme id (`dbreak-dark`, a user theme's file stem); pre-X2
-    /// files say `dark` / `light`.
-    pub theme: String,
-    /// X2: follow the OS between `theme_dark` and `theme_light`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub follow_os: bool,
-    #[serde(default = "appearance::default_dark")]
-    pub theme_dark: String,
-    #[serde(default = "appearance::default_light")]
-    pub theme_light: String,
+    #[serde(flatten)]
+    pub base: dbreak_config::settings::Settings,
     /// X2: density, font sizes, focus ring.
     #[serde(default)]
     pub appearance: tokens::Appearance,
     /// X2: where Run / Explain / Auto-Manual sit.
     #[serde(default)]
     pub top_bar: appearance::TopBar,
-    pub side: Option<SideView>,
-    /// Data table preferences (V2); absent in older files.
-    #[serde(default)]
-    pub grid: GridPrefs,
-    /// Preferred terminal app for "Open terminal here" (V6; "" = default).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub terminal: String,
     /// Assistant provider, model, prompt (V6; never the API key).
     #[serde(default)]
     pub ai: crate::ai::AiSettings,
     /// In-app MCP server (V6; HTTP off by default).
     #[serde(default)]
     pub mcp: mcp::McpSettings,
-    /// Last folder picked in an export save dialog (W1a; "" = Downloads).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub export_dir: String,
-    /// W1b: console results in the bottom tool window or under the editor.
-    #[serde(default)]
-    pub results_placement: ResultsPlacement,
-    /// W2b: the OS title bar instead of ours (read at start).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub native_title_bar: bool,
-    /// W4a: keyword case for Format SQL.
-    #[serde(default)]
-    pub keyword_case: crate::format::KeywordCase,
-    /// X4: width of the Design-mode DBML code pane (0 = default).
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub code_pane_w: f32,
-    /// X9 (2): minutes an open result may sit unread before it is closed
-    /// (0 = until the next statement).
-    #[serde(default = "default_cursor_idle_min")]
-    pub cursor_idle_min: u32,
-    /// Review #23: system ssh and ControlMaster (absent in older files).
-    #[serde(default)]
-    pub ssh: SshSettings,
-}
-
-/// Settings → SSH (review #23).
-#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq, Clone, Copy, Debug)]
-#[serde(default)]
-pub(super) struct SshSettings {
-    /// System ssh tunnels may ride on a ControlMaster the user already runs
-    /// (DBreak never starts one, and cancels its forward on disconnect);
-    /// `false` adds `-o ControlPath=none`: every tunnel has its own login.
-    pub use_control_master: bool,
-}
-
-impl Default for SshSettings {
-    fn default() -> Self {
-        Self {
-            use_control_master: true,
-        }
-    }
-}
-
-fn is_zero(x: &f32) -> bool {
-    *x == 0.0
-}
-
-pub(super) fn default_cursor_idle_min() -> u32 {
-    (db::DEFAULT_CURSOR_IDLE.as_secs() / 60) as u32
-}
-
-/// Where a console's results show (W1b; DataGrip offers both).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum ResultsPlacement {
-    /// The `Results` tab of the bottom tool window.
-    #[default]
-    Bottom,
-    /// Under the editor, inside the console tab (the pre-W1b look).
-    Inline,
-}
-
-impl ResultsPlacement {
-    pub(super) fn toggled(self) -> Self {
-        match self {
-            Self::Bottom => Self::Inline,
-            Self::Inline => Self::Bottom,
-        }
-    }
-
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Bottom => "bottom",
-            Self::Inline => "inline",
-        }
-    }
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            theme: appearance::default_dark(),
-            follow_os: false,
-            theme_dark: appearance::default_dark(),
-            theme_light: appearance::default_light(),
-            appearance: Default::default(),
-            top_bar: Default::default(),
-            side: Some(SideView::Explorer),
-            grid: GridPrefs::default(),
-            terminal: String::new(),
-            ai: crate::ai::AiSettings::default(),
-            mcp: Default::default(),
-            export_dir: String::new(),
-            results_placement: ResultsPlacement::Bottom,
-            native_title_bar: false,
-            keyword_case: Default::default(),
-            code_pane_w: 0.0,
-            cursor_idle_min: default_cursor_idle_min(),
-            ssh: SshSettings::default(),
-        }
-    }
-}
-
-/// Row density, frozen first column and per-table column preferences.
-#[derive(serde::Serialize, serde::Deserialize, PartialEq, Clone, Default, Debug)]
-#[serde(default)]
-pub(super) struct GridPrefs {
-    pub compact: bool,
-    pub freeze_first: bool,
-    /// `schema.table` → widths and hidden columns. Console results use a
-    /// `result:<uid>` key that is never written to disk.
-    pub tables: BTreeMap<String, ColPrefs>,
-}
-
-impl GridPrefs {
-    /// The part worth saving: table entries only.
-    pub(super) fn persistent(&self) -> Self {
-        Self {
-            compact: self.compact,
-            freeze_first: self.freeze_first,
-            tables: self
-                .tables
-                .iter()
-                .filter(|(k, v)| !k.starts_with("result:") && **v != ColPrefs::default())
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
-        }
-    }
-}
-
-#[derive(serde::Serialize, serde::Deserialize, PartialEq, Clone, Default, Debug)]
-#[serde(default)]
-pub(super) struct ColPrefs {
-    pub widths: BTreeMap<String, f32>,
-    pub hidden: BTreeSet<String>,
-    /// X1: pinned columns, in the order they were pinned; they show first
-    /// and stay put while the grid scrolls sideways.
-    pub pinned: Vec<String>,
 }
 
 /// A file directly under `~/.config/dbreak` (shared by all workspaces).
@@ -241,10 +89,7 @@ pub(super) fn config_path(file: &str) -> Option<std::path::PathBuf> {
 
 /// `settings.json` of a workspace.
 pub(super) fn load_settings(dir: &std::path::Path) -> Settings {
-    std::fs::read_to_string(dir.join("settings.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    dbreak_config::settings::load(dir)
 }
 
 fn write_config(dir: &std::path::Path, file: &str, body: &str) {
@@ -827,24 +672,26 @@ impl DBreakApp {
             return;
         };
         let settings = Settings {
-            theme: self.themes.selected.clone(),
-            follow_os: self.themes.follow_os,
-            theme_dark: self.themes.dark_id.clone(),
-            theme_light: self.themes.light_id.clone(),
+            base: dbreak_config::settings::Settings {
+                theme: self.themes.selected.clone(),
+                follow_os: self.themes.follow_os,
+                theme_dark: self.themes.dark_id.clone(),
+                theme_light: self.themes.light_id.clone(),
+                side: self.side,
+                grid: self.grid_prefs.persistent(),
+                terminal: self.terminal_app.clone(),
+                export_dir: self.export_dir.clone(),
+                results_placement: self.results_placement,
+                native_title_bar: self.native_title_bar,
+                keyword_case: self.keyword_case,
+                code_pane_w: self.code_pane_w,
+                cursor_idle_min: self.cursor_idle_min,
+                ssh: self.ssh_settings,
+            },
             appearance: self.themes.appearance,
             top_bar: self.top_bar,
-            side: self.side,
-            grid: self.grid_prefs.persistent(),
-            terminal: self.terminal_app.clone(),
             ai: self.ai.clone(),
             mcp: self.mcp.settings.clone(),
-            export_dir: self.export_dir.clone(),
-            results_placement: self.results_placement,
-            native_title_bar: self.native_title_bar,
-            keyword_case: self.keyword_case,
-            code_pane_w: self.code_pane_w,
-            cursor_idle_min: self.cursor_idle_min,
-            ssh: self.ssh_settings,
         };
         let ws_changed = self.workspace_file().to_toml() != self.ws_saved;
         if json == self.layout_saved && settings == self.settings_saved && !ws_changed {
@@ -864,9 +711,7 @@ impl DBreakApp {
             self.layout_saved = json;
         }
         if settings != self.settings_saved {
-            if let Ok(body) = serde_json::to_string_pretty(&settings) {
-                write_config(&dir, "settings.json", &body);
-            }
+            dbreak_config::settings::save(&dir, &settings);
             self.settings_saved = settings;
         }
         if ws_changed {
@@ -2984,30 +2829,32 @@ mod tests {
         }
     }
 
+    /// Review S12: the flattened schema keeps settings.json one object and
+    /// keeps every app-typed field.
     #[test]
-    fn results_placement_defaults_to_bottom_and_reads_old_settings() {
-        let s: Settings = serde_json::from_str(r#"{"theme":"dark","side":null}"#).unwrap();
-        assert_eq!(s.results_placement, ResultsPlacement::Bottom);
-        let s: Settings =
-            serde_json::from_str(r#"{"theme":"dark","side":null,"results_placement":"inline"}"#)
-                .unwrap();
-        assert_eq!(s.results_placement, ResultsPlacement::Inline);
-    }
-
-    /// Review #23: files from before the SSH page use a running
-    /// ControlMaster; the switch round-trips.
-    #[test]
-    fn ssh_control_master_defaults_on_and_round_trips() {
-        let s: Settings = serde_json::from_str(r#"{"theme":"dark","side":null}"#).unwrap();
-        assert!(s.ssh.use_control_master);
-        let s: Settings = serde_json::from_str(
-            r#"{"theme":"dark","side":null,"ssh":{"use_control_master":false}}"#,
-        )
-        .unwrap();
-        assert!(!s.ssh.use_control_master);
-        let again: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
-        assert!(!again.ssh.use_control_master);
-        let s: Settings = serde_json::from_str(r#"{"theme":"dark","side":null,"ssh":{}}"#).unwrap();
-        assert!(s.ssh.use_control_master);
+    fn settings_file_is_one_object_and_round_trips() {
+        let text = r#"{"theme":"nord","side":"Queries","follow_os":true,
+            "theme_dark":"nord","theme_light":"dbreak-light","code_pane_w":320.0,
+            "cursor_idle_min":0,"ssh":{"use_control_master":false},
+            "top_bar":"classic","mcp":{"http":true,"port":7400},"ai":{}}"#;
+        let s: Settings = serde_json::from_str(text).unwrap();
+        assert_eq!(s.base.theme, "nord");
+        assert_eq!(s.base.side, Some(SideView::Queries));
+        assert!(s.base.follow_os);
+        assert_eq!(s.base.code_pane_w, 320.0);
+        assert_eq!(s.base.cursor_idle_min, 0);
+        assert!(!s.base.ssh.use_control_master);
+        assert_eq!(s.top_bar, appearance::TopBar::Classic);
+        assert!(s.mcp.http);
+        assert_eq!(s.mcp.port, 7400);
+        let json: serde_json::Value = serde_json::to_value(&s).unwrap();
+        assert!(json.get("base").is_none());
+        assert_eq!(json["theme"], "nord");
+        assert_eq!(json["mcp"]["port"], 7400);
+        let again: Settings = serde_json::from_value(json).unwrap();
+        assert!(again == s);
+        // What `dbreak --mcp` reads from the same text.
+        let base: dbreak_config::settings::Settings = serde_json::from_str(text).unwrap();
+        assert_eq!(base, s.base);
     }
 }

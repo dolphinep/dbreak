@@ -50,7 +50,7 @@ pub fn resolve(ws: &str) -> TitleBar {
     let native = !unattended
         && crate::workspace::config_root()
             .map(|root| shell::load_settings(&crate::workspace::workspace_dir(&root, ws)))
-            .is_some_and(|s| s.native_title_bar);
+            .is_some_and(|s| s.base.native_title_bar);
     decide(env.as_deref(), native)
 }
 
@@ -192,10 +192,10 @@ mod tests {
     #[test]
     fn old_settings_files_keep_the_custom_title_bar() {
         let s: Settings = serde_json::from_str(r#"{"theme":"dark","side":null}"#).unwrap();
-        assert!(!s.native_title_bar);
+        assert!(!s.base.native_title_bar);
         let s: Settings =
             serde_json::from_str(r#"{"theme":"dark","side":null,"native_title_bar":true}"#)
                 .unwrap();
-        assert!(s.native_title_bar);
+        assert!(s.base.native_title_bar);
     }
 }
