@@ -191,19 +191,19 @@ impl DBreakApp {
             }
         }
         let from = format!("{schema}.{table} on {}", src.ds.name);
-        self.gen_win = Some(Box::new(GenWin::new(plan, src.ds.id.clone(), from)));
+        self.dialogs.gen_win = Some(Box::new(GenWin::new(plan, src.ds.id.clone(), from)));
     }
 
     /// ERD design "Generate data…": every table of `doc`, for `source_id`.
     pub(super) fn open_generator_for_design(&mut self, doc: &Design, source_id: String) {
         let plan = datagen::plan_for(doc, &[], 20, today());
         let from = format!("design {}", doc.name);
-        self.gen_win = Some(Box::new(GenWin::new(plan, source_id, from)));
+        self.dialogs.gen_win = Some(Box::new(GenWin::new(plan, source_id, from)));
     }
 
     /// The Assistant's `{"generators": …}` applied to the open window.
     pub(super) fn apply_generators(&mut self, map: &BTreeMap<String, String>) {
-        let Some(g) = self.gen_win.as_mut() else {
+        let Some(g) = self.dialogs.gen_win.as_mut() else {
             self.notify(ToastKind::Info, "open Generate data… first");
             return;
         };
@@ -222,7 +222,7 @@ impl DBreakApp {
     }
 
     pub(super) fn generator_window(&mut self, ctx: &egui::Context) {
-        let Some(mut g) = self.gen_win.take() else {
+        let Some(mut g) = self.dialogs.gen_win.take() else {
             return;
         };
         let d = self.generator_dialect(&g.source_id);
@@ -453,7 +453,7 @@ impl DBreakApp {
         let prompt = ask.then(|| datagen::ai_prompt(&g.plan));
         let source_id = g.source_id.clone();
         if open {
-            self.gen_win = Some(g);
+            self.dialogs.gen_win = Some(g);
         }
         if let Some(p) = prompt {
             self.show_assistant = true;
@@ -486,7 +486,7 @@ impl DBreakApp {
 
     /// Apply: prod guard → linter + confirmation → one transaction.
     pub(super) fn apply_generated(&mut self, statements: Vec<String>, confirmed: bool) {
-        let Some(g) = self.gen_win.as_ref() else {
+        let Some(g) = self.dialogs.gen_win.as_ref() else {
             return;
         };
         let Some(si) = self.src_index(&g.source_id) else {
@@ -506,7 +506,7 @@ impl DBreakApp {
         }
         let src = &self.sources[si];
         let set_status = |app: &mut Self, ok: bool, msg: String| {
-            if let Some(g) = app.gen_win.as_mut() {
+            if let Some(g) = app.dialogs.gen_win.as_mut() {
                 g.status = Some((ok, msg));
             }
         };
@@ -549,7 +549,7 @@ impl DBreakApp {
                 .map(|s| format!("{s};"))
                 .collect::<Vec<_>>()
                 .join("\n");
-            self.confirm = Some(Confirm {
+            self.dialogs.confirm = Some(Confirm {
                 what: confirm::ConfirmWhat::ApplyGenerated,
                 title: "Insert the generated data?".into(),
                 reason,
@@ -570,7 +570,7 @@ impl DBreakApp {
             format!("> generate data ({} statements)", statements.len()),
             false,
         );
-        if let Some(g) = self.gen_win.as_mut() {
+        if let Some(g) = self.dialogs.gen_win.as_mut() {
             g.applying = Some(id);
             g.status = None;
         }
@@ -593,7 +593,12 @@ impl DBreakApp {
         else {
             return false;
         };
-        let Some(g) = self.gen_win.as_mut().filter(|g| g.applying == Some(*id)) else {
+        let Some(g) = self
+            .dialogs
+            .gen_win
+            .as_mut()
+            .filter(|g| g.applying == Some(*id))
+        else {
             return false;
         };
         g.applying = None;

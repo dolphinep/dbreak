@@ -38,6 +38,13 @@ Fixes for rows of `docs/REVIEW-FULL.md` (status column there).
   `--features duckdb` note; CLAUDE.md / PLAN.md: DuckDB is opt-in.
 - **W5** README: clean-room rebuild from using DataGrip and its public docs;
   no JetBrains code or bytecode read.
+- **S21** Split by reason to change, behaviour and egui ids unchanged:
+  `views/results/` (`mod.rs` entry + glue, `bar.rs` toolbar, `body.rs`
+  per view mode, `paging.rs`, `actions.rs`), the connection editor as
+  sections under `views/sources/` (`editor.rs`, `password.rs`, `ssh.rs`,
+  `test.rs`), `console_view` as toolbar / editor keys / editor area /
+  panels / completion methods, and `DBreakApp` fields grouped into
+  `history`, `values`, `erd`, `term`, `dialogs` (`state/groups.rs`).
 - **S5** Assistant Send is `Cmd::AssistantSend` (new keymap area
   Assistant, ⌘↵ / Ctrl+↵), rebindable in the Keymap window.
 - **S6** New theme role `on_danger` (text on the danger fill) in all 11

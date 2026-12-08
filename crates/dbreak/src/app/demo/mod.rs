@@ -407,7 +407,7 @@ impl DBreakApp {
         // W1a "about": the About window over the connected shell.
         if mode == "about" {
             if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
-                self.about_open = true;
+                self.dialogs.about_open = true;
                 self.demo_state = DemoStep::Ready;
             }
             return;
@@ -516,7 +516,7 @@ impl DBreakApp {
                     .any(|t| t.schema == "shop" && t.name == "orders")
             {
                 self.open_generator(si, "shop", "orders");
-                if let Some(g) = self.gen_win.as_mut() {
+                if let Some(g) = self.dialogs.gen_win.as_mut() {
                     for t in &mut g.plan.tables {
                         t.include = true;
                         t.rows = if t.name == "orders" { 200 } else { 50 };
@@ -871,12 +871,12 @@ impl DBreakApp {
                     self.demo_t0 = now;
                 }
             } else if self.demo_state == DemoStep::Step(2)
-                && (self.value_cache.contains_key(&key(self)) || now - self.demo_t0 > 3.0)
+                && (self.values.cache.contains_key(&key(self)) || now - self.demo_t0 > 3.0)
             {
                 let ci = self.active;
                 let si = self.console_source(ci);
                 let flavor = self.flavor(ci);
-                let cache = &self.value_cache;
+                let cache = &self.values.cache;
                 let source = self.consoles[ci].source.clone();
                 let values = |s: &str, t: &str, c: &str| {
                     cache
@@ -961,7 +961,7 @@ impl DBreakApp {
                 self.demo_state = DemoStep::Step(1);
             } else if self.demo_state == DemoStep::Step(1)
                 && self.demo_ready_tab().is_some()
-                && self.erds.last().is_some_and(erd::ErdView::settled)
+                && self.erd.views.last().is_some_and(erd::ErdView::settled)
             {
                 self.demo_state = DemoStep::Ready;
             }
@@ -1069,11 +1069,12 @@ impl DBreakApp {
         }
         // V3: the connection editor with a finished "Test connection".
         if mode == "editor" {
-            if self.demo_state == DemoStep::Start && self.source_editor.is_some() {
+            if self.demo_state == DemoStep::Start && self.dialogs.source_editor.is_some() {
                 self.start_test();
                 self.demo_state = DemoStep::Step(1);
             } else if self.demo_state == DemoStep::Step(1)
                 && self
+                    .dialogs
                     .source_editor
                     .as_ref()
                     .is_some_and(|e| matches!(e.test, sources::TestState::Done(_)))
@@ -1087,7 +1088,7 @@ impl DBreakApp {
         if mode == "source-new" {
             if self.demo_state == DemoStep::Start {
                 self.open_editor_new();
-                if let Some(e) = self.source_editor.as_mut() {
+                if let Some(e) = self.dialogs.source_editor.as_mut() {
                     e.draft.name = "staging".into();
                     e.draft.host = "db.internal".into();
                     e.draft.user = "app".into();
@@ -1103,7 +1104,7 @@ impl DBreakApp {
         if mode == "source-ssh" {
             if self.demo_state == DemoStep::Start {
                 self.open_editor_new();
-                if let Some(e) = self.source_editor.as_mut() {
+                if let Some(e) = self.dialogs.source_editor.as_mut() {
                     e.draft.name = "orders-prod".into();
                     e.draft.host = "10.0.4.12".into();
                     e.draft.user = "app".into();
@@ -1165,7 +1166,7 @@ impl DBreakApp {
         if mode == "source-command" {
             if self.demo_state == DemoStep::Start {
                 self.open_editor_new();
-                if let Some(e) = self.source_editor.as_mut() {
+                if let Some(e) = self.dialogs.source_editor.as_mut() {
                     e.draft.name = "orders-rds".into();
                     e.draft.host = "orders.cluster-abc123.ap-southeast-1.rds.amazonaws.com".into();
                     e.draft.user = "app_iam".into();
@@ -1183,7 +1184,7 @@ impl DBreakApp {
         if mode == "import-preview" {
             if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 self.open_settings(Some(settings_page::Page::DataSources));
-                self.conn_import = Some(security::ConnImport {
+                self.dialogs.conn_import = Some(security::ConnImport {
                     app: crate::connimport::App::DBeaver,
                     path: "crates/dbreak-config/tests/fixtures/dbeaver/data-sources.json".into(),
                     rows: Vec::new(),
@@ -1216,7 +1217,7 @@ impl DBreakApp {
                 self.secrets = s;
                 self.open_settings(Some(settings_page::Page::Security));
                 self.open_master_prompt(String::new());
-                if let Some(pr) = self.pw_prompt.as_mut() {
+                if let Some(pr) = self.dialogs.pw_prompt.as_mut() {
                     pr.password = "correct horse".into();
                     pr.confirm = "correct horse".into();
                 }
@@ -1544,7 +1545,7 @@ impl DBreakApp {
                 }
                 delete_row(t, end);
                 self.submit_checked(i, false, None);
-                if let Some(cp) = self.commit_preview.as_mut()
+                if let Some(cp) = self.dialogs.commit_preview.as_mut()
                     && let Some(d) = cp
                         .items
                         .iter_mut()
@@ -1561,11 +1562,12 @@ impl DBreakApp {
                 dlg.scope = export_dialog::Scope::Whole;
                 let ci = self.active;
                 self.begin_export_ask(ci, i, &mut dlg, &export::Format::Csv, true);
-                self.export_dlg = Some(dlg);
+                self.dialogs.export_dlg = Some(dlg);
                 self.demo_state = DemoStep::Step(2);
             }
             ("export-ask", DemoStep::Step(2))
                 if self
+                    .dialogs
                     .export_dlg
                     .as_ref()
                     .and_then(|d| d.ask.as_ref())
@@ -1744,7 +1746,7 @@ impl DBreakApp {
                     // W1a: the Export window over the table, CSV with options.
                     let uid = self.consoles[self.active].tabs[tab].uid;
                     self.open_export_dialog(uid);
-                    if let Some(d) = &mut self.export_dlg {
+                    if let Some(d) = &mut self.dialogs.export_dlg {
                         d.delimiter = ";".into();
                         d.opts.null_as = "NULL".into();
                     }

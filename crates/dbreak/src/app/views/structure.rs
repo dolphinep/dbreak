@@ -440,7 +440,7 @@ impl DBreakApp {
                 statements.len(),
                 if statements.len() == 1 { "" } else { "s" }
             );
-            self.confirm = Some(Confirm {
+            self.dialogs.confirm = Some(Confirm {
                 what: confirm::ConfirmWhat::ApplyStructure { tab: uid },
                 title: "Apply the structure changes?".into(),
                 reason,

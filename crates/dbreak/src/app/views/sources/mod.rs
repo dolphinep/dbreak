@@ -1,6 +1,7 @@
 //! V3: data sources. Several at once, each with its own introspection
 //! session and schema model; consoles bind to one; the prod guard; the
-//! explorer roots; the connection editor.
+//! explorer roots. The connection editor window is `editor` (sections:
+//! `password`, `ssh`, `test`).
 
 use dbreak_core::model::ConstraintKind;
 use dbreak_core::model::RoutineKind;
@@ -11,6 +12,11 @@ use std::time::{Duration, Instant};
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, RichText, Sense};
+
+mod editor;
+mod password;
+mod ssh;
+mod test;
 
 use super::*;
 use crate::secrets::Stored;
@@ -518,12 +524,12 @@ impl DBreakApp {
 
     /// X6b: ask for the password of source `si` (one prompt at a time).
     pub(super) fn open_password_prompt(&mut self, si: usize) {
-        if self.pw_prompt.is_some() {
+        if self.dialogs.pw_prompt.is_some() {
             return;
         }
         let ds = &self.sources[si].ds;
         let master = ds.password_mode.is_keychain() && self.secrets.locked();
-        self.pw_prompt = Some(PwPrompt {
+        self.dialogs.pw_prompt = Some(PwPrompt {
             source_id: ds.id.clone(),
             password: String::new(),
             confirm: String::new(),
@@ -538,10 +544,10 @@ impl DBreakApp {
     /// X8: ask for the master password of `secrets.enc` (set it when the
     /// file does not exist yet); `source_id` connects afterwards.
     pub(super) fn open_master_prompt(&mut self, source_id: String) {
-        if self.pw_prompt.is_some() || !self.secrets.locked() {
+        if self.dialogs.pw_prompt.is_some() || !self.secrets.locked() {
             return;
         }
-        self.pw_prompt = Some(PwPrompt {
+        self.dialogs.pw_prompt = Some(PwPrompt {
             source_id,
             password: String::new(),
             confirm: String::new(),
@@ -556,7 +562,7 @@ impl DBreakApp {
     /// X6b: the password prompt; OK keeps the password in memory (for the
     /// session, or until the source disconnects) and connects.
     pub(super) fn password_prompt(&mut self, ctx: &egui::Context) {
-        let Some(pr) = self.pw_prompt.as_ref() else {
+        let Some(pr) = self.dialogs.pw_prompt.as_ref() else {
             return;
         };
         if pr.master {
@@ -564,13 +570,13 @@ impl DBreakApp {
             return;
         }
         let Some(si) = self.src_index(&pr.source_id) else {
-            self.pw_prompt = None;
+            self.dialogs.pw_prompt = None;
             return;
         };
         let p = crate::ui::tokens::pal_ctx(ctx);
         let ds = self.sources[si].ds.clone();
         let mut go: Option<bool> = None;
-        let Some(pr) = self.pw_prompt.as_mut() else {
+        let Some(pr) = self.dialogs.pw_prompt.as_mut() else {
             return;
         };
         let shown = crate::ui::dialog::modal(
@@ -628,7 +634,7 @@ impl DBreakApp {
         let Some(yes) = go else {
             return;
         };
-        let Some(mut pr) = self.pw_prompt.take() else {
+        let Some(mut pr) = self.dialogs.pw_prompt.take() else {
             return;
         };
         if !yes {
@@ -657,7 +663,7 @@ impl DBreakApp {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| crate::secrets::SECRETS_FILE.into());
         let mut go: Option<bool> = None;
-        let Some(pr) = self.pw_prompt.as_mut() else {
+        let Some(pr) = self.dialogs.pw_prompt.as_mut() else {
             return;
         };
         let title = if pr.create {
@@ -745,7 +751,7 @@ impl DBreakApp {
         let Some(yes) = go else {
             return;
         };
-        let Some(mut pr) = self.pw_prompt.take() else {
+        let Some(mut pr) = self.dialogs.pw_prompt.take() else {
             return;
         };
         if !yes {
@@ -767,7 +773,7 @@ impl DBreakApp {
             if let Some(e) = err {
                 pr.error = Some(e);
                 pr.focus = true;
-                self.pw_prompt = Some(pr);
+                self.dialogs.pw_prompt = Some(pr);
                 return;
             }
         }
@@ -790,7 +796,7 @@ impl DBreakApp {
                 zeroize::Zeroize::zeroize(&mut pr.password);
                 zeroize::Zeroize::zeroize(&mut pr.confirm);
                 pr.focus = true;
-                self.pw_prompt = Some(pr);
+                self.dialogs.pw_prompt = Some(pr);
             }
         }
     }
@@ -1336,13 +1342,13 @@ impl DBreakApp {
             ..Default::default()
         };
         d.name = String::new();
-        self.source_editor = Some(SourceEditor::new(d, None));
+        self.dialogs.source_editor = Some(SourceEditor::new(d, None));
     }
 
     pub(super) fn open_editor(&mut self, si: usize) {
         let ds = self.sources[si].ds.clone();
         let id = ds.id.clone();
-        self.source_editor = Some(SourceEditor::new(ds, Some(id)));
+        self.dialogs.source_editor = Some(SourceEditor::new(ds, Some(id)));
     }
 
     pub(super) fn duplicate_source(&mut self, si: usize) {
@@ -1353,7 +1359,7 @@ impl DBreakApp {
             e.password = pw;
             e.password_changed = true;
         }
-        self.source_editor = Some(e);
+        self.dialogs.source_editor = Some(e);
     }
 
     pub(super) fn delete_source(&mut self, si: usize) {
@@ -1388,7 +1394,7 @@ impl DBreakApp {
 
     /// Store the editor's draft: new source or update; returns its index.
     fn save_editor(&mut self) -> Result<usize, String> {
-        let Some(e) = self.source_editor.as_ref() else {
+        let Some(e) = self.dialogs.source_editor.as_ref() else {
             return Err("no editor".into());
         };
         let mut ds = e.built()?;
@@ -1527,790 +1533,6 @@ impl DBreakApp {
         }
     }
 
-    /// The connection editor window.
-    pub(super) fn source_editor_window(&mut self, ctx: &egui::Context) {
-        if self.source_editor.is_none() {
-            return;
-        }
-        // Collect a finished test.
-        if let Some(e) = self.source_editor.as_mut()
-            && let TestState::Running(rx) = &e.test
-            && let Ok(r) = rx.try_recv()
-        {
-            e.test = TestState::Done(r);
-        }
-        if let Some(e) = self.source_editor.as_mut()
-            && let CmdTest::Running(rx) = &e.cmd_test
-            && let Ok(r) = rx.try_recv()
-        {
-            e.cmd_test = CmdTest::Done(r);
-        }
-        let p = crate::ui::tokens::pal_ctx(ctx);
-        let persistent = self.secrets.persistent();
-        let file_backend = self.secrets.backend() == crate::secrets::Backend::File;
-        let secrets_note = self.secrets.note.clone();
-        let mut open = true;
-        let mut do_test = false;
-        let mut do_cmd_test = false;
-        let mut do_save = false;
-        let mut do_connect = false;
-        let Some(e) = self.source_editor.as_mut() else {
-            return;
-        };
-        let title = if e.editing.is_some() {
-            "Edit data source"
-        } else {
-            "New data source"
-        };
-        let shown = crate::ui::dialog::modal(
-            ctx,
-            "source_editor",
-            icon::DATABASE,
-            title,
-            crate::ui::dialog::W_M,
-            false,
-            |ui| {
-                let label = |ui: &mut egui::Ui, t: &str| {
-                    ui.label(RichText::new(t).color(p.text_dim));
-                };
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(icon::LINK_SIMPLE).color(p.text_faint));
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut e.url)
-                            .hint_text("paste postgres://user:pw@host:5432/db?sslmode=require")
-                            .desired_width(f32::INFINITY),
-                    );
-                    if r.changed() && e.url.trim_end().len() > "postgres://".len() {
-                        // Fill as soon as it parses; a half-typed URL just waits.
-                        if wsp::parse_url(&e.url).is_ok() {
-                            e.apply_url();
-                        }
-                    }
-                    if r.lost_focus() && !e.url.trim().is_empty() {
-                        e.apply_url();
-                    }
-                });
-                if let Some((ok, n)) = &e.note {
-                    ui.label(RichText::new(n).size(FS_SMALL).color(if *ok {
-                        p.text_faint
-                    } else {
-                        p.danger
-                    }));
-                }
-                ui.add_space(S2);
-                egui::Grid::new("source_grid")
-                    .num_columns(2)
-                    .spacing([S3, S2])
-                    .show(ui, |ui| {
-                        label(ui, "Name");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut e.draft.name)
-                                .hint_text("shop-dev")
-                                .desired_width(300.0),
-                        );
-                        ui.end_row();
-                        label(ui, "Group");
-                        let group_before = e.draft.group;
-                        ui.horizontal(|ui| {
-                            for g in Group::ALL {
-                                ui.selectable_value(&mut e.draft.group, g, g.label());
-                            }
-                        });
-                        // X9: a source moved to prod starts read-only.
-                        if e.draft.group != group_before && e.draft.group == Group::Prod {
-                            e.draft.set_access(wsp::AccessMode::ReadOnly);
-                        }
-                        ui.end_row();
-                        label(ui, "Colour");
-                        ui.horizontal(|ui| {
-                            for hex in std::iter::once("").chain(wsp::SWATCHES) {
-                                let c = wsp::parse_hex(hex)
-                                    .map(|[r, g, b]| Color32::from_rgb(r, g, b));
-                                let on = e.draft.color.eq_ignore_ascii_case(hex);
-                                let (rect, r) =
-                                    ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::click());
-                                let fill = c.unwrap_or(src_color(&DataSource {
-                                    color: String::new(),
-                                    ..e.draft.clone()
-                                }));
-                                ui.painter().circle_filled(rect.center(), 7.0, fill);
-                                if on {
-                                    ui.painter().circle_stroke(
-                                        rect.center(),
-                                        8.5,
-                                        egui::Stroke::new(1.5, p.text),
-                                    );
-                                }
-                                let r = r.on_hover_text(if hex.is_empty() {
-                                    "group colour"
-                                } else {
-                                    hex
-                                });
-                                if r.clicked() {
-                                    e.draft.color = hex.to_owned();
-                                }
-                            }
-                            if e.draft.group == Group::Prod {
-                                ui.label(
-                                    RichText::new("prod is always red")
-                                        .size(FS_SMALL)
-                                        .color(p.text_faint),
-                                );
-                            }
-                        });
-                        ui.end_row();
-                        label(ui, "Type");
-                        ui.horizontal(|ui| {
-                            for k in wsp::Kind::ALL {
-                                let text = format!("{}  {}", engine_icon(k), k.label());
-                                if ui.selectable_label(e.draft.kind == k, text).clicked()
-                                    && e.draft.kind != k
-                                {
-                                    // Keep a typed port; swap the engine default.
-                                    if e.port.trim() == e.draft.kind.default_port().to_string() {
-                                        e.port = k.default_port().to_string();
-                                    }
-                                    e.draft.kind = k;
-                                    e.test = TestState::Idle;
-                                }
-                            }
-                        });
-                        ui.end_row();
-                        if e.draft.kind.networked() {
-                            label(ui, "Host");
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut e.draft.host).desired_width(220.0),
-                                );
-                                ui.label(RichText::new("port").color(p.text_dim));
-                                ui.add(egui::TextEdit::singleline(&mut e.port).desired_width(56.0));
-                            });
-                            ui.end_row();
-                            label(ui, "User");
-                            ui.add(egui::TextEdit::singleline(&mut e.draft.user).desired_width(300.0));
-                            ui.end_row();
-                            // X8: where the password comes from (4 ways).
-                            label(ui, "Password");
-                            ui.horizontal(|ui| {
-                                let opts: Vec<(wsp::PwKind, &str, bool, &str)> = wsp::PwKind::ALL
-                                    .iter()
-                                    .map(|&k| {
-                                        let (on, tip) = match k {
-                                            wsp::PwKind::Keychain => (
-                                                persistent,
-                                                if file_backend {
-                                                    "saved in the encrypted master password file on Save (no usable OS keychain)"
-                                                } else {
-                                                    "saved in the OS keychain on Save; the OS may ask once per session when connecting"
-                                                },
-                                            ),
-                                            wsp::PwKind::Ask => (
-                                                true,
-                                                "asked for when connecting (remember for this session optional); nothing is saved",
-                                            ),
-                                            wsp::PwKind::Session => (
-                                                true,
-                                                "kept in memory until DBreak quits; asked for again next start",
-                                            ),
-                                            wsp::PwKind::Command => (
-                                                true,
-                                                "a command prints the password (AWS RDS IAM token, op read, vault …); run on every connect, never saved",
-                                            ),
-                                        };
-                                        (k, k.label(), on, tip)
-                                    })
-                                    .collect();
-                                if w::segmented(ui, &mut e.pw_kind, &opts) {
-                                    e.cmd_test = CmdTest::Idle;
-                                }
-                            });
-                            ui.end_row();
-                            if e.pw_kind == wsp::PwKind::Command {
-                                label(ui, "Command");
-                                ui.add(
-                                    egui::TextEdit::multiline(&mut e.pw_cmd)
-                                        .font(TextStyle::Monospace)
-                                        .desired_rows(2)
-                                        .hint_text("aws rds generate-db-auth-token --hostname %HOSTNAME% --port %PORT% --username %USERNAME% --region ap-southeast-1")
-                                        .desired_width(300.0),
-                                )
-                                .on_hover_text(
-                                    "runs through sh -c (cmd /C on Windows) on every connect; the first line it prints is the password",
-                                );
-                                ui.end_row();
-                                ui.label("");
-                                ui.horizontal(|ui| {
-                                    let running = matches!(e.cmd_test, CmdTest::Running(_));
-                                    if ui
-                                        .add_enabled(
-                                            !running && !e.pw_cmd.trim().is_empty(),
-                                            egui::Button::new(format!("{}  Test", icon::PLAY)),
-                                        )
-                                        .on_hover_text("run it now and show only whether it printed a password")
-                                        .clicked()
-                                    {
-                                        do_cmd_test = true;
-                                    }
-                                    match &e.cmd_test {
-                                        CmdTest::Idle => {}
-                                        CmdTest::Running(_) => {
-                                            ui.spinner();
-                                        }
-                                        CmdTest::Done(Ok(n)) => {
-                                            ui.label(
-                                                RichText::new(format!("ok ({n} chars)"))
-                                                    .color(p.success),
-                                            );
-                                        }
-                                        CmdTest::Done(Err(err)) => {
-                                            ui.label(RichText::new(clip_error(err)).color(p.danger));
-                                        }
-                                    }
-                                });
-                                ui.end_row();
-                                ui.label("");
-                                ui.vertical(|ui| {
-                                    ui.set_max_width(300.0);
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(
-                                                "%HOSTNAME% %PORT% %USERNAME% %DATABASE% are filled in · the first line \
-                                                 printed is the password · 30 s timeout · errors go to Problems · \
-                                                 minimal environment (PATH, HOME): put AWS_PROFILE=… in the command",
-                                            )
-                                            .size(FS_SMALL)
-                                            .color(p.text_faint),
-                                        )
-                                        .wrap(),
-                                    );
-                                });
-                                ui.end_row();
-                            } else {
-                                ui.label("");
-                                let hint = if e.editing.is_some() && !e.password_changed {
-                                    "unchanged (stored)"
-                                } else {
-                                    "password"
-                                };
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut e.password)
-                                            .password(true)
-                                            .hint_text(hint)
-                                            .desired_width(300.0),
-                                    )
-                                    .changed()
-                                {
-                                    e.password_changed = true;
-                                }
-                                ui.end_row();
-                                ui.label("");
-                                ui.label(
-                                    RichText::new(match (&secrets_note, e.pw_kind) {
-                                        (Some(n), _) => n.clone(),
-                                        (None, wsp::PwKind::Keychain) if file_backend => {
-                                            "kept in the encrypted master password file (written on Save), never in workspace.toml".into()
-                                        }
-                                        (None, wsp::PwKind::Keychain) if persistent => {
-                                            "kept in the OS keychain (written on Save), never in workspace.toml".into()
-                                        }
-                                        (None, wsp::PwKind::Ask) => {
-                                            "asked for on connect; a password typed here is kept for this session".into()
-                                        }
-                                        (None, _) => "kept for this session only".into(),
-                                    })
-                                    .size(FS_SMALL)
-                                    .color(if secrets_note.is_some() && persistent {
-                                        p.yolk_text
-                                    } else {
-                                        p.text_faint
-                                    }),
-                                );
-                                ui.end_row();
-                            }
-                            label(ui, "Database");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut e.draft.database).desired_width(300.0),
-                            );
-                            ui.end_row();
-                            label(ui, "SSL");
-                            ui.horizontal(|ui| {
-                                for m in SslMode::ALL {
-                                    ui.selectable_value(&mut e.draft.ssl, m, m.label())
-                                        .on_hover_text(match m {
-                                            SslMode::Disable => "plain TCP",
-                                            SslMode::Prefer => "TLS when the server offers it, certificate not checked",
-                                            SslMode::Require => "TLS or fail, certificate not checked (libpq semantics)",
-                                            SslMode::VerifyFull => "TLS, certificate chain and host name checked against the system trust store",
-                                        });
-                                }
-                            });
-                            ui.end_row();
-                        } else {
-                            label(ui, "File");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut e.draft.path)
-                                    .hint_text(if e.draft.kind == wsp::Kind::Duckdb {
-                                        "~/data/shop.duckdb  or  :memory:"
-                                    } else {
-                                        "~/data/shop.sqlite  or  :memory:"
-                                    })
-                                    .desired_width(300.0),
-                            );
-                            ui.end_row();
-                            ui.label("");
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .button(format!("{}  Choose…", icon::FOLDER_OPEN))
-                                    .on_hover_text("pick an existing database file")
-                                    .clicked()
-                                    && let Some(f) = match e.draft.kind {
-                                        wsp::Kind::Duckdb => rfd::FileDialog::new()
-                                            .add_filter("DuckDB", &["duckdb", "ddb", "db"]),
-                                        _ => rfd::FileDialog::new().add_filter(
-                                            "SQLite",
-                                            &["sqlite", "sqlite3", "db", "db3"],
-                                        ),
-                                    }
-                                    .add_filter("All files", &["*"])
-                                    .pick_file()
-                                {
-                                    e.draft.path = f.to_string_lossy().into_owned();
-                                    if e.draft.name.trim().is_empty() {
-                                        e.draft.name = wsp::file_label(&e.draft.path);
-                                    }
-                                }
-                                if ui
-                                    .button(format!("{}  Create new…", icon::FILE_PLUS))
-                                    .on_hover_text("create an empty database file")
-                                    .clicked()
-                                    && let Some(f) = rfd::FileDialog::new()
-                                        .set_file_name(if e.draft.kind == wsp::Kind::Duckdb {
-                                            "new.duckdb"
-                                        } else {
-                                            "new.sqlite"
-                                        })
-                                        .save_file()
-                                {
-                                    let path = f.to_string_lossy().into_owned();
-                                    e.note = Some(if e.draft.kind == wsp::Kind::Duckdb {
-                                        // DuckDB creates the file when it first opens it.
-                                        (true, format!("{path} is created on Connect"))
-                                    } else {
-                                        match db::sqlite::create_file(&path) {
-                                            Ok(()) => (true, format!("created {path}")),
-                                            Err(err) => (false, err.to_string()),
-                                        }
-                                    });
-                                    e.draft.path = path;
-                                    if e.draft.name.trim().is_empty() {
-                                        e.draft.name = wsp::file_label(&e.draft.path);
-                                    }
-                                }
-                                if ui
-                                    .selectable_label(e.draft.path == ":memory:", "In-memory")
-                                    .on_hover_text(
-                                        "a database that lives while the app runs (shared by its consoles)",
-                                    )
-                                    .clicked()
-                                {
-                                    e.draft.path = ":memory:".into();
-                                }
-                            });
-                            ui.end_row();
-                        }
-                        label(ui, "Pre-connect");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut e.draft.pre_connect)
-                                .hint_text("cloud-sql-proxy my-project:region:db --port 5433")
-                                .desired_width(300.0),
-                        )
-                        .on_hover_text(
-                            "a command \"Open terminal here\" starts first, in the background (a proxy or ssh -L)",
-                        );
-                        ui.end_row();
-                        label(ui, "Access");
-                        ui.vertical(|ui| {
-                            // X9: read-only / read-write / full (docs/SAFETY.md).
-                            let mut mode = e.draft.access();
-                            let opts: Vec<(wsp::AccessMode, &str, bool, &str)> =
-                                wsp::AccessMode::ALL
-                                    .iter()
-                                    .map(|m| (*m, m.label(), true, m.help()))
-                                    .collect();
-                            if w::segmented(ui, &mut mode, &opts) {
-                                e.draft.set_access(mode);
-                            }
-                            ui.label(
-                                RichText::new(mode.help())
-                                    .size(FS_SMALL)
-                                    .color(if mode == wsp::AccessMode::ReadOnly {
-                                        p.danger
-                                    } else {
-                                        p.text_dim
-                                    }),
-                            );
-                            ui.horizontal(|ui| {
-                                if e.draft.group != Group::Prod {
-                                    let mut ask = !e.draft.no_confirm;
-                                    if ui
-                                        .checkbox(&mut ask, "confirm risky writes")
-                                        .on_hover_text(
-                                            "the dialog before deletes, multi-row updates, Truncate / Drop, \
-                                             Commit and linter warnings (UPDATE / DELETE without WHERE always asks)",
-                                        )
-                                        .changed()
-                                    {
-                                        e.draft.no_confirm = !ask;
-                                    }
-                                }
-                                if mode == wsp::AccessMode::Full && e.draft.group != Group::Prod {
-                                    ui.checkbox(
-                                        &mut e.draft.skip_commit_preview,
-                                        "commit grid edits without the preview",
-                                    )
-                                    .on_hover_text(
-                                        "full access only: Submit sends staged edits without listing \
-                                         the statements first (never for prod)",
-                                    );
-                                }
-                            });
-                        });
-                        ui.end_row();
-                        // X9 (4): what the AI assistant / MCP clients see.
-                        label(ui, "AI privacy");
-                        ui.vertical(|ui| {
-                            let mut pv = e.draft.ai_privacy();
-                            let opts: Vec<(wsp::AiPrivacy, &str, bool, &str)> = wsp::AiPrivacy::ALL
-                                .iter()
-                                .map(|m| (*m, m.label(), true, m.help()))
-                                .collect();
-                            if w::segmented(ui, &mut pv, &opts) {
-                                e.draft.ai.privacy = Some(pv);
-                            }
-                            let default = wsp::AiPrivacy::default_for(e.draft.group);
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}{}",
-                                    pv.help(),
-                                    if e.draft.ai.privacy.is_none() {
-                                        format!(" (default for {})", e.draft.group.label().to_lowercase())
-                                    } else if pv == default {
-                                        String::new()
-                                    } else {
-                                        format!(" (default: {})", default.label())
-                                    }
-                                ))
-                                .size(FS_SMALL)
-                                .color(if pv == wsp::AiPrivacy::Nothing {
-                                    p.danger
-                                } else {
-                                    p.text_dim
-                                }),
-                            );
-                        });
-                        ui.end_row();
-                        if e.draft.kind.networked() {
-                            label(ui, "SSH");
-                            ui.checkbox(&mut e.use_ssh, "connect through an SSH tunnel");
-                            ui.end_row();
-                        }
-                        if e.use_ssh && e.draft.kind.networked() {
-                            // X9 (3): which client opens the tunnel.
-                            let have_ssh = dbreak_driver::ssh_system::ssh_program().is_some();
-                            label(ui, "  SSH client");
-                            ui.vertical(|ui| {
-                                let opts = [
-                                    (
-                                        wsp::SshMode::System,
-                                        "system ssh",
-                                        have_ssh || e.ssh.mode == wsp::SshMode::System,
-                                        if have_ssh {
-                                            "the ssh program on PATH: ~/.ssh/config aliases, ProxyJump, \
-                                             the agent and hardware keys work as in a terminal"
-                                        } else {
-                                            "no ssh program on PATH"
-                                        },
-                                    ),
-                                    (
-                                        wsp::SshMode::Builtin,
-                                        "built-in",
-                                        true,
-                                        "DBreak's own client: a key file without passphrase, or the \
-                                         ssh-agent; ~/.ssh/config is not read",
-                                    ),
-                                ];
-                                w::segmented(ui, &mut e.ssh.mode, &opts);
-                                let note = match (e.ssh.mode, have_ssh) {
-                                    (wsp::SshMode::System, true) => {
-                                        "runs ssh -N -L without prompts (BatchMode): a key with a \
-                                         passphrase must be in the agent"
-                                    }
-                                    (wsp::SshMode::System, false) => {
-                                        "no ssh program found on PATH: install OpenSSH or use built-in"
-                                    }
-                                    (wsp::SshMode::Builtin, _) => {
-                                        "host key must be in ~/.ssh/known_hosts"
-                                    }
-                                };
-                                ui.label(
-                                    RichText::new(note).size(FS_SMALL).color(
-                                        if e.ssh.mode == wsp::SshMode::System && !have_ssh {
-                                            p.danger
-                                        } else {
-                                            p.text_faint
-                                        },
-                                    ),
-                                );
-                            });
-                            ui.end_row();
-                            let system = e.ssh.mode == wsp::SshMode::System;
-                            label(ui, "  SSH host");
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut e.ssh.host)
-                                        .hint_text(if system {
-                                            "bastion.example.com or a ~/.ssh/config alias"
-                                        } else {
-                                            "bastion.example.com"
-                                        })
-                                        .desired_width(220.0),
-                                );
-                                ui.label(RichText::new("port").color(p.text_dim));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut e.ssh_port).desired_width(56.0),
-                                );
-                            });
-                            ui.end_row();
-                            label(ui, "  SSH user");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut e.ssh.user)
-                                    .hint_text(if system { "empty: from ~/.ssh/config" } else { "" })
-                                    .desired_width(300.0),
-                            );
-                            ui.end_row();
-                            label(ui, "  Key file");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut e.ssh.key_path)
-                                    .hint_text(if system {
-                                        "empty: ~/.ssh/config and the agent"
-                                    } else {
-                                        "~/.ssh/id_ed25519 — empty: ssh-agent"
-                                    })
-                                    .desired_width(300.0),
-                            );
-                            ui.end_row();
-                            ui.label("");
-                            ui.label(
-                                RichText::new(
-                                    "DB host / port are as seen from the SSH server",
-                                )
-                                .size(FS_SMALL)
-                                .color(p.text_faint),
-                            );
-                            ui.end_row();
-                        }
-                    });
-                ui.add_space(S2);
-                match &e.test {
-                    TestState::Idle => {}
-                    TestState::Running(_) => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(RichText::new("testing…").color(p.text_dim));
-                        });
-                    }
-                    TestState::Done(report) => {
-                        let ok = report.ok();
-                        let (fg, bg) = if ok {
-                            (p.success, p.row_inserted)
-                        } else {
-                            (p.danger, p.danger_bg)
-                        };
-                        w::callout(ui, fg, bg, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                let (ic, head) = match (ok, &report.version, report.failed()) {
-                                    (true, Some(v), _) => {
-                                        (icon::CHECK_CIRCLE, format!("Connected · {v}"))
-                                    }
-                                    (_, _, Some(f)) => {
-                                        (icon::WARNING_CIRCLE, format!("Failed at {}", f.name))
-                                    }
-                                    _ => (icon::CHECK_CIRCLE, "Connected".to_owned()),
-                                };
-                                ui.label(RichText::new(ic).color(fg));
-                                ui.label(RichText::new(head).strong());
-                            });
-                            egui::Grid::new("test-stages")
-                                .num_columns(3)
-                                .spacing([S2, 2.0])
-                                .show(ui, |ui| {
-                                    for st in &report.stages {
-                                        let (ic, c) = match st.result {
-                                            Ok(_) => (icon::CHECK, p.success),
-                                            Err(_) => (icon::X, p.danger),
-                                        };
-                                        ui.label(
-                                            RichText::new(format!("{ic}  {}", st.name)).color(c),
-                                        );
-                                        ui.label(
-                                            RichText::new(format!("{} ms", st.ms))
-                                                .color(p.text_dim)
-                                                .size(FS_SMALL),
-                                        );
-                                        let text = match &st.result {
-                                            Ok(t) => t.clone(),
-                                            Err(e) => clip_error(e),
-                                        };
-                                        ui.label(RichText::new(text).size(FS_SMALL).color(
-                                            if st.result.is_ok() {
-                                                p.text_dim
-                                            } else {
-                                                p.text
-                                            },
-                                        ));
-                                        ui.end_row();
-                                    }
-                                });
-                        });
-                    }
-                }
-                crate::ui::dialog::footer(ui, |ui| {
-                    let testing = matches!(e.test, TestState::Running(_));
-                    if crate::ui::dialog::primary(ui, "Save & connect", true, false).clicked()
-                        || crate::ui::dialog::confirm_key(ui, false)
-                    {
-                        do_save = true;
-                        do_connect = true;
-                    }
-                    if crate::ui::dialog::secondary(ui, "Save").clicked() {
-                        do_save = true;
-                    }
-                    if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
-                        open = false;
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled(
-                                !testing,
-                                egui::Button::new(format!(
-                                    "{}  Test connection",
-                                    icon::PLUGS_CONNECTED
-                                )),
-                            )
-                            .clicked()
-                        {
-                            do_test = true;
-                        }
-                    });
-                });
-            },
-        );
-        if shown.cancel {
-            open = false;
-        }
-        if do_test {
-            self.start_test();
-        }
-        if do_cmd_test {
-            self.start_cmd_test();
-        }
-        if do_save {
-            match self.save_editor() {
-                Ok(si) => {
-                    self.source_editor = None;
-                    if do_connect {
-                        self.connect_source(si);
-                        let id = self.sources[si].ds.id.clone();
-                        let ci = self.active;
-                        if self.consoles[ci].source.is_empty()
-                            || self.src_index(&self.consoles[ci].source).is_none()
-                        {
-                            self.bind_console(ci, &id);
-                        }
-                    }
-                    return;
-                }
-                Err(err) => {
-                    if let Some(e) = self.source_editor.as_mut() {
-                        e.note = Some((false, err));
-                    }
-                }
-            }
-        }
-        if !open {
-            self.source_editor = None;
-        }
-    }
-
-    /// X8: run the editor's password command on a background thread; only
-    /// "ok (n chars)" or the error comes back, never the value.
-    pub(super) fn start_cmd_test(&mut self) {
-        let Some(e) = self.source_editor.as_mut() else {
-            return;
-        };
-        let cmd = e.pw_cmd.trim().to_owned();
-        let vars = crate::secrets::command::Vars {
-            host: e.draft.host.clone(),
-            port: e.port.trim().parse().unwrap_or(e.draft.kind.default_port()),
-            user: e.draft.user.clone(),
-            database: e.draft.database.clone(),
-        };
-        let (tx, rx) = std::sync::mpsc::channel();
-        let ctx = self.ctx.clone();
-        crate::logging::spawn("password-command-test", move || {
-            let r = crate::secrets::command::run(&cmd, &vars, crate::secrets::command::TIMEOUT)
-                .map(|pw| pw.chars().count())
-                .map_err(|err| err.to_string());
-            tx.send(r).log_warn("report the password command test");
-            ctx.request_repaint();
-        });
-        e.cmd_test = CmdTest::Running(rx);
-    }
-
-    /// Run "Test connection" for the editor's draft on a background thread.
-    pub(super) fn start_test(&mut self) {
-        let Some(e) = self.source_editor.as_ref() else {
-            return;
-        };
-        let ds = match e.built() {
-            Ok(d) => d,
-            Err(err) => {
-                if let Some(e) = self.source_editor.as_mut() {
-                    e.test = TestState::Done(db::TestReport {
-                        version: None,
-                        stages: vec![db::TestStage {
-                            name: "settings",
-                            ms: 0,
-                            result: Err(err),
-                        }],
-                    });
-                }
-                return;
-            }
-        };
-        let pw = if e.password_changed {
-            e.password.clone()
-        } else {
-            let id = e.editing.clone().unwrap_or_default();
-            self.src_index(&id)
-                .and_then(|si| self.known_password(si))
-                .unwrap_or_default()
-        };
-        let mut info = ConnectionInfo::from_source(&ds, pw);
-        info.read_only = true;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let ctx = self.ctx.clone();
-        crate::logging::spawn("test-connection", move || {
-            tx.send(db::test_connection_stages(&info))
-                .log_debug("connection test: editor closed");
-            ctx.request_repaint();
-        });
-        if let Some(e) = self.source_editor.as_mut() {
-            e.test = TestState::Running(rx);
-        }
-    }
-
     // ----------------------------------------------------------- explorer
 
     pub(super) fn schema_tree(&mut self, ui: &mut egui::Ui) {
@@ -2440,7 +1662,7 @@ impl DBreakApp {
                 ExplorerAct::Compare(si, schema) => self.open_compare(Some((si, schema))),
                 ExplorerAct::FindUsages(q, name) => self.find_usages(q, name),
                 ExplorerAct::Properties(si) => {
-                    self.props_source = Some(self.sources[si].ds.id.clone());
+                    self.dialogs.props_source = Some(self.sources[si].ds.id.clone());
                 }
                 ExplorerAct::Danger(si, s, n, drop) => self.table_danger(si, &s, &n, drop),
                 ExplorerAct::Ddl(si, s, n) => {

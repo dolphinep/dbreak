@@ -344,10 +344,10 @@ impl DBreakApp {
         name: &str,
         seed: bool,
     ) -> Option<&mut DesignState> {
-        let source = self.erds[vi].source.clone();
+        let source = self.erd.views[vi].source.clone();
         let si = self.src_index(&source)?;
         let engine = self.sources[si].ds.kind;
-        let schema = self.erds[vi]
+        let schema = self.erd.views[vi]
             .scope
             .schema()
             .map(str::to_owned)
@@ -361,7 +361,7 @@ impl DBreakApp {
         let doc = if seed {
             let mut d = Design::from_schema(&name, engine, &schema, &self.sources[si].tables);
             // Cards where the read-only diagram had them, else a grid.
-            let saved = self.erds[vi].positions_of(&schema);
+            let saved = self.erd.views[vi].positions_of(&schema);
             let cols = 4;
             for (k, t) in d.tables.iter_mut().enumerate() {
                 t.pos = saved
@@ -373,7 +373,7 @@ impl DBreakApp {
         } else {
             Design::new(&name, engine, &schema)
         };
-        let v = &mut self.erds[vi];
+        let v = &mut self.erd.views[vi];
         v.design = Some(Box::new(DesignState::new(doc)));
         v.timeline = None;
         v.design_on = true;
@@ -391,16 +391,16 @@ impl DBreakApp {
             ),
             false,
         );
-        self.erds[vi].design.as_deref_mut()
+        self.erd.views[vi].design.as_deref_mut()
     }
 
     /// X3: "Edit in Design mode" on a read-only relation: seed a design
     /// (unless one is open) and open that FK's popover.
     pub(super) fn edit_relation_in_design(&mut self, vi: usize, table: &str, fk: &str) {
-        if self.erds[vi].design.is_none() {
+        if self.erd.views[vi].design.is_none() {
             self.new_design(vi, "", true);
         }
-        let v = &mut self.erds[vi];
+        let v = &mut self.erd.views[vi];
         v.design_on = true;
         v.rel_pop = None;
         let Some(ds) = v.design.as_mut() else {
@@ -428,7 +428,7 @@ impl DBreakApp {
             .and_then(|t| Design::from_json(&t).map_err(|e| e.to_string()))
         {
             Ok(doc) => {
-                let v = &mut self.erds[vi];
+                let v = &mut self.erd.views[vi];
                 let mut ds = DesignState::new(doc);
                 // X4: the .dbml beside it is the source when present.
                 if let Ok(text) = std::fs::read_to_string(dbml_path(&path)) {
@@ -450,7 +450,7 @@ impl DBreakApp {
 
     /// Write the design to the workspace (or, without one, where the user picks).
     fn save_design(&mut self, vi: usize, quiet: bool) {
-        let Some(ds) = self.erds[vi].design.as_mut() else {
+        let Some(ds) = self.erd.views[vi].design.as_mut() else {
             return;
         };
         let body = ds.doc.to_json();
@@ -476,7 +476,7 @@ impl DBreakApp {
         let dbml_path = dbml_path(&path);
         match std::fs::write(&path, body).and_then(|()| std::fs::write(&dbml_path, dbml)) {
             Ok(()) => {
-                if let Some(ds) = self.erds[vi].design.as_mut() {
+                if let Some(ds) = self.erd.views[vi].design.as_mut() {
                     ds.saved_rev = ds.rev;
                 }
                 if !quiet {
@@ -492,8 +492,8 @@ impl DBreakApp {
         if self.ws_dir.is_none() {
             return;
         }
-        for vi in 0..self.erds.len() {
-            let due = self.erds[vi]
+        for vi in 0..self.erd.views.len() {
+            let due = self.erd.views[vi]
                 .design
                 .as_ref()
                 .is_some_and(|d| d.rev != d.saved_rev && now - d.changed_at > 0.8);
@@ -505,9 +505,9 @@ impl DBreakApp {
 
     /// The live schema the design diffs against, and its pending DDL.
     fn refresh_pending(&mut self, vi: usize) {
-        let source = self.erds[vi].source.clone();
+        let source = self.erd.views[vi].source.clone();
         let si = self.src_index(&source);
-        let Some(ds) = self.erds[vi].design.as_mut() else {
+        let Some(ds) = self.erd.views[vi].design.as_mut() else {
             return;
         };
         let (gen_, engine) = match si {
@@ -562,14 +562,14 @@ impl DBreakApp {
 
     /// The canvas + side pane of a view in Design mode.
     pub(super) fn design_body(&mut self, ui: &mut egui::Ui, vi: usize) {
-        if self.erds[vi].design.is_none() {
+        if self.erd.views[vi].design.is_none() {
             self.design_start_page(ui, vi);
             return;
         }
         self.refresh_pending(vi);
         let p = pal(ui);
-        let uid = self.erds[vi].uid;
-        let source = self.erds[vi].source.clone();
+        let uid = self.erd.views[vi].uid;
+        let source = self.erd.views[vi].source.clone();
         let si = self.src_index(&source);
         let src_name = si
             .map(|i| self.sources[i].ds.name.clone())
@@ -596,7 +596,7 @@ impl DBreakApp {
             acts.push(DesignAct::ToggleCode);
         }
 
-        let v = &mut self.erds[vi];
+        let v = &mut self.erd.views[vi];
         let ds = v.design.as_mut().expect("design");
         let before = ds.doc.clone();
         let mut edit_key: Option<egui::Id> = None;
@@ -1020,7 +1020,12 @@ impl DBreakApp {
             }
             DesignAct::Open(name) => self.open_design(vi, &name),
             DesignAct::Save => self.save_design(vi, false),
-            DesignAct::Apply if self.erds[vi].design.as_ref().is_some_and(|d| d.read_only) => {
+            DesignAct::Apply
+                if self.erd.views[vi]
+                    .design
+                    .as_ref()
+                    .is_some_and(|d| d.read_only) =>
+            {
                 self.notify(ToastKind::Info, "go back to HEAD on the timeline to apply");
             }
             DesignAct::Apply => self.apply_design(vi, false),
@@ -1028,23 +1033,23 @@ impl DBreakApp {
             DesignAct::Migrations => self.open_migrations(vi, None),
             DesignAct::ExportMigration => self.open_export_migration(vi),
             DesignAct::Generate => {
-                if let Some(ds) = &self.erds[vi].design {
+                if let Some(ds) = &self.erd.views[vi].design {
                     let doc = ds.doc.clone();
-                    let source = self.erds[vi].source.clone();
+                    let source = self.erd.views[vi].source.clone();
                     self.open_generator_for_design(&doc, source);
                 }
             }
             DesignAct::Snapshot(label) => self.save_snapshot(vi, &label),
             DesignAct::CompareSnapshot(path) => self.compare_snapshot(vi, &path),
             DesignAct::CopyDdl => {
-                if let Some(ds) = &self.erds[vi].design {
+                if let Some(ds) = &self.erd.views[vi].design {
                     let text = ddl_gen::script(&ds.stmts);
                     self.ctx.copy_text(text);
                     self.notify(ToastKind::Success, "Copied the pending DDL");
                 }
             }
             DesignAct::SaveSql => {
-                let Some(ds) = &self.erds[vi].design else {
+                let Some(ds) = &self.erd.views[vi].design else {
                     return;
                 };
                 let text = ddl_gen::script(&ds.stmts);
@@ -1066,13 +1071,13 @@ impl DBreakApp {
             }
             DesignAct::Compare => self.open_compare_design(vi),
             DesignAct::Close => {
-                let v = &mut self.erds[vi];
+                let v = &mut self.erd.views[vi];
                 v.design = None;
                 v.canvas.selected.clear();
                 v.canvas.fit_pending = true;
             }
             DesignAct::ToggleCode => {
-                let v = &mut self.erds[vi];
+                let v = &mut self.erd.views[vi];
                 v.code_on = !v.code_on;
                 if v.code_on
                     && let Some(ds) = v.design.as_mut()
@@ -1083,7 +1088,7 @@ impl DBreakApp {
             }
             DesignAct::ImportDbml(path) => self.import_dbml(vi, path),
             DesignAct::ExportDbml => {
-                let Some(ds) = &self.erds[vi].design else {
+                let Some(ds) = &self.erd.views[vi].design else {
                     return;
                 };
                 let text = design_dbml(ds);
@@ -1093,20 +1098,20 @@ impl DBreakApp {
                 }
             }
             DesignAct::CopyDbml => {
-                if let Some(ds) = &self.erds[vi].design {
+                if let Some(ds) = &self.erd.views[vi].design {
                     self.ctx.copy_text(design_dbml(ds));
                     self.notify(ToastKind::Success, "Copied the design as DBML");
                 }
             }
             DesignAct::CopyMermaid => {
-                if let Some(ds) = &self.erds[vi].design {
+                if let Some(ds) = &self.erd.views[vi].design {
                     self.ctx
                         .copy_text(crate::erd::dbml::mermaid::mermaid(&ds.doc));
                     self.notify(ToastKind::Success, "Copied a Mermaid erDiagram");
                 }
             }
             DesignAct::SaveMermaid => {
-                let Some(ds) = &self.erds[vi].design else {
+                let Some(ds) = &self.erd.views[vi].design else {
                     return;
                 };
                 let text = crate::erd::dbml::mermaid::mermaid(&ds.doc);
@@ -1156,7 +1161,7 @@ impl DBreakApp {
                 return;
             }
         };
-        if self.erds[vi].design.is_none() {
+        if self.erd.views[vi].design.is_none() {
             let name = path
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -1164,7 +1169,7 @@ impl DBreakApp {
             self.new_design(vi, &name, false);
         }
         let now = self.ctx.input(|i| i.time);
-        let v = &mut self.erds[vi];
+        let v = &mut self.erd.views[vi];
         let Some(ds) = v.design.as_mut() else {
             return;
         };
@@ -1194,11 +1199,11 @@ impl DBreakApp {
 
     /// Apply pressed (or confirmed): prod guard, confirmation, then the request.
     pub(super) fn apply_design(&mut self, vi: usize, confirmed: bool) {
-        let source = self.erds[vi].source.clone();
+        let source = self.erd.views[vi].source.clone();
         let Some(si) = self.src_index(&source) else {
             return;
         };
-        let Some(ds) = self.erds[vi].design.as_ref() else {
+        let Some(ds) = self.erd.views[vi].design.as_ref() else {
             return;
         };
         let statements = ds.runnable();
@@ -1221,7 +1226,7 @@ impl DBreakApp {
                 "Refused: {} {why}. Allow writes first (palette: Allow writes for 10 minutes…).",
                 src.ds.name
             );
-            if let Some(ds) = self.erds[vi].design.as_mut() {
+            if let Some(ds) = self.erd.views[vi].design.as_mut() {
                 ds.error = Some(msg.clone());
             }
             self.log(msg, false);
@@ -1253,9 +1258,9 @@ impl DBreakApp {
                     if notes == 1 { "is" } else { "are" }
                 ));
             }
-            self.confirm = Some(Confirm {
+            self.dialogs.confirm = Some(Confirm {
                 what: confirm::ConfirmWhat::ApplyDesign {
-                    erd: self.erds[vi].uid,
+                    erd: self.erd.views[vi].uid,
                 },
                 title: "Apply the design?".into(),
                 reason,
@@ -1280,7 +1285,7 @@ impl DBreakApp {
         self.log(
             format!(
                 "> apply design {} ({} statements)",
-                self.erds[vi]
+                self.erd.views[vi]
                     .design
                     .as_ref()
                     .map(|d| d.doc.name.clone())
@@ -1289,7 +1294,7 @@ impl DBreakApp {
             ),
             false,
         );
-        if let Some(ds) = self.erds[vi].design.as_mut() {
+        if let Some(ds) = self.erd.views[vi].design.as_mut() {
             ds.applying = Some(id);
             ds.error = None;
         }
@@ -1314,14 +1319,15 @@ impl DBreakApp {
             return;
         };
         let Some(vi) = self
-            .erds
+            .erd
+            .views
             .iter()
             .position(|v| v.design.as_ref().is_some_and(|d| d.applying == Some(id)))
         else {
             return;
         };
-        let source = self.erds[vi].source.clone();
-        let Some(ds) = self.erds[vi].design.as_mut() else {
+        let source = self.erd.views[vi].source.clone();
+        let Some(ds) = self.erd.views[vi].design.as_mut() else {
             return;
         };
         ds.applying = None;
@@ -1356,7 +1362,7 @@ impl DBreakApp {
     fn design_start_page(&mut self, ui: &mut egui::Ui, vi: usize) {
         let p = pal(ui);
         let saved = list_designs(self.ws_dir.as_deref());
-        let source = self.erds[vi].source.clone();
+        let source = self.erd.views[vi].source.clone();
         let si = self.src_index(&source);
         let has_tables = si.is_some_and(|i| !self.sources[i].tables.is_empty());
         let id = ui.scope_id().with("design_new_name");
@@ -1479,10 +1485,10 @@ impl DBreakApp {
                 self.demo_state = DemoStep::Step(1);
             }
             DemoStep::Step(1) => {
-                let Some(vi) = self.erds.len().checked_sub(1) else {
+                let Some(vi) = self.erd.views.len().checked_sub(1) else {
                     return;
                 };
-                if !self.erds[vi].settled() {
+                if !self.erd.views[vi].settled() {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     return;
                 }
@@ -1520,7 +1526,7 @@ impl DBreakApp {
                         });
                     }
                     if nm {
-                        self.erds[vi].collapse_nm = true;
+                        self.erd.views[vi].collapse_nm = true;
                     }
                 } else if mode == "design-groups" {
                     // X4: two table groups, a sticky note, an enum node
@@ -1528,7 +1534,7 @@ impl DBreakApp {
                     if let Some(ds) = self.new_design(vi, "shop", true) {
                         demo_groups(ds);
                     }
-                    self.erds[vi].side = false;
+                    self.erd.views[vi].side = false;
                 } else if mode == "design-code" {
                     // X4: the code pane beside the diagram, caret in
                     // `orders`, one broken line further down.
@@ -1555,7 +1561,7 @@ impl DBreakApp {
                     ds.code = Some(cp);
                     self.tool_collapse = Some(Some(false));
                     self.focus_tool = Some(Tab::Problems);
-                    let v = &mut self.erds[vi];
+                    let v = &mut self.erd.views[vi];
                     v.side = false;
                     v.code_on = true;
                     if let Some(i) = selected {
@@ -1569,17 +1575,17 @@ impl DBreakApp {
                         .unwrap_or_else(|| "demo/migrations/golang-migrate".into());
                     self.open_migrations(vi, Some(std::path::PathBuf::from(folder)));
                     if mode == "migrations" {
-                        if let Some(d) = self.migrations_dlg.as_mut() {
+                        if let Some(d) = self.dialogs.migrations_dlg.as_mut() {
                             d.select(3);
                         }
-                        self.erds[vi].frames = 0;
+                        self.erd.views[vi].frames = 0;
                         self.demo_state = DemoStep::Step(5);
                         return;
                     }
-                    if let Some(d) = self.migrations_dlg.take() {
+                    if let Some(d) = self.dialogs.migrations_dlg.take() {
                         self.open_timeline(d);
                     }
-                    let v = &mut self.erds[vi];
+                    let v = &mut self.erd.views[vi];
                     if mode == "export-migration" {
                         // X5: HEAD edited (a column added), Export open.
                         if let Some(ds) = v.design.as_mut()
@@ -1591,10 +1597,10 @@ impl DBreakApp {
                             col.ty = PType::Varchar(40);
                         }
                         self.open_export_migration(vi);
-                        if let Some(d) = self.export_mig_dlg.as_mut() {
+                        if let Some(d) = self.dialogs.export_mig_dlg.as_mut() {
                             d.set_name("add_coupon_code");
                         }
-                        self.erds[vi].side = false;
+                        self.erd.views[vi].side = false;
                     } else {
                         migrations::goto(v, 4);
                         v.side = false;
@@ -1619,7 +1625,7 @@ impl DBreakApp {
                         selected = doc.index_of(tid);
                     }
                     if let Some(i) = selected {
-                        self.erds[vi].canvas.selected = BTreeSet::from([i]);
+                        self.erd.views[vi].canvas.selected = BTreeSet::from([i]);
                     }
                 } else {
                     let Some(ds) = self.new_design(vi, "bakery", false) else {
@@ -1628,19 +1634,19 @@ impl DBreakApp {
                     demo_bakery(&mut ds.doc);
                     let breads = ds.doc.table_named("breads").map(|t| t.id);
                     if let Some(i) = breads.and_then(|id| ds.doc.index_of(id)) {
-                        self.erds[vi].canvas.selected = BTreeSet::from([i]);
+                        self.erd.views[vi].canvas.selected = BTreeSet::from([i]);
                     }
                 }
-                self.erds[vi].canvas.fit_pending = true;
+                self.erd.views[vi].canvas.fit_pending = true;
                 self.demo_state = DemoStep::Step(2);
             }
             DemoStep::Step(2) => {
-                let ready = self.erds.last().is_some_and(|v| {
+                let ready = self.erd.views.last().is_some_and(|v| {
                     !v.canvas.fit_pending && v.design.as_ref().is_some_and(|d| d.frames > 6)
                 });
                 if ready && (mode == "design-relation" || mode == "design-nm") {
                     // Zoom onto the popover's line so the shot reads.
-                    let v = self.erds.last_mut().expect("erd");
+                    let v = self.erd.views.last_mut().expect("erd");
                     let ds = v.design.as_mut().expect("design");
                     let target = ds.pop.as_ref().map(|p| p.target);
                     let rel = ds.model.relations.iter().find(|r| match target {
@@ -1663,7 +1669,7 @@ impl DBreakApp {
                     self.demo_state = DemoStep::Step(4);
                 } else if ready && mode == "design-groups" {
                     // Close enough to read the cards, nodes and labels.
-                    let v = self.erds.last_mut().expect("erd");
+                    let v = self.erd.views.last_mut().expect("erd");
                     v.canvas.zoom = 0.6;
                     v.canvas.center_on(Pos2::new(700.0, 380.0));
                     if let Some(ds) = v.design.as_mut() {
@@ -1678,7 +1684,7 @@ impl DBreakApp {
             }
             DemoStep::Step(5) => {
                 // The migrations window: a few frames to lay out.
-                if self.erds.last().is_some_and(|v| v.frames > 8) {
+                if self.erd.views.last().is_some_and(|v| v.frames > 8) {
                     self.demo_state = DemoStep::Ready;
                 } else {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -1686,7 +1692,8 @@ impl DBreakApp {
             }
             DemoStep::Step(4) => {
                 if self
-                    .erds
+                    .erd
+                    .views
                     .last()
                     .and_then(|v| v.design.as_ref())
                     .is_some_and(|d| d.frames > 6)

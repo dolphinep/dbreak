@@ -203,7 +203,7 @@ impl DBreakApp {
             }
             None => kind.login_command().to_owned(),
         };
-        let before = self.terms.len();
+        let before = self.term.tabs.len();
         self.spawn_term(termview::TermSpec {
             label: format!("{} login", kind.label()),
             cwd: self.terminal_dir(),
@@ -213,8 +213,8 @@ impl DBreakApp {
             args: None,
             prod: false,
         });
-        if self.terms.len() > before
-            && let Some(t) = self.terms.last()
+        if self.term.tabs.len() > before
+            && let Some(t) = self.term.tabs.last()
         {
             // Typed, not run: the user presses Enter and logs in with the
             // CLI itself. DBreak never sees what happens there.

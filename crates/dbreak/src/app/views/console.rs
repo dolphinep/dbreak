@@ -65,6 +65,18 @@ impl ConsoleBar {
     }
 }
 
+/// What `editor_pre_keys` took before the TextEdit ran.
+struct EditorKeys {
+    /// The completion popup was asked for (⌃Space or the demo).
+    forced: bool,
+    /// A completion item was accepted this frame.
+    accepted: bool,
+    /// The "complete" demo keeps the popup open.
+    demo_forced: bool,
+    /// ⌘-click: the selection before the click, to keep as an extra caret.
+    click_old: Option<crate::editing::Sel>,
+}
+
 impl DBreakApp {
     pub(super) fn param_window(&mut self, ctx: &egui::Context) {
         let Some(statements) = self.param_prompt.clone() else {
@@ -147,7 +159,6 @@ impl DBreakApp {
     /// completion popup), the chain error prompt and results-in-editor.
     /// Returns true while its editor has keyboard focus.
     pub(super) fn console_view(&mut self, ui: &mut egui::Ui) -> bool {
-        let p = pal(ui);
         let uid = self.consoles[self.active].uid;
         // W4a: a console on a guarded source is tinted (and gets a border).
         let tint = self.readonly_tint(self.active);
@@ -158,6 +169,35 @@ impl DBreakApp {
                 t.gamma_multiply(if ui.visuals().dark_mode { 0.07 } else { 0.06 }),
             );
         }
+        self.console_toolbar(ui, uid);
+        let editor_id = editor::editor_id(uid);
+        let keys = self.editor_pre_keys(ui, editor_id);
+        let (inline_panel, editor_h) = self.editor_height(ui);
+        let output = self.editor_area(ui, uid, editor_id, editor_h);
+        let (has_focus, caret_rect) = self.after_editor(ui, &output, keys.click_old);
+        self.console_panels(ui, inline_panel);
+        self.completion_pass(ui, &output, editor_id, has_focus, &keys, caret_rect);
+        if let Some(at) = self.consoles[self.active].caret_rect {
+            let ctx = ui.ctx().clone();
+            self.rename_popup(&ctx, at);
+            self.recent_popup(&ctx, at);
+            self.inline_popup(&ctx, at);
+        }
+        if let Some(t) = tint {
+            let r = ui.max_rect();
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(r.left_top(), egui::pos2(r.left() + 3.0, r.bottom())),
+                0.0,
+                t,
+            );
+        }
+        has_focus
+    }
+
+    /// The console toolbar row (X11: fits its leaf at any width) and the
+    /// line under it; its actions are applied at once.
+    fn console_toolbar(&mut self, ui: &mut egui::Ui, uid: u64) {
+        let p = pal(ui);
         let mut acts: Vec<ConsoleAction> = Vec::new();
         egui::Frame::new()
             .fill(p.bg)
@@ -333,7 +373,12 @@ impl DBreakApp {
         for a in acts {
             self.apply_console(ui.ctx(), a);
         }
-        let editor_id = editor::editor_id(uid);
+    }
+
+    /// Keys taken before the TextEdit sees them: snippet expansion, the
+    /// completion popup, Tab stops, editor commands, extra carets and the
+    /// ⌘-click / plain click bookkeeping.
+    fn editor_pre_keys(&mut self, ui: &mut egui::Ui, editor_id: egui::Id) -> EditorKeys {
         // Snippets win over the completion popup when the word is an abbreviation.
         if ui.memory(|m| m.has_focus(editor_id)) && self.try_expand_snippet(ui.ctx()) {
             ui.ctx().request_repaint();
@@ -422,7 +467,17 @@ impl DBreakApp {
             self.consoles[self.active].carets.clear();
             self.consoles[self.active].stops.clear();
         }
+        EditorKeys {
+            forced,
+            accepted,
+            demo_forced,
+            click_old,
+        }
+    }
 
+    /// Whether the Results panel sits under the editor (W1b inline
+    /// placement), and the editor's height.
+    fn editor_height(&self, ui: &mut egui::Ui) -> (bool, f32) {
         // Editor height: all of the tab, minus the chain prompt; a third of it
         // when results are shown underneath.
         let reserve = if self.consoles[self.active].chain_error.is_some() {
@@ -452,6 +507,20 @@ impl DBreakApp {
         } else {
             (avail - reserve).max(80.0)
         };
+        (inline_panel, editor_h)
+    }
+
+    /// The editor itself: the Find in files jump, the text widget with its
+    /// gutter, the run-statement tint, line numbers, parse-check marks and
+    /// the extra carets.
+    fn editor_area(
+        &mut self,
+        ui: &mut egui::Ui,
+        uid: u64,
+        editor_id: egui::Id,
+        editor_h: f32,
+    ) -> egui::text_edit::TextEditOutput {
+        let p = pal(ui);
         // W2c: Find in files put the caret on a match: select it, focus.
         let goto = self.consoles[self.active].goto.take();
         if let Some(g) = &goto {
@@ -477,7 +546,7 @@ impl DBreakApp {
             job.wrap.max_width = wrap_width;
             ui.fonts_mut(|f| f.layout_job(job))
         };
-        let output = egui::ScrollArea::vertical()
+        egui::ScrollArea::vertical()
             .id_salt(("editor_scroll", uid))
             .max_height(editor_h)
             .auto_shrink([false, true])
@@ -585,7 +654,17 @@ impl DBreakApp {
                 editor::paint_extras(ui, &out, &c.editor, &carets, &marks, p);
                 out
             })
-            .inner;
+            .inner
+    }
+
+    /// After the widget: the caret and editor rects, the ⌘-click caret,
+    /// Run at caret. Returns (has focus, the caret rect).
+    fn after_editor(
+        &mut self,
+        ui: &mut egui::Ui,
+        output: &egui::text_edit::TextEditOutput,
+        click_old: Option<crate::editing::Sel>,
+    ) -> (bool, Option<egui::Rect>) {
         let mut caret_rect: Option<egui::Rect> = None;
         if let Some(range) = output.cursor_range {
             let chars = range.as_sorted_char_range();
@@ -615,7 +694,12 @@ impl DBreakApp {
         if wants_run {
             self.apply_console(ui.ctx(), ConsoleAction::RunAtCaret);
         }
+        (has_focus, caret_rect)
+    }
 
+    /// The panels under the editor: prod guard, chain error, results in
+    /// editor, and the inline Results panel.
+    fn console_panels(&mut self, ui: &mut egui::Ui, inline_panel: bool) {
         egui::Frame::new()
             .inner_margin(Margin::symmetric(S2 as i8, 0))
             .show(ui, |ui| {
@@ -629,7 +713,25 @@ impl DBreakApp {
             ui.separator();
             self.results_panel(ui);
         }
+    }
 
+    /// Completion: recompute the candidates when the user typed, then the
+    /// popup itself.
+    fn completion_pass(
+        &mut self,
+        ui: &mut egui::Ui,
+        output: &egui::text_edit::TextEditOutput,
+        editor_id: egui::Id,
+        has_focus: bool,
+        keys: &EditorKeys,
+        caret_rect: Option<egui::Rect>,
+    ) {
+        let EditorKeys {
+            forced,
+            accepted,
+            demo_forced,
+            ..
+        } = *keys;
         // Recompute candidates when the user typed (text or caret changed).
         let caret = self.consoles[self.active]
             .cursor
@@ -639,9 +741,9 @@ impl DBreakApp {
         let now = (self.consoles[self.active].editor.len(), caret);
         let typed = output.response.changed();
         // Common values arrived for an open popup: rebuild it.
-        let refresh = self.value_gen != self.value_gen_seen
+        let refresh = self.values.generation != self.values.generation_seen
             && self.consoles[self.active].completion.is_some();
-        self.value_gen_seen = self.value_gen;
+        self.values.generation_seen = self.values.generation;
         let mut value_target = None;
         // A focus request lands next frame; the demo's forced popup counts as focused.
         if (has_focus || demo_forced)
@@ -660,7 +762,7 @@ impl DBreakApp {
                     .map(|si| &self.sources[si].enums)
                     .unwrap_or(&empty);
                 let source = &self.consoles[self.active].source;
-                let cache = &self.value_cache;
+                let cache = &self.values.cache;
                 let values = |s: &str, t: &str, c: &str| {
                     cache
                         .get(&(source.clone(), s.to_owned(), t.to_owned(), c.to_owned()))
@@ -673,7 +775,7 @@ impl DBreakApp {
                     keywords: self.dialect().keywords(),
                     flavor: self.flavor(self.active),
                     values: &values,
-                    recent: &self.recent_completions,
+                    recent: &self.values.recent,
                 };
                 let text = &self.consoles[self.active].editor;
                 let snips = crate::snippets::items(
@@ -720,21 +822,6 @@ impl DBreakApp {
                 ctx.memory_mut(|m| m.request_focus(editor_id));
             }
         }
-        if let Some(at) = self.consoles[self.active].caret_rect {
-            let ctx = ui.ctx().clone();
-            self.rename_popup(&ctx, at);
-            self.recent_popup(&ctx, at);
-            self.inline_popup(&ctx, at);
-        }
-        if let Some(t) = tint {
-            let r = ui.max_rect();
-            ui.painter().rect_filled(
-                egui::Rect::from_min_max(r.left_top(), egui::pos2(r.left() + 3.0, r.bottom())),
-                0.0,
-                t,
-            );
-        }
-        has_focus
     }
 
     /// Write the accepted item over the word being typed; its placeholders
@@ -807,9 +894,9 @@ impl DBreakApp {
     }
 
     pub(super) fn accept_completion(&mut self, ctx: &egui::Context, item: &complete::Candidate) {
-        self.recent_completions.retain(|l| *l != item.label);
-        self.recent_completions.insert(0, item.label.clone());
-        self.recent_completions.truncate(20);
+        self.values.recent.retain(|l| *l != item.label);
+        self.values.recent.insert(0, item.label.clone());
+        self.values.recent.truncate(20);
         let ci = self.active;
         let c = &mut self.consoles[ci];
         let caret = c

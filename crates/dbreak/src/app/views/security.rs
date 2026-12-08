@@ -274,7 +274,7 @@ impl DBreakApp {
             .first()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
-        self.conn_import = Some(ConnImport {
+        self.dialogs.conn_import = Some(ConnImport {
             app,
             path,
             rows: Vec::new(),
@@ -282,6 +282,7 @@ impl DBreakApp {
             found,
         });
         if self
+            .dialogs
             .conn_import
             .as_ref()
             .is_some_and(|c| !c.path.is_empty())
@@ -293,7 +294,7 @@ impl DBreakApp {
     /// Parse the chosen file into the preview (reads that file only).
     pub(super) fn load_conn_import(&mut self) {
         let existing: Vec<DataSource> = self.sources.iter().map(|s| s.ds.clone()).collect();
-        let Some(c) = self.conn_import.as_mut() else {
+        let Some(c) = self.dialogs.conn_import.as_mut() else {
             return;
         };
         c.rows.clear();
@@ -317,7 +318,7 @@ impl DBreakApp {
     }
 
     fn do_conn_import(&mut self) {
-        let Some(c) = self.conn_import.take() else {
+        let Some(c) = self.dialogs.conn_import.take() else {
             return;
         };
         let mut names = Vec::new();
@@ -344,7 +345,7 @@ impl DBreakApp {
     }
 
     pub(super) fn conn_import_window(&mut self, ctx: &egui::Context) {
-        if self.conn_import.is_none() {
+        if self.dialogs.conn_import.is_none() {
             return;
         }
         let p = crate::ui::tokens::pal_ctx(ctx);
@@ -352,7 +353,7 @@ impl DBreakApp {
         let mut load = false;
         let mut import = false;
         let mut switch: Option<ImportApp> = None;
-        let Some(c) = self.conn_import.as_mut() else {
+        let Some(c) = self.dialogs.conn_import.as_mut() else {
             return;
         };
         let shown = crate::ui::dialog::modal(
@@ -483,7 +484,7 @@ impl DBreakApp {
             },
         );
         if shown.cancel || close {
-            self.conn_import = None;
+            self.dialogs.conn_import = None;
             return;
         }
         if let Some(a) = switch {

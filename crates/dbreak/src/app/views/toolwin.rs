@@ -222,7 +222,8 @@ impl DBreakApp {
     /// X4: problems of the DBML code panes: (tab uid, design name, line,
     /// problem).
     pub(super) fn dbml_problems(&self) -> Vec<(u64, String, usize, crate::erd::dbml::Problem)> {
-        self.erds
+        self.erd
+            .views
             .iter()
             .filter(|v| v.design_on)
             .filter_map(|v| v.design.as_ref().map(|d| (v.uid, d)))
@@ -244,7 +245,8 @@ impl DBreakApp {
     /// X3: design lint of every ERD tab in Design mode: (tab uid, design
     /// name, finding).
     pub(super) fn design_issues(&self) -> Vec<(u64, String, crate::erd::design::Issue)> {
-        self.erds
+        self.erd
+            .views
             .iter()
             .filter(|v| v.design_on)
             .filter_map(|v| v.design.as_ref().map(|d| (v.uid, d)))
@@ -373,8 +375,8 @@ impl DBreakApp {
             self.goto_design_issue(uid, &x);
         }
         if let Some((uid, span)) = goto_code {
-            self.focus_erd = Some(uid);
-            if let Some(v) = self.erds.iter_mut().find(|v| v.uid == uid) {
+            self.erd.focus = Some(uid);
+            if let Some(v) = self.erd.views.iter_mut().find(|v| v.uid == uid) {
                 v.code_on = true;
                 if let Some(cp) = v.design.as_mut().and_then(|d| d.code.as_mut()) {
                     cp.goto = Some((span, true));
@@ -385,10 +387,10 @@ impl DBreakApp {
 
     /// X3: show the table / relation a design finding is about.
     fn goto_design_issue(&mut self, uid: u64, x: &crate::erd::design::Issue) {
-        let Some(v) = self.erds.iter_mut().find(|v| v.uid == uid) else {
+        let Some(v) = self.erd.views.iter_mut().find(|v| v.uid == uid) else {
             return;
         };
-        self.focus_erd = Some(uid);
+        self.erd.focus = Some(uid);
         let Some(ds) = v.design.as_mut() else {
             return;
         };

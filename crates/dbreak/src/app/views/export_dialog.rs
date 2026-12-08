@@ -204,7 +204,7 @@ impl DBreakApp {
     }
 
     pub(super) fn open_export_dialog(&mut self, result: u64) {
-        self.export_dlg = Some(ExportDialog::new(result));
+        self.dialogs.export_dlg = Some(ExportDialog::new(result));
     }
 
     /// Native "save as" starting in the remembered export folder; the folder
@@ -233,14 +233,14 @@ impl DBreakApp {
     }
 
     pub(super) fn export_window(&mut self, ctx: &egui::Context) {
-        let Some(uid) = self.export_dlg.as_ref().map(|d| d.result) else {
+        let Some(uid) = self.dialogs.export_dlg.as_ref().map(|d| d.result) else {
             return;
         };
         let Some((ci, ti)) = self.find_result(uid) else {
-            self.export_dlg = None;
+            self.dialogs.export_dlg = None;
             return;
         };
-        let Some(dlg) = self.export_dlg.as_mut() else {
+        let Some(dlg) = self.dialogs.export_dlg.as_mut() else {
             return;
         };
         let t = &self.consoles[ci].tabs[ti];
@@ -487,14 +487,14 @@ impl DBreakApp {
         let Some(go) = go else {
             return;
         };
-        let Some(mut dlg) = self.export_dlg.take() else {
+        let Some(mut dlg) = self.dialogs.export_dlg.take() else {
             return;
         };
         let downloads = match go {
             Go::Close => return,
             Go::Back => {
                 dlg.ask = None;
-                self.export_dlg = Some(dlg);
+                self.dialogs.export_dlg = Some(dlg);
                 return;
             }
             Go::Confirmed => dlg.ask.as_ref().is_some_and(|a| a.downloads),
@@ -511,7 +511,7 @@ impl DBreakApp {
             .is_some_and(|pg| !pg.precise);
         if dlg.scope == Scope::Whole && to_file && more && !matches!(go, Go::Confirmed) {
             self.begin_export_ask(ci, ti, &mut dlg, &format, downloads);
-            self.export_dlg = Some(dlg);
+            self.dialogs.export_dlg = Some(dlg);
             return;
         }
         let estimate = dlg.ask.as_ref().and_then(|a| a.estimate.flatten());
@@ -528,7 +528,7 @@ impl DBreakApp {
                     Some(p) => Some(p),
                     None => {
                         // Cancelled the native dialog: keep the window open.
-                        self.export_dlg = Some(dlg);
+                        self.dialogs.export_dlg = Some(dlg);
                         return;
                     }
                 }

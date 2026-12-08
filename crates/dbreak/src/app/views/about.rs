@@ -8,7 +8,7 @@ use crate::ui::tokens::{FS_HEADING, S4};
 
 impl DBreakApp {
     pub(super) fn about_window(&mut self, ctx: &egui::Context) {
-        if !self.about_open {
+        if !self.dialogs.about_open {
             return;
         }
         let p = crate::ui::tokens::pal_ctx(ctx);
@@ -72,7 +72,7 @@ impl DBreakApp {
             },
         );
         if done || shown.cancel {
-            self.about_open = false;
+            self.dialogs.about_open = false;
         }
     }
 }

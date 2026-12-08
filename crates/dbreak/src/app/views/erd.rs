@@ -357,7 +357,8 @@ impl DBreakApp {
         select: Option<String>,
     ) {
         if let Some(v) = self
-            .erds
+            .erd
+            .views
             .iter_mut()
             .find(|v| v.source == source && v.scope == scope)
         {
@@ -366,7 +367,7 @@ impl DBreakApp {
                 v.pending_select = Some(s);
                 v.built = 0;
             }
-            self.focus_erd = Some(v.uid);
+            self.erd.focus = Some(v.uid);
             return;
         }
         let saved = self
@@ -379,7 +380,7 @@ impl DBreakApp {
             })
             .unwrap_or_default();
         let uid = shell::new_uid();
-        self.erds.push(ErdView {
+        self.erd.views.push(ErdView {
             uid,
             source: source.to_owned(),
             scope,
@@ -404,7 +405,7 @@ impl DBreakApp {
             path_sql: None,
             timeline: None,
         });
-        self.focus_erd = Some(uid);
+        self.erd.focus = Some(uid);
         if let Some(si) = self.src_index(source)
             && self.sources[si].connected.is_none()
             && !self.sources[si].connecting
@@ -429,14 +430,14 @@ impl DBreakApp {
     }
 
     pub(super) fn find_erd(&self, uid: u64) -> Option<usize> {
-        self.erds.iter().position(|v| v.uid == uid)
+        self.erd.views.iter().position(|v| v.uid == uid)
     }
 
     fn save_erd_positions(&mut self, vi: usize) {
         let Some(ws) = self.ws_dir.clone() else {
             return;
         };
-        let v = &mut self.erds[vi];
+        let v = &mut self.erd.views[vi];
         let pos = v.positions();
         v.saved = pos.clone();
         let mut file = read_positions(&ws, &v.source);
@@ -462,7 +463,7 @@ impl DBreakApp {
     /// other exports, with a toast. Returns the SVG path.
     pub(super) fn export_erd(&mut self, vi: usize, png: bool) -> Option<std::path::PathBuf> {
         let p = crate::ui::tokens::active();
-        let v = &self.erds[vi];
+        let v = &self.erd.views[vi];
         let svg = v.svg(p);
         let name = v.file_name();
         // W1a: the same destination picker as the Export window.
@@ -484,7 +485,7 @@ impl DBreakApp {
                 let _ = tx.send(r);
                 ctx.request_repaint();
             });
-            self.erd_png = Some(rx);
+            self.erd.png = Some(rx);
             self.notify(ToastKind::Info, "rendering PNG…");
             None
         } else {
@@ -504,7 +505,7 @@ impl DBreakApp {
 
     /// Every frame: rebuild views whose schema changed, finish PNG jobs.
     pub(super) fn tick_erds(&mut self) {
-        for v in &mut self.erds {
+        for v in &mut self.erd.views {
             let Some(si) = self.sources.iter().position(|s| s.ds.id == v.source) else {
                 continue;
             };
@@ -513,10 +514,10 @@ impl DBreakApp {
                 v.rebuild(&s.tables, s.schema_gen);
             }
         }
-        if let Some(rx) = &self.erd_png
+        if let Some(rx) = &self.erd.png
             && let Ok(r) = rx.try_recv()
         {
-            self.erd_png = None;
+            self.erd.png = None;
             match r {
                 Ok(path) => self.notify(ToastKind::Success, format!("Saved {}", home_label(&path))),
                 Err(e) => self.notify(ToastKind::Error, format!("PNG not saved: {e}")),
@@ -531,7 +532,7 @@ impl DBreakApp {
         };
         let p = pal(ui);
         let mut acts: Vec<ErdAct> = Vec::new();
-        let si = self.src_index(&self.erds[vi].source);
+        let si = self.src_index(&self.erd.views[vi].source);
         let targets = Targets {
             sources: self
                 .sources
@@ -550,15 +551,15 @@ impl DBreakApp {
                 })
                 .unwrap_or_default(),
             designs: design::list_designs(self.ws_dir.as_deref()),
-            snapshots: match (&self.erds[vi].design, &self.ws_dir) {
-                (Some(ds), Some(ws)) if self.erds[vi].design_on => {
+            snapshots: match (&self.erd.views[vi].design, &self.ws_dir) {
+                (Some(ds), Some(ws)) if self.erd.views[vi].design_on => {
                     migrations::list_snapshots(ws, &ds.doc.name)
                 }
                 _ => Vec::new(),
             },
         };
-        if self.erds[vi].present.is_none() {
-            let v = &mut self.erds[vi];
+        if self.erd.views[vi].present.is_none() {
+            let v = &mut self.erd.views[vi];
             Frame::new()
                 .fill(p.surface)
                 .inner_margin(Margin::symmetric(S2 as i8, 4))
@@ -568,7 +569,7 @@ impl DBreakApp {
             w::empty_state(ui, icon::PLUGS, "Data source gone", "It was deleted.", &[]);
             return;
         };
-        self.erds[vi].canvas.design = self.erds[vi].design_on;
+        self.erd.views[vi].canvas.design = self.erd.views[vi].design_on;
         // X4: a `.dbml` dropped on the tab opens in Design mode.
         let over = ui.rect_contains_pointer(ui.max_rect());
         let dropped = ui.ctx().input(|i| {
@@ -582,11 +583,11 @@ impl DBreakApp {
                 })
         });
         if let Some(path) = dropped.filter(|_| over) {
-            self.erds[vi].design_on = true;
+            self.erd.views[vi].design_on = true;
             self.import_dbml(vi, Some(path));
         }
         // X5: a folder opens `Import migrations…`, a `.sql` file a design.
-        if over && self.migrations_dlg.is_none() {
+        if over && self.dialogs.migrations_dlg.is_none() {
             let dropped = ui.ctx().input(|i| {
                 i.raw
                     .dropped_files
@@ -604,7 +605,7 @@ impl DBreakApp {
                 }
             }
         }
-        if self.erds[vi].design_on {
+        if self.erd.views[vi].design_on {
             if self.sources[si].connected.is_none()
                 && !self.sources[si].connecting
                 && self.sources[si].failed.is_none()
@@ -614,7 +615,7 @@ impl DBreakApp {
             // X5: the migration timeline (slider, keys, highlights).
             let keys = ui.rect_contains_pointer(ui.max_rect())
                 && !ui.ctx().memory(|m| m.focused().is_some());
-            let v = &mut self.erds[vi];
+            let v = &mut self.erd.views[vi];
             if v.timeline.is_some() {
                 match migrations::timeline_bar(ui, v, keys) {
                     Some(migrations::BarAct::Goto(k)) => migrations::goto(v, k),
@@ -633,10 +634,10 @@ impl DBreakApp {
             }
             return;
         }
-        self.erds[vi].canvas.edge_selected = self.erds[vi].rel_pop;
-        self.erds[vi].canvas.popover = self.erds[vi].rel_pop.is_some();
+        self.erd.views[vi].canvas.edge_selected = self.erd.views[vi].rel_pop;
+        self.erd.views[vi].canvas.popover = self.erd.views[vi].rel_pop.is_some();
         let s = &self.sources[si];
-        if s.tables.is_empty() || self.erds[vi].built == 0 {
+        if s.tables.is_empty() || self.erd.views[vi].built == 0 {
             let (title, hint) = if let Some(e) = &s.failed {
                 ("Not connected", clip_error(e))
             } else if s.connected.is_some() {
@@ -651,7 +652,7 @@ impl DBreakApp {
                 ("Connecting…", s.ds.label())
             };
             w::empty_state(ui, icon::GRAPH, title, &hint, &[]);
-        } else if self.erds[vi].model.tables.is_empty() {
+        } else if self.erd.views[vi].model.tables.is_empty() {
             w::empty_state(
                 ui,
                 icon::GRAPH,
@@ -664,7 +665,7 @@ impl DBreakApp {
                 let d = db::dialect(self.sources[si].ds.kind);
                 move |s: &str| d.quote_ident(s)
             };
-            let v = &mut self.erds[vi];
+            let v = &mut self.erd.views[vi];
             if ui.ui_contains_pointer() && !ui.ctx().memory(|m| m.focused().is_some()) {
                 present_keys(ui, v);
             }
@@ -777,7 +778,7 @@ impl DBreakApp {
                 ErdAct::Save => self.save_erd_positions(vi),
                 ErdAct::Source(id) => self.retarget_erd(vi, id, Scope::Default),
                 ErdAct::Schema(s) => {
-                    let id = self.erds[vi].source.clone();
+                    let id = self.erd.views[vi].source.clone();
                     self.retarget_erd(vi, id, Scope::Schema(s));
                 }
                 ErdAct::Design(d) => self.design_act(vi, d),
@@ -794,7 +795,7 @@ impl DBreakApp {
     /// W1b: switch diagram `vi` to `source` / `scope` at once (connecting the
     /// source if needed); saved positions of that pair come back.
     fn retarget_erd(&mut self, vi: usize, source: String, scope: Scope) {
-        let v = &self.erds[vi];
+        let v = &self.erd.views[vi];
         if v.source == source && v.scope == scope {
             return;
         }
@@ -807,7 +808,7 @@ impl DBreakApp {
                     .unwrap_or_default()
             })
             .unwrap_or_default();
-        self.erds[vi].retarget(source.clone(), scope, saved);
+        self.erd.views[vi].retarget(source.clone(), scope, saved);
         if let Some(si) = self.src_index(&source)
             && self.sources[si].connected.is_none()
             && !self.sources[si].connecting
@@ -2040,12 +2041,16 @@ impl DBreakApp {
                 self.demo_state = DemoStep::Step(1);
             }
             DemoStep::Step(1) => {
-                if !self.erds.last().is_some_and(ErdView::settled) {
+                if !self.erd.views.last().is_some_and(ErdView::settled) {
                     ctx.request_repaint_after(std::time::Duration::from_millis(100));
                     return;
                 }
                 if mode == "erd-export" {
-                    let svg = self.erds.last().map(|v| v.svg(crate::ui::tokens::active()));
+                    let svg = self
+                        .erd
+                        .views
+                        .last()
+                        .map(|v| v.svg(crate::ui::tokens::active()));
                     let out = crate::env::var("ERD_OUT")
                         .unwrap_or_else(|| "docs/screenshots/v4-erd.svg".into());
                     if let Some(svg) = svg {
@@ -2070,7 +2075,7 @@ impl DBreakApp {
                 }
                 if mode == "erd-path" || mode == "erd-present" {
                     // X3: path customers → products, or present at orders.
-                    let v = self.erds.last_mut().expect("erd");
+                    let v = self.erd.views.last_mut().expect("erd");
                     if mode == "erd-path" {
                         let a = v.model.find("shop.customers");
                         let b = v.model.find("shop.products");
@@ -2089,10 +2094,10 @@ impl DBreakApp {
                 self.demo_state = DemoStep::Ready;
             }
             DemoStep::Step(2) => {
-                let done = self
-                    .erds
-                    .last()
-                    .is_some_and(|v| v.frames > 8 && v.present.as_ref().is_none_or(|p| !p.moving));
+                let done =
+                    self.erd.views.last().is_some_and(|v| {
+                        v.frames > 8 && v.present.as_ref().is_none_or(|p| !p.moving)
+                    });
                 if done {
                     self.demo_state = DemoStep::Ready;
                 } else {

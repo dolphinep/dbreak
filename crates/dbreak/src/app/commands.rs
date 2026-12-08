@@ -71,7 +71,7 @@ impl DBreakApp {
         }
         self.consoles[self.active].guard_block = None;
         if let Some(c) = self.confirm_for_run(self.active, &statements, check) {
-            self.confirm = Some(c);
+            self.dialogs.confirm = Some(c);
             return;
         }
         self.ensure_console(self.active);
@@ -135,7 +135,7 @@ impl DBreakApp {
             .collect::<String>();
         self.log(format!("> {short}"), false);
         let seq = self.push_history(ci, &st.text);
-        self.hist_pending.insert(id, seq);
+        self.history.pending.insert(id, seq);
         self.consoles[ci].chain_current = Some(st.clone());
         // Engines with real bind parameters get `:name` as placeholders.
         let d = self.dialect_of(ci);
@@ -545,13 +545,13 @@ impl DBreakApp {
                             .console_source(self.active)
                             .map(|si| self.sources[si].ds.id.clone())
                             .unwrap_or_default();
-                        self.commit_preview =
+                        self.dialogs.commit_preview =
                             Some(CommitPreview::new(t.uid, source_id, commit, &tagged));
                         return;
                     }
                     let all: Vec<Dml> = tagged.iter().map(|(_, d)| d.clone()).collect();
                     if let Some(c) = self.confirm_for_submit(self.active, tab, &all) {
-                        self.confirm = Some(c);
+                        self.dialogs.confirm = Some(c);
                         return;
                     }
                 }

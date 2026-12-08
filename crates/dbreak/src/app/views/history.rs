@@ -191,7 +191,7 @@ impl DBreakApp {
     }
 
     pub(super) fn load_favorites(&mut self) {
-        self.favorites = match self.favorites_path() {
+        self.history.favorites = match self.favorites_path() {
             Some(p) if self.persist => std::fs::read_to_string(p)
                 .map(|t| parse_favorites(&t))
                 .unwrap_or_default(),
@@ -204,7 +204,7 @@ impl DBreakApp {
             return;
         }
         if let Some(p) = self.favorites_path()
-            && let Err(e) = std::fs::write(&p, favorites_toml(&self.favorites))
+            && let Err(e) = std::fs::write(&p, favorites_toml(&self.history.favorites))
         {
             tracing::warn!("favorites not saved: {e}");
         }
@@ -212,20 +212,20 @@ impl DBreakApp {
 
     /// A statement from the history ran: record ok / error.
     pub(super) fn history_done(&mut self, request: u64, ok: bool) {
-        let Some(seq) = self.hist_pending.remove(&request) else {
+        let Some(seq) = self.history.pending.remove(&request) else {
             return;
         };
-        if let Some(e) = self.history.iter_mut().rev().find(|e| e.seq == seq) {
+        if let Some(e) = self.history.entries.iter_mut().rev().find(|e| e.seq == seq) {
             e.ok = Some(ok);
             // Written at exit (the file is append-only while running).
-            self.history_compact = true;
+            self.history.compact = true;
         }
     }
 
     pub(super) fn history_panel(&mut self, ui: &mut egui::Ui) {
         let p = pal(ui);
         let mut clear = false;
-        let count = self.history.len();
+        let count = self.history.entries.len();
         w::panel_header(ui, "Query history", |ui| {
             if w::icon_button(ui, icon::BROOM, "forget the history (favorites stay)").clicked() {
                 clear = true;
@@ -233,27 +233,28 @@ impl DBreakApp {
             w::badge(ui, &with_commas(count), p.text_dim, p.surface2);
         });
         if clear {
-            self.history.clear();
-            self.history_compact = false;
+            self.history.entries.clear();
+            self.history.compact = false;
             if self.persist {
-                save_history(&self.history);
+                save_history(&self.history.entries);
             }
         }
         // Search + regex toggle.
         ui.horizontal(|ui| {
-            let regex = &mut self.hist.filter.regex;
+            let regex = &mut self.history.panel.filter.regex;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 w::icon_toggle(ui, regex, icon::ASTERISK, "regular expression");
-                search_box(ui, &mut self.hist.filter.text, "Search history…");
+                search_box(ui, &mut self.history.panel.filter.text, "Search history…");
             });
         });
-        let re = text_matcher(&self.hist.filter);
+        let re = text_matcher(&self.history.panel.filter);
         if let Err(e) = &re {
             ui.label(RichText::new(e).size(FS_SMALL).color(p.danger));
         }
         // Filters: source, status, date.
         let mut sources: Vec<String> = self
             .history
+            .entries
             .iter()
             .map(|e| e.source.clone())
             .filter(|s| !s.is_empty())
@@ -262,7 +263,7 @@ impl DBreakApp {
         sources.dedup();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let f = &mut self.hist.filter;
+            let f = &mut self.history.panel.filter;
             egui::ComboBox::from_id_salt("hist_source")
                 .width(96.0)
                 .selected_text(f.source.clone().unwrap_or_else(|| "All sources".into()))
@@ -288,7 +289,7 @@ impl DBreakApp {
         });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let f = &mut self.hist.filter;
+            let f = &mut self.history.panel.filter;
             for (v, label) in [
                 (Since::Today, "Today"),
                 (Since::Week, "7 days"),
@@ -302,6 +303,7 @@ impl DBreakApp {
         let re = re.ok().flatten();
         let mut acts: Vec<Act> = Vec::new();
         let starred: HashSet<String> = self
+            .history
             .favorites
             .iter()
             .map(|f| f.sql.trim().to_owned())
@@ -310,15 +312,16 @@ impl DBreakApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 // ---- favorites
-                if !self.favorites.is_empty() {
+                if !self.history.favorites.is_empty() {
                     ui.label(
                         RichText::new(format!("{}  FAVORITES", icon::STAR))
                             .size(FS_SMALL)
                             .color(p.yolk_text),
                     );
-                    for (i, f) in self.favorites.iter().enumerate() {
+                    for (i, f) in self.history.favorites.iter().enumerate() {
                         let editing = self
-                            .hist
+                            .history
+                            .panel
                             .fav_edit
                             .as_ref()
                             .filter(|(k, _)| *k == i)
@@ -336,7 +339,8 @@ impl DBreakApp {
                                     acts.push(Act::Unstar(i));
                                 }
                                 if editing {
-                                    let (_, buf) = self.hist.fav_edit.as_mut().expect("checked");
+                                    let (_, buf) =
+                                        self.history.panel.fav_edit.as_mut().expect("checked");
                                     let r = ui.add(
                                         egui::TextEdit::singleline(buf)
                                             .desired_width(ui.available_width() - 90.0),
@@ -354,7 +358,7 @@ impl DBreakApp {
                                         )
                                         .on_hover_text("double-click: rename");
                                     if r.double_clicked() {
-                                        self.hist.fav_edit = Some((i, f.name.clone()));
+                                        self.history.panel.fav_edit = Some((i, f.name.clone()));
                                     }
                                 }
                             });
@@ -380,8 +384,8 @@ impl DBreakApp {
                 }
                 // ---- history, newest first
                 let mut shown = 0usize;
-                for (k, e) in self.history.iter().enumerate().rev() {
-                    if !matches(e, &self.hist.filter, re.as_ref(), now) {
+                for (k, e) in self.history.entries.iter().enumerate().rev() {
+                    if !matches(e, &self.history.panel.filter, re.as_ref(), now) {
                         continue;
                     }
                     shown += 1;
@@ -452,7 +456,7 @@ impl DBreakApp {
                         acts.push(Act::Paste(e.sql.clone()));
                     }
                 }
-                if self.history.is_empty() {
+                if self.history.entries.is_empty() {
                     ui.add_space(S3);
                     ui.label(RichText::new("Statements you run show up here.").color(p.text_faint));
                 } else if shown == 0 {
@@ -500,8 +504,8 @@ impl DBreakApp {
                 }
             }
             Act::Star(k) => {
-                if let Some(e) = self.history.get(k) {
-                    self.favorites.push(Favorite {
+                if let Some(e) = self.history.entries.get(k) {
+                    self.history.favorites.push(Favorite {
                         name: favorite_name(&e.sql),
                         sql: e.sql.clone(),
                         source: e.source.clone(),
@@ -510,19 +514,19 @@ impl DBreakApp {
                 }
             }
             Act::Unstar(i) => {
-                if i < self.favorites.len() {
-                    self.favorites.remove(i);
-                    self.hist.fav_edit = None;
+                if i < self.history.favorites.len() {
+                    self.history.favorites.remove(i);
+                    self.history.panel.fav_edit = None;
                     self.save_favorites();
                 }
             }
             Act::RenameFav(i, name) => {
-                if let Some(f) = self.favorites.get_mut(i)
+                if let Some(f) = self.history.favorites.get_mut(i)
                     && !name.trim().is_empty()
                 {
                     f.name = name.trim().to_owned();
                 }
-                self.hist.fav_edit = None;
+                self.history.panel.fav_edit = None;
                 self.save_favorites();
             }
         }
@@ -544,13 +548,13 @@ impl DBreakApp {
     /// The ⌘E popup: recent statements of the active console.
     pub(super) fn recent_popup(&mut self, ctx: &egui::Context, at: egui::Rect) {
         let ci = self.active;
-        let Some(rp) = self.recent.as_mut() else {
+        let Some(rp) = self.history.recent.as_mut() else {
             return;
         };
         if rp.uid != self.consoles[ci].uid {
             return;
         }
-        let items = recent_for(&self.history, &self.consoles[ci].name, &rp.filter);
+        let items = recent_for(&self.history.entries, &self.consoles[ci].name, &rp.filter);
         let n = items.len();
         let (mut pick, mut close) = (None, false);
         ctx.input_mut(|i| {
@@ -629,12 +633,12 @@ impl DBreakApp {
                     });
             });
         if close {
-            self.recent = None;
+            self.history.recent = None;
             ctx.memory_mut(|m| m.request_focus(editor::editor_id(self.consoles[ci].uid)));
         } else if let Some(i) = pick
             && let Some(s) = items.get(i)
         {
-            self.recent = None;
+            self.history.recent = None;
             let sel = self.editor_sel(ctx, ci);
             let (text, sels) = crate::editing::insert_all(&self.consoles[ci].editor, &[sel], s);
             let caret = sels.first().copied().unwrap_or(Sel::caret(text.len()));
@@ -652,7 +656,7 @@ impl DBreakApp {
         let ci = self.active;
         match self.demo_state {
             DemoStep::Start if !self.tables().is_empty() => {
-                self.show_history = true;
+                self.history.show = true;
                 let src = self.source_name(ci);
                 let day = |d: i64| {
                     (chrono::Local::now() - chrono::Duration::days(d))
@@ -667,8 +671,8 @@ impl DBreakApp {
                         Some(false),
                     ),
                 ] {
-                    let seq = self.history.last().map_or(0, |e| e.seq) + 1;
-                    self.history.push(HistoryEntry {
+                    let seq = self.history.entries.last().map_or(0, |e| e.seq) + 1;
+                    self.history.entries.push(HistoryEntry {
                         when,
                         console: "console".into(),
                         source: src.clone(),
@@ -691,14 +695,19 @@ impl DBreakApp {
             DemoStep::Step(1) => {
                 let c = &self.consoles[self.active];
                 if c.chain_id.is_none() && c.queue.is_empty() {
-                    if let Some(e) = self.history.iter().find(|e| e.sql.contains("price > 80")) {
-                        self.favorites.push(Favorite {
+                    if let Some(e) = self
+                        .history
+                        .entries
+                        .iter()
+                        .find(|e| e.sql.contains("price > 80"))
+                    {
+                        self.history.favorites.push(Favorite {
                             name: "Pricey dishes".into(),
                             sql: e.sql.clone(),
                             source: e.source.clone(),
                         });
                     }
-                    self.hist.filter.since = Since::Week;
+                    self.history.panel.filter.since = Since::Week;
                     self.demo_state = DemoStep::Ready;
                 }
             }

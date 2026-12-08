@@ -560,14 +560,14 @@ impl DBreakApp {
     /// Open `Import migrations…` for view `vi` (and read `folder` when given).
     pub(super) fn open_migrations(&mut self, vi: usize, folder: Option<PathBuf>) {
         let engine = self
-            .src_index(&self.erds[vi].source)
+            .src_index(&self.erd.views[vi].source)
             .map(|si| self.sources[si].ds.kind)
             .unwrap_or(Engine::Postgres);
-        let mut dlg = MigrationsDlg::new(self.erds[vi].uid, engine);
+        let mut dlg = MigrationsDlg::new(self.erd.views[vi].uid, engine);
         if let Some(f) = folder {
             dlg.load(&f);
         }
-        self.migrations_dlg = Some(dlg);
+        self.dialogs.migrations_dlg = Some(dlg);
     }
 
     /// X5: a `.sql` file becomes a new design (in memory, never run).
@@ -592,7 +592,7 @@ impl DBreakApp {
         };
         let engine = layouts::guess_engine(&[SourceFile::new("x.sql", &text)])
             .or_else(|| {
-                self.src_index(&self.erds[vi].source)
+                self.src_index(&self.erd.views[vi].source)
                     .map(|si| self.sources[si].ds.kind)
             })
             .unwrap_or(Engine::Postgres);
@@ -608,7 +608,7 @@ impl DBreakApp {
             .iter()
             .find(|w| w.severity == Severity::Error)
             .map(|w| w.label());
-        let v = &mut self.erds[vi];
+        let v = &mut self.erd.views[vi];
         v.timeline = None;
         v.design = Some(Box::new(DesignState::new(doc)));
         v.design_on = true;
@@ -644,7 +644,7 @@ impl DBreakApp {
         let failed = t.failed();
         let head = t.head().clone();
         let name = head.name.clone();
-        let v = &mut self.erds[vi];
+        let v = &mut self.erd.views[vi];
         v.design = Some(Box::new(DesignState::new(head)));
         v.design_on = true;
         v.canvas.selected.clear();
@@ -666,7 +666,7 @@ impl DBreakApp {
 
     /// The `Import migrations…` window.
     pub(super) fn migrations_window(&mut self, ctx: &egui::Context) {
-        let Some(mut dlg) = self.migrations_dlg.take() else {
+        let Some(mut dlg) = self.dialogs.migrations_dlg.take() else {
             return;
         };
         // A folder dropped anywhere while the window is open.
@@ -972,7 +972,7 @@ impl DBreakApp {
         if shown.cancel || close {
             return;
         }
-        self.migrations_dlg = Some(dlg);
+        self.dialogs.migrations_dlg = Some(dlg);
     }
 }
 
@@ -1064,7 +1064,7 @@ impl DBreakApp {
         let Some(ws) = self.ws_dir.clone() else {
             return;
         };
-        let Some(ds) = self.erds[vi].design.as_ref() else {
+        let Some(ds) = self.erd.views[vi].design.as_ref() else {
             return;
         };
         if self.demo.is_some() || self.screenshot_path.is_some() {
@@ -1083,7 +1083,7 @@ impl DBreakApp {
 
     /// X5: the W3b compare tab, design (A) against a snapshot (B).
     pub(super) fn compare_snapshot(&mut self, vi: usize, path: &Path) {
-        let Some(ds) = self.erds[vi].design.as_ref() else {
+        let Some(ds) = self.erd.views[vi].design.as_ref() else {
             return;
         };
         let left = compare::Side::Design {
@@ -1117,7 +1117,7 @@ impl DBreakApp {
 
     /// X5: open `Export migration…` for view `vi`.
     pub(super) fn open_export_migration(&mut self, vi: usize) {
-        let v = &self.erds[vi];
+        let v = &self.erd.views[vi];
         if v.design.as_ref().is_some_and(|d| d.read_only) {
             self.notify(ToastKind::Info, "go to HEAD on the timeline to export");
             return;
@@ -1137,18 +1137,18 @@ impl DBreakApp {
             dlg.existing = tl.migrations.clone();
             dlg.from_timeline = true;
         }
-        self.export_mig_dlg = Some(dlg);
+        self.dialogs.export_mig_dlg = Some(dlg);
     }
 
     pub(super) fn export_migration_window(&mut self, ctx: &egui::Context) {
-        let Some(mut dlg) = self.export_mig_dlg.take() else {
+        let Some(mut dlg) = self.dialogs.export_mig_dlg.take() else {
             return;
         };
         let Some(vi) = self.find_erd(dlg.view) else {
             return;
         };
         let p = crate::ui::tokens::pal_ctx(ctx);
-        let v = &self.erds[vi];
+        let v = &self.erd.views[vi];
         let Some(ds) = v.design.as_ref().filter(|d| !d.read_only) else {
             return;
         };
@@ -1297,13 +1297,13 @@ impl DBreakApp {
         if shown.cancel || close {
             return;
         }
-        self.export_mig_dlg = Some(dlg);
+        self.dialogs.export_mig_dlg = Some(dlg);
     }
 
     /// After an export from a timeline: the new file is its last step, and
     /// the current design is its HEAD.
     fn migration_written(&mut self, vi: usize, plan: &NewMigration, dlg: &ExportMigDlg) {
-        let v = &mut self.erds[vi];
+        let v = &mut self.erd.views[vi];
         let (Some(ds), Some(tl)) = (v.design.as_ref(), v.timeline.as_mut()) else {
             return;
         };

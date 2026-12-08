@@ -288,7 +288,7 @@ impl DBreakApp {
                 None
             }
             Cmd::RecentStatements => {
-                self.recent = Some(history::RecentPopup {
+                self.history.recent = Some(history::RecentPopup {
                     uid: self.consoles[ci].uid,
                     filter: String::new(),
                     sel: 0,

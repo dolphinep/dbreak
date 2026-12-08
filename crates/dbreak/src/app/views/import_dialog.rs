@@ -313,7 +313,7 @@ impl DBreakApp {
             Some(p) => dlg.load(p, self.sources[si].ds.kind, &self.sources[si].tables),
             None => dlg.pick = self.demo.is_none() && self.screenshot_path.is_none(),
         }
-        self.import_dlg = Some(dlg);
+        self.dialogs.import_dlg = Some(dlg);
     }
 
     /// The schema a new table goes to by default on source `si`.
@@ -351,7 +351,7 @@ impl DBreakApp {
 
     /// Import pressed (or confirmed): guard, confirmation, then the request.
     pub(super) fn start_import(&mut self, confirmed: bool) {
-        let Some(dlg) = self.import_dlg.as_mut() else {
+        let Some(dlg) = self.dialogs.import_dlg.as_mut() else {
             return;
         };
         let Some(si) = self.sources.iter().position(|s| s.ds.id == dlg.source) else {
@@ -389,7 +389,7 @@ impl DBreakApp {
                 Some(n) => format!("{n} rows"),
                 None => "every row of the file".into(),
             };
-            self.confirm = Some(Confirm {
+            self.dialogs.confirm = Some(Confirm {
                 what: confirm::ConfirmWhat::Import,
                 title: "Import into this source?".into(),
                 reason: format!(
@@ -437,7 +437,7 @@ impl DBreakApp {
             ),
             false,
         );
-        if let Some(dlg) = self.import_dlg.as_mut() {
+        if let Some(dlg) = self.dialogs.import_dlg.as_mut() {
             dlg.error = None;
             dlg.run = Some(ImportRun {
                 id,
@@ -456,6 +456,7 @@ impl DBreakApp {
         match r {
             Response::ImportProgress { id, rows, total } => {
                 if let Some(run) = self
+                    .dialogs
                     .import_dlg
                     .as_mut()
                     .and_then(|d| d.run.as_mut())
@@ -473,7 +474,7 @@ impl DBreakApp {
                 method,
                 elapsed_ms,
             } => {
-                let Some(dlg) = self.import_dlg.as_mut() else {
+                let Some(dlg) = self.dialogs.import_dlg.as_mut() else {
                     return;
                 };
                 if dlg.run.as_ref().is_none_or(|r| r.id != id) {
@@ -496,7 +497,7 @@ impl DBreakApp {
                     dlg.existing.clone().unwrap_or_default()
                 };
                 let source = dlg.source.clone();
-                self.import_dlg = None;
+                self.dialogs.import_dlg = None;
                 let msg = format!("Imported {} rows into {schema}.{name}", with_commas(rows));
                 self.log(format!("{msg} ({method}, {elapsed_ms} ms)"), false);
                 self.notify(ToastKind::Success, msg);
@@ -511,11 +512,12 @@ impl DBreakApp {
 
     pub(super) fn import_window(&mut self, ctx: &egui::Context) {
         let Some(si) = self
+            .dialogs
             .import_dlg
             .as_ref()
             .and_then(|d| self.src_index(&d.source))
         else {
-            self.import_dlg = None;
+            self.dialogs.import_dlg = None;
             return;
         };
         let engine = self.sources[si].ds.kind;
@@ -532,7 +534,7 @@ impl DBreakApp {
             s.dedup();
             s
         };
-        let Some(dlg) = self.import_dlg.as_mut() else {
+        let Some(dlg) = self.dialogs.import_dlg.as_mut() else {
             return;
         };
         if std::mem::take(&mut dlg.pick) {
@@ -543,7 +545,7 @@ impl DBreakApp {
             match picked {
                 Some(p) => dlg.load(p, engine, &tables),
                 None if dlg.path.is_none() => {
-                    self.import_dlg = None;
+                    self.dialogs.import_dlg = None;
                     return;
                 }
                 None => {}
@@ -784,22 +786,27 @@ impl DBreakApp {
                 });
             },
         );
-        if !running && shown.cancel && self.confirm.is_none() {
+        if !running && shown.cancel && self.dialogs.confirm.is_none() {
             go = Some(Go::Close);
         }
         match go {
             Some(Go::Pick) => {
-                if let Some(d) = self.import_dlg.as_mut() {
+                if let Some(d) = self.dialogs.import_dlg.as_mut() {
                     d.pick = true;
                 }
             }
             Some(Go::Import) => self.start_import(false),
             Some(Go::Cancel) => {
-                if let Some(run) = self.import_dlg.as_ref().and_then(|d| d.run.as_ref()) {
+                if let Some(run) = self
+                    .dialogs
+                    .import_dlg
+                    .as_ref()
+                    .and_then(|d| d.run.as_ref())
+                {
                     run.cancel.store(true, Ordering::Relaxed);
                 }
             }
-            Some(Go::Close) => self.import_dlg = None,
+            Some(Go::Close) => self.dialogs.import_dlg = None,
             None => {}
         }
     }

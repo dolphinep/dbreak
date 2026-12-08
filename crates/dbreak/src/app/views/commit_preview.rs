@@ -195,13 +195,14 @@ pub(super) fn preview_body(ui: &mut Ui, cp: &mut CommitPreview) -> Option<Previe
 impl DBreakApp {
     pub(super) fn commit_preview_window(&mut self, ctx: &egui::Context) {
         let Some(header) = self
+            .dialogs
             .commit_preview
             .as_ref()
             .map(|cp| self.source_header(&cp.source_id))
         else {
             return;
         };
-        let Some(cp) = &mut self.commit_preview else {
+        let Some(cp) = &mut self.dialogs.commit_preview else {
             return;
         };
         let mut answer = None;
@@ -226,7 +227,7 @@ impl DBreakApp {
         let Some(a) = answer else {
             return;
         };
-        let Some(cp) = self.commit_preview.take() else {
+        let Some(cp) = self.dialogs.commit_preview.take() else {
             return;
         };
         match a {

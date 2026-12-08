@@ -231,7 +231,7 @@ impl DBreakApp {
             .map(|e| dn::count_sql(d, &e.fk, &e.values))
             .collect();
         let now = self.ctx.input(|i| i.time);
-        self.related = Some(RelatedPopup {
+        self.dialogs.related = Some(RelatedPopup {
             id,
             ci,
             anchor,
@@ -245,7 +245,7 @@ impl DBreakApp {
                     self.send_aux(ci, sql, Aux::RelatedCount { popup: id, k });
                 }
                 None => {
-                    if let Some(p) = &mut self.related {
+                    if let Some(p) = &mut self.dialogs.related {
                         p.entries[k].count = Some(Ok(0));
                     }
                 }
@@ -281,6 +281,7 @@ impl DBreakApp {
                 _ => None,
             };
             if let Some(a) = self
+                .dialogs
                 .export_dlg
                 .as_mut()
                 .filter(|d| d.result == uid)
@@ -316,7 +317,8 @@ impl DBreakApp {
                             .collect(),
                     );
                     if let (Some(key), Some(items)) = (vp.cache_key.take(), &vp.items) {
-                        self.distinct_cache
+                        self.values
+                            .distinct
                             .insert(key, (Instant::now(), items.clone()));
                     }
                 }
@@ -335,9 +337,9 @@ impl DBreakApp {
                     .collect(),
                 _ => Vec::new(),
             };
-            self.value_pending.remove(&key);
-            self.value_cache.insert(key, values);
-            self.value_gen += 1;
+            self.values.pending.remove(&key);
+            self.values.cache.insert(key, values);
+            self.values.generation += 1;
             return;
         }
         let (page, err) = match r {
@@ -350,7 +352,7 @@ impl DBreakApp {
         }
         match aux {
             Aux::RelatedCount { popup, k } => {
-                let Some(p) = self.related.as_mut().filter(|p| p.id == popup) else {
+                let Some(p) = self.dialogs.related.as_mut().filter(|p| p.id == popup) else {
                     return;
                 };
                 if let Some(e) = p.entries.get_mut(k) {
@@ -418,7 +420,7 @@ impl DBreakApp {
         let ci = self.active;
         let source = self.consoles[ci].source.clone();
         let key = (source, schema, table, col);
-        if self.value_cache.contains_key(&key) || self.value_pending.contains(&key) {
+        if self.values.cache.contains_key(&key) || self.values.pending.contains(&key) {
             return;
         }
         let c = &self.consoles[ci];
@@ -434,7 +436,7 @@ impl DBreakApp {
             s = q(&key.1),
             t = q(&key.2),
         );
-        self.value_pending.insert(key.clone());
+        self.values.pending.insert(key.clone());
         self.send_aux(ci, sql, Aux::TopValues { key });
     }
 
@@ -508,7 +510,7 @@ impl DBreakApp {
 
     /// The Related rows popover, if open.
     pub(super) fn related_window(&mut self, ctx: &egui::Context) {
-        let Some(pop) = &self.related else {
+        let Some(pop) = &self.dialogs.related else {
             return;
         };
         let p = crate::ui::tokens::pal_ctx(ctx);
@@ -593,7 +595,7 @@ impl DBreakApp {
             close = true;
         }
         if let Some(k) = open_k {
-            let pop = self.related.take().expect("open");
+            let pop = self.dialogs.related.take().expect("open");
             let e = &pop.entries[k];
             if let Some(chips) = dn::key_chips(&e.fk.columns, &e.values) {
                 self.active = pop.ci.min(self.consoles.len() - 1);
@@ -602,7 +604,7 @@ impl DBreakApp {
             return;
         }
         if close {
-            self.related = None;
+            self.dialogs.related = None;
         }
     }
 
@@ -667,6 +669,7 @@ impl DBreakApp {
                         .demo_table_tab("shop", "customers")
                         .is_some_and(|i| self.consoles[self.active].tabs[i].flash_row.is_some()),
                     "related" => self
+                        .dialogs
                         .related
                         .as_ref()
                         .is_some_and(|p| p.entries.iter().all(|e| e.count.is_some())),

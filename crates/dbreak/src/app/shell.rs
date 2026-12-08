@@ -384,7 +384,7 @@ impl DBreakApp {
             .iter()
             .flat_map(|c| c.tabs.iter().filter(|t| t.in_editor_area()).map(|t| t.uid))
             .collect();
-        let erds: HashSet<u64> = self.erds.iter().map(|v| v.uid).collect();
+        let erds: HashSet<u64> = self.erd.views.iter().map(|v| v.uid).collect();
         let compares: HashSet<u64> = self.compares.iter().map(|v| v.uid).collect();
         dock.retain_tabs(|t| match t {
             Tab::Console(u) => consoles.contains(u),
@@ -471,7 +471,7 @@ impl DBreakApp {
             (false, true) => remove(tree, Tab::Find),
             _ => {}
         }
-        match (self.show_history, tree.find_tab(&Tab::History).is_some()) {
+        match (self.history.show, tree.find_tab(&Tab::History).is_some()) {
             (true, false) => {
                 tree.split_right(NodeIndex::root(), 0.74, vec![Tab::History]);
             }
@@ -533,7 +533,7 @@ impl DBreakApp {
         }
 
         // Diagrams open next to the consoles, which get more room for them.
-        for v in &self.erds {
+        for v in &self.erd.views {
             if tree.find_tab(&Tab::Erd(v.uid)).is_none() {
                 let n = editor_leaf(tree);
                 // The `sqlite` demo shows the result rows and the diagram side by side.
@@ -607,7 +607,7 @@ impl DBreakApp {
             tree.set_active_tab(at.0, at.1)
                 .log_debug("select the dock tab");
         }
-        if let Some(uid) = self.focus_erd.take()
+        if let Some(uid) = self.erd.focus.take()
             && let Some(at) = tree.find_tab(&Tab::Erd(uid))
         {
             tree.set_active_tab(at.0, at.1)
@@ -841,7 +841,7 @@ impl DBreakApp {
             });
         // Tabs closed with their x update the toggles.
         let tree = dock.main_surface();
-        self.show_history = tree.find_tab(&Tab::History).is_some();
+        self.history.show = tree.find_tab(&Tab::History).is_some();
         self.show_log = tree.find_tab(&Tab::Output).is_some();
         self.show_find = tree.find_tab(&Tab::Find).is_some();
         self.show_settings = tree.find_tab(&Tab::Settings).is_some();
@@ -866,7 +866,7 @@ impl DBreakApp {
                     )
                     .on_hover_text("About DBreak");
                 if r.clicked() {
-                    self.about_open = true;
+                    self.dialogs.about_open = true;
                 }
             }
             ui.label(RichText::new("DBreak").family(semibold()).size(14.5));
@@ -921,7 +921,7 @@ impl DBreakApp {
                 );
                 w::icon_toggle(
                     ui,
-                    &mut self.show_history,
+                    &mut self.history.show,
                     icon::CLOCK_COUNTER_CLOCKWISE,
                     &km::hint(ui.ctx(), "History", km::Cmd::ToggleHistory),
                 );
@@ -2081,7 +2081,7 @@ impl DBreakApp {
                 let ti = self.consoles[ci].active_tab;
                 self.close_result(ci, ti);
             }
-            Action::ToggleHistory => self.show_history = !self.show_history,
+            Action::ToggleHistory => self.history.show = !self.history.show,
             Action::ToggleOutput => self.show_log = !self.show_log,
             Action::ToggleSide => {
                 self.side = match self.side {
@@ -2129,7 +2129,7 @@ impl DBreakApp {
             Action::Keymap => self.keymap_page.open = true,
             Action::FocusTerminal => {
                 self.focus_tool = Some(Tab::Terminal);
-                self.term_focus_req = true;
+                self.term.focus_req = true;
             }
             Action::ReloadSchema => {
                 if let Some(si) = self.console_source(self.active) {
@@ -2208,7 +2208,7 @@ impl DBreakApp {
             Action::ToggleAssistant => self.show_assistant = !self.show_assistant,
             Action::Ask(a) => self.ask(a),
             Action::CopyConnCommand => self.copy_connection_command(ctx),
-            Action::About => self.about_open = true,
+            Action::About => self.dialogs.about_open = true,
             Action::GotoColumn(s, t, c) => {
                 if let Some(si) = self.console_source(self.active) {
                     self.goto_column(si, &s, &t, &c);
@@ -2525,7 +2525,7 @@ impl TabViewer for Viewer<'_> {
             Tab::Assistant => format!("{}  Assistant", icon::SPARKLE),
             Tab::Erd(uid) => match app.find_erd(uid) {
                 Some(vi) => {
-                    let v = &app.erds[vi];
+                    let v = &app.erd.views[vi];
                     let name = app
                         .src_index(&v.source)
                         .map(|si| app.sources[si].ds.name.clone())
@@ -2660,7 +2660,7 @@ impl TabViewer for Viewer<'_> {
             | Tab::Find
             | Tab::Welcome => OnCloseResponse::Close,
             Tab::Erd(uid) => {
-                app.erds.retain(|v| v.uid != uid);
+                app.erd.views.retain(|v| v.uid != uid);
                 OnCloseResponse::Close
             }
             Tab::Compare(uid) => {

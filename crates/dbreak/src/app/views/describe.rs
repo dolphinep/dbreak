@@ -74,7 +74,7 @@ impl DBreakApp {
         };
         let key = format!("{schema}.{name}");
         let file = self.semantics.table.get(&key).cloned().unwrap_or_default();
-        self.describe_win = Some(DescribeWin {
+        self.dialogs.describe_win = Some(DescribeWin {
             table_comment: t.comment.clone().filter(|c| !c.trim().is_empty()),
             description: file.description.clone().unwrap_or_default(),
             columns: t
@@ -95,7 +95,7 @@ impl DBreakApp {
     }
 
     pub(super) fn describe_window(&mut self, ctx: &egui::Context) {
-        let Some(w) = self.describe_win.as_mut() else {
+        let Some(w) = self.dialogs.describe_win.as_mut() else {
             return;
         };
         let p = crate::ui::tokens::pal_ctx(ctx);
@@ -183,7 +183,7 @@ impl DBreakApp {
             close = true;
         }
         if save {
-            let Some(w) = self.describe_win.take() else {
+            let Some(w) = self.dialogs.describe_win.take() else {
                 return;
             };
             if let Some(e) = &self.semantics_error {
@@ -215,7 +215,7 @@ impl DBreakApp {
                 ),
             }
         } else if close {
-            self.describe_win = None;
+            self.dialogs.describe_win = None;
         }
     }
 }

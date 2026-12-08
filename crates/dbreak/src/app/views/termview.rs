@@ -167,7 +167,7 @@ impl DBreakApp {
             .clone()
             .unwrap_or_else(dbreak_term::pty::default_shell);
         let args = spec.args.clone().unwrap_or_else(|| login_args(&shell));
-        let (rows, cols) = self.term_last_size.unwrap_or((24, 100));
+        let (rows, cols) = self.term.last_size.unwrap_or((24, 100));
         let opts = SpawnOptions {
             shell: Some(shell),
             args,
@@ -187,7 +187,7 @@ impl DBreakApp {
                     b.push(b'\r');
                     term.write(&b);
                 }
-                self.term_uid += 1;
+                self.term.uid += 1;
                 let label = if spec.label.is_empty() {
                     term.shell.clone()
                 } else {
@@ -197,8 +197,8 @@ impl DBreakApp {
                     format!("terminal: {} in {}", term.shell, base_name(&spec.cwd)),
                     false,
                 );
-                self.terms.push(TermTab {
-                    uid: self.term_uid,
+                self.term.tabs.push(TermTab {
+                    uid: self.term.uid,
                     term,
                     label,
                     state: TermState::default(),
@@ -211,8 +211,8 @@ impl DBreakApp {
                     bell_at: f64::NEG_INFINITY,
                     prod: spec.prod,
                 });
-                self.term_active = self.terms.len() - 1;
-                self.term_focus_req = true;
+                self.term.active = self.term.tabs.len() - 1;
+                self.term.focus_req = true;
                 self.focus_tool = Some(Tab::Terminal);
             }
             Err(e) => {
@@ -237,17 +237,17 @@ impl DBreakApp {
     }
 
     fn close_term(&mut self, i: usize) {
-        if i < self.terms.len() {
+        if i < self.term.tabs.len() {
             // Dropping the tab kills the shell.
-            self.terms.remove(i);
+            self.term.tabs.remove(i);
         }
-        self.term_active = self.term_active.min(self.terms.len().saturating_sub(1));
+        self.term.active = self.term.active.min(self.term.tabs.len().saturating_sub(1));
     }
 
     /// The `Terminal` tool tab: the strip, then the active terminal; the
     /// empty state when none is open.
     pub(super) fn terminal_view(&mut self, ui: &mut egui::Ui) {
-        if self.terms.is_empty() {
+        if self.term.tabs.is_empty() {
             self.terminal_empty(ui);
             return;
         }
@@ -260,8 +260,8 @@ impl DBreakApp {
             .inner_margin(Margin::symmetric(S1 as i8, 2))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    for (i, t) in self.terms.iter().enumerate() {
-                        let on = i == self.term_active;
+                    for (i, t) in self.term.tabs.iter().enumerate() {
+                        let on = i == self.term.active;
                         let mut text = if t.prod {
                             format!("{}  {}  ●", icon::TERMINAL, t.label)
                         } else {
@@ -301,9 +301,9 @@ impl DBreakApp {
                         if w::icon_button(ui, icon::X, "close this terminal (ends the shell)")
                             .clicked()
                         {
-                            close = Some(self.term_active);
+                            close = Some(self.term.active);
                         }
-                        if let Some(t) = self.terms.get(self.term_active) {
+                        if let Some(t) = self.term.tabs.get(self.term.active) {
                             let st = &t.state;
                             let mut info = format!(
                                 "{} · {}  {}×{}",
@@ -326,8 +326,8 @@ impl DBreakApp {
                 });
             });
         if let Some(i) = pick {
-            self.term_active = i;
-            self.term_focus_req = true;
+            self.term.active = i;
+            self.term.focus_req = true;
         }
         if let Some(i) = close {
             self.close_term(i);
@@ -335,22 +335,22 @@ impl DBreakApp {
         if add {
             self.new_plain_terminal();
         }
-        if self.terms.is_empty() {
+        if self.term.tabs.is_empty() {
             return;
         }
-        let focus_req = std::mem::take(&mut self.term_focus_req);
-        let ai = self.term_active;
+        let focus_req = std::mem::take(&mut self.term.focus_req);
+        let ai = self.term.active;
         // X1: a prod terminal says, on one red line, that the read-only
         // guard does not cover it, and keeps a red bar down its left edge.
-        if self.terms[ai].prod {
+        if self.term.tabs[ai].prod {
             prod_strip(ui);
         }
         let grid_top = ui.cursor().top();
-        let tab = &mut self.terms[ai];
+        let tab = &mut self.term.tabs[ai];
         let (size, copied) = ui
             .push_id(tab.uid, |ui| term_grid(ui, tab, focus_req))
             .inner;
-        if self.terms[ai].prod {
+        if self.term.tabs[ai].prod {
             let r = ui.max_rect();
             ui.painter().rect_filled(
                 Rect::from_min_max(pos2(r.left(), grid_top), pos2(r.left() + 3.0, r.bottom())),
@@ -359,7 +359,7 @@ impl DBreakApp {
             );
         }
         if let Some(s) = size {
-            self.term_last_size = Some(s);
+            self.term.last_size = Some(s);
         }
         if copied {
             self.notify(ToastKind::Info, "copied");
@@ -510,7 +510,7 @@ impl DBreakApp {
     /// the colour test. `DemoStep::Ready` = ready for the shot.
     pub(super) fn term_demo(&mut self, mode: &str) {
         let screen_has = |app: &Self, needle: &str| {
-            app.terms.get(app.term_active).is_some_and(|t| {
+            app.term.tabs.get(app.term.active).is_some_and(|t| {
                 let st = t.term.snapshot(0);
                 (0..st.rows).any(|r| st.row_text(r).contains(needle))
             })
@@ -568,22 +568,23 @@ impl DBreakApp {
             DemoStep::Step(1)
                 if screen_has(self, "dbreak $")
                     && self
-                        .terms
-                        .get(self.term_active)
-                        .is_some_and(|t| Some(t.term.size()) == self.term_last_size) =>
+                        .term
+                        .tabs
+                        .get(self.term.active)
+                        .is_some_and(|t| Some(t.term.size()) == self.term.last_size) =>
             {
                 let line: &[u8] = if mode == "terminal" {
                     b"psql\r"
                 } else {
                     b"clear; sh colors.sh\r"
                 };
-                self.terms[self.term_active].term.write(line);
+                self.term.tabs[self.term.active].term.write(line);
                 self.demo_state = DemoStep::Step(2);
             }
             DemoStep::Step(2)
                 if mode == "terminal" && (screen_has(self, "=>") || screen_has(self, "=#")) =>
             {
-                self.terms[self.term_active].term.write(b"\\dt\r");
+                self.term.tabs[self.term.active].term.write(b"\\dt\r");
                 self.demo_state = DemoStep::Step(4);
             }
             DemoStep::Step(2) if mode != "terminal" && screen_has(self, "24-bit") => {

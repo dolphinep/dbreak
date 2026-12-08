@@ -405,7 +405,7 @@ impl DBreakApp {
         if let Some(uid) = self.open_table_of(si, schema, name, false) {
             let mut dlg = export_dialog::ExportDialog::new(uid);
             dlg.scope = export_dialog::Scope::Whole;
-            self.export_dlg = Some(dlg);
+            self.dialogs.export_dlg = Some(dlg);
         }
     }
 
@@ -481,7 +481,7 @@ impl DBreakApp {
 
     /// "Rename…": ask for the new name.
     pub(super) fn start_rename(&mut self, si: usize, schema: &str, name: &str) {
-        self.rename_dlg = Some(RenameDlg {
+        self.dialogs.rename_dlg = Some(RenameDlg {
             source: self.sources[si].ds.id.clone(),
             schema: schema.to_owned(),
             name: name.to_owned(),
@@ -491,7 +491,7 @@ impl DBreakApp {
     }
 
     pub(super) fn rename_window(&mut self, ctx: &egui::Context) {
-        let Some(dlg) = self.rename_dlg.as_mut() else {
+        let Some(dlg) = self.dialogs.rename_dlg.as_mut() else {
             return;
         };
         let p = crate::ui::tokens::pal_ctx(ctx);
@@ -539,7 +539,7 @@ impl DBreakApp {
         let Some(yes) = go else {
             return;
         };
-        let Some(dlg) = self.rename_dlg.take() else {
+        let Some(dlg) = self.dialogs.rename_dlg.take() else {
             return;
         };
         let new = dlg.new_name.trim().to_owned();
@@ -562,7 +562,7 @@ impl DBreakApp {
             text,
         };
         self.run_checked(vec![st], Check::Always);
-        if let Some(c) = &mut self.confirm {
+        if let Some(c) = &mut self.dialogs.confirm {
             c.title = title.to_owned();
         }
         self.reload_after = Some((self.consoles[ci].uid, self.sources[si].ds.id.clone()));
@@ -574,7 +574,7 @@ impl DBreakApp {
         let Some((uid, source)) = self.reload_after.clone() else {
             return;
         };
-        if self.confirm.is_some() {
+        if self.dialogs.confirm.is_some() {
             return;
         }
         let Some(ci) = self.find_console(uid) else {
@@ -594,7 +594,7 @@ impl DBreakApp {
     /// "Delete…" on a data source: the confirmation dialog.
     pub(super) fn request_delete_source(&mut self, si: usize) {
         let ds = &self.sources[si].ds;
-        self.confirm = Some(Confirm {
+        self.dialogs.confirm = Some(Confirm {
             what: confirm::ConfirmWhat::DeleteSource { id: ds.id.clone() },
             title: "Delete data source?".into(),
             reason: format!(
@@ -618,11 +618,11 @@ impl DBreakApp {
 
     /// Read-only summary of a data source.
     pub(super) fn properties_window(&mut self, ctx: &egui::Context) {
-        let Some(id) = self.props_source.clone() else {
+        let Some(id) = self.dialogs.props_source.clone() else {
             return;
         };
         let Some(si) = self.src_index(&id) else {
-            self.props_source = None;
+            self.dialogs.props_source = None;
             return;
         };
         let p = crate::ui::tokens::pal_ctx(ctx);
@@ -715,7 +715,7 @@ impl DBreakApp {
                 }
             });
         if !open || close || ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.props_source = None;
+            self.dialogs.props_source = None;
         }
     }
 }

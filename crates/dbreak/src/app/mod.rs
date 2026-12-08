@@ -121,6 +121,8 @@ mod console_ui;
 mod demo;
 #[path = "state/edits.rs"]
 mod edits;
+#[path = "state/groups.rs"]
+mod groups;
 mod responses;
 #[path = "state/results.rs"]
 mod results_state;
@@ -136,6 +138,7 @@ use confirm::{Check, Confirm};
 use console_state::*;
 use edits::*;
 use grid::{KeyMark, grid, plan_view};
+use groups::*;
 use results_state::*;
 use shell::{ResultsPlacement, Settings, SideView, Tab};
 use sources::{SourceEditor, SourceState};
@@ -185,19 +188,6 @@ pub struct DBreakApp {
     tx_mode: TxMode,
     next_id: u64,
 
-    history: Vec<HistoryEntry>,
-    /// X7: `history.jsonl` is append-only while running; an ok / error mark
-    /// set in place or entries trimmed past the limit compact it at exit.
-    history_compact: bool,
-    show_history: bool,
-    /// W4a: history panel search + filters.
-    hist: history::HistoryState,
-    /// W4a: pinned statements (`<ws>/favorites.toml`).
-    favorites: Vec<history::Favorite>,
-    /// W4a: request id → history seq, waiting for ok / error.
-    hist_pending: HashMap<u64, u64>,
-    /// W4a: ⌘E recent statements popup.
-    recent: Option<history::RecentPopup>,
     /// W4a: keymap page.
     keymap_page: keymap_page::KeymapPage,
     /// W4a: keyword case used by Format (settings.json).
@@ -242,17 +232,6 @@ pub struct DBreakApp {
     demo: Option<String>,
     demo_state: DemoStep,
     demo_force_complete: bool,
-    /// Completion labels chosen recently, most recent first (ranking bonus).
-    recent_completions: Vec<String>,
-    /// X1: common values per (source, schema, table, column) for value
-    /// suggestions, the ones being fetched, and a counter bumped on arrival.
-    value_cache: HashMap<(String, String, String, String), Vec<String>>,
-    /// X6: Load distinct values results by source id + query: (time, rows).
-    distinct_cache: HashMap<String, DistinctEntry>,
-    value_pending: HashSet<(String, String, String, String)>,
-    value_gen: u64,
-    /// `value_gen` the open popups were built with.
-    value_gen_seen: u64,
     /// X6: parse-check results from the background passes.
     parse_chan: parse_check::ParseChan,
     /// W2b: when the current demo step started (seconds, egui time).
@@ -268,16 +247,6 @@ pub struct DBreakApp {
     toasts: Toasts,
     palette: CommandPalette,
     logo: Option<egui::TextureHandle>,
-    /// W1a: the About window is open.
-    about_open: bool,
-    /// X6b: the password prompt of a source that asks on connect.
-    pw_prompt: Option<sources::PwPrompt>,
-    /// W1a: the confirmation dialog in front of a risky write.
-    confirm: Option<Confirm>,
-    /// X9: the commit preview in front of a grid Submit.
-    commit_preview: Option<CommitPreview>,
-    /// W1a: the Export window.
-    export_dlg: Option<export_dialog::ExportDialog>,
     /// Last folder chosen in a save dialog (settings.json; "" = Downloads).
     export_dir: String,
     /// Save layout / settings to ~/.config/dbreak (off in demo runs).
@@ -306,15 +275,8 @@ pub struct DBreakApp {
     /// Source new consoles bind to (the last one picked).
     active_source: String,
     secrets: Secrets,
-    source_editor: Option<SourceEditor>,
     /// (source index, console uid to re-run in) waiting for "allow writes".
     guard_confirm: Option<(usize, Option<u64>)>,
-    /// W2b: the Rename… window of the explorer.
-    rename_dlg: Option<menus::RenameDlg>,
-    /// W2c: the Import from CSV window.
-    import_dlg: Option<import_dialog::ImportDialog>,
-    /// X8: the Import connections window (DataGrip / DBeaver / TablePlus).
-    conn_import: Option<security::ConnImport>,
     /// X8: benchmark switches (`DBREAK_EXIT_AFTER_FIRST_FRAME`, …).
     bench: bench::Bench,
     /// W2c: Find in files (the tool window's `Find` tab).
@@ -331,8 +293,6 @@ pub struct DBreakApp {
     focus_tab: Option<Tab>,
     /// X2: slim (run controls in the console toolbar) or classic top bar.
     top_bar: appearance::TopBar,
-    /// W2b: the Properties window (data source id).
-    props_source: Option<String>,
     /// W2b: refresh this source's explorer once that console is idle.
     reload_after: Option<(u64, String)>,
     snippets: Vec<crate::snippets::Snippet>,
@@ -345,19 +305,8 @@ pub struct DBreakApp {
     focus_console: Option<u64>,
 
     // ---- V4 ERD
-    erds: Vec<erd::ErdView>,
-    /// Bring this ERD tab to the front once.
-    focus_erd: Option<u64>,
-    erd_png: Option<erd::PngJob>,
 
     // ---- W3b schema compare
-    compare_dlg: Option<compare::CompareDlg>,
-    /// X6: the Generate data window.
-    gen_win: Option<Box<datagen_win::GenWin>>,
-    /// X5: `Import migrations…` (ERD Design mode).
-    migrations_dlg: Option<migrations::MigrationsDlg>,
-    /// X5: `Export migration…`.
-    export_mig_dlg: Option<migrations::ExportMigDlg>,
     compares: Vec<compare::CompareView>,
     /// Bring this Compare tab to the front once.
     focus_compare: Option<u64>,
@@ -373,13 +322,6 @@ pub struct DBreakApp {
     terminal_app: String,
 
     // ---- W2a built-in terminal (tool window `Terminal` tab)
-    terms: Vec<termview::TermTab>,
-    term_active: usize,
-    term_uid: u64,
-    /// Give the active terminal keyboard focus on the next frame.
-    term_focus_req: bool,
-    /// Last grid size (rows, cols), for new terminals.
-    term_last_size: Option<(u16, u16)>,
     /// One-shot: the editor area's share of the height (terminal demos).
     tool_top_fraction: Option<f32>,
 
@@ -401,14 +343,23 @@ pub struct DBreakApp {
     semantics: crate::semantics::SemanticsFile,
     /// Why `semantics.toml` could not be read (it is then never written).
     semantics_error: Option<String>,
-    describe_win: Option<describe::DescribeWin>,
 
     // ---- V6 MCP server
     mcp: mcp::McpState,
 
     // ---- W4b data navigation
-    /// The Related rows popover.
-    related: Option<navigate::RelatedPopup>,
+
+    // ---- S21: field groups (`state/groups.rs`)
+    /// Statement history, favorites, the ⌘E popup.
+    history: History,
+    /// Value caches behind the completion popups.
+    values: ValueCache,
+    /// V4 ERD tabs.
+    erd: ErdState,
+    /// W2a built-in terminals.
+    term: TermState,
+    /// Windows and popups in front of the dock.
+    dialogs: Dialogs,
 }
 
 impl DBreakApp {
@@ -653,13 +604,6 @@ impl DBreakApp {
             page_size: bench::Bench::page_size().unwrap_or(db::DEFAULT_PAGE_SIZE),
             tx_mode: TxMode::Auto,
             next_id: 1,
-            history,
-            history_compact: false,
-            show_history: false,
-            hist: Default::default(),
-            favorites: Vec::new(),
-            hist_pending: HashMap::new(),
-            recent: None,
             keymap_page: Default::default(),
             keyword_case: settings.base.keyword_case,
             code_pane_w: settings.base.code_pane_w,
@@ -691,12 +635,6 @@ impl DBreakApp {
             demo_state: DemoStep::Start,
             demo_t0: 0.0,
             demo_force_complete: false,
-            recent_completions: Vec::new(),
-            value_cache: HashMap::new(),
-            distinct_cache: HashMap::new(),
-            value_pending: HashSet::new(),
-            value_gen: 0,
-            value_gen_seen: 0,
             parse_chan: parse_check::ParseChan::default(),
             themes,
             dock: Some(dock),
@@ -711,11 +649,6 @@ impl DBreakApp {
             toasts: Toasts::default(),
             palette: CommandPalette::default(),
             logo: load_logo(egui_ctx),
-            about_open: false,
-            pw_prompt: None,
-            confirm: None,
-            commit_preview: None,
-            export_dlg: None,
             export_dir: settings_export_dir,
             persist,
             layout_saved: String::new(),
@@ -732,11 +665,7 @@ impl DBreakApp {
             sources,
             active_source,
             secrets,
-            source_editor: None,
             guard_confirm: None,
-            rename_dlg: None,
-            import_dlg: None,
-            conn_import: None,
             bench: bench::Bench::from_env(),
             find: Default::default(),
             show_find: false,
@@ -746,7 +675,6 @@ impl DBreakApp {
             settings_page: Default::default(),
             focus_tab: None,
             top_bar: settings_top_bar,
-            props_source: None,
             reload_after: None,
             snippets,
             query_files: Vec::new(),
@@ -754,24 +682,12 @@ impl DBreakApp {
             renaming: None,
             new_workspace: None,
             focus_console: None,
-            erds: Vec::new(),
-            focus_erd: None,
-            erd_png: None,
-            compare_dlg: None,
-            gen_win: None,
-            migrations_dlg: None,
-            export_mig_dlg: None,
             compares: Vec::new(),
             focus_compare: None,
             demo_db: None,
             terminal_menu: None,
             terminal_button_hovered: false,
             terminal_app: settings_terminal,
-            terms: Vec::new(),
-            term_active: 0,
-            term_uid: 0,
-            term_focus_req: false,
-            term_last_size: None,
             tool_top_fraction: None,
             assistant: Assistant::default(),
             show_assistant: false,
@@ -783,9 +699,15 @@ impl DBreakApp {
             index_advice: None,
             semantics,
             semantics_error,
-            describe_win: None,
             mcp: mcp::McpState::new(settings_mcp),
-            related: None,
+            history: History {
+                entries: history,
+                ..History::default()
+            },
+            values: ValueCache::default(),
+            erd: ErdState::default(),
+            term: TermState::default(),
+            dialogs: Dialogs::default(),
         };
         app.load_favorites();
         if let Some(note) = keymap_page::load_keymap(egui_ctx, app.persist) {
@@ -822,7 +744,7 @@ impl DBreakApp {
             && let Some(si) = app.sources.iter().position(|s| !s.saved)
         {
             app.open_editor(si);
-            if let Some(e) = app.source_editor.as_mut() {
+            if let Some(e) = app.dialogs.source_editor.as_mut() {
                 e.draft.name = format!("{}-dev", e.draft.database);
                 e.draft.group = Group::Dev;
             }
@@ -861,7 +783,7 @@ impl DBreakApp {
     }
 
     fn push_history(&mut self, ci: usize, sql_text: &str) -> u64 {
-        let seq = self.history.last().map_or(0, |e| e.seq) + 1;
+        let seq = self.history.entries.last().map_or(0, |e| e.seq) + 1;
         let e = HistoryEntry {
             seq,
             ok: None,
@@ -876,12 +798,12 @@ impl DBreakApp {
         {
             history_file::append(&p, &e);
         }
-        self.history.push(e);
-        if self.history.len() > history_file::LIMIT {
-            let drop = self.history.len() - history_file::LIMIT;
-            self.history.drain(0..drop);
+        self.history.entries.push(e);
+        if self.history.entries.len() > history_file::LIMIT {
+            let drop = self.history.entries.len() - history_file::LIMIT;
+            self.history.entries.drain(0..drop);
             // The file keeps growing until it is compacted at exit.
-            self.history_compact = true;
+            self.history.compact = true;
         }
         seq
     }
@@ -970,8 +892,8 @@ impl eframe::App for DBreakApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if self.persist && self.history_compact {
-            save_history(&self.history);
+        if self.persist && self.history.compact {
+            save_history(&self.history.entries);
         }
         let ctx = self.ctx.clone();
         self.autosave_consoles(&ctx, true);
@@ -1129,7 +1051,7 @@ impl DBreakApp {
             self.ask(Ask::WriteQuery);
         }
         if hit(Cmd::ToggleHistory) {
-            self.show_history = !self.show_history;
+            self.history.show = !self.history.show;
         }
         if hit(Cmd::Explain) {
             self.explain_at_caret(false);

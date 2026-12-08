@@ -112,12 +112,14 @@ prints the graph with line counts and fails if a rule below is broken.
   * `mod.rs` — `DBreakApp` (fields, `new`, the frame), small helpers.
   * `state/` — `console.rs` (a console: editor, session, chain), `results.rs`
     (result tabs, staged edits, the page query), `edits.rs` (grid edits and
-    the DML that submits them).
+    the DML that submits them), `groups.rs` (S21: the app's field groups
+    `history`, `values`, `erd`, `term`, `dialogs`).
   * `action.rs` + `commands.rs` — console and result actions and the
     functions that apply them (run, explain, open table, load page,
     submit); `responses.rs` turns worker responses into state.
-  * `views/` — one file per window or panel: `console.rs`, `results.rs`,
-    `grid.rs` / `table.rs`, `sources.rs`, `erd.rs` / `design.rs` /
+  * `views/` — one file per window or panel: `console.rs`, `results/`
+    (toolbar / body / paging / actions), `grid.rs` / `table.rs`, `sources/`
+    (explorer + the connection editor's sections), `erd.rs` / `design.rs` /
     `compare.rs`, `history.rs`, `termview.rs`, `assistant.rs`, dialogs, …
     (`#[path]` keeps them direct children of `app`).
   * `shell.rs` (bars, dock layout, palette actions), `menus.rs`, `mcp.rs`,

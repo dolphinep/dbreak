@@ -548,7 +548,7 @@ impl DBreakApp {
                     "; this engine commits each DDL statement on its own"
                 }
             );
-            self.confirm = Some(Confirm {
+            self.dialogs.confirm = Some(Confirm {
                 what: confirm::ConfirmWhat::ApplyProposal {
                     id: id.to_owned(),
                     idx: idx.clone(),

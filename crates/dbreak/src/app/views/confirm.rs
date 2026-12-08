@@ -253,7 +253,7 @@ impl DBreakApp {
         };
         let ds = &self.sources[si].ds;
         let n = c.tx_writes.len();
-        self.confirm = Some(Confirm {
+        self.dialogs.confirm = Some(Confirm {
             what: ConfirmWhat::Commit { console: c.uid },
             title: "Commit the transaction?".into(),
             reason: format!(
@@ -293,7 +293,7 @@ impl DBreakApp {
             "Truncate table?"
         };
         self.run_explorer_write(si, text, title);
-        if let Some(c) = &mut self.confirm {
+        if let Some(c) = &mut self.dialogs.confirm {
             c.rows = self.sources[si]
                 .tables
                 .iter()
@@ -304,13 +304,13 @@ impl DBreakApp {
     }
 
     pub(super) fn confirm_window(&mut self, ctx: &egui::Context) {
-        let Some(id) = self.confirm.as_ref().map(|c| c.source_id.clone()) else {
+        let Some(id) = self.dialogs.confirm.as_ref().map(|c| c.source_id.clone()) else {
             return;
         };
         let si = self.src_index(&id);
         let header = self.source_header(&id);
         let prod = si.is_some_and(|i| self.sources[i].ds.group == Group::Prod);
-        let Some(c) = &mut self.confirm else {
+        let Some(c) = &mut self.dialogs.confirm else {
             return;
         };
         let p = crate::ui::tokens::pal_ctx(ctx);
@@ -418,7 +418,7 @@ impl DBreakApp {
         let Some(yes) = answer else {
             return;
         };
-        let Some(c) = self.confirm.take() else {
+        let Some(c) = self.dialogs.confirm.take() else {
             return;
         };
         if !yes {

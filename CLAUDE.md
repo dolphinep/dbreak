@@ -326,12 +326,14 @@ CI: `.github/workflows/ci.yml` (3 OS, Windows may fail); `release.yml` is a draf
 
 ## Layout
 `crates/dbreak/src/main.rs` (window, icon) · `crates/dbreak-ui/src/theme/` (X2 theme engine, pure) · `crates/dbreak-ui/src/ui/` (design system: `tokens.rs` palette view / spacing / appearance,
-`fonts.rs`, `widgets.rs`, `toast.rs`, `palette.rs` command palette) · `crates/dbreak/src/app/mod.rs` (app state,
-consoles, result view, explorer, history, demo driver) · `crates/dbreak/src/app/shell.rs` (top/activity/status
+`fonts.rs`, `widgets.rs`, `toast.rs`, `palette.rs` command palette) · `crates/dbreak/src/app/mod.rs` (app state:
+`DBreakApp` with S21 field groups `state/groups.rs` — `history` / `values` / `erd` / `term` / `dialogs`, the rest flat) · `crates/dbreak/src/app/shell.rs` (top/activity/status
 bars, egui_dock layout (W1b: editor area + tool window, layout migration) + persistence, palette actions) · `crates/dbreak/src/app/views/grid.rs` (data grid incl. the W1b transposed grid, plan view,
 stats) · `crates/dbreak/src/app/views/table.rs` (filter bar, find, pager, banner, cell viewer, record form) ·
-`crates/dbreak/src/app/views/sources.rs` (data sources: explorer roots, console binding, prod guard, connection
-editor) · `crates/dbreak/src/app/views/files.rs` (consoles as .sql files, Queries panel, snippets, workspace switch) ·
+`crates/dbreak/src/app/views/sources/` (data sources: `mod.rs` explorer roots, console binding, prod guard; the connection
+editor window `editor.rs` with its sections `password.rs` / `ssh.rs` / `test.rs`) · `crates/dbreak/src/app/views/results/` (result tabs: `mod.rs` entry
+`result_view` + glue, `bar.rs` toolbar / status chips / `ResultsBar::at`, `body.rs` per view mode + find + strips, `paging.rs`, `actions.rs` grid actions / export / row count) ·
+`crates/dbreak/src/app/views/console.rs` (console tab: `console_view` = toolbar / editor keys / editor area / panels / completion pass) · `crates/dbreak/src/app/views/files.rs` (consoles as .sql files, Queries panel, snippets, workspace switch) ·
 `crates/dbreak/src/app/views/erd.rs` (ERD dock tab: toolbar, side pane, positions in `<ws>/erd/<source>.json`, export, demos) ·
 `crates/dbreak/src/app/views/design.rs` (W3a Design mode: editors, Pending DDL, Apply, `.design.json`) ·
 `crates/dbreak/src/app/views/design_code.rs` (X4 DBML code pane) ·

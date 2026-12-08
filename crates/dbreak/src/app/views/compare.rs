@@ -136,7 +136,7 @@ impl DBreakApp {
         } else {
             self.default_schema(rsi)
         };
-        self.compare_dlg = Some(CompareDlg {
+        self.dialogs.compare_dlg = Some(CompareDlg {
             left: Pick {
                 source: self.sources[lsi].ds.id.clone(),
                 schema: lschema,
@@ -152,14 +152,14 @@ impl DBreakApp {
 
     /// "Compare design with…" of the ERD's Design mode: the design is A.
     pub(super) fn open_compare_design(&mut self, vi: usize) {
-        let Some(ds) = self.erds[vi].design.as_ref() else {
+        let Some(ds) = self.erd.views[vi].design.as_ref() else {
             return;
         };
         let doc = Box::new(ds.doc.clone());
         let name = doc.name.clone();
-        let source = self.erds[vi].source.clone();
+        let source = self.erd.views[vi].source.clone();
         let schema = doc.schema.clone();
-        self.compare_dlg = Some(CompareDlg {
+        self.dialogs.compare_dlg = Some(CompareDlg {
             left: Pick::default(),
             right: Pick { source, schema },
             left_design: Some((name, doc)),
@@ -193,7 +193,7 @@ impl DBreakApp {
 
     /// The window (every frame).
     pub(super) fn compare_window(&mut self, ctx: &egui::Context) {
-        let Some(mut dlg) = self.compare_dlg.take() else {
+        let Some(mut dlg) = self.dialogs.compare_dlg.take() else {
             return;
         };
         // Connect picked sources on demand.
@@ -318,7 +318,7 @@ impl DBreakApp {
             };
             self.open_compare_tab(left, right, dlg.opts.clone());
         } else if open && !cancel {
-            self.compare_dlg = Some(dlg);
+            self.dialogs.compare_dlg = Some(dlg);
         }
     }
 
