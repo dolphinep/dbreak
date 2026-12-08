@@ -38,7 +38,7 @@ impl Structure {
     /// `None` when the table is not in `tables` (or is a view).
     pub fn new(engine: Engine, schema: &str, name: &str, tables: &[TableInfo]) -> Option<Self> {
         let base = Design::from_schema("structure", engine, schema, tables);
-        let table = base.tables.iter().find(|t| t.name == name)?.id;
+        let table = base.table_named(name)?.id;
         Some(Self {
             doc: base.clone(),
             base,

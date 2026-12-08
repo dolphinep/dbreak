@@ -844,11 +844,13 @@ fn view_relation_popover(ui: &mut egui::Ui, v: &mut ErdView, acts: &mut Vec<ErdA
     let shown = crate::ui::dialog::popover(
         ui.ctx(),
         ui.scope_id().with("erd_view_rel"),
-        at,
-        v.canvas.view_rect(),
+        crate::ui::dialog::Pin {
+            at,
+            bounds: v.canvas.view_rect(),
+            fresh,
+        },
         &format!("{}  Relation  {}", icon::LINK, r.cardinality.label()),
         320.0,
-        fresh,
         |ui| {
             if let Some(j) = r.junction {
                 ui.label(

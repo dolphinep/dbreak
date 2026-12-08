@@ -177,7 +177,7 @@ impl DBreakApp {
             .cloned()
             .collect();
         let d = live_design(engine, schema, &infos);
-        let Some(main) = d.tables.iter().find(|t| t.name == table) else {
+        let Some(main) = d.table_named(table) else {
             return;
         };
         let mut ids = vec![main.id];

@@ -95,8 +95,14 @@ pub fn layout(m: &Model, opts: &LayoutOpts) -> HashMap<String, Rect> {
 
     let mut rects: Vec<Rect> = vec![Rect::NOTHING; n];
     let mut y = 0.0f32;
+    let g = Graph {
+        out: &out,
+        adj: &adj,
+        sizes: &sizes,
+        rank: &rank,
+    };
     for c in &linked {
-        let h = layered(c, &out, &adj, &sizes, &rank, opts, y, &mut rects);
+        let h = layered(c, &g, opts, y, &mut rects);
         y += h + opts.v_gap * 2.5;
     }
     let lonely: Vec<usize> = isolated.into_iter().flatten().collect();
@@ -107,20 +113,31 @@ pub fn layout(m: &Model, opts: &LayoutOpts) -> HashMap<String, Rect> {
 
 /// Lay one connected component out in layers starting at `top`; returns its
 /// height.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "painter helper; a context struct is planned (X7)"
-)]
+/// The table graph [`layered`] lays out, indexed like the model's tables.
+struct Graph<'a> {
+    /// FK edges child → parent.
+    out: &'a [Vec<usize>],
+    /// Neighbours either way.
+    adj: &'a [Vec<usize>],
+    /// Card sizes.
+    sizes: &'a [Vec2],
+    /// Position of each table in name order (the tie-break).
+    rank: &'a [usize],
+}
+
 fn layered(
     members: &[usize],
-    out: &[Vec<usize>],
-    adj: &[Vec<usize>],
-    sizes: &[Vec2],
-    rank: &[usize],
+    g: &Graph<'_>,
     opts: &LayoutOpts,
     top: f32,
     rects: &mut [Rect],
 ) -> f32 {
+    let Graph {
+        out,
+        adj,
+        sizes,
+        rank,
+    } = *g;
     // 1. Break cycles: a DFS along FK direction drops edges back onto the
     //    stack. The post-order lists referenced tables before referencing ones.
     #[derive(Clone, Copy, PartialEq)]

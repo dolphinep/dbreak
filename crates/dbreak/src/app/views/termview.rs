@@ -877,7 +877,15 @@ fn term_grid(ui: &mut egui::Ui, t: &mut TermTab, focus_req: bool) -> (Option<(u1
         refresh(t);
     }
 
-    paint_grid(&painter, &t.state, t.sel, origin, cell, &font, focused, p);
+    let g = GridPaint {
+        painter: &painter,
+        origin,
+        cell,
+        font: &font,
+        focused,
+        p,
+    };
+    paint_grid(&g, &t.state, t.sel);
     if t.term.exited() {
         painter.text(
             pos2(inner.right(), inner.bottom()),
@@ -911,20 +919,28 @@ fn term_grid(ui: &mut egui::Ui, t: &mut TermTab, focus_req: bool) -> (Option<(u1
     (Some(want), copied)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "painter helper; a context struct is planned (X7)"
-)]
-fn paint_grid(
-    painter: &egui::Painter,
-    st: &TermState,
-    sel: Option<((usize, u16), (usize, u16))>,
+/// Where and how the terminal's cell grid is painted.
+struct GridPaint<'a> {
+    painter: &'a egui::Painter,
+    /// Top-left of cell (0, 0) on screen.
     origin: Pos2,
+    /// Size of one cell.
     cell: Vec2,
-    font: &FontId,
+    font: &'a FontId,
+    /// The terminal has keyboard focus (solid cursor).
     focused: bool,
-    p: &Palette,
-) {
+    p: &'a Palette,
+}
+
+fn paint_grid(g: &GridPaint<'_>, st: &TermState, sel: Option<((usize, u16), (usize, u16))>) {
+    let GridPaint {
+        painter,
+        origin,
+        cell,
+        font,
+        focused,
+        p,
+    } = *g;
     let fg0 = p.term.fg;
     let bg0 = p.term.bg;
     let ansi = &p.term.ansi;

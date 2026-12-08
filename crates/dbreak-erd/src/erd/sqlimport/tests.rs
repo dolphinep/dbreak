@@ -48,7 +48,7 @@ fn create_table_maps_columns_keys_and_fks() {
     );
     assert_eq!(col(&d, "orders", "id").ty, PType::BigSerial);
     assert_eq!(col(&d, "orders", "total").raw, "numeric(10,2)");
-    let orders = d.tables.iter().find(|t| t.name == "orders").unwrap();
+    let orders = d.table_named("orders").unwrap();
     assert_eq!(orders.checks[0].expr, "total >= 0");
     assert_eq!(orders.indexes[0].name, "orders_customer_idx");
     let fk = &orders.fks[0];
@@ -215,7 +215,7 @@ fn migration_sequence_keeps_ids_through_renames() {
     assert_eq!(r.errors(), 0, "{:?}", r.warnings);
     let buyer = col(&d, "orders", "buyer_id");
     assert_eq!(buyer.id, cid, "rename keeps the column id");
-    let orders = d.tables.iter().find(|t| t.name == "orders").unwrap();
+    let orders = d.table_named("orders").unwrap();
     assert_eq!(orders.fks[0].name, "orders_customer_fk");
     assert_eq!(orders.fks[0].columns, [cid]);
     assert_eq!(orders.fks[0].on_delete, FkAction::Cascade);
@@ -237,7 +237,7 @@ fn migration_sequence_keeps_ids_through_renames() {
     );
     assert_eq!(r.errors(), 0, "{:?}", r.warnings);
     assert!(!col(&d, "customers", "email").unique);
-    let p = d.tables.iter().find(|t| t.name == "purchases").unwrap();
+    let p = d.table_named("purchases").unwrap();
     assert!(p.fks.is_empty() && p.pk().is_empty());
 }
 
@@ -370,7 +370,7 @@ ALTER TABLE orders MODIFY COLUMN note varchar(80) NULL, CHANGE COLUMN status sta
 ";
     let (d, rep) = design_from_sql("m", Engine::Mysql, "shop", text);
     assert_eq!(rep.errors(), 0, "{:?}", rep.warnings);
-    let o = d.tables.iter().find(|t| t.name == "orders").unwrap();
+    let o = d.table_named("orders").unwrap();
     assert_eq!(o.fks[0].name, "orders_customer_fk");
     assert_eq!(o.fks[0].on_delete, FkAction::Restrict);
     assert_eq!(o.indexes[0].name, "orders_customer_idx");

@@ -174,24 +174,30 @@ pub struct Popped {
     pub close: bool,
 }
 
+/// Where a [`popover`] is pinned.
+#[derive(Clone, Copy, Debug)]
+pub struct Pin {
+    /// The screen point it points at (a line on the ERD canvas).
+    pub at: egui::Pos2,
+    /// It stays inside this rect.
+    pub bounds: egui::Rect,
+    /// Opened this frame: the opening click does not count as outside.
+    pub fresh: bool,
+}
+
 /// X3: a non-modal popover pinned next to a screen point (a line on the
 /// ERD canvas): the dialog frame without a scrim, a small header with
-/// title and ×, kept inside `bounds`. Esc or a click outside closes it
-/// (`fresh`: opened this frame, so the opening click does not count).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one call site per popover; plain arguments read best"
-)]
+/// title and ×, kept inside the pin's bounds. Esc or a click outside closes
+/// it.
 pub fn popover(
     ctx: &egui::Context,
     id: egui::Id,
-    at: egui::Pos2,
-    bounds: egui::Rect,
+    pin: Pin,
     title: &str,
     width: f32,
-    fresh: bool,
     body: impl FnOnce(&mut Ui),
 ) -> Popped {
+    let Pin { at, bounds, fresh } = pin;
     let p = pal_ctx(ctx);
     let mut close_x = false;
     // Right of and below the point, flipped when it would leave `bounds`.

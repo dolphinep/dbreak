@@ -120,7 +120,7 @@ mod tests {
             load(src, &blank()).1.design
         };
         let d = get("refs");
-        let t = |d: &Design, n: &str| d.tables.iter().find(|t| t.name == n).unwrap().clone();
+        let t = |d: &Design, n: &str| d.table_named(n).unwrap().clone();
         assert_eq!(
             t(&d, "user_infos").fks[0].cardinality,
             Cardinality::OneToOne
@@ -180,7 +180,7 @@ mod tests {
         let src = "// shop\nTable customers {\n  id integer [pk]\n  email text [not null] // login\n}\n\nTable orders {\n  id integer [pk]\n  // who ordered\n  customer_id integer [not null]\n  status text\n}\n\n// orders belong to customers\nRef: orders.customer_id > customers.id\n";
         let (_, m) = load(src, &Design::new("t", Engine::Postgres, "public"));
         let mut d = m.design.clone();
-        let o = d.tables.iter().find(|t| t.name == "orders").unwrap().id;
+        let o = d.table_named("orders").unwrap().id;
         let f = d.table(o).unwrap().fks[0].id;
         d.set_cardinality(o, f, Cardinality::OneToOne).unwrap();
         let c = d.add_column(o).unwrap();
@@ -284,7 +284,7 @@ mod tests {
             .find(|e| !e.message.contains("unknown"))
             .unwrap();
         assert_eq!(line_col(src, bad.span.start).0, 8, "{bad:?}");
-        let o = m.design.tables.iter().find(|t| t.name == "orders").unwrap();
+        let o = m.design.table_named("orders").unwrap();
         let cols: Vec<&str> = o.columns.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(cols, ["id", "customer_id", "status"]);
     }

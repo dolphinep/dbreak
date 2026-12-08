@@ -718,8 +718,8 @@ mod tests {
     fn sqlite_folds_cycle_fks_into_create_table() {
         let mut d = blank();
         d.engine = Engine::Sqlite;
-        let a = d.tables.iter().find(|t| t.name == "a").unwrap().id;
-        let c = d.tables.iter().find(|t| t.name == "c").unwrap().id;
+        let a = d.table_named("a").unwrap().id;
+        let c = d.table_named("c").unwrap().id;
         let acol = d.add_column(a).unwrap();
         let c_id = d.table(c).unwrap().columns[0].id;
         d.add_fk((a, acol), (c, c_id)).unwrap();
@@ -750,7 +750,7 @@ mod tests {
             &super::super::design::tests::shop(),
         );
         let mut d = cur.clone();
-        let o = d.tables.iter_mut().find(|t| t.name == "orders").unwrap();
+        let o = d.table_named_mut("orders").unwrap();
         o.columns
             .iter_mut()
             .find(|c| c.name == "status")
@@ -796,7 +796,7 @@ mod tests {
     #[test]
     fn alter_type_null_default_per_dialect() {
         let (cur, mut d) = altered();
-        let o = d.tables.iter_mut().find(|t| t.name == "orders").unwrap();
+        let o = d.table_named_mut("orders").unwrap();
         let c = o.columns.iter_mut().find(|c| c.name == "order").unwrap();
         c.raw.clear();
         c.ty = PType::Varchar(20);
@@ -989,12 +989,7 @@ mod tests {
         assert!(left.is_empty(), "{engine:?} after apply: {left:#?}");
 
         // Rename in place + a new column.
-        let items = design
-            .tables
-            .iter()
-            .find(|t| t.name == "w3_items")
-            .unwrap()
-            .id;
+        let items = design.table_named("w3_items").unwrap().id;
         let t = design.table_mut(items).unwrap();
         t.columns
             .iter_mut()
@@ -1016,9 +1011,7 @@ mod tests {
         design.mark_applied();
         let live = Design::from_schema("live", engine, schema, &schema_of(h, schema));
         let cols: Vec<String> = live
-            .tables
-            .iter()
-            .find(|t| t.name == "w3_items")
+            .table_named("w3_items")
             .unwrap()
             .columns
             .iter()
@@ -1030,7 +1023,7 @@ mod tests {
         // X3: a 1:1 relation and a junction table made with the relation
         // editor; apply, read back, the inferred kind matches, nothing left.
         use super::super::model::Cardinality;
-        let id_of = |d: &Design, n: &str| d.tables.iter().find(|t| t.name == n).unwrap().id;
+        let id_of = |d: &Design, n: &str| d.table_named(n).unwrap().id;
         let (shops, items) = (id_of(&design, "w3_shops"), id_of(&design, "w3_items"));
         let prof = design.add_table([0.0, 0.0]);
         design.table_mut(prof).unwrap().name = "w3_profiles".into();

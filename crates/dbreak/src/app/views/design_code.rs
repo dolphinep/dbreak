@@ -621,19 +621,11 @@ mod tests {
         cp.dirty_at = Some(0.0);
         assert!(cp.due(1.0));
         let d2 = cp.reparse(&d).expect("clean");
-        let orders = d2
-            .tables
-            .iter()
-            .find(|t| t.name == "orders")
-            .expect("orders");
+        let orders = d2.table_named("orders").expect("orders");
         assert!(orders.columns.iter().any(|c| c.name == "note_text"));
         // A canvas edit: rename a column; the comment survives.
         let mut d3 = d2.clone();
-        let o = d3
-            .tables
-            .iter_mut()
-            .find(|t| t.name == "orders")
-            .expect("o");
+        let o = d3.table_named_mut("orders").expect("o");
         o.columns
             .iter_mut()
             .find(|c| c.name == "note_text")
@@ -669,7 +661,7 @@ mod tests {
     fn caret_maps_to_table_and_relation() {
         let d = sample();
         let cp = CodePane::from_design(&d);
-        let orders = d.tables.iter().find(|t| t.name == "orders").expect("o").id;
+        let orders = d.table_named("orders").expect("o").id;
         let at = cp.text.find("Table orders").expect("block") + 3;
         assert_eq!(cp.map.table_at(at), Some(orders));
         let fk = d.tables.iter().find(|t| t.id == orders).expect("o").fks[0].id;

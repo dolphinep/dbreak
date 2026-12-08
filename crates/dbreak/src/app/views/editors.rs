@@ -205,7 +205,18 @@ pub(super) fn json_tree(
 ) -> bool {
     let mut acts = Vec::new();
     let mut path = Vec::new();
-    tree_node(ui, None, root, &mut path, st, editable, &mut acts, 0);
+    tree_node(
+        ui,
+        None,
+        root,
+        TreeWalk {
+            path: &mut path,
+            st,
+            editable,
+            acts: &mut acts,
+        },
+        0,
+    );
     let mut changed = false;
     for a in acts {
         match a {
@@ -287,20 +298,23 @@ fn edit_box(ui: &mut egui::Ui, e: &mut TreeEdit, width: f32, acts: &mut Vec<Tree
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "painter helper; a context struct is planned (X7)"
-)]
-fn tree_node(
-    ui: &mut egui::Ui,
-    key: Option<&Step>,
-    v: &Value,
-    path: &mut Vec<Step>,
-    st: &mut Option<TreeEdit>,
+/// The walk state of the JSON tree, passed down to every node.
+struct TreeWalk<'a> {
+    /// Path of the node being drawn.
+    path: &'a mut Vec<Step>,
+    /// The key or value being edited.
+    st: &'a mut Option<TreeEdit>,
     editable: bool,
-    acts: &mut Vec<TreeAct>,
-    depth: usize,
-) {
+    acts: &'a mut Vec<TreeAct>,
+}
+
+fn tree_node(ui: &mut egui::Ui, key: Option<&Step>, v: &Value, w: TreeWalk<'_>, depth: usize) {
+    let TreeWalk {
+        path,
+        st,
+        editable,
+        acts,
+    } = w;
     let p = pal(ui);
     // Key label (click to rename object keys).
     let key_ui = |ui: &mut egui::Ui, st: &mut Option<TreeEdit>, acts: &mut Vec<TreeAct>| {
@@ -380,7 +394,18 @@ fn tree_node(
                         for (k, child) in m {
                             let step = Step::Key(k.clone());
                             path.push(step.clone());
-                            tree_node(ui, Some(&step), child, path, st, editable, acts, depth + 1);
+                            tree_node(
+                                ui,
+                                Some(&step),
+                                child,
+                                TreeWalk {
+                                    path,
+                                    st,
+                                    editable,
+                                    acts,
+                                },
+                                depth + 1,
+                            );
                             path.pop();
                         }
                     }
@@ -388,7 +413,18 @@ fn tree_node(
                         for (i, child) in a.iter().enumerate() {
                             let step = Step::Index(i);
                             path.push(step.clone());
-                            tree_node(ui, Some(&step), child, path, st, editable, acts, depth + 1);
+                            tree_node(
+                                ui,
+                                Some(&step),
+                                child,
+                                TreeWalk {
+                                    path,
+                                    st,
+                                    editable,
+                                    acts,
+                                },
+                                depth + 1,
+                            );
                             path.pop();
                         }
                     }

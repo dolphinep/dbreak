@@ -154,6 +154,38 @@ impl Default for Canvas {
     }
 }
 
+/// What the canvas's painter helpers draw from in one frame (the diagram,
+/// graph, ports, chips and minimap share it instead of long argument lists).
+#[derive(Clone, Copy)]
+struct Scene<'a> {
+    painter: &'a Painter,
+    p: &'a Palette,
+    m: &'a Model,
+    shown: Shown,
+    /// Card rects (diagram), indexed like `m.tables`.
+    rects: &'a [Rect],
+    /// Circle centres (graph), indexed like `m.tables`.
+    centers: &'a [Pos2],
+    edges: &'a [Option<Edge>],
+    /// Selected (or hovered) tables.
+    focus: &'a BTreeSet<usize>,
+    /// Is table `i` lit (in focus or next to it)?
+    lit: &'a dyn Fn(usize) -> bool,
+    hovered: Option<usize>,
+    pointer: Option<Pos2>,
+}
+
+/// How a relation chip is drawn.
+#[derive(Clone, Copy)]
+struct ChipLook {
+    /// The relation is the selected one.
+    picked: bool,
+    /// Highlighted (hovered or on a lit path).
+    hl: bool,
+    /// Dimmed (outside the focus).
+    dim: bool,
+}
+
 impl Canvas {
     /// World point → screen point (for popovers pinned to the diagram).
     pub fn world_to_screen(&self, p: Pos2) -> Pos2 {
@@ -609,14 +641,24 @@ impl Canvas {
             )
             .collect();
         let lit = |i: usize| focus.is_empty() || active.contains(&i);
+        let scene = Scene {
+            painter: &painter,
+            p,
+            m,
+            shown,
+            rects,
+            centers,
+            edges: &edges,
+            focus: &focus,
+            lit: &lit,
+            hovered,
+            pointer,
+        };
 
         match mode {
             Mode::Diagram => {
                 let blocked = hovered.is_some() || chip_hover.is_some() || port_hover.is_some();
-                let (tip, edge) = self.diagram(
-                    ui, &painter, m, shown, rects, &edges, &focus, &lit, hovered, blocked, pointer,
-                    chip_hover,
-                );
+                let (tip, edge) = self.diagram(&scene, blocked, chip_hover);
                 if edge.is_some() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -624,7 +666,7 @@ impl Canvas {
                     out.edge_clicked = edge;
                 }
                 if self.design {
-                    self.draw_ports(ui, &painter, m, shown, rects, &edges, port_hover, pointer);
+                    self.draw_ports(&scene, port_hover);
                     if let Some(h) = handle_hover {
                         painter.circle(h, 7.0, p.surface, Stroke::new(2.0, p.yolk));
                     }
@@ -635,12 +677,12 @@ impl Canvas {
                     bg.on_hover_text_at_pointer(t);
                 }
             }
-            Mode::Graph => self.graph(ui, &painter, m, centers, &focus, &lit, hovered),
+            Mode::Graph => self.graph(ui, &scene),
         }
         if mode == Mode::Diagram {
             self.paint_nodes(&painter, rects, p);
         }
-        self.minimap(ui, &painter, rect, m, mode, rects, centers, world_bounds, p);
+        self.minimap(ui, &scene, rect, mode, world_bounds);
         out
     }
 
@@ -794,22 +836,17 @@ impl Canvas {
 
     /// W3a: the port under the pointer, and the rubber band of a port drag
     /// with the target row lit.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "painter helper; a context struct is planned (X7)"
-    )]
-    fn draw_ports(
-        &self,
-        ui: &Ui,
-        painter: &Painter,
-        m: &Model,
-        shown: Shown,
-        rects: &[Rect],
-        edges: &[Option<Edge>],
-        hover: Option<Pos2>,
-        pointer: Option<Pos2>,
-    ) {
-        let p = pal(ui);
+    fn draw_ports(&self, s: &Scene, hover: Option<Pos2>) {
+        let Scene {
+            painter,
+            p,
+            m,
+            shown,
+            rects,
+            edges,
+            pointer,
+            ..
+        } = *s;
         if let Some(at) = hover {
             painter.circle(at, 5.0, p.surface, Stroke::new(1.5, p.accent));
         }
@@ -851,26 +888,25 @@ impl Canvas {
     }
 
     /// Edges, then cards. Returns the tooltip and index of the hovered edge.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "painter helper; a context struct is planned (X7)"
-    )]
     fn diagram(
         &self,
-        ui: &Ui,
-        painter: &Painter,
-        m: &Model,
-        shown: Shown,
-        rects: &[Rect],
-        edges: &[Option<Edge>],
-        focus: &BTreeSet<usize>,
-        lit: &dyn Fn(usize) -> bool,
-        hovered: Option<usize>,
+        s: &Scene,
         blocked: bool,
-        pointer: Option<Pos2>,
         chip_hover: Option<usize>,
     ) -> (Option<String>, Option<usize>) {
-        let p = pal(ui);
+        let Scene {
+            painter,
+            p,
+            m,
+            shown,
+            rects,
+            edges,
+            focus,
+            lit,
+            hovered,
+            pointer,
+            ..
+        } = *s;
         let z = self.zoom;
         let view = painter.clip_rect();
         // Columns on a lit edge get a tint.
@@ -1158,7 +1194,7 @@ impl Canvas {
                 let hl = hover_edge.is_some_and(|(_, h)| h == k);
                 let on = focus.contains(&r.from) || focus.contains(&r.to);
                 let dim = !focus.is_empty() && !on && !picked;
-                self.chip(painter, p, e, r, picked, hl, dim);
+                self.chip(s, e, r, ChipLook { picked, hl, dim });
             }
         }
         (
@@ -1170,20 +1206,9 @@ impl Canvas {
     }
 
     /// X3: the `1:N` pill at a line's midpoint (with a cascade dot).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "painter helper; a context struct is planned (X7)"
-    )]
-    fn chip(
-        &self,
-        painter: &Painter,
-        p: &Palette,
-        e: Edge,
-        r: &crate::erd::model::Relation,
-        picked: bool,
-        hl: bool,
-        dim: bool,
-    ) {
+    fn chip(&self, s: &Scene, e: Edge, r: &crate::erd::model::Relation, look: ChipLook) {
+        let Scene { painter, p, .. } = *s;
+        let ChipLook { picked, hl, dim } = look;
         let size = geom::chip_size(self.zoom);
         let cr = Rect::from_center_size(self.to_screen(geom::chip_center(&e)), size);
         if !cr.intersects(painter.clip_rect()) {
@@ -1224,21 +1249,17 @@ impl Canvas {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "painter helper; a context struct is planned (X7)"
-    )]
-    fn graph(
-        &self,
-        ui: &Ui,
-        painter: &Painter,
-        m: &Model,
-        centers: &[Pos2],
-        focus: &BTreeSet<usize>,
-        lit: &dyn Fn(usize) -> bool,
-        hovered: Option<usize>,
-    ) {
-        let p = pal(ui);
+    fn graph(&self, ui: &Ui, s: &Scene) {
+        let Scene {
+            painter,
+            p,
+            m,
+            centers,
+            focus,
+            lit,
+            hovered,
+            ..
+        } = *s;
         let z = self.zoom;
         for r in m.relations.iter().filter(|r| !r.hidden) {
             let on = focus.contains(&r.from) || focus.contains(&r.to);
@@ -1321,22 +1342,15 @@ impl Canvas {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "painter helper; a context struct is planned (X7)"
-    )]
-    fn minimap(
-        &mut self,
-        ui: &mut Ui,
-        painter: &Painter,
-        rect: Rect,
-        m: &Model,
-        mode: Mode,
-        rects: &[Rect],
-        centers: &[Pos2],
-        world: Rect,
-        p: &Palette,
-    ) {
+    fn minimap(&mut self, ui: &mut Ui, s: &Scene, rect: Rect, mode: Mode, world: Rect) {
+        let Scene {
+            painter,
+            p,
+            m,
+            rects,
+            centers,
+            ..
+        } = *s;
         if m.tables.is_empty() || self.present || rect.width() < 360.0 || rect.height() < 260.0 {
             return;
         }

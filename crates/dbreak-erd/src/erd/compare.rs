@@ -434,10 +434,18 @@ fn tree(
         .chain(&r.tables)
         .map(|t| t.name.as_str())
         .collect();
+    let cx = Pair {
+        l,
+        r,
+        e,
+        cross,
+        sqlite,
+        opt,
+    };
     let mut out = Vec::new();
     for name in names {
-        let lt = l.tables.iter().find(|t| t.name == name);
-        let rt = r.tables.iter().find(|t| t.name == name);
+        let lt = l.table_named(name);
+        let rt = r.table_named(name);
         match (lt, rt) {
             (Some(a), None) => out.push(TableDiff {
                 name: name.into(),
@@ -454,7 +462,7 @@ fn tree(
                 right: Some(table_text(r, b)),
             }),
             (Some(a), Some(b)) => {
-                let items = table_items(l, a, r, b, e, cross, sqlite, opt);
+                let items = table_items(&cx, a, b);
                 if !items.is_empty() {
                     out.push(TableDiff {
                         name: name.into(),
@@ -471,20 +479,25 @@ fn tree(
     out
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "painter helper; a context struct is planned (X7)"
-)]
-fn table_items(
-    ld: &Design,
-    a: &DTable,
-    rd: &Design,
-    b: &DTable,
+/// The two designs being compared and how ([`tree`] → [`table_items`]).
+struct Pair<'a> {
+    l: &'a Design,
+    r: &'a Design,
     e: Engine,
     cross: bool,
     sqlite: bool,
-    opt: &Options,
-) -> Vec<ItemDiff> {
+    opt: &'a Options,
+}
+
+fn table_items(cx: &Pair<'_>, a: &DTable, b: &DTable) -> Vec<ItemDiff> {
+    let Pair {
+        l: ld,
+        r: rd,
+        e,
+        cross,
+        sqlite,
+        opt,
+    } = *cx;
     let mut items = Vec::new();
     // Columns: left order, then right-only ones.
     for c in &a.columns {

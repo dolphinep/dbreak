@@ -1340,23 +1340,32 @@ fn special_editor(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "painter helper; a context struct is planned (X7)"
-)]
+/// What every header cell of one grid draws from.
+struct HeaderCtx<'a> {
+    page: &'a Page,
+    keys: &'a [KeyMark],
+    sort: &'a [SortKey],
+    hidden_count: usize,
+    filter: Option<&'a FilterCtx<'a>>,
+    transposed: bool,
+}
+
 fn header_cell(
     ui: &mut egui::Ui,
-    page: &Page,
+    h: &HeaderCtx<'_>,
     c: usize,
-    keys: &[KeyMark],
-    sort: &[SortKey],
-    hidden_count: usize,
     (freeze, pinned): (bool, bool),
     out: &mut Vec<HeaderAction>,
     mark: (f32, bool),
-    filter: Option<&FilterCtx<'_>>,
-    transposed: bool,
 ) {
+    let HeaderCtx {
+        page,
+        keys,
+        sort,
+        hidden_count,
+        filter,
+        transposed,
+    } = *h;
     let p = pal(ui);
     let col = &page.columns[c];
     let names = |ui: &mut egui::Ui| {
@@ -1662,26 +1671,48 @@ fn filter_cell(
 }
 
 /// One TableBuilder over `cols` (a frozen part or the scrolling part).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "painter helper; a context struct is planned (X7)"
-)]
-fn table_part(
-    ui: &mut egui::Ui,
-    salt: (u64, u64, &str),
-    cols: &[usize],
-    rownum: bool,
-    widths: &[f32],
-    resizable: bool,
-    cells: &mut Cells<'_>,
-    view: &[usize],
+/// What the grid's parts (frozen, scrolling, transposed) all draw from.
+struct Body<'a, 'c> {
+    cells: &'a mut Cells<'c>,
+    /// Page rows in display order.
+    view: &'a [usize],
     row_h: f32,
-    header: &dyn Fn(&mut egui::Ui, usize, &mut Vec<HeaderAction>),
-    header_actions: &mut Vec<HeaderAction>,
-    scroll: (Option<f32>, Option<usize>, bool),
+    header: &'a dyn Fn(&mut egui::Ui, usize, &mut Vec<HeaderAction>),
+    header_actions: &'a mut Vec<HeaderAction>,
     height: f32,
+    /// Extra header height (the filter row).
     head_extra: f32,
-) -> (f32, Vec<f32>) {
+}
+
+/// One table part of the grid: which columns, and how it scrolls.
+struct Part<'a> {
+    salt: (u64, u64, &'a str),
+    cols: &'a [usize],
+    rownum: bool,
+    widths: &'a [f32],
+    resizable: bool,
+    /// Offset to start at, row to scroll to, show the scroll bar.
+    scroll: (Option<f32>, Option<usize>, bool),
+}
+
+fn table_part(ui: &mut egui::Ui, body: &mut Body<'_, '_>, part: Part<'_>) -> (f32, Vec<f32>) {
+    let Part {
+        salt,
+        cols,
+        rownum,
+        widths,
+        resizable,
+        scroll,
+    } = part;
+    let (view, row_h, header, height, head_extra) = (
+        body.view,
+        body.row_h,
+        body.header,
+        body.height,
+        body.head_extra,
+    );
+    let cells = &mut *body.cells;
+    let header_actions = &mut *body.header_actions;
     let (offset, scroll_to, show_bar) = scroll;
     let header_h = row_h + 14.0 + head_extra;
     let mut table = TableBuilder::new(ui)
@@ -1791,22 +1822,16 @@ pub(super) fn transposed_window(
 /// shows name and type, with the usual sort / hide menu), every row of the
 /// page is a column `#n`. Cells are the grid's own, addressed by the real (row,
 /// column), so edits, selection, find and filter work unchanged.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "painter helper; a context struct is planned (X7)"
-)]
 fn transposed_part(
     ui: &mut egui::Ui,
+    body: &mut Body<'_, '_>,
     salt: u64,
     vis: &[usize],
-    cells: &mut Cells<'_>,
-    view: &[usize],
-    row_h: f32,
-    header: &dyn Fn(&mut egui::Ui, usize, &mut Vec<HeaderAction>),
-    header_actions: &mut Vec<HeaderAction>,
     scroll_to: Option<usize>,
-    height: f32,
 ) {
+    let (view, row_h, header, height) = (body.view, body.row_h, body.header, body.height);
+    let cells = &mut *body.cells;
+    let header_actions = &mut *body.header_actions;
     let p = cells.p;
     let rh = row_h + 14.0;
     let head_h = row_h + 6.0;
@@ -2133,6 +2158,14 @@ pub(super) fn grid(
     } else {
         0.0
     };
+    let hctx = HeaderCtx {
+        page,
+        keys,
+        sort: &sort,
+        hidden_count,
+        filter,
+        transposed,
+    };
     let header = |ui: &mut egui::Ui, c: usize, out: &mut Vec<HeaderAction>| {
         let alpha = if flash.is_some_and(|(fc, _)| fc == c) {
             flash.map(|f| f.1).unwrap_or(0.0)
@@ -2142,19 +2175,14 @@ pub(super) fn grid(
         let mark = (alpha, scroll_col == Some(c));
         header_cell(
             ui,
-            page,
+            &hctx,
             c,
-            keys,
-            &sort,
-            hidden_count,
             (
                 freeze_on,
                 pinned_names.contains(page.columns[c].name.as_str()),
             ),
             out,
             mark,
-            filter,
-            transposed,
         );
     };
     // The table state is keyed by the visible columns, so hiding one starts
@@ -2169,10 +2197,17 @@ pub(super) fn grid(
     let height = ui.available_height();
     let width = ui.available_width();
     let mut new_widths: Vec<(usize, f32)> = Vec::new();
+    let mut body = Body {
+        cells: &mut cells,
+        view,
+        row_h,
+        header: &header,
+        header_actions: &mut hacts,
+        height,
+        head_extra,
+    };
     if opts.transposed {
-        transposed_part(
-            ui, vis_key, &vis, &mut cells, view, row_h, &header, &mut hacts, scroll_to, height,
-        );
+        transposed_part(ui, &mut body, vis_key, &vis, scroll_to);
     } else if n_frozen > 0 && vis.len() > n_frozen {
         let left_cols = &vis[..n_frozen];
         let right_cols = &vis[n_frozen..];
@@ -2189,19 +2224,15 @@ pub(super) fn grid(
                     ui.set_width(left_w);
                     let (y, _) = table_part(
                         ui,
-                        (vis_key, 1, "frozen"),
-                        left_cols,
-                        true,
-                        &lw,
-                        false,
-                        &mut cells,
-                        view,
-                        row_h,
-                        &header,
-                        &mut hacts,
-                        (Some(t.scroll_y), scroll_to, false),
-                        height,
-                        head_extra,
+                        &mut body,
+                        Part {
+                            salt: (vis_key, 1, "frozen"),
+                            cols: left_cols,
+                            rownum: true,
+                            widths: &lw,
+                            resizable: false,
+                            scroll: (Some(t.scroll_y), scroll_to, false),
+                        },
                     );
                     offsets.0 = y;
                 },
@@ -2222,19 +2253,15 @@ pub(super) fn grid(
                     ui.vertical(|ui| {
                         let (y, ws) = table_part(
                             ui,
-                            (vis_key, 2, "scroll"),
-                            right_cols,
-                            false,
-                            &rw,
-                            true,
-                            &mut cells,
-                            view,
-                            row_h,
-                            &header,
-                            &mut hacts,
-                            (Some(t.scroll_y), scroll_to, true),
-                            height,
-                            head_extra,
+                            &mut body,
+                            Part {
+                                salt: (vis_key, 2, "scroll"),
+                                cols: right_cols,
+                                rownum: false,
+                                widths: &rw,
+                                resizable: true,
+                                scroll: (Some(t.scroll_y), scroll_to, true),
+                            },
                         );
                         offsets.1 = y;
                         new_widths.extend(right_cols.iter().copied().zip(ws));
@@ -2259,19 +2286,15 @@ pub(super) fn grid(
             .show(ui, |ui| {
                 let (y, seen) = table_part(
                     ui,
-                    (vis_key, 0, "all"),
-                    &vis,
-                    true,
-                    &ws,
-                    true,
-                    &mut cells,
-                    view,
-                    row_h,
-                    &header,
-                    &mut hacts,
-                    (None, scroll_to, true),
-                    height,
-                    head_extra,
+                    &mut body,
+                    Part {
+                        salt: (vis_key, 0, "all"),
+                        cols: &vis,
+                        rownum: true,
+                        widths: &ws,
+                        resizable: true,
+                        scroll: (None, scroll_to, true),
+                    },
                 );
                 t.scroll_y = y;
                 new_widths.extend(vis.iter().copied().zip(seen));

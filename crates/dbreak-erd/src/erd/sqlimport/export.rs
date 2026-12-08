@@ -249,12 +249,7 @@ mod tests {
 
     /// Add a table and a column, drop a column, rename a column.
     fn edit(doc: &mut Design) {
-        let orders = doc
-            .tables
-            .iter()
-            .find(|t| t.name == "orders")
-            .map(|t| t.id)
-            .expect("orders");
+        let orders = doc.table_named("orders").map(|t| t.id).expect("orders");
         let cid = doc.add_column(orders).expect("column");
         if let Some(c) = doc.table_mut(orders).and_then(|t| t.col_mut(cid)) {
             c.name = "coupon_code".into();
@@ -267,9 +262,7 @@ mod tests {
             .expect("note");
         doc.remove_column(orders, note);
         let customers = doc
-            .tables
-            .iter()
-            .find(|t| t.name == "customers")
+            .table_named("customers")
             .map(|t| t.id)
             .expect("customers");
         if let Some(c) = doc

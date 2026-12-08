@@ -634,6 +634,16 @@ impl Design {
         self.tables.iter_mut().find(|t| t.id == id)
     }
 
+    /// The table named `name` (its bare name, not `schema.name`).
+    pub fn table_named(&self, name: &str) -> Option<&DTable> {
+        self.tables.iter().find(|t| t.name == name)
+    }
+
+    /// The table named `name`, to edit (its bare name, not `schema.name`).
+    pub fn table_named_mut(&mut self, name: &str) -> Option<&mut DTable> {
+        self.tables.iter_mut().find(|t| t.name == name)
+    }
+
     pub fn index_of(&self, id: u32) -> Option<usize> {
         self.tables.iter().position(|t| t.id == id)
     }
@@ -2226,8 +2236,24 @@ pub(crate) mod tests {
         (cur.clone(), cur)
     }
 
+    #[test]
+    fn table_named_takes_the_bare_name() {
+        let (mut d, _) = seeded();
+        let id = d.table_named("orders").map(|t| t.id);
+        assert!(id.is_some());
+        assert_eq!(
+            id,
+            d.tables.iter().find(|t| t.name == "orders").map(|t| t.id)
+        );
+        assert!(d.table_named("shop.orders").is_none());
+        assert!(d.table_named("nope").is_none());
+        d.table_named_mut("orders").expect("orders").name = "purchases".into();
+        assert!(d.table_named("orders").is_none());
+        assert_eq!(d.table_named("purchases").map(|t| t.id), id);
+    }
+
     fn tid(d: &Design, name: &str) -> u32 {
-        d.tables.iter().find(|t| t.name == name).unwrap().id
+        d.table_named(name).unwrap().id
     }
 
     fn cid(d: &Design, t: &str, c: &str) -> u32 {
@@ -2746,7 +2772,7 @@ pub(crate) mod tests {
         d.table_mut(o).unwrap().col_mut(billing).unwrap().name = "billing_id".into();
         let cur = {
             let mut c = cur;
-            let t = c.tables.iter_mut().find(|t| t.name == "orders").unwrap();
+            let t = c.table_named_mut("orders").unwrap();
             let col = d.table(o).unwrap().col(billing).unwrap().clone();
             t.columns.push(DColumn {
                 origin: Some("billing_id".into()),

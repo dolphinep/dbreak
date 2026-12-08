@@ -1032,11 +1032,7 @@ mod tests {
         };
         // Children first on purpose: the plan must reorder them.
         let mut d = Design::from_schema("t", Engine::Postgres, "shop", &[orders, customers]);
-        let o = d
-            .tables
-            .iter_mut()
-            .find(|t| t.name == "orders")
-            .expect("orders");
+        let o = d.table_named_mut("orders").expect("orders");
         o.checks.push(crate::erd::design::DCheck {
             name: Some("orders_status_known".into()),
             expr: "CHECK ((status = ANY (ARRAY['new'::text, 'paid'::text, 'it''s'::text])))".into(),

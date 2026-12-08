@@ -336,12 +336,16 @@ pub(super) enum DesignAct {
 
 impl DBreakApp {
     /// Start a design in view `vi`: blank (`seed == false`) or from the live
-    /// schema of the view's source.
-    pub(super) fn new_design(&mut self, vi: usize, name: &str, seed: bool) {
+    /// schema of the view's source. Returns the new design (None when the
+    /// view's source is gone).
+    pub(super) fn new_design(
+        &mut self,
+        vi: usize,
+        name: &str,
+        seed: bool,
+    ) -> Option<&mut DesignState> {
         let source = self.erds[vi].source.clone();
-        let Some(si) = self.src_index(&source) else {
-            return;
-        };
+        let si = self.src_index(&source)?;
         let engine = self.sources[si].ds.kind;
         let schema = self.erds[vi]
             .scope
@@ -387,6 +391,7 @@ impl DBreakApp {
             ),
             false,
         );
+        self.erds[vi].design.as_deref_mut()
     }
 
     /// X3: "Edit in Design mode" on a read-only relation: seed a design
@@ -1007,8 +1012,12 @@ impl DBreakApp {
 
     pub(super) fn design_act(&mut self, vi: usize, a: DesignAct) {
         match a {
-            DesignAct::New(name) => self.new_design(vi, &name, false),
-            DesignAct::Seed => self.new_design(vi, "", true),
+            DesignAct::New(name) => {
+                self.new_design(vi, &name, false);
+            }
+            DesignAct::Seed => {
+                self.new_design(vi, "", true);
+            }
             DesignAct::Open(name) => self.open_design(vi, &name),
             DesignAct::Save => self.save_design(vi, false),
             DesignAct::Apply if self.erds[vi].design.as_ref().is_some_and(|d| d.read_only) => {
@@ -1480,11 +1489,11 @@ impl DBreakApp {
                 if mode == "design-relation" || mode == "design-nm" {
                     // X3: the orders → customers line with its popover, or
                     // a wishlists junction drawn as one N:M line.
-                    self.new_design(vi, "shop", true);
-                    let v = &mut self.erds[vi];
-                    let ds = v.design.as_mut().expect("design");
-                    let id_of =
-                        |d: &Design, n: &str| d.tables.iter().find(|t| t.name == n).map(|t| t.id);
+                    let Some(ds) = self.new_design(vi, "shop", true) else {
+                        return;
+                    };
+                    let id_of = |d: &Design, n: &str| d.table_named(n).map(|t| t.id);
+                    let mut nm = false;
                     if mode == "design-relation" {
                         let found = id_of(&ds.doc, "orders")
                             .zip(id_of(&ds.doc, "customers"))
@@ -1502,7 +1511,7 @@ impl DBreakApp {
                         (id_of(&ds.doc, "customers"), id_of(&ds.doc, "products"))
                         && let Some(j) = ds.doc.add_junction(c, p, Some("wishlists"))
                     {
-                        v.collapse_nm = true;
+                        nm = true;
                         ds.pop = Some(Pop {
                             target: PopTarget::Junction(j),
                             fresh: true,
@@ -1510,24 +1519,22 @@ impl DBreakApp {
                             nm: None,
                         });
                     }
+                    if nm {
+                        self.erds[vi].collapse_nm = true;
+                    }
                 } else if mode == "design-groups" {
                     // X4: two table groups, a sticky note, an enum node
                     // linked to orders.status, two header colours.
-                    self.new_design(vi, "shop", true);
-                    let v = &mut self.erds[vi];
-                    let ds = v.design.as_mut().expect("design");
-                    demo_groups(ds);
-                    v.side = false;
+                    if let Some(ds) = self.new_design(vi, "shop", true) {
+                        demo_groups(ds);
+                    }
+                    self.erds[vi].side = false;
                 } else if mode == "design-code" {
                     // X4: the code pane beside the diagram, caret in
                     // `orders`, one broken line further down.
-                    self.new_design(vi, "shop", true);
-                    self.tool_collapse = Some(Some(false));
-                    self.focus_tool = Some(Tab::Problems);
-                    let v = &mut self.erds[vi];
-                    v.side = false;
-                    v.code_on = true;
-                    let ds = v.design.as_mut().expect("design");
+                    let Some(ds) = self.new_design(vi, "shop", true) else {
+                        return;
+                    };
                     let mut cp = design_code::CodePane::from_design(&ds.doc);
                     let last = ds.doc.tables.iter().rev().find(|t| t.name != "orders");
                     if let Some(span) = last.and_then(|t| cp.table_span(t.id))
@@ -1537,16 +1544,23 @@ impl DBreakApp {
                             .insert_str(span.start + nl + 1, "  discount_pct [not null]\n");
                     }
                     cp.reparse(&ds.doc);
-                    if let Some(o) = ds.doc.tables.iter().find(|t| t.name == "orders") {
+                    let mut selected = None;
+                    if let Some(o) = ds.doc.table_named("orders") {
                         if let Some(s) = cp.table_span(o.id) {
                             let at = s.start + cp.text[s.clone()].find('\n').map_or(0, |n| n + 3);
                             cp.goto = Some((at..at, true));
                         }
-                        if let Some(i) = ds.doc.index_of(o.id) {
-                            v.canvas.selected = BTreeSet::from([i]);
-                        }
+                        selected = ds.doc.index_of(o.id);
                     }
                     ds.code = Some(cp);
+                    self.tool_collapse = Some(Some(false));
+                    self.focus_tool = Some(Tab::Problems);
+                    let v = &mut self.erds[vi];
+                    v.side = false;
+                    v.code_on = true;
+                    if let Some(i) = selected {
+                        v.canvas.selected = BTreeSet::from([i]);
+                    }
                 } else if mode == "migrations" || mode == "timeline" || mode == "export-migration" {
                     // X5: the bundled golang-migrate folder (6 steps on the
                     // shop schema): the window after import, or the
@@ -1569,12 +1583,7 @@ impl DBreakApp {
                     if mode == "export-migration" {
                         // X5: HEAD edited (a column added), Export open.
                         if let Some(ds) = v.design.as_mut()
-                            && let Some(t) = ds
-                                .doc
-                                .tables
-                                .iter()
-                                .find(|t| t.name == "orders")
-                                .map(|t| t.id)
+                            && let Some(t) = ds.doc.table_named("orders").map(|t| t.id)
                             && let Some(c) = ds.doc.add_column(t)
                             && let Some(col) = ds.doc.table_mut(t).and_then(|x| x.col_mut(c))
                         {
@@ -1591,10 +1600,12 @@ impl DBreakApp {
                         v.side = false;
                     }
                 } else if mode == "design-alter" {
-                    self.new_design(vi, "shop", true);
-                    let ds = self.erds[vi].design.as_mut().expect("design");
+                    let Some(ds) = self.new_design(vi, "shop", true) else {
+                        return;
+                    };
                     let doc = &mut ds.doc;
-                    if let Some(t) = doc.tables.iter_mut().find(|t| t.name == "customers") {
+                    let mut selected = None;
+                    if let Some(t) = doc.table_named_mut("customers") {
                         if let Some(c) = t.columns.iter_mut().find(|c| c.name == "full_name") {
                             c.name = "display_name".into();
                         }
@@ -1605,15 +1616,18 @@ impl DBreakApp {
                             c.name = "phone".into();
                             c.ty = PType::Varchar(20);
                         }
-                        if let Some(i) = doc.index_of(tid) {
-                            self.erds[vi].canvas.selected = BTreeSet::from([i]);
-                        }
+                        selected = doc.index_of(tid);
+                    }
+                    if let Some(i) = selected {
+                        self.erds[vi].canvas.selected = BTreeSet::from([i]);
                     }
                 } else {
-                    self.new_design(vi, "bakery", false);
-                    let ds = self.erds[vi].design.as_mut().expect("design");
+                    let Some(ds) = self.new_design(vi, "bakery", false) else {
+                        return;
+                    };
                     demo_bakery(&mut ds.doc);
-                    if let Some(i) = ds.doc.tables.iter().position(|t| t.name == "breads") {
+                    let breads = ds.doc.table_named("breads").map(|t| t.id);
+                    if let Some(i) = breads.and_then(|id| ds.doc.index_of(id)) {
                         self.erds[vi].canvas.selected = BTreeSet::from([i]);
                     }
                 }
@@ -2383,11 +2397,13 @@ fn relation_popover(
     let shown = crate::ui::dialog::popover(
         ui.ctx(),
         ui.scope_id().with("erd_rel_pop"),
-        at,
-        canvas.view_rect(),
+        crate::ui::dialog::Pin {
+            at,
+            bounds: canvas.view_rect(),
+            fresh: pop.fresh,
+        },
         &title,
         330.0,
-        pop.fresh,
         |ui| match pop.target {
             PopTarget::Fk(t, f) => form = relation_form(ui, ds, t, f, true),
             PopTarget::Junction(t) => form.close = junction_form(ui, ds, t),
@@ -2470,11 +2486,13 @@ fn pick_popup(ui: &mut egui::Ui, ds: &mut DesignState, canvas: &Canvas) {
     let shown = crate::ui::dialog::popover(
         ui.ctx(),
         ui.scope_id().with("erd_pick"),
-        pick.at,
-        canvas.view_rect(),
+        crate::ui::dialog::Pin {
+            at: pick.at,
+            bounds: canvas.view_rect(),
+            fresh: pick.fresh,
+        },
         &title,
         240.0,
-        pick.fresh,
         |ui| {
             egui::ScrollArea::vertical()
                 .max_height(260.0)
@@ -3222,7 +3240,7 @@ fn demo_groups(ds: &mut DesignState) {
     let p = crate::ui::tokens::active();
     let hex = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
     let d = &mut ds.doc;
-    let id_of = |d: &Design, n: &str| d.tables.iter().find(|t| t.name == n).map(|t| t.id);
+    let id_of = |d: &Design, n: &str| d.table_named(n).map(|t| t.id);
     let blocks: [(&str, &[&str], f32); 3] = [
         (
             "Ordering",
