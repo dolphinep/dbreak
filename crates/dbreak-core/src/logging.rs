@@ -15,11 +15,21 @@ dbreak_driver=warn,dbreak_erd=warn,dbreak_term=warn,dbreak_ai=warn,dbreak_mcp=wa
 
 /// Installs the global subscriber. Safe to call once at start.
 pub fn init() {
+    init_with(DEFAULT_FILTER.to_owned());
+}
+
+/// `dbreak --mcp`: like [`init`], but the default also shows `info` from
+/// `dbreak_mcp` (the start line and one line per tool call, on stderr).
+pub fn init_headless_mcp() {
+    init_with(format!("{DEFAULT_FILTER},dbreak_mcp=info"));
+}
+
+fn init_with(default_filter: String) {
     let filter = std::env::var("DBREAK_LOG")
         .or_else(|_| std::env::var("RUST_LOG"))
         .ok()
         .and_then(|s| EnvFilter::try_new(s).ok())
-        .unwrap_or_else(|| EnvFilter::new(DEFAULT_FILTER));
+        .unwrap_or_else(|| EnvFilter::new(default_filter));
     // `try_init` so a second call (or a test harness) is not fatal.
     let _ignored = tracing_subscriber::fmt()
         .with_env_filter(filter)

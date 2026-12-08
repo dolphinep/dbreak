@@ -48,6 +48,10 @@ pub fn agent_specs() -> Vec<ToolSpec> {
 pub struct AgentTools {
     pub db: Arc<dyn Db>,
     pub source: String,
+    /// Review W2: the app's "share sample rows" switch. Off: `run_query`
+    /// rows never reach the model (column names + row count only), even
+    /// where the source's AI privacy would allow them.
+    pub share_rows: bool,
 }
 
 impl ToolExec for AgentTools {
@@ -62,7 +66,14 @@ impl ToolExec for AgentTools {
         let mut args: Map<String, Value> = input.as_object().cloned().unwrap_or_default();
         // The agent works on the console's source only.
         args.insert("source".into(), Value::String(self.source.clone()));
-        match tools::call_full(self.db.as_ref(), name, &args) {
+        let out = tools::call_full(self.db.as_ref(), name, &args).map(|o| {
+            if self.share_rows {
+                o
+            } else {
+                tools::withhold_shared_rows(name, o)
+            }
+        });
+        match out {
             Ok(o) => ToolOutput {
                 for_model: o.text,
                 is_error: false,

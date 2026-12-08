@@ -5,8 +5,9 @@
 //! - `backend.rs`: the real drivers, one read-only session per source.
 //! - `server.rs`: rmcp handler, stdio (`dbreak --mcp`) and HTTP transports.
 //!
-//! Every call is logged (Output panel in the app, stderr headless).
-//! Passwords come from the keychain like in the app and never leave it.
+//! Every call is logged (Output panel in the app, `tracing` on stderr
+//! headless). Passwords come from the keychain like in the app, only when a
+//! source connects, and never leave it.
 
 pub mod agent;
 pub mod backend;
@@ -91,36 +92,40 @@ fn use_control_master(settings_json: &str) -> bool {
         .unwrap_or(true)
 }
 
+/// The workspace's saved sources for `--mcp` under config root `root`. No
+/// password is read here (review S1, the X6b rule "no store is read at
+/// start"): a Save-mode source gets its password from the store the first
+/// time it connects ([`backend::DbBackend::with_password_lookup`]).
+fn saved_sources(root: &std::path::Path, ws_name: &str) -> Vec<backend::Source> {
+    let dir = wsp::workspace_dir(root, ws_name);
+    // The workspace's settings.json, as the app reads it: today only
+    // `ssh.use_control_master` matters here (AI privacy and access live
+    // per source in workspace.toml and are already applied).
+    if let Ok(text) = std::fs::read_to_string(dir.join("settings.json")) {
+        crate::driver::ssh_system::set_use_control_master(use_control_master(&text));
+    }
+    let file = std::fs::read_to_string(dir.join("workspace.toml"))
+        .ok()
+        .and_then(|t| wsp::WorkspaceFile::from_toml(&t).ok())
+        .unwrap_or_default();
+    file.sources
+        .into_iter()
+        .map(|ds| backend::Source {
+            ds,
+            password: String::new(),
+        })
+        .collect()
+}
+
 /// `dbreak --mcp [--workspace <name>]`: no window; the workspace's saved
-/// sources (passwords from the keychain) plus any from the environment.
-/// stdout carries the protocol, so everything else goes to stderr.
+/// sources (Save-mode passwords from the keychain, read on first connect)
+/// plus any from the environment. stdout carries the protocol, so logs go
+/// to stderr through `tracing`.
 pub fn run_headless(ws_name: &str) -> Result<(), String> {
     crate::env::migrate_config_dir();
     let mut sources = env_sources();
     if let Some(root) = wsp::config_root() {
-        let dir = wsp::workspace_dir(&root, ws_name);
-        // The workspace's settings.json, as the app reads it: today only
-        // `ssh.use_control_master` matters here (AI privacy and access live
-        // per source in workspace.toml and are already applied).
-        if let Ok(text) = std::fs::read_to_string(dir.join("settings.json")) {
-            crate::driver::ssh_system::set_use_control_master(use_control_master(&text));
-        }
-        let file = std::fs::read_to_string(dir.join("workspace.toml"))
-            .ok()
-            .and_then(|t| wsp::WorkspaceFile::from_toml(&t).ok())
-            .unwrap_or_default();
-        let keychain = crate::env::var_os("NO_KEYCHAIN").is_none();
-        let mut secrets = Secrets::new(keychain);
-        for ds in file.sources {
-            // X6b: only keychain sources have a stored password; the
-            // others ask on connect, which a headless server cannot.
-            let password = if ds.kind.networked() && ds.password_mode.is_keychain() {
-                secrets.get(&ds.id).unwrap_or_default()
-            } else {
-                String::new()
-            };
-            sources.push(backend::Source { ds, password });
-        }
+        sources.extend(saved_sources(&root, ws_name));
     }
     // Two sources with the same name: the later one gets its id appended.
     let mut seen = std::collections::HashSet::new();
@@ -130,11 +135,11 @@ pub fn run_headless(ws_name: &str) -> Result<(), String> {
         }
     }
     for line in crate::env::take_notes() {
-        eprintln!("dbreak: {line}");
+        tracing::warn!("{line}");
     }
     let names: Vec<String> = sources.iter().map(|s| s.ds.name.clone()).collect();
-    eprintln!(
-        "dbreak mcp: workspace {ws_name}, {} sources: {}",
+    tracing::info!(
+        "workspace {ws_name}, {} sources: {}",
         names.len(),
         names.join(", ")
     );
@@ -144,9 +149,22 @@ pub fn run_headless(ws_name: &str) -> Result<(), String> {
         .map(|root| wsp::workspace_dir(&root, ws_name).join("proposals"))
         .map(proposals::ProposalStore::with_dir)
         .unwrap_or_default();
-    let db: Arc<dyn tools::Db> =
-        Arc::new(backend::DbBackend::new(sources).with_proposals(Arc::new(store)));
-    server::run_stdio(db, Arc::new(|l| eprintln!("{l}")))
+    // X6b: the store is opened lazily, by the first Save-mode connect; the
+    // keychain is asked at most once per source ([`Secrets::get`]).
+    let keychain = crate::env::var_os("NO_KEYCHAIN").is_none();
+    let secrets = std::sync::Mutex::new(Secrets::new(keychain));
+    let lookup: backend::PasswordLookup = Arc::new(move |id: &str| {
+        secrets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+    });
+    let db: Arc<dyn tools::Db> = Arc::new(
+        backend::DbBackend::new(sources)
+            .with_proposals(Arc::new(store))
+            .with_password_lookup(lookup),
+    );
+    server::run_stdio(db, Arc::new(|l| tracing::info!("{l}")))
 }
 
 /// Text for Settings → MCP: how to add DBreak to Claude Code / Desktop.
@@ -193,5 +211,25 @@ mod tests {
         // Older files without the key, and broken files, keep the default.
         assert!(use_control_master(r#"{"theme":"x"}"#));
         assert!(use_control_master("not json"));
+    }
+
+    #[test]
+    fn headless_start_reads_no_password() {
+        // Review S1: a Save-mode source in workspace.toml comes back without
+        // a password; nothing but the workspace files is read (the store is
+        // not reachable from `saved_sources` at all).
+        let root = std::env::temp_dir().join(format!("dbreak-mcp-s1-{}", std::process::id()));
+        let dir = wsp::workspace_dir(&root, "default");
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(
+            dir.join("workspace.toml"),
+            "[[source]]\nid = \"pg\"\nname = \"pg\"\nhost = \"127.0.0.1\"\nport = 5432\nuser = \"u\"\ndatabase = \"d\"\npassword_mode = \"keychain\"\n",
+        )
+        .expect("write workspace.toml");
+        let sources = saved_sources(&root, "default");
+        std::fs::remove_dir_all(&root).ok();
+        assert_eq!(sources.len(), 1);
+        assert!(sources[0].ds.password_mode.is_keychain());
+        assert_eq!(sources[0].password, "");
     }
 }

@@ -202,6 +202,22 @@ mod tests {
     }
 
     #[test]
+    fn credentials_config_picked_by_hand_is_refused() {
+        // Review W4: the file picker can hand in any path; DBeaver's password
+        // file is refused by name (any case) without being opened.
+        let creds = fixture().with_file_name("credentials-config.json");
+        let e = read_file(App::DBeaver, &creds).expect_err("refused");
+        let msg = e.to_string();
+        assert!(msg.contains("never opens"), "{msg}");
+        assert!(!msg.contains("DECOY"), "{msg}");
+        let upper = creds.with_file_name("Credentials-Config.JSON");
+        for (app, path) in [(App::DBeaver, &upper), (App::TablePlus, &creds)] {
+            let e = read_file(app, path).expect_err("refused").to_string();
+            assert!(e.contains("never opens"), "{e}");
+        }
+    }
+
+    #[test]
     fn not_a_dbeaver_file() {
         assert!(parse("{}").is_err());
         assert!(parse("[").is_err());

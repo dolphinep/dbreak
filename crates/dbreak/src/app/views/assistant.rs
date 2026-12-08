@@ -292,7 +292,11 @@ impl DBreakApp {
             return Err("tools off in Settings → Assistant".into());
         }
         let (db, source) = self.ai_tool_target()?;
-        Ok(Arc::new(crate::mcp::agent::AgentTools { db, source }))
+        Ok(Arc::new(crate::mcp::agent::AgentTools {
+            db,
+            source,
+            share_rows: self.ai.share_sample_rows,
+        }))
     }
 
     /// X9 (4) / X10: the read-only backend and source name the agent tools
@@ -876,7 +880,7 @@ impl DBreakApp {
                                 ui,
                                 &mut self.ai.share_sample_rows,
                                 icon::ROWS,
-                                "share sample rows: send the current result's columns and first 5 rows (off by default)",
+                                "share sample rows: send the current result's columns and first 5 rows, and let the agent see the rows run_query returns (off by default: it gets column names + row count)",
                             );
                             if w::icon_button(ui, icon::TRASH, "clear the conversation").clicked() {
                                 clear = true;
@@ -1271,7 +1275,7 @@ impl DBreakApp {
         );
         ui.checkbox(
             &mut self.ai.share_sample_rows,
-            "share sample rows (columns + first 5 rows)",
+            "share sample rows (columns + first 5 rows; off = the agent's run_query sends column names + row count only)",
         );
         ui.label(small(
             "Sent each turn: dialect, schema summary, console text or selection, last error. Never host, user or password.",

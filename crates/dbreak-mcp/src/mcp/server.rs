@@ -571,6 +571,7 @@ mod tests {
         let tools = Arc::new(crate::mcp::agent::AgentTools {
             db: Arc::new(OneSource),
             source: "shop".into(),
+            share_rows: true,
         });
         let (srv, bearer) = HttpServer::start_agent(tools, tx, Arc::new(|_| {})).unwrap();
         assert_eq!(bearer.len(), 64);

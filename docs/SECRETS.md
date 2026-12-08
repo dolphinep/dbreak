@@ -13,10 +13,16 @@ the connection editor):
 
 | Mode | Where the password lives | When it is read |
 |---|---|---|
-| **Save** (`keychain`, default) | The OS keychain (service `dbreak`, account = source id). When the keychain is not available or Settings → Security forces it: the master-password file `~/.config/dbreak/secrets.enc`. | On the first connect of the session, once; then kept in memory until quit. |
-| **Ask** (`ask`) | Nowhere. | Asked in a dialog on every connect. |
+| **Save** (`keychain`) | The OS keychain (service `dbreak`, account = source id). When the keychain is not available or Settings → Security forces it: the master-password file `~/.config/dbreak/secrets.enc`. | On the first connect of the session, once; then kept in memory until quit. |
+| **Ask** (`ask`, new sources) | Nowhere. | Asked in a dialog on every connect. |
 | **Session** (`session`) | In memory only. | Asked on the first connect, forgotten on quit. |
 | **Command** (`command`) | Nowhere: a shell command prints it. | The command runs on every connect and Test connection. |
+
+A source you add in DBreak starts as **Ask** (as does every imported
+one); pick **Save** ("Save in keychain") to keep it. `keychain` is only
+the value a `workspace.toml` without a `password_mode` line gets: every
+source saved before X6b, so old files keep reading their saved
+passwords.
 
 `workspace.toml` stores only the mode (and the command text), never a
 password:
@@ -133,8 +139,10 @@ Rules:
   (and key path), colour, folder. Every imported source gets **Ask** as its
   password mode; choose **Save** or **Command** afterwards.
 * It **does not decrypt** DBeaver's `credentials-config.json` and never
-  opens it (there is a decoy file in the tests to prove it), and it never
-  reads another app's keychain items.
+  opens it (there is a decoy file in the tests to prove it): the default
+  paths do not point at it, and a file with that name (any case) picked
+  by hand is refused before it is read, whichever app was chosen. It
+  never reads another app's keychain items.
 * Engines DBreak does not support (Oracle, SQL Server …) are listed as
   skipped.
 * A binary TablePlus plist is refused with a hint: convert a copy with

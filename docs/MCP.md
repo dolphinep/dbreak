@@ -4,7 +4,11 @@ DBreak exposes its data sources to MCP clients (Claude Code, Claude
 Desktop, Cursor, …) with a small tool set. Two transports, same tools:
 
 * **stdio**: `dbreak --mcp` (add `-w <workspace>` for another workspace).
-  Headless; logs go to stderr, stdout is the protocol.
+  Headless; logs go to stderr through `tracing` (the start line and one
+  line per call at `info`, shown by default in this mode; `DBREAK_LOG`
+  changes it), stdout is the protocol. A Save-mode source's password is
+  read from the keychain the first time that source connects, never at
+  start (`DBREAK_NO_KEYCHAIN=1` keeps it to memory only).
 * **Streamable HTTP**: Settings → MCP → HTTP server, on
   `http://127.0.0.1:<port>/mcp` (loopback only, `Host` checked). Calls are
   logged in the Output panel.
@@ -120,6 +124,10 @@ Each data source has an AI privacy level (`ASSISTANT.md`), enforced in
 | `schema_and_samples` | all | columns + rows |
 | `schema_only` (default for prod) | all | column names and types, `rows_withheld: true` and a `privacy` note; no rows, no `row_count` / `truncated` (a count is a yes / no oracle); for a statement with `PIVOT` the column names are withheld too (`column_count`, `columns_withheld: true`), since PIVOT turns row values into names |
 | `nothing` | every call refused: "refused: this data source's AI privacy is \"nothing\" in DBreak …"; no `schema://` resource | — |
+
+The Assistant adds its *share sample rows* switch on top (off: the
+agent's `run_query` gets column names + row count, `ASSISTANT.md`); MCP
+clients you connect yourself are not affected by it.
 
 The source is found the way the backend finds it (exact name, then
 ignoring case), so another spelling gets the same policy. Under

@@ -124,7 +124,11 @@ impl DBreakApp {
             return (c, Err("demo replay".into()));
         }
         let tools = match self.ai_tool_target() {
-            Ok((db, source)) => Arc::new(crate::mcp::agent::AgentTools { db, source }),
+            Ok((db, source)) => Arc::new(crate::mcp::agent::AgentTools {
+                db,
+                source,
+                share_rows: self.ai.share_sample_rows,
+            }),
             Err(e) => return (c, Err(e)),
         };
         let (tx, rx) = std::sync::mpsc::channel();

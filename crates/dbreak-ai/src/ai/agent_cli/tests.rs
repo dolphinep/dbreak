@@ -208,6 +208,14 @@ fn endpoint() -> McpEndpoint {
 }
 
 #[test]
+fn endpoint_debug_hides_the_bearer() {
+    // Review S23.
+    let d = format!("{:?}", endpoint());
+    assert!(d.contains("127.0.0.1:41234"));
+    assert!(!d.contains("0123abcd"), "{d}");
+}
+
+#[test]
 fn plans_point_every_cli_at_the_per_run_server_only() {
     let dir = Path::new("/tmp/run");
     let m = endpoint();
@@ -243,6 +251,10 @@ fn plans_point_every_cli_at_the_per_run_server_only() {
             }
             CliKind::Codex => {
                 assert!(p.args.contains(&"--ephemeral".to_owned()));
+                // Review W1: the user's config.toml (and its mcp_servers)
+                // is not loaded; nothing points Codex at another home.
+                assert!(p.args.contains(&"--ignore-user-config".to_owned()));
+                assert!(!p.env.iter().any(|(k, _)| k == "CODEX_HOME"));
                 assert!(
                     p.args
                         .windows(2)
@@ -256,11 +268,33 @@ fn plans_point_every_cli_at_the_per_run_server_only() {
                 assert!(!p.args.iter().any(|a| a.contains("0123abcd")));
             }
             CliKind::Copilot => {
-                assert!(
-                    p.args
-                        .windows(2)
-                        .any(|w| w[0] == "--deny-tool" && w[1] == "shell")
-                );
+                // Review W1: every built-in kind denied, every built-in tool
+                // hidden, and only DBreak's server allowed.
+                for kind in ["shell", "write", "read", "url", "memory"] {
+                    assert!(
+                        p.args
+                            .windows(2)
+                            .any(|w| w[0] == "--deny-tool" && w[1] == kind),
+                        "{kind}"
+                    );
+                }
+                let excluded = p
+                    .args
+                    .iter()
+                    .find_map(|a| a.strip_prefix("--excluded-tools="))
+                    .expect("--excluded-tools");
+                for t in ["bash", "view", "glob", "web_fetch", "task"] {
+                    assert!(excluded.split(',').any(|e| e == t), "{t}");
+                }
+                let allowed: Vec<&String> = p
+                    .args
+                    .windows(2)
+                    .filter(|w| w[0] == "--allow-tool")
+                    .map(|w| &w[1])
+                    .collect();
+                assert_eq!(allowed, [SERVER_NAME]);
+                assert!(!p.args.iter().any(|a| a.starts_with("--allow-all")));
+                assert!(!p.env.iter().any(|(k, _)| k == "COPILOT_HOME"));
             }
             CliKind::Gemini => {
                 assert_eq!(p.cwd, PathBuf::from("work"));

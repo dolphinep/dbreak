@@ -130,11 +130,21 @@ impl CliKind {
 }
 
 /// The per-run MCP endpoint the CLI is pointed at.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct McpEndpoint {
     pub url: String,
     /// Random, per run; sent as `Authorization: Bearer …`.
     pub bearer: String,
+}
+
+// Review S23: never print the bearer (logs, panics, debug output).
+impl std::fmt::Debug for McpEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpEndpoint")
+            .field("url", &self.url)
+            .field("bearer", &"<redacted>")
+            .finish()
+    }
 }
 
 /// One tool call as DBreak's MCP server ran it: the full output (with the

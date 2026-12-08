@@ -4,13 +4,20 @@
 //! (`auth.json`) and never sets `OPENAI_API_KEY`.
 //!
 //! ```text
-//! codex exec --json --skip-git-repo-check --ephemeral --sandbox read-only
-//!            --color never -C <run> --disable shell_tool --disable unified_exec
+//! codex exec --json --skip-git-repo-check --ephemeral --ignore-user-config
+//!            --sandbox read-only --color never -C <run>
+//!            --disable shell_tool --disable unified_exec
 //!            -c approval_policy="never" -c web_search="disabled"
 //!            [-c mcp_servers.dbreak.url="http://127.0.0.1:<port>/mcp"
 //!             -c mcp_servers.dbreak.bearer_token_env_var="DBREAK_MCP_BEARER"]
 //!            -  < prompt
 //! ```
+//!
+//! Review W1: `--ignore-user-config` keeps `$CODEX_HOME/config.toml` out
+//! of the run, so the user's own `mcp_servers` (and model / provider
+//! settings) never load next to DBreak's server; Codex still finds its
+//! login in `CODEX_HOME` (DBreak never opens it). The flag is in Codex CLI
+//! 0.174 (`codex exec --help`).
 //!
 //! The bearer of the per-run MCP server reaches Codex as the environment
 //! variable it names (it is DBreak's own per-run secret, not a Codex
@@ -47,6 +54,7 @@ pub fn plan(i: &PlanIn<'_>) -> Plan {
         "--json",
         "--skip-git-repo-check",
         "--ephemeral",
+        "--ignore-user-config",
         "--sandbox",
         "read-only",
         "--color",

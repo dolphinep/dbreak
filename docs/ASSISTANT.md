@@ -54,11 +54,23 @@ CLI's login: it does not open `~/.claude*`, `~/.codex`, `~/.copilot` or
 `~/.gemini`, does not read their keychain entries, and never sets
 `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`,
 `GH_TOKEN` / `GITHUB_TOKEN` or `GEMINI_API_KEY`. The child gets a minimal
-environment (an allowlist: `PATH`, `HOME`, `USER`, `LANG` / `LC_*`,
-`TMPDIR`, `XDG_*` and the CLIs' own config-dir variables such as
-`CLAUDE_CONFIG_DIR` / `CODEX_HOME`), `NO_COLOR=1`, its own process
-group, and a private run folder (0700, files 0600) that is deleted when
-the answer ends. Tests grep that folder and the child's environment for
+environment, its own process group, and a private run folder (0700,
+files 0600) that is deleted when the answer ends. The environment is
+exactly (`agent_cli/process.rs`):
+
+* passed through when set — Unix: `PATH`, `HOME`, `USER`, `LOGNAME`,
+  `SHELL`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TMPDIR`, `XDG_CONFIG_HOME`,
+  `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`;
+  Windows: `PATH`, `PATHEXT`, `SystemRoot`, `SystemDrive`, `ComSpec`,
+  `USERPROFILE`, `USERNAME`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`,
+  `HOME`; both: the CLIs' config-folder names `CLAUDE_CONFIG_DIR`,
+  `CODEX_HOME`, `COPILOT_HOME`, `GEMINI_CLI_HOME` (folder names only, so
+  a CLI with a custom folder finds its own login; DBreak never looks
+  inside);
+* `PATH` with the common install folders (below) put in front;
+* `NO_COLOR=1`;
+* Codex only: `DBREAK_MCP_BEARER`, DBreak's own per-run secret for the
+  per-run server (not a Codex credential). Tests grep that folder and the child's environment for
 `sk-ant`, `oauth`, `token`, `api_key` and `cookie`.
 
 **Status without a login.** The status line runs `claude --version` +
@@ -86,15 +98,39 @@ stops when the answer ends (Stop, timeout or done). Why not the
 alternatives: a `dbreak --mcp` child per question would need the source's
 password handed to another process and a new session each time; the
 in-app MCP toggle (Settings → MCP) is long-lived, lists every source and
-is meant for external clients. Each CLI is pointed at this one server
-only; its own MCP servers and built-in tools (shell, files, web) are off.
+is meant for external clients. Each CLI is pointed at this one server;
+how far each CLI lets DBreak switch off the user's own MCP servers and
+its built-in tools (shell, files, web) differs, and the table says
+exactly what is done (review W1):
+
+* **Claude Code**: `--strict-mcp-config` loads only DBreak's server;
+  `--tools ""` turns every built-in tool off.
+* **Codex CLI**: `--ignore-user-config` (Codex 0.174+) leaves
+  `$CODEX_HOME/config.toml` out of the run, so the user's own
+  `mcp_servers` never load (nor its model / provider settings: Codex uses
+  its default model); the login is still found in `CODEX_HOME`, which
+  DBreak passes on as a folder name and never opens. Shell features,
+  web search and approvals are switched off with `--disable` / `-c`.
+* **GitHub Copilot CLI**: it has no flag that replaces
+  `~/.copilot/mcp-config.json` (`--additional-mcp-config` adds to it),
+  and a temporary `COPILOT_HOME` would move its login too. So the user's
+  own servers may still **start**, but none of their tools is allowed:
+  only `--allow-tool dbreak` is, a `-p` run cannot ask for approval
+  (Copilot refuses the call), and the run folder is new every time, so
+  no saved per-folder approval applies. Every built-in tool is hidden
+  (`--excluded-tools`) and every built-in permission kind is denied
+  (`--deny-tool shell|write|read|url|memory`; deny beats saved
+  approvals). Not tested against the real CLI.
+* **Gemini CLI**: `--allowed-mcp-server-names dbreak` and `tools.exclude`
+  in the run's own settings file.
+
 Headless `dbreak --mcp` is unchanged.
 
 | CLI | Command | Built-ins off | Per-run server | Login status | Verified |
 |---|---|---|---|---|---|
 | Claude Code | `claude -p --output-format stream-json --include-partial-messages --no-session-persistence --max-turns N`, prompt on stdin | `--tools ""`, `--strict-mcp-config`, `--permission-mode dontAsk` | `--mcp-config <run>/mcp.json --allowedTools mcp__dbreak` | `claude auth status --json` | real run (below) + fixtures |
-| Codex CLI | `codex exec --json --ephemeral --sandbox read-only -C <run> -`, prompt on stdin | `--disable shell_tool --disable unified_exec`, `approval_policy="never"`, `web_search="disabled"` | `-c mcp_servers.dbreak.url=…` + `bearer_token_env_var="DBREAK_MCP_BEARER"` (the bearer is in the child env, never on the command line) | `codex login status` | real run reached the model (below) + fixtures |
-| GitHub Copilot CLI | `copilot -p <prompt> --output-format json` | `--disable-builtin-mcps --deny-tool shell --deny-tool write`, `--no-custom-instructions` | `--additional-mcp-config @<run>/mcp.json --allow-tool dbreak` | none | fixtures only (not installed here) |
+| Codex CLI | `codex exec --json --ephemeral --ignore-user-config --sandbox read-only -C <run> -`, prompt on stdin | `--ignore-user-config` (no user `mcp_servers`), `--disable shell_tool --disable unified_exec`, `approval_policy="never"`, `web_search="disabled"` | `-c mcp_servers.dbreak.url=…` + `bearer_token_env_var="DBREAK_MCP_BEARER"` (the bearer is in the child env, never on the command line) | `codex login status` | real run reached the model (below) + fixtures |
+| GitHub Copilot CLI | `copilot -p <prompt> --output-format json` | `--disable-builtin-mcps`, `--excluded-tools=<every built-in tool>`, `--deny-tool` `shell` `write` `read` `url` `memory`, `--no-custom-instructions` (user MCP servers may start; their tools are not allowed) | `--additional-mcp-config @<run>/mcp.json --allow-tool dbreak` | none | fixtures only (not installed here) |
 | Gemini CLI (**off by default**) | `gemini --output-format stream-json --skip-trust --allowed-mcp-server-names dbreak -p …` in `<run>/work`, prompt on stdin | `tools.exclude` in `<run>/work/.gemini/settings.json` | `mcpServers.dbreak` (`httpUrl` + header, trusted) in the same file | none | fixtures only |
 
 Antigravity's own CLI (`agy`) is not driven. Program path: found on
@@ -132,7 +168,9 @@ Claude Code 2.1.337 on a claude.ai login, "list the tables": one
 0.174.0 (logged in): the run, server and status line worked; the account
 refused the model set in Codex's own configuration (`gpt-5.3-codex` "is not
 supported when using Codex with a ChatGPT account"), shown as the chat
-error. DBreak passes no model; pick one in Codex's config. Tests and demos
+error. DBreak passes no model. Since review W1 the run ignores Codex's
+own `config.toml` (`--ignore-user-config`), so Codex uses its default
+model for the account instead of the one set there. Tests and demos
 never start a real CLI: they use a fake script that replays
 `dbreak-ai/tests/fixtures/*.jsonl`.
 
@@ -193,13 +231,26 @@ the default for the group.
 
 | Privacy | Default for | Schema in context | Sample rows in context | Agent / MCP tools | `run_query` result to the model |
 |---|---|---|---|---|---|
-| `schema_and_samples` | every group but prod | yes | yes, if "share sample rows" is on | all | columns + rows |
+| `schema_and_samples` | every group but prod | yes | yes, if "share sample rows" is on | all | Assistant: columns + rows if "share sample rows" is on, else column names + row count (`rows_withheld: true`); external MCP clients: columns + rows |
 | `schema_only` | prod group | yes | no | all | column names + types only (`rows_withheld: true`; no row count; PIVOT column names withheld); rows stay in DBreak's tool card |
 | `nothing` | — | no | no | refused with a privacy error | — |
 
 The rule is applied at the tool boundary (`call_full`: `privacy_gate`, then
 `privacy_filter`), so the in-app agent, the stdio MCP server and the HTTP
-MCP server all get it. The chat chip shows the source's privacy.
+MCP server all get it.
+
+**Share sample rows** (the rows toggle in the chat header, Settings → AI;
+off by default) is the Assistant's switch on top of that (review W2). On
+it sends the current result's columns and first 5 rows with each
+question, and lets the agent's `run_query` results carry their rows.
+Off, no row value goes to the model from the Assistant: no samples in
+the context, and `run_query` returns column names and the row count with
+`rows_withheld: true` (`AgentTools` → `withhold_shared_rows`); the rows
+still show in DBreak's tool card. This holds for every Assistant
+provider, the agent CLIs (X10) included, since their per-run MCP server
+uses the same `AgentTools`. It does not apply to MCP clients you connect
+yourself (`dbreak --mcp`, Settings → MCP): those follow the source's AI
+privacy only. The chat chip shows the source's privacy.
 `nothing` still sends the text you type and the console text you attach,
 but not the last error; under `schema_only` the values an error quotes are
 hidden. Changing a source's privacy or access takes effect on the next

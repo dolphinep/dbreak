@@ -18,7 +18,16 @@ Do not open a public issue. We aim to answer within a week.
   shell syntax). Connection import never reads other apps' passwords or
   keychain items. Tests and demo runs never touch the keychain or the
   file. Details: `docs/SECRETS.md`. The assistant never sends host, user or
-  password; sample rows go only when *share sample rows* is on.
+  password. Row values reach its model (any provider, agent CLIs included)
+  only when *share sample rows* is on and the source's AI privacy is
+  `schema_and_samples`; with the switch off the agent's `run_query` gets
+  column names and the row count, and the rows stay in DBreak. MCP
+  clients you connect yourself follow the source's AI privacy only
+  (`docs/ASSISTANT.md`).
+* **Agent CLIs** (X10) run with a minimal environment and are pointed at
+  a per-run DBreak MCP server. Claude Code, Codex and Gemini load no MCP
+  server of the user's; GitHub Copilot may start the user's own servers
+  but allows none of their tools (`docs/ASSISTANT.md`).
 * **Prod guard.** Sources marked prod or read-only refuse write statements
   until you allow them for the session; explorer writes always ask for
   confirmation. The read / write classifier works on SQL text and is a

@@ -8,9 +8,21 @@
 //!
 //! ```text
 //! copilot -p <prompt> --output-format json --no-color --no-custom-instructions
-//!         --disable-builtin-mcps --deny-tool shell --deny-tool write
+//!         --disable-builtin-mcps --excluded-tools=<every built-in tool>
+//!         --deny-tool shell --deny-tool write --deny-tool read
+//!         --deny-tool url --deny-tool memory
 //!         [--additional-mcp-config @<run>/mcp.json --allow-tool dbreak]
 //! ```
+//!
+//! Review W1: Copilot has no flag that replaces `~/.copilot/mcp-config.json`
+//! (`--additional-mcp-config` adds to it), and moving `COPILOT_HOME` would
+//! move its login too. So the user's own servers may still start, but none
+//! of their tools is allowed: only `--allow-tool dbreak` is, a `-p` run
+//! cannot ask for approval (Copilot refuses such a call), and the run
+//! folder is new each time, so no saved per-folder approval applies. Every
+//! built-in tool is hidden (`--excluded-tools`) and every built-in kind
+//! denied (deny rules beat saved approvals). Names from GitHub's CLI command
+//! reference (docs.github.com, Dec 2026).
 //!
 //! The prompt goes on the command line (the CLI has no stdin prompt). The
 //! stream is read as JSONL session events (`assistant.message_delta`,
@@ -39,6 +51,37 @@ pub fn mcp_config(url: &str, bearer: &str) -> String {
     .to_string()
 }
 
+/// Copilot's built-in tools, hidden from the model (`--excluded-tools`).
+pub const BUILTIN_TOOLS: &[&str] = &[
+    "bash",
+    "powershell",
+    "list_bash",
+    "list_powershell",
+    "read_bash",
+    "read_powershell",
+    "stop_bash",
+    "stop_powershell",
+    "write_bash",
+    "write_powershell",
+    "apply_patch",
+    "create",
+    "edit",
+    "view",
+    "list_agents",
+    "read_agent",
+    "task",
+    "write_agent",
+    "ask_user",
+    "glob",
+    "grep",
+    "rg",
+    "skill",
+    "web_fetch",
+];
+
+/// Built-in permission kinds, all denied (deny beats any saved approval).
+pub const DENIED_KINDS: &[&str] = &["shell", "write", "read", "url", "memory"];
+
 pub fn plan(i: &PlanIn<'_>) -> Plan {
     let mut args: Vec<String> = vec!["-p".into(), i.prompt.to_owned()];
     args.extend(
@@ -48,14 +91,15 @@ pub fn plan(i: &PlanIn<'_>) -> Plan {
             "--no-color",
             "--no-custom-instructions",
             "--disable-builtin-mcps",
-            "--deny-tool",
-            "shell",
-            "--deny-tool",
-            "write",
         ]
         .iter()
         .map(|s| (*s).to_owned()),
     );
+    args.push(format!("--excluded-tools={}", BUILTIN_TOOLS.join(",")));
+    for k in DENIED_KINDS {
+        args.push("--deny-tool".into());
+        args.push((*k).to_owned());
+    }
     let mut files = Vec::new();
     if let Some(m) = i.mcp {
         files.push((PathBuf::from("mcp.json"), mcp_config(&m.url, &m.bearer)));

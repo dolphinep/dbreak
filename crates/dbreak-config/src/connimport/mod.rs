@@ -243,7 +243,17 @@ fn read(path: &Path) -> Result<String, ImportError> {
 /// Read one app's file. DataGrip also reads `dataSources.local.xml` (user
 /// names) and `sshConfigs.xml` (SSH hosts) when they sit next to it or in
 /// the IDE's `options/` folder. Nothing else is opened.
+///
+/// Review W4: a file named `credentials-config.json` (DBeaver's encrypted
+/// passwords, any case) is refused before it is opened, whichever app was
+/// picked, so the file picker cannot hand it in either.
 pub fn read_file(app: App, path: &Path) -> Result<Vec<Imported>, ImportError> {
+    if is_credentials_file(path) {
+        return Err(ImportError::Parse(format!(
+            "{}: DBreak never opens DBeaver's credentials-config.json (it holds passwords); pick data-sources.json instead",
+            path.display()
+        )));
+    }
     let text = read(path)?;
     match app {
         App::DataGrip => {
@@ -267,6 +277,13 @@ pub fn read_file(app: App, path: &Path) -> Result<Vec<Imported>, ImportError> {
         App::DBeaver => dbeaver::parse(&text),
         App::TablePlus => tableplus::parse(&text),
     }
+}
+
+/// DBeaver's password file, by name (any case). Pure.
+fn is_credentials_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("credentials-config.json"))
 }
 
 /// Files that probably exist for each app under `home` (the first that

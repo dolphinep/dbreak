@@ -542,6 +542,30 @@ pub fn privacy_filter(
     out
 }
 
+/// Review W2: "share sample rows" is off in the app, so a `run_query`
+/// result the source's privacy would allow reaches the agent's model as
+/// column names + row count only; the rows stay in `rows` for the app's
+/// tool card and result grid. A result already withheld is left as it is.
+pub fn withhold_shared_rows(tool: &str, mut out: ToolOut) -> ToolOut {
+    if tool != "run_query" || out.withheld {
+        return out;
+    }
+    let mut v: Value = serde_json::from_str(&out.text).unwrap_or(Value::Null);
+    if let Some(o) = v.as_object_mut() {
+        o.remove("rows");
+        o.insert("rows_withheld".into(), Value::Bool(true));
+        o.insert(
+            "privacy".into(),
+            json!("share sample rows is off in DBreak: the rows are shown to the user, not sent to you; you get the column names and the row count"),
+        );
+        out.text = v.to_string();
+    } else {
+        out.text = json!({"rows_withheld": true}).to_string();
+    }
+    out.withheld = true;
+    out
+}
+
 /// The privacy of the source `name` resolves to, with the same matching as
 /// the backend (exact name first, then ignoring ASCII case), so a client
 /// cannot reach a source under another spelling without its policy.
@@ -1256,6 +1280,35 @@ mod tests {
     }
 
     #[test]
+    fn agent_rows_reach_the_model_only_when_sharing_is_on() {
+        // Review W2: "share sample rows" off keeps run_query rows from the
+        // model (column names + row count), but the card still has them.
+        use crate::ai::agent::ToolExec;
+        use crate::mcp::agent::AgentTools;
+        let t = AgentTools {
+            db: std::sync::Arc::new(fake()),
+            source: "shop".into(),
+            share_rows: false,
+        };
+        let o = t.call(
+            "run_query",
+            &json!({"sql": "select id, name from menu", "limit": 2}),
+        );
+        assert!(!o.is_error, "{}", o.for_model);
+        let v: Value = serde_json::from_str(&o.for_model).unwrap();
+        assert!(v.get("rows").is_none(), "{v}");
+        assert_eq!(v["rows_withheld"], true);
+        assert_eq!(v["row_count"], 2);
+        assert_eq!(v["columns"].as_array().map(Vec::len), Some(2));
+        assert!(o.withheld);
+        // The card keeps the rows the model did not get.
+        assert!(!o.shown.as_ref().unwrap().rows.is_empty());
+        // Other tools are untouched.
+        let o = t.call("list_tables", &json!({}));
+        assert!(!o.withheld && !o.is_error, "{}", o.for_model);
+    }
+
+    #[test]
     fn agent_tools_are_the_mcp_tools_bound_to_one_source() {
         use crate::ai::agent::ToolExec;
         use crate::mcp::agent::{AgentTools, agent_specs};
@@ -1284,6 +1337,7 @@ mod tests {
         let t = AgentTools {
             db: db.clone(),
             source: "shop".into(),
+            share_rows: true,
         };
         // The model cannot pick another source: `source` is overwritten.
         let o = t.call(

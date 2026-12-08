@@ -94,9 +94,14 @@ impl Drop for SshChildren {
 
 fn main() -> eframe::Result {
     app::bench::mark_start();
-    logging::init();
+    let args = workspace_arg();
+    if matches!(args, Ok((_, true))) {
+        logging::init_headless_mcp();
+    } else {
+        logging::init();
+    }
     let _ssh_children = SshChildren;
-    let ws = match workspace_arg() {
+    let ws = match args {
         Ok((n, false)) => n,
         Ok((n, true)) => {
             if let Err(e) = mcp::run_headless(&n) {

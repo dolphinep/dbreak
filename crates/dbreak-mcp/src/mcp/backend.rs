@@ -21,15 +21,21 @@ struct Session {
 }
 
 /// A data source with the password it connects with (kept in memory only,
-/// never sent to an MCP client or logged).
+/// never sent to an MCP client or logged). Empty for a Save-mode source
+/// whose password is looked up on first connect ([`PasswordLookup`]).
 pub struct Source {
     pub ds: DataSource,
     pub password: String,
 }
 
+/// Review S1: reads a Save-mode source's password from the store (keychain)
+/// by source id, called only when that source connects, never at start.
+pub type PasswordLookup = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 pub struct DbBackend {
     sources: Vec<Source>,
     proposals: Option<std::sync::Arc<super::proposals::ProposalStore>>,
+    password_lookup: Option<PasswordLookup>,
     sessions: Mutex<HashMap<String, Session>>,
     next_id: Mutex<u64>,
 }
@@ -39,6 +45,7 @@ impl DbBackend {
         Self {
             sources,
             proposals: None,
+            password_lookup: None,
             sessions: Mutex::new(HashMap::new()),
             next_id: Mutex::new(1),
         }
@@ -51,6 +58,27 @@ impl DbBackend {
     ) -> Self {
         self.proposals = Some(store);
         self
+    }
+
+    /// Review S1: where a Save-mode source without a password in memory
+    /// gets one, on its first connect (`dbreak --mcp`).
+    pub fn with_password_lookup(mut self, lookup: PasswordLookup) -> Self {
+        self.password_lookup = Some(lookup);
+        self
+    }
+
+    /// The password `src` connects with: the one in memory, else (Save mode,
+    /// networked) the store through the lookup, else none. Called only on
+    /// connect.
+    fn password(&self, src: &Source) -> String {
+        if !src.password.is_empty() {
+            return src.password.clone();
+        }
+        let mode = crate::secrets::lookup(&src.ds.password_mode, src.ds.kind.networked(), None);
+        match (&self.password_lookup, mode) {
+            (Some(f), crate::secrets::Lookup::Keychain) => f(&src.ds.id).unwrap_or_default(),
+            _ => String::new(),
+        }
     }
 
     fn source(&self, name: &str) -> Result<&Source, String> {
@@ -78,7 +106,7 @@ impl DbBackend {
         let mut sessions = self.sessions.lock().map_err(|_| "session lock poisoned")?;
         if !sessions.contains_key(&src.ds.id) {
             let handle = DbHandle::spawn(|| {});
-            let mut info = ConnectionInfo::from_source(&src.ds, src.password.clone());
+            let mut info = ConnectionInfo::from_source(&src.ds, self.password(src));
             // MCP never writes: the session itself is read-only.
             info.read_only = true;
             handle.send(Request::Connect(info));
@@ -225,5 +253,53 @@ impl Db for DbBackend {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::{Kind, PasswordMode};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn src(id: &str, kind: Kind, mode: PasswordMode, password: &str) -> Source {
+        Source {
+            ds: DataSource {
+                id: id.into(),
+                name: id.into(),
+                kind,
+                password_mode: mode,
+                ..Default::default()
+            },
+            password: password.into(),
+        }
+    }
+
+    #[test]
+    fn password_lookup_runs_only_for_save_mode_sources_on_connect() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let lookup: PasswordLookup = Arc::new(move |id: &str| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Some(format!("pw-{id}"))
+        });
+        let b = DbBackend::new(vec![
+            src("saved", Kind::Postgres, PasswordMode::Keychain, ""),
+            src("ask", Kind::Postgres, PasswordMode::Ask, ""),
+            src("known", Kind::Postgres, PasswordMode::Keychain, "typed"),
+            src("file", Kind::Sqlite, PasswordMode::Keychain, ""),
+        ])
+        .with_password_lookup(lookup);
+        // Building the backend and listing sources never asks the store.
+        assert_eq!(b.sources().len(), 4);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(b.password(&b.sources[0]), "pw-saved");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // Ask mode, a password already in memory and a file engine: no lookup.
+        assert_eq!(b.password(&b.sources[1]), "");
+        assert_eq!(b.password(&b.sources[2]), "typed");
+        assert_eq!(b.password(&b.sources[3]), "");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

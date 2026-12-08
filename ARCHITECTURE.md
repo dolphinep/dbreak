@@ -245,7 +245,8 @@ support". Engines are never separate crates (the workspace stays ≤ 10 crates).
   to a file in plain text or with a key stored beside it: the keychain, the
   Argon2id + XChaCha20-Poly1305 file `secrets.enc` (versioned header as
   AAD) or memory only. No store is read at start, only when a source in
-  Save mode connects. Password command output is never stored or logged,
+  Save mode connects; that holds for headless `dbreak --mcp` too (the
+  backend's `PasswordLookup` runs on a source's first connect). Password command output is never stored or logged,
   the child gets a minimal environment and placeholders travel as env
   vars. Importers never open another app's credential files or keychain
   items; imported sources get `password_mode = ask`. Tests grep written
