@@ -470,6 +470,16 @@ pub(super) enum ExplorerAct {
     CloseDatabase(usize),
 }
 
+/// X12: the open databases of a server source (`open`, by name) that the
+/// server no longer lists (`listed`): dropped on the server while open.
+/// Names compare exactly, as the server spells them.
+pub(super) fn gone_databases<'a>(open: &'a [String], listed: &[db::DatabaseInfo]) -> Vec<&'a str> {
+    open.iter()
+        .map(String::as_str)
+        .filter(|o| !listed.iter().any(|d| d.name == *o))
+        .collect()
+}
+
 impl DBreakApp {
     // ------------------------------------------------------------ lookups
 
@@ -1060,6 +1070,9 @@ impl DBreakApp {
 
     /// Handle what the introspection sessions said.
     pub(super) fn drain_sources(&mut self) {
+        // X12: (server id, databases it no longer lists), closed after the
+        // loop (closing removes sources).
+        let mut gone: Vec<(String, Vec<String>)> = Vec::new();
         for si in 0..self.sources.len() {
             while let Some(r) = self.sources[si].db.try_recv() {
                 let name = self.sources[si].ds.name.clone();
@@ -1174,12 +1187,63 @@ impl DBreakApp {
                             ),
                             Err(e) => self.log(format!("{name}: databases not listed: {e}"), true),
                         }
+                        if let Ok(listed) = &r {
+                            let id = self.sources[si].ds.id.clone();
+                            let open: Vec<String> = self
+                                .children_of(&id)
+                                .into_iter()
+                                .map(|i| self.sources[i].ds.database.clone())
+                                .collect();
+                            let lost: Vec<String> = gone_databases(&open, listed)
+                                .into_iter()
+                                .map(str::to_owned)
+                                .collect();
+                            if !lost.is_empty() {
+                                gone.push((id, lost));
+                            }
+                        }
                         self.sources[si].databases = Some(r);
                     }
                     Response::Error { message, .. } => self.log(format!("{name}: {message}"), true),
                     _ => {}
                 }
             }
+        }
+        for (server, dbs) in gone {
+            self.close_gone_databases(&server, &dbs);
+        }
+    }
+
+    /// X12: databases of server source `server` were dropped on the server
+    /// while open: close them; their consoles move to the server
+    /// ([`Self::delete_source`] on a database), one Output line each.
+    fn close_gone_databases(&mut self, server: &str, dbs: &[String]) {
+        let sname = self
+            .src_index(server)
+            .map(|i| self.sources[i].ds.name.clone())
+            .unwrap_or_default();
+        for d in dbs {
+            let Some(ci) = self.src_index(&wsp::child_id(server, d)) else {
+                continue;
+            };
+            let consoles = self
+                .consoles
+                .iter()
+                .filter(|c| c.source == self.sources[ci].ds.id)
+                .count();
+            self.delete_source(ci);
+            let moved = if consoles == 0 {
+                String::new()
+            } else {
+                format!(
+                    "; {consoles} console{} now on {sname}",
+                    if consoles == 1 { "" } else { "s" }
+                )
+            };
+            self.log(
+                format!("{sname}: database {d} is gone on the server{moved}"),
+                true,
+            );
         }
     }
 
@@ -2488,6 +2552,36 @@ impl DBreakApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn databases_dropped_on_the_server_are_found() {
+        let listed = |names: &[&str]| -> Vec<db::DatabaseInfo> {
+            names
+                .iter()
+                .map(|n| db::DatabaseInfo {
+                    name: (*n).into(),
+                    owner: None,
+                    comment: None,
+                    is_current: false,
+                })
+                .collect()
+        };
+        let open: Vec<String> = vec!["shop".into(), "Sales".into(), "old".into()];
+        assert_eq!(
+            gone_databases(&open, &listed(&["postgres", "shop", "Sales", "old"])),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            gone_databases(&open, &listed(&["postgres", "shop", "sales"])),
+            ["Sales", "old"],
+            "exact names: `sales` is another database"
+        );
+        assert_eq!(
+            gone_databases(&open, &listed(&[])),
+            ["shop", "Sales", "old"]
+        );
+        assert_eq!(gone_databases(&[], &listed(&["shop"])), Vec::<&str>::new());
+    }
 
     fn server() -> DataSource {
         DataSource {

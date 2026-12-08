@@ -73,6 +73,10 @@ Part C: follow-ups after the owner's test (9 Dec 2026).
   lazily, one session per database for the life of the process. Every
   entry gains `id` and `server` (no field renamed or removed);
   `docs/MCP.md` → "Server sources".
+- A database dropped on the server while it is open in the explorer is
+  closed when the server lists its databases again (Reload, reconnect):
+  its consoles move to the server and Output says "database <db> is gone
+  on the server".
 
 ## Review fixes (8 Dec 2026)
 
