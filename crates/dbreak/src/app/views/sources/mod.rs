@@ -1,7 +1,7 @@
 //! V3: data sources. Several at once, each with its own introspection
 //! session and schema model; consoles bind to one; the prod guard; the
 //! explorer roots. The connection editor window is `editor` (sections:
-//! `password`, `ssh`, `test`).
+//! `password`, `ssh`, `test`; X12 inline errors from `validate`).
 
 use dbreak_core::model::ConstraintKind;
 use dbreak_core::model::RoutineKind;
@@ -17,6 +17,9 @@ mod editor;
 mod password;
 mod ssh;
 mod test;
+mod validate;
+
+pub(in crate::app) use validate::{Field, FieldError};
 
 use super::*;
 use crate::secrets::Stored;
@@ -236,6 +239,11 @@ pub(super) struct SourceEditor {
     pub pw_kind: wsp::PwKind,
     pub pw_cmd: String,
     pub cmd_test: CmdTest,
+    /// X12: the file path came from "Create new…" (DuckDB makes the file on
+    /// Connect, so only its folder must exist). Typing in the path clears it.
+    pub path_new: bool,
+    /// X12: which fields show their error, and the field to focus.
+    pub inline: validate::Inline,
 }
 
 impl SourceEditor {
@@ -252,6 +260,8 @@ impl SourceEditor {
             pw_kind,
             pw_cmd,
             cmd_test: CmdTest::Idle,
+            path_new: false,
+            inline: validate::Inline::default(),
             port: draft.port.to_string(),
             ssh_port: ssh.port.to_string(),
             use_ssh: draft.ssh.is_some(),
@@ -266,55 +276,48 @@ impl SourceEditor {
         }
     }
 
-    /// The draft with the port / SSH fields folded in.
+    /// X12: every problem of the draft, in form order.
+    pub(in crate::app) fn errors(&self) -> Vec<FieldError> {
+        validate::validate(self)
+    }
+
+    /// X12: Save / Test clicked: show every field's error and focus the
+    /// first failing one. `true` when the draft has no errors.
+    pub(in crate::app) fn check_all(&mut self) -> bool {
+        let errs = self.errors();
+        self.inline.touch.all();
+        self.inline.focus = errs.first().map(|e| e.field);
+        errs.is_empty()
+    }
+
+    /// The draft with the port / SSH fields folded in; the first
+    /// validation error otherwise.
     fn built(&self) -> Result<DataSource, String> {
+        if let Some(err) = self.errors().into_iter().next() {
+            return Err(err.msg);
+        }
         let mut d = self.draft.clone();
         // X9: the mode is always written once the source is saved.
         let mode = d.access();
         d.set_access(mode);
         d.name = d.name.trim().to_owned();
-        if d.name.is_empty() {
-            return Err("give the data source a name".into());
-        }
         d.password_mode = self.pw_kind.mode(&self.pw_cmd);
-        if d.kind.networked() && d.password_mode.command() == Some("") {
-            return Err("type the password command, or choose another password option".into());
-        }
         if !d.kind.networked() {
             d.path = d.path.trim().to_owned();
-            if d.path.is_empty() {
-                return Err("choose a database file, or In-memory".into());
-            }
             d.port = 0;
             d.ssh = None;
             return Ok(d);
         }
-        d.port = self
-            .port
-            .trim()
-            .parse()
-            .map_err(|_| format!("port {:?} is not a number", self.port))?;
-        d.ssh = if self.use_ssh {
+        d.host = d.host.trim().to_owned();
+        d.user = d.user.trim().to_owned();
+        d.port = validate::port(&self.port).unwrap_or(d.kind.default_port());
+        d.ssh = self.use_ssh.then(|| {
             let mut s = self.ssh.clone();
             s.host = s.host.trim().to_owned();
             s.user = s.user.trim().to_owned();
-            if s.host.is_empty() {
-                return Err(
-                    "type the SSH host (or, with the system client, a ~/.ssh/config alias)".into(),
-                );
-            }
-            if s.mode == wsp::SshMode::Builtin && s.user.is_empty() {
-                return Err("the built-in SSH client needs a user (the system client can take it from ~/.ssh/config)".into());
-            }
-            s.port = self
-                .ssh_port
-                .trim()
-                .parse()
-                .map_err(|_| format!("SSH port {:?} is not a number", self.ssh_port))?;
-            Some(s)
-        } else {
-            None
-        };
+            s.port = validate::port(&self.ssh_port).unwrap_or(22);
+            s
+        });
         Ok(d)
     }
 

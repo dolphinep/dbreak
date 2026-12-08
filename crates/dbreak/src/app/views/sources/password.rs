@@ -1,7 +1,7 @@
 //! X8: the Password rows of the connection editor (keychain / ask /
 //! session / command) and the password command test.
 
-use super::editor::{EditorCx, EditorOut, label};
+use super::editor::{EditorCx, EditorOut, errors_under, field, label};
 use super::*;
 
 /// Where the password comes from (4 ways), then the command or the
@@ -10,6 +10,7 @@ pub(super) fn password_rows(
     ui: &mut egui::Ui,
     e: &mut SourceEditor,
     cx: &EditorCx,
+    errs: &[FieldError],
     out: &mut EditorOut,
 ) {
     let p = cx.p;
@@ -54,16 +55,24 @@ pub(super) fn password_rows(
     ui.end_row();
     if e.pw_kind == wsp::PwKind::Command {
         label(ui, p, "Command");
-        ui.add(
-                                    egui::TextEdit::multiline(&mut e.pw_cmd)
-                                        .font(TextStyle::Monospace)
-                                        .desired_rows(2)
-                                        .hint_text("aws rds generate-db-auth-token --hostname %HOSTNAME% --port %PORT% --username %USERNAME% --region ap-southeast-1")
-                                        .desired_width(300.0),
-                                )
-                                .on_hover_text(
-                                    "runs through sh -c (cmd /C on Windows) on every connect; the first line it prints is the password",
-                                );
+        ui.vertical(|ui| {
+            field(
+                ui,
+                p,
+                &mut e.inline,
+                errs,
+                Field::PasswordCommand,
+                egui::TextEdit::multiline(&mut e.pw_cmd)
+                    .font(TextStyle::Monospace)
+                    .desired_rows(2)
+                    .hint_text("aws rds generate-db-auth-token --hostname %HOSTNAME% --port %PORT% --username %USERNAME% --region ap-southeast-1")
+                    .desired_width(300.0),
+            )
+            .on_hover_text(
+                "runs through sh -c (cmd /C on Windows) on every connect; the first line it prints is the password",
+            );
+            errors_under(ui, p, &e.inline, errs, &[Field::PasswordCommand]);
+        });
         ui.end_row();
         ui.label("");
         ui.horizontal(|ui| {

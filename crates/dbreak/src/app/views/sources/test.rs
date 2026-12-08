@@ -66,7 +66,16 @@ pub(super) fn test_report(ui: &mut egui::Ui, e: &SourceEditor, p: &Palette) {
 
 impl DBreakApp {
     /// Run "Test connection" for the editor's draft on a background thread.
+    /// X12: the same validation as Save first: with errors nothing runs,
+    /// every field shows its error and the first one gets the focus.
     pub(in crate::app) fn start_test(&mut self) {
+        let Some(e) = self.dialogs.source_editor.as_mut() else {
+            return;
+        };
+        if !e.check_all() {
+            e.test = TestState::Idle;
+            return;
+        }
         let Some(e) = self.dialogs.source_editor.as_ref() else {
             return;
         };

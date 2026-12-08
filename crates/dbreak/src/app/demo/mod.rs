@@ -91,6 +91,7 @@ pub(super) const MODES: &[&str] = &[
     "settings-security",
     "sort",
     "source-command",
+    "source-errors",
     "source-new",
     "source-ssh",
     "sources",
@@ -1093,6 +1094,24 @@ impl DBreakApp {
                     e.draft.host = "db.internal".into();
                     e.draft.user = "app".into();
                     e.draft.database = "shop".into();
+                }
+                self.demo_state = DemoStep::Ready;
+            }
+            return;
+        }
+        // X12 "source-errors": the New data source window after a Save
+        // click with the host and user left empty and a bad port: inline
+        // errors, focus on Host. Nothing is saved.
+        if mode == "source-errors" {
+            if self.demo_state == DemoStep::Start {
+                self.open_editor_new();
+                if let Some(e) = self.dialogs.source_editor.as_mut() {
+                    e.draft.name = "staging".into();
+                    e.draft.host.clear();
+                    e.port = "5432x".into();
+                    e.draft.user.clear();
+                    e.draft.database.clear();
+                    e.check_all();
                 }
                 self.demo_state = DemoStep::Ready;
             }

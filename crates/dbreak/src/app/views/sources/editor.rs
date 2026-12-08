@@ -1,7 +1,9 @@
 //! The connection editor window (New / Edit data source): one section per
 //! function over the editor's draft; the password rows are `password`,
-//! the SSH rows `ssh`, the Test connection report `test`.
+//! the SSH rows `ssh`, the Test connection report `test`. X12: fields with
+//! a problem get a danger border and the message under them (`validate`).
 
+use super::validate::{Inline, shown};
 use super::*;
 
 /// What the editor window reads from the app besides the draft.
@@ -26,6 +28,61 @@ pub(super) struct EditorOut {
 
 pub(super) fn label(ui: &mut egui::Ui, p: &Palette, t: &str) {
     ui.label(RichText::new(t).color(p.text_dim));
+}
+
+/// X12: a text field of the editor. Typing and leaving it go to the
+/// inline state, it takes the focus when Save / Test asked for it, and it
+/// gets a danger border while its error shows.
+pub(super) fn field(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    inline: &mut Inline,
+    errs: &[FieldError],
+    f: Field,
+    te: egui::TextEdit<'_>,
+) -> egui::Response {
+    let r = ui.add(te);
+    if r.changed() {
+        inline.touch.changed(f);
+    }
+    if r.lost_focus() {
+        inline.touch.left(f);
+    }
+    if inline.focus == Some(f) {
+        r.request_focus();
+        inline.focus = None;
+    }
+    if shown(errs, &inline.touch, f).is_some() {
+        ui.painter().rect_stroke(
+            r.rect,
+            ui.visuals().widgets.inactive.corner_radius,
+            egui::Stroke::new(1.5, p.danger),
+            egui::StrokeKind::Inside,
+        );
+    }
+    r
+}
+
+/// X12: the messages of `fields` that show, small, under the field(s).
+pub(super) fn errors_under(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    inline: &Inline,
+    errs: &[FieldError],
+    fields: &[Field],
+) {
+    for f in fields {
+        if let Some(msg) = shown(errs, &inline.touch, *f) {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("{}  {msg}", icon::WARNING_CIRCLE))
+                        .size(FS_SMALL)
+                        .color(p.danger),
+                )
+                .wrap(),
+            );
+        }
+    }
 }
 
 impl DBreakApp {
@@ -61,6 +118,8 @@ impl DBreakApp {
         let Some(e) = self.dialogs.source_editor.as_mut() else {
             return;
         };
+        // X12: checked every frame; `Inline` decides what shows.
+        let errs = e.errors();
         let title = if e.editing.is_some() {
             "Edit data source"
         } else {
@@ -80,17 +139,17 @@ impl DBreakApp {
                     .num_columns(2)
                     .spacing([S3, S2])
                     .show(ui, |ui| {
-                        general_rows(ui, e, p);
+                        general_rows(ui, e, p, &errs);
                         if e.draft.kind.networked() {
-                            network_rows(ui, e, p);
-                            password::password_rows(ui, e, &cx, &mut out);
-                            database_rows(ui, e, p);
+                            network_rows(ui, e, p, &errs);
+                            password::password_rows(ui, e, &cx, &errs, &mut out);
+                            database_rows(ui, e, p, &errs);
                         } else {
-                            file_rows(ui, e, p);
+                            file_rows(ui, e, p, &errs);
                         }
                         access_rows(ui, e, p);
                         privacy_rows(ui, e, p);
-                        ssh::ssh_rows(ui, e, p);
+                        ssh::ssh_rows(ui, e, p, &errs);
                     });
                 ui.add_space(S2);
                 test::test_report(ui, e, p);
@@ -99,6 +158,16 @@ impl DBreakApp {
         );
         if shown.cancel {
             out.open = false;
+        }
+        // X12: Save with errors saves nothing: every field shows its error
+        // and the first failing one gets the focus (Test does the same in
+        // `start_test`).
+        if out.do_save
+            && let Some(e) = self.dialogs.source_editor.as_mut()
+            && !e.check_all()
+        {
+            out.do_save = false;
+            out.do_connect = false;
         }
         if out.do_test {
             self.start_test();
@@ -164,13 +233,21 @@ fn url_row(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
 }
 
 /// Name, Group, Colour, Type.
-fn general_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
+fn general_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, errs: &[FieldError]) {
     label(ui, p, "Name");
-    ui.add(
-        egui::TextEdit::singleline(&mut e.draft.name)
-            .hint_text("shop-dev")
-            .desired_width(300.0),
-    );
+    ui.vertical(|ui| {
+        field(
+            ui,
+            p,
+            &mut e.inline,
+            errs,
+            Field::Name,
+            egui::TextEdit::singleline(&mut e.draft.name)
+                .hint_text("shop-dev")
+                .desired_width(300.0),
+        );
+        errors_under(ui, p, &e.inline, errs, &[Field::Name]);
+    });
     ui.end_row();
     label(ui, p, "Group");
     let group_before = e.draft.group;
@@ -231,23 +308,60 @@ fn general_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
 }
 
 /// Host + port, User (networked engines).
-fn network_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
+fn network_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, errs: &[FieldError]) {
     label(ui, p, "Host");
-    ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut e.draft.host).desired_width(220.0));
-        ui.label(RichText::new("port").color(p.text_dim));
-        ui.add(egui::TextEdit::singleline(&mut e.port).desired_width(56.0));
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            field(
+                ui,
+                p,
+                &mut e.inline,
+                errs,
+                Field::Host,
+                egui::TextEdit::singleline(&mut e.draft.host).desired_width(220.0),
+            );
+            ui.label(RichText::new("port").color(p.text_dim));
+            field(
+                ui,
+                p,
+                &mut e.inline,
+                errs,
+                Field::Port,
+                egui::TextEdit::singleline(&mut e.port).desired_width(56.0),
+            );
+        });
+        errors_under(ui, p, &e.inline, errs, &[Field::Host, Field::Port]);
     });
     ui.end_row();
     label(ui, p, "User");
-    ui.add(egui::TextEdit::singleline(&mut e.draft.user).desired_width(300.0));
+    ui.vertical(|ui| {
+        field(
+            ui,
+            p,
+            &mut e.inline,
+            errs,
+            Field::User,
+            egui::TextEdit::singleline(&mut e.draft.user).desired_width(300.0),
+        );
+        errors_under(ui, p, &e.inline, errs, &[Field::User]);
+    });
     ui.end_row();
 }
 
 /// Database, SSL (networked engines).
-fn database_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
+fn database_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, errs: &[FieldError]) {
     label(ui, p, "Database");
-    ui.add(egui::TextEdit::singleline(&mut e.draft.database).desired_width(300.0));
+    ui.vertical(|ui| {
+        field(
+            ui,
+            p,
+            &mut e.inline,
+            errs,
+            Field::Database,
+            egui::TextEdit::singleline(&mut e.draft.database).desired_width(300.0),
+        );
+        errors_under(ui, p, &e.inline, errs, &[Field::Database]);
+    });
     ui.end_row();
     label(ui, p, "SSL");
     ui.horizontal(|ui| {
@@ -264,19 +378,48 @@ fn database_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
     ui.end_row();
 }
 
-/// File path, Choose… / Create new… / In-memory (file engines).
-fn file_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
+/// File path, Choose… / Create new… / In-memory (file engines), and the
+/// data files of an "Open data file" source.
+fn file_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, errs: &[FieldError]) {
     label(ui, p, "File");
-    ui.add(
-        egui::TextEdit::singleline(&mut e.draft.path)
-            .hint_text(if e.draft.kind == wsp::Kind::Duckdb {
-                "~/data/shop.duckdb  or  :memory:"
-            } else {
-                "~/data/shop.sqlite  or  :memory:"
-            })
-            .desired_width(300.0),
-    );
+    ui.vertical(|ui| {
+        let hint = if e.draft.kind == wsp::Kind::Duckdb {
+            "~/data/shop.duckdb  or  :memory:"
+        } else {
+            "~/data/shop.sqlite  or  :memory:"
+        };
+        let r = field(
+            ui,
+            p,
+            &mut e.inline,
+            errs,
+            Field::Path,
+            egui::TextEdit::singleline(&mut e.draft.path)
+                .hint_text(hint)
+                .desired_width(300.0),
+        );
+        if r.changed() {
+            // A typed path is an existing file again.
+            e.path_new = false;
+        }
+        errors_under(ui, p, &e.inline, errs, &[Field::Path]);
+    });
     ui.end_row();
+    if !e.draft.data_files.is_empty() {
+        label(ui, p, "Data files");
+        ui.vertical(|ui| {
+            for f in &e.draft.data_files {
+                ui.label(
+                    RichText::new(dbreak_core::text::clip(f, 60))
+                        .size(FS_SMALL)
+                        .color(p.text_dim),
+                )
+                .on_hover_text(f);
+            }
+            errors_under(ui, p, &e.inline, errs, &[Field::DataFiles]);
+        });
+        ui.end_row();
+    }
     ui.label("");
     ui.horizontal(|ui| {
         if ui
@@ -295,6 +438,7 @@ fn file_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
             .pick_file()
         {
             e.draft.path = f.to_string_lossy().into_owned();
+            e.path_new = false;
             if e.draft.name.trim().is_empty() {
                 e.draft.name = wsp::file_label(&e.draft.path);
             }
@@ -322,6 +466,7 @@ fn file_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
                 }
             });
             e.draft.path = path;
+            e.path_new = true;
             if e.draft.name.trim().is_empty() {
                 e.draft.name = wsp::file_label(&e.draft.path);
             }

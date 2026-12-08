@@ -1,11 +1,11 @@
 //! The SSH tunnel rows of the connection editor (X9 (3): system ssh or
 //! the built-in client).
 
-use super::editor::label;
+use super::editor::{errors_under, field, label};
 use super::*;
 
 /// The SSH toggle, then client / host / user / key file when it is on.
-pub(super) fn ssh_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
+pub(super) fn ssh_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, errs: &[FieldError]) {
     if e.draft.kind.networked() {
         label(ui, p, "SSH");
         ui.checkbox(&mut e.use_ssh, "connect through an SSH tunnel");
@@ -58,41 +58,72 @@ pub(super) fn ssh_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
         ui.end_row();
         let system = e.ssh.mode == wsp::SshMode::System;
         label(ui, p, "  SSH host");
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut e.ssh.host)
-                    .hint_text(if system {
-                        "bastion.example.com or a ~/.ssh/config alias"
-                    } else {
-                        "bastion.example.com"
-                    })
-                    .desired_width(220.0),
-            );
-            ui.label(RichText::new("port").color(p.text_dim));
-            ui.add(egui::TextEdit::singleline(&mut e.ssh_port).desired_width(56.0));
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                field(
+                    ui,
+                    p,
+                    &mut e.inline,
+                    errs,
+                    Field::SshHost,
+                    egui::TextEdit::singleline(&mut e.ssh.host)
+                        .hint_text(if system {
+                            "bastion.example.com or a ~/.ssh/config alias"
+                        } else {
+                            "bastion.example.com"
+                        })
+                        .desired_width(220.0),
+                );
+                ui.label(RichText::new("port").color(p.text_dim));
+                field(
+                    ui,
+                    p,
+                    &mut e.inline,
+                    errs,
+                    Field::SshPort,
+                    egui::TextEdit::singleline(&mut e.ssh_port).desired_width(56.0),
+                );
+            });
+            errors_under(ui, p, &e.inline, errs, &[Field::SshHost, Field::SshPort]);
         });
         ui.end_row();
         label(ui, p, "  SSH user");
-        ui.add(
-            egui::TextEdit::singleline(&mut e.ssh.user)
-                .hint_text(if system {
-                    "empty: from ~/.ssh/config"
-                } else {
-                    ""
-                })
-                .desired_width(300.0),
-        );
+        ui.vertical(|ui| {
+            field(
+                ui,
+                p,
+                &mut e.inline,
+                errs,
+                Field::SshUser,
+                egui::TextEdit::singleline(&mut e.ssh.user)
+                    .hint_text(if system {
+                        "empty: from ~/.ssh/config"
+                    } else {
+                        ""
+                    })
+                    .desired_width(300.0),
+            );
+            errors_under(ui, p, &e.inline, errs, &[Field::SshUser]);
+        });
         ui.end_row();
         label(ui, p, "  Key file");
-        ui.add(
-            egui::TextEdit::singleline(&mut e.ssh.key_path)
-                .hint_text(if system {
-                    "empty: ~/.ssh/config and the agent"
-                } else {
-                    "~/.ssh/id_ed25519 — empty: ssh-agent"
-                })
-                .desired_width(300.0),
-        );
+        ui.vertical(|ui| {
+            field(
+                ui,
+                p,
+                &mut e.inline,
+                errs,
+                Field::SshKey,
+                egui::TextEdit::singleline(&mut e.ssh.key_path)
+                    .hint_text(if system {
+                        "empty: ~/.ssh/config and the agent"
+                    } else {
+                        "~/.ssh/id_ed25519 — empty: ssh-agent"
+                    })
+                    .desired_width(300.0),
+            );
+            errors_under(ui, p, &e.inline, errs, &[Field::SshKey]);
+        });
         ui.end_row();
         ui.label("");
         ui.label(

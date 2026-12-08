@@ -37,6 +37,7 @@ impl DBreakApp {
                         "readonly-allow",
                         "editor",
                         "source-new",
+                        "source-errors",
                         "password-prompt",
                         "source-command",
                         "source-ssh",

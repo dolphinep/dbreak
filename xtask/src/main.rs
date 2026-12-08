@@ -280,6 +280,8 @@ const SHOTS: &[Shot] = &[
     // CSV + Parquet opened as DuckDB tables (files only read)
     s("source-ssh", "x9-source-ssh", PG),
     s("duckdb-file", "x9-duckdb-file", "demo/data (in the repo)"),
+    // X12: inline errors in the source editor after Save (nothing saved)
+    s("source-errors", "x12-source-errors", PG),
     // X11: toolbars of a narrow leaf beside the docked Assistant (console
     // with its result under the editor; an explorer table at the minimum
     // window width); read-only, Fake provider
