@@ -154,8 +154,12 @@ pub enum Cmd {
     ExplorerEscape,
     /// X13: typing in the focused tree filters it.
     ExplorerType,
+    /// X13: close every node of the tree.
+    ExplorerCollapseAll,
     // Navigation
     Palette,
+    /// X13: select the active tab's table in the explorer (from anywhere).
+    ExplorerLocate,
     FindInFiles,
     // Window
     ToggleSide,
@@ -665,6 +669,14 @@ pub static DEFS: &[Def] = &[
         &["cmd+R", "F5"],
     )
     .in_palette("Refresh selected in explorer"),
+    d(
+        Cmd::ExplorerCollapseAll,
+        "explorer.collapse_all",
+        "Collapse all",
+        A::Explorer,
+        &["cmd+shift+ArrowUp"],
+    )
+    .in_palette("Collapse all in explorer"),
     fixed(
         Cmd::ExplorerMove,
         "explorer.move",
@@ -706,6 +718,13 @@ pub static DEFS: &[Def] = &[
         "Command palette / go to anything",
         A::Navigation,
         &["cmd+K", "cmd+shift+P"],
+    ),
+    d(
+        Cmd::ExplorerLocate,
+        "explorer.locate",
+        "Select opened table in explorer",
+        A::Navigation,
+        &["cmd+shift+L"],
     ),
     d(
         Cmd::FindInFiles,
@@ -1208,6 +1227,13 @@ mod tests {
         let cmd_r = Chord::parse("cmd+R").unwrap();
         assert_eq!(def(Cmd::ExplorerRefresh).area, Area::Explorer);
         assert_eq!(km.chords(Cmd::ExplorerRefresh), vec![cmd_r, f5]);
+        assert_eq!(def(Cmd::ExplorerCollapseAll).area, Area::Explorer);
+        // Locate works from anywhere (you are looking at a table tab).
+        assert!(def(Cmd::ExplorerLocate).area.global());
+        assert_eq!(
+            km.chords(Cmd::ExplorerLocate),
+            vec![Chord::parse("cmd+shift+L").unwrap()]
+        );
         assert!(Area::ALL.contains(&Area::Explorer));
         assert!(!Area::Explorer.global());
         for c in [

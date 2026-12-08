@@ -119,6 +119,9 @@ fn palette_action(c: km::Cmd) -> Option<Action> {
         km::Cmd::Keymap => Action::Keymap,
         km::Cmd::Settings => Action::OpenSettings,
         km::Cmd::FocusTerminal => Action::FocusTerminal,
+        km::Cmd::ExplorerLocate => Action::LocateInExplorer,
+        km::Cmd::ExplorerCollapseAll => Action::CollapseExplorer,
+        km::Cmd::ExplorerRefresh => Action::RefreshExplorerSelection,
         _ => return None,
     })
 }
@@ -2044,6 +2047,13 @@ impl DBreakApp {
             Action::SaveThemeCopy,
         ));
         v.push(keyed(icon::TERMINAL, km::Cmd::FocusTerminal));
+        // X13: explorer commands.
+        v.push(keyed(icon::CROSSHAIR_SIMPLE, km::Cmd::ExplorerLocate));
+        v.push(keyed(
+            icon::ARROWS_IN_LINE_VERTICAL,
+            km::Cmd::ExplorerCollapseAll,
+        ));
+        v.push(keyed(icon::ARROWS_CLOCKWISE, km::Cmd::ExplorerRefresh));
         // W4a editor commands (keys from the keymap registry).
         for c in editor::EDITOR_KEYS {
             let d = crate::keymap::def(*c);
@@ -2074,6 +2084,13 @@ impl DBreakApp {
     pub(super) fn run_action(&mut self, ctx: &egui::Context, a: Action) {
         match a {
             Action::Run => self.execute_at_caret(),
+            Action::LocateInExplorer => self.locate_active(),
+            Action::CollapseExplorer => self.tree.collapse_all(),
+            Action::RefreshExplorerSelection => {
+                if let Some(key) = self.tree.sel.clone() {
+                    self.refresh_node(&key);
+                }
+            }
             Action::Explain(analyze) => self.explain_at_caret(analyze),
             Action::NewConsole => self.new_console(ctx),
             Action::CloseResult => {
@@ -2251,6 +2268,12 @@ impl DBreakApp {
 #[derive(Clone)]
 pub(super) enum Action {
     Run,
+    /// X13: select the active tab's table in the explorer.
+    LocateInExplorer,
+    /// X13: close every explorer node.
+    CollapseExplorer,
+    /// X13: refresh the explorer's selected node.
+    RefreshExplorerSelection,
     /// X2: switch to a theme by id.
     SelectTheme(String),
     /// X2: import a VS Code / TextMate theme file.
@@ -2843,6 +2866,9 @@ mod tests {
             "Keymap",
             "Settings",
             "Show terminal",
+            "Select opened table in explorer",
+            "Collapse all in explorer",
+            "Refresh selected in explorer",
         ];
         want.sort_unstable();
         assert_eq!(got, want);

@@ -215,6 +215,13 @@ pub(in crate::app) struct ExplorerTree {
     /// Nodes opened (true) or closed (false) by hand; the others use the
     /// default their row gives ([`Self::is_open`]).
     open: BTreeMap<NodeKey, bool>,
+    /// After Collapse all: the nodes that start open (env sources, the
+    /// `public` schema, a table's columns) start closed too.
+    defaults_off: bool,
+    /// Follow the active tab: every tab change selects its table.
+    pub locate: bool,
+    /// The table last selected by following the active tab.
+    pub followed: Option<NodeKey>,
     /// The selected node (at most one).
     pub sel: Option<NodeKey>,
     /// The rows drawn in the last frame, top to bottom.
@@ -227,7 +234,16 @@ pub(in crate::app) struct ExplorerTree {
 impl ExplorerTree {
     /// Whether `key` is open; `default` when nobody opened or closed it.
     pub fn is_open(&self, key: &NodeKey, default: bool) -> bool {
-        self.open.get(key).copied().unwrap_or(default)
+        self.open
+            .get(key)
+            .copied()
+            .unwrap_or(default && !self.defaults_off)
+    }
+
+    /// Close every node (Collapse all); the selection stays.
+    pub fn collapse_all(&mut self) {
+        self.open.clear();
+        self.defaults_off = true;
     }
 
     pub fn set_open(&mut self, key: NodeKey, open: bool) {
@@ -488,6 +504,25 @@ mod tests {
             assert_eq!(r.server.as_deref(), server, "{key:?}");
             assert_eq!(r.table, tbl, "{key:?}");
         }
+    }
+
+    #[test]
+    fn collapse_all_closes_every_node_and_keeps_the_selection() {
+        let mut t = ExplorerTree::default();
+        let src = NodeKey::Source("pg".into());
+        let public = NodeKey::Schema("pg".into(), "public".into());
+        t.set_open(src.clone(), true);
+        t.set_open(table("menu"), true);
+        t.sel = Some(table("menu"));
+        t.collapse_all();
+        assert!(!t.is_open(&src, false));
+        assert!(!t.is_open(&table("menu"), false));
+        // Nodes open by default (the public schema) are closed too.
+        assert!(!t.is_open(&public, true));
+        assert_eq!(t.sel, Some(table("menu")));
+        // Opening one by hand works as before.
+        t.set_open(src.clone(), true);
+        assert!(t.is_open(&src, false));
     }
 
     #[test]

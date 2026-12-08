@@ -1875,6 +1875,21 @@ impl DBreakApp {
         let mut new_source = false;
         let mut open_files = false;
         let total: usize = self.sources.iter().map(|s| s.tables.len()).sum();
+        let mut collapse = false;
+        let mut follow = self.tree.locate;
+        let collapse_tip = crate::keymap::hint(
+            ui.ctx(),
+            "Collapse all",
+            crate::keymap::Cmd::ExplorerCollapseAll,
+        );
+        let locate_tip = format!(
+            "Follow the active tab: select its table here\nonce: {}",
+            crate::keymap::hint(
+                ui.ctx(),
+                "Select opened table in explorer",
+                crate::keymap::Cmd::ExplorerLocate,
+            )
+        );
         w::panel_header(ui, "Explorer", |ui| {
             if w::icon_button(ui, icon::PLUS, "New data source").clicked() {
                 new_source = true;
@@ -1888,10 +1903,32 @@ impl DBreakApp {
             {
                 open_files = true;
             }
+            // X13: Collapse all, and Locate (follow the active tab).
+            if w::icon_button(ui, icon::ARROWS_IN_LINE_VERTICAL, &collapse_tip).clicked() {
+                collapse = true;
+            }
+            w::icon_toggle(ui, &mut follow, icon::CROSSHAIR_SIMPLE, &locate_tip);
             if total > 0 {
                 w::badge(ui, &total.to_string(), p.text_dim, p.surface2);
             }
         });
+        if collapse {
+            self.tree.collapse_all();
+        }
+        if follow != self.tree.locate {
+            self.tree.locate = follow;
+            // Turned on: select the active tab's table now.
+            self.tree.followed = None;
+        }
+        if self.tree.locate
+            && let Some((src, schema, name)) = self.active_table()
+        {
+            let key = NodeKey::Table(src.clone(), schema.clone(), name.clone());
+            if self.tree.followed.as_ref() != Some(&key) {
+                self.tree.followed = Some(key);
+                self.locate_table(&src, &schema, &name);
+            }
+        }
         let filter_box = search_box(ui, &mut self.explorer_filter, "Filter tables…");
         // X13: ↓ in the filter box goes down into the tree.
         if filter_box.has_focus()
@@ -2101,6 +2138,62 @@ impl DBreakApp {
         }
     }
 
+    /// X13: the table shown by the active dock tab (a table tab, or the
+    /// Results tool tab on a table): (source id, schema, table).
+    pub(super) fn active_table(&self) -> Option<(String, String, String)> {
+        let dock = self.dock.as_ref()?;
+        let leaf = dock.leaf(dock.focused_leaf()?).ok()?;
+        let t = match leaf.tabs().get(leaf.active.0)? {
+            Tab::Table(uid) => {
+                let (ci, ti) = self.find_result(*uid)?;
+                &self.consoles[ci].tabs[ti]
+            }
+            Tab::Results => {
+                let c = &self.consoles[self.active];
+                c.tabs.get(c.active_tab)?
+            }
+            _ => return None,
+        };
+        let (schema, name, _) = t.table()?;
+        Some((t.source_id.clone(), schema.to_owned(), name.to_owned()))
+    }
+
+    /// X13: Locate: open the path to table `schema.name` of source
+    /// `source` (server, database, schema), select it and scroll it into
+    /// view; a filter that hides it is cleared.
+    pub(super) fn locate_table(&mut self, source: &str, schema: &str, name: &str) {
+        let Some(si) = self.src_index(source) else {
+            return;
+        };
+        let s = &self.sources[si];
+        let mut path = Vec::new();
+        if let Some(parent) = &s.parent {
+            path.push(NodeKey::Source(parent.clone()));
+        }
+        path.push(s.node_key());
+        path.push(NodeKey::Schema(source.to_owned(), schema.to_owned()));
+        for key in path {
+            self.tree.set_open(key, true);
+        }
+        let filter = self.explorer_filter.trim().to_ascii_lowercase();
+        if !name.to_ascii_lowercase().contains(&filter) {
+            self.explorer_filter.clear();
+        }
+        let key = NodeKey::Table(source.to_owned(), schema.to_owned(), name.to_owned());
+        self.tree.select_and_show(key, true);
+    }
+
+    /// X13: Select opened table in explorer (⌘⇧L, the palette): the
+    /// active tab's table, with the explorer shown.
+    pub(super) fn locate_active(&mut self) {
+        let Some((src, schema, name)) = self.active_table() else {
+            self.notify(ToastKind::Info, "No table tab is active".to_owned());
+            return;
+        };
+        self.side = Some(SideView::Explorer);
+        self.locate_table(&src, &schema, &name);
+    }
+
     /// X13: Refresh of `key`: reload its source's schema (a database not
     /// opened yet: its server's list), and for a table the page of every
     /// tab showing it (tabs with staged edits or a run in flight are left
@@ -2165,10 +2258,14 @@ impl DBreakApp {
     fn tree_keys(&mut self, ui: &mut egui::Ui, filter_id: egui::Id, acts: &mut Vec<ExplorerAct>) {
         use egui::{Key, Modifiers};
         let km = crate::keymap::of(ui.ctx());
+        let mut collapse = false;
         let (mv, enter, esc, typed, refresh) = ui.input_mut(|i| {
             // Before F5 reaches the grid's Reload page (handled after the
             // dock): the focused tree wins.
             let refresh = km.consume(i, crate::keymap::Cmd::ExplorerRefresh);
+            if km.consume(i, crate::keymap::Cmd::ExplorerCollapseAll) {
+                collapse = true;
+            }
             let mut mv = None;
             for (k, m) in [
                 (Key::ArrowUp, Move::Up),
@@ -2198,6 +2295,9 @@ impl DBreakApp {
         });
         if refresh && let Some(key) = self.tree.sel.clone() {
             acts.push(ExplorerAct::Refresh(key));
+        }
+        if collapse {
+            self.tree.collapse_all();
         }
         let cur = self.tree.selected_row();
         if let Some(mv) = mv {
@@ -3031,7 +3131,7 @@ enum Expand {
 const CHEVRON_W: f32 = 14.0;
 
 /// X13: the explorer tree as one focusable widget (keyboard focus).
-fn tree_id() -> egui::Id {
+pub(super) fn tree_id() -> egui::Id {
     egui::Id::unique("dbreak.explorer.tree")
 }
 

@@ -1097,6 +1097,9 @@ impl DBreakApp {
         if hit(Cmd::CheatSheet) {
             self.cheat_sheet = !self.cheat_sheet;
         }
+        if hit(Cmd::ExplorerLocate) {
+            self.locate_active();
+        }
         if hit(Cmd::ReloadPage) {
             let c = &self.consoles[self.active];
             if let Some(t) = c.tabs.get(c.active_tab)
