@@ -543,10 +543,14 @@ impl DataSource {
         self.access() == AccessMode::ReadOnly
     }
 
-    /// `user@host:port/db` (a file name for SQLite), for the status bar and logs.
+    /// `user@host:port/db` (a file name for SQLite), for the status bar and
+    /// logs; X12: a server source is `user@host:port`.
     pub fn label(&self) -> String {
         if !self.kind.networked() {
             return file_label(&self.path);
+        }
+        if self.server_level() {
+            return format!("{}@{}:{}", self.user, self.host, self.port);
         }
         format!(
             "{}@{}:{}/{}",
@@ -604,6 +608,24 @@ impl DataSource {
         }
     }
 
+    /// X12: a PostgreSQL / MySQL source saved without a database is a
+    /// **server source**: the explorer lists the server's databases under it.
+    pub fn server_level(&self) -> bool {
+        self.kind.networked() && self.database.trim().is_empty()
+    }
+
+    /// X12: the run-time source of database `db` of this server source:
+    /// every setting of the parent (group, access mode, AI privacy,
+    /// password mode, SSH …) under the id [`child_id`] and the name
+    /// `<name> / <db>`. Never written to workspace.toml.
+    pub fn child(&self, db: &str) -> DataSource {
+        let mut d = self.clone();
+        d.id = child_id(&self.id, db);
+        d.name = format!("{} / {db}", self.name);
+        d.database = db.to_owned();
+        d
+    }
+
     /// The same source under a new id and name (passwords are not copied).
     pub fn duplicate(&self, id: String) -> Self {
         let mut d = self.clone();
@@ -611,6 +633,19 @@ impl DataSource {
         d.name = format!("{} copy", self.name);
         d
     }
+}
+
+/// X12: the id of database `db` of server source `parent`:
+/// `<parent>/<db>` (source ids never contain a `/`).
+pub fn child_id(parent: &str, db: &str) -> String {
+    format!("{parent}/{db}")
+}
+
+/// X12: `(parent id, database)` of a [`child_id`]; `None` for a source's
+/// own id.
+pub fn split_child_id(id: &str) -> Option<(&str, &str)> {
+    id.split_once('/')
+        .filter(|(p, d)| !p.is_empty() && !d.is_empty())
 }
 
 /// Percent-escape everything outside the URL "unreserved" set.
@@ -1400,6 +1435,94 @@ mod tests {
                 PasswordMode::Session
             ]
         );
+    }
+
+    /// X12: a server source (empty database) is written and read back as
+    /// it is; an older DBreak reads `database = ""` like any text.
+    #[test]
+    fn a_server_source_round_trips_with_an_empty_database() {
+        let mut ws = WorkspaceFile::default();
+        ws.sources.push(DataSource {
+            id: "srv".into(),
+            name: "pg16".into(),
+            database: String::new(),
+            ..Default::default()
+        });
+        let text = ws.to_toml();
+        assert!(text.contains("database = \"\""), "{text}");
+        let back = WorkspaceFile::from_toml(&text).unwrap();
+        assert_eq!(back.sources[0].database, "");
+        assert!(back.sources[0].server_level());
+        assert_eq!(back.sources[0].label(), "postgres@localhost:5432");
+        let again = WorkspaceFile::from_toml(&back.to_toml()).unwrap();
+        assert_eq!(again.sources, back.sources);
+    }
+
+    #[test]
+    fn server_level_only_for_networked_engines_without_a_database() {
+        let pg = DataSource {
+            database: "  ".into(),
+            ..Default::default()
+        };
+        assert!(pg.server_level());
+        let shop = DataSource {
+            database: "shop".into(),
+            ..Default::default()
+        };
+        assert!(!shop.server_level());
+        for kind in [Kind::Sqlite, Kind::Duckdb] {
+            let f = DataSource {
+                kind,
+                database: String::new(),
+                path: ":memory:".into(),
+                ..Default::default()
+            };
+            assert!(!f.server_level(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_child_inherits_everything_but_id_name_and_database() {
+        let mut parent = DataSource {
+            id: "ds-1".into(),
+            name: "pg16".into(),
+            group: Group::Prod,
+            database: String::new(),
+            password_mode: PasswordMode::Session,
+            ..Default::default()
+        };
+        parent.set_access(AccessMode::ReadOnly);
+        parent.ai.privacy = Some(AiPrivacy::Nothing);
+        let c = parent.child("shop");
+        assert_eq!(c.id, "ds-1/shop");
+        assert_eq!(c.name, "pg16 / shop");
+        assert_eq!(c.database, "shop");
+        assert!(!c.server_level());
+        assert_eq!(c.group, Group::Prod);
+        assert_eq!(c.access(), AccessMode::ReadOnly);
+        assert!(c.guarded());
+        assert_eq!(c.ai_privacy(), AiPrivacy::Nothing);
+        assert_eq!(c.password_mode, PasswordMode::Session);
+        assert_eq!(
+            DataSource {
+                id: parent.id.clone(),
+                name: parent.name.clone(),
+                database: String::new(),
+                ..c.clone()
+            },
+            parent
+        );
+    }
+
+    #[test]
+    fn child_ids_split_at_the_first_slash() {
+        assert_eq!(child_id("ds-1", "shop"), "ds-1/shop");
+        assert_eq!(split_child_id("ds-1/shop"), Some(("ds-1", "shop")));
+        // A database name may hold a slash; source ids never do.
+        assert_eq!(split_child_id("ds-1/a/b"), Some(("ds-1", "a/b")));
+        assert_eq!(split_child_id("ds-1"), None);
+        assert_eq!(split_child_id("/shop"), None);
+        assert_eq!(split_child_id("ds-1/"), None);
     }
 
     #[test]

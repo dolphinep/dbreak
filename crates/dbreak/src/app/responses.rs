@@ -309,7 +309,8 @@ impl DBreakApp {
                     self.chain_done(ci, id, Some(message));
                 }
             }
-            Response::Routines(_) => {}
+            // X12: database lists answer the source sessions, not consoles.
+            Response::Routines(_) | Response::Databases(_) => {}
             r @ (Response::ImportProgress { .. } | Response::Imported { .. }) => {
                 self.import_response(r);
             }

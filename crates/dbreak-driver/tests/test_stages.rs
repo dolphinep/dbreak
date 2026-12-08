@@ -46,3 +46,44 @@ fn sqlite_file_passes_auth_and_read_only_session() {
     assert!(r.version.is_some());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// X12: a PostgreSQL / MySQL source without a database is a server source;
+/// its label has no `/db`; a file engine never is one.
+#[test]
+fn server_level_and_its_label() {
+    let mut info = ConnectionInfo {
+        engine: Engine::Mysql,
+        host: "db.local".into(),
+        port: 3306,
+        user: "app".into(),
+        database: " ".into(),
+        ..Default::default()
+    };
+    assert!(info.server_level());
+    assert_eq!(info.label(), "app@db.local:3306");
+    info.database = "shop".into();
+    assert!(!info.server_level());
+    assert_eq!(info.label(), "app@db.local:3306/shop");
+    let file = ConnectionInfo {
+        engine: Engine::Sqlite,
+        database: String::new(),
+        path: ":memory:".into(),
+        ..Default::default()
+    };
+    assert!(!file.server_level());
+}
+
+/// X12: what Test connection adds for a server source.
+#[test]
+fn server_note_counts_databases_and_names_the_maintenance_db() {
+    let pg = ServerTest {
+        via: Some("postgres".into()),
+        databases: 5,
+    };
+    assert_eq!(server_note(&pg), " · 5 databases (via postgres)");
+    let my = ServerTest {
+        via: None,
+        databases: 1,
+    };
+    assert_eq!(server_note(&my), " · 1 database");
+}

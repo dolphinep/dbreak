@@ -453,6 +453,41 @@ async fn load_routines(conn: &mut Conn) -> DbResult<Vec<RoutineInfo>> {
         .collect())
 }
 
+/// `database()`: the schema the session is in, `None` when none is chosen
+/// (X12: read as `Option<Option<_>>`; a plain `Option<String>` panics in
+/// the row conversion on the NULL a session without a database returns).
+async fn current_db(conn: &mut Conn) -> DbResult<Option<String>> {
+    let v: Option<Option<String>> = conn.query_first("select database()").await?;
+    Ok(v.flatten())
+}
+
+/// X12: the schemas a server source lists, without MySQL's own.
+pub const SYSTEM_SCHEMAS: [&str; 4] = ["information_schema", "performance_schema", "mysql", "sys"];
+
+/// X12: the databases (schemas) of the server, by name, without the
+/// system ones ([`SYSTEM_SCHEMAS`]).
+async fn list_databases(conn: &mut Conn) -> DbResult<Vec<DatabaseInfo>> {
+    let current = current_db(conn).await?;
+    let names: Vec<String> = conn
+        .query(
+            "select schema_name from information_schema.schemata \
+             where schema_name not in \
+             ('information_schema', 'performance_schema', 'mysql', 'sys') \
+             order by schema_name",
+        )
+        .await?;
+    Ok(names
+        .into_iter()
+        .filter(|n| !SYSTEM_SCHEMAS.iter().any(|s| s.eq_ignore_ascii_case(n)))
+        .map(|name| DatabaseInfo {
+            is_current: current.as_deref() == Some(name.as_str()),
+            name,
+            owner: None,
+            comment: None,
+        })
+        .collect())
+}
+
 /// X6: triggers of the current database (definition built from
 /// `information_schema.triggers`).
 async fn load_triggers(conn: &mut Conn) -> DbResult<Vec<RoutineInfo>> {
@@ -493,7 +528,7 @@ async fn load_triggers(conn: &mut Conn) -> DbResult<Vec<RoutineInfo>> {
 
 async fn load_schema(conn: &mut Conn) -> DbResult<Vec<TableInfo>> {
     // The chosen database, or every user schema when none is set.
-    let db: Option<String> = conn.query_first("select database()").await?;
+    let db = current_db(conn).await?;
     let filter = |col: &str| match &db {
         Some(d) => format!("{col} = {}", MYSQL.literal(Some(d))),
         None => {
@@ -946,6 +981,10 @@ impl Driver for MysqlDriver {
     ) -> DbFuture<'a, (usize, bool)> {
         Box::pin(export(&mut self.conn, &self.opts, job, progress))
     }
+    fn list_databases(&mut self) -> DbFuture<'_, Vec<DatabaseInfo>> {
+        Box::pin(list_databases(&mut self.conn))
+    }
+
     fn load_routines(&mut self) -> DbFuture<'_, Vec<RoutineInfo>> {
         Box::pin(load_routines(&mut self.conn))
     }
@@ -965,6 +1004,14 @@ pub fn test_connection(info: &ConnectionInfo) -> DbResult<ConnTest> {
         let t = Instant::now();
         let v: Option<String> = conn.query_first("select version()").await?;
         let ping_ms = t.elapsed().as_millis();
+        let server = if info.server_level() {
+            Some(ServerTest {
+                via: None,
+                databases: list_databases(&mut conn).await?.len(),
+            })
+        } else {
+            None
+        };
         conn.disconnect()
             .await
             .log_debug("disconnect after the connection test");
@@ -972,6 +1019,7 @@ pub fn test_connection(info: &ConnectionInfo) -> DbResult<ConnTest> {
             version: version_label(&v.unwrap_or_default()),
             connect_ms,
             ping_ms,
+            server,
         })
     })
 }

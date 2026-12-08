@@ -30,8 +30,8 @@ pub mod sqlite;
 
 pub use crate::dialect::{Dialect, KeysetKey, dialect};
 pub use crate::model::{
-    Column, ColumnInfo, ConstraintInfo, DEFAULT_PAGE_SIZE, Dml, Engine, IndexInfo, Page,
-    PageBuilder, RoutineInfo, Rows, RunMode, TableInfo, TypeKind, Value, cut_page, fk_action,
+    Column, ColumnInfo, ConstraintInfo, DEFAULT_PAGE_SIZE, DatabaseInfo, Dml, Engine, IndexInfo,
+    Page, PageBuilder, RoutineInfo, Rows, RunMode, TableInfo, TypeKind, Value, cut_page, fk_action,
 };
 
 // ------------------------------------------------------------------ dialect
@@ -94,6 +94,16 @@ pub trait Driver {
     /// empty where the engine has none.
     fn load_routines(&mut self) -> DbFuture<'_, Vec<RoutineInfo>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+    /// X12: the databases of the server (a server source: PostgreSQL /
+    /// MySQL with an empty database). Engines with one database refuse.
+    fn list_databases(&mut self) -> DbFuture<'_, Vec<DatabaseInfo>> {
+        Box::pin(async { Err(err!("this engine has one database")) })
+    }
+    /// X12: the database the session is connected to (PostgreSQL: the
+    /// maintenance database a server source picked), when it knows.
+    fn current_database(&self) -> Option<String> {
+        None
     }
     /// X9: continue the result a [`RunMode::Stream`] run left open:
     /// `page_size` rows from `offset` (the rows delivered so far), with the
@@ -223,6 +233,26 @@ pub struct ConnTest {
     pub connect_ms: u128,
     /// Round trip of the one version query.
     pub ping_ms: u128,
+    /// X12: a server source (empty database): what the test found.
+    pub server: Option<ServerTest>,
+}
+
+/// X12: "Test connection" of a server source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerTest {
+    /// The database the test session used (PostgreSQL's maintenance
+    /// database; none on MySQL).
+    pub via: Option<String>,
+    /// How many databases the server lists.
+    pub databases: usize,
+}
+
+impl ConnectionInfo {
+    /// X12: a PostgreSQL / MySQL source without a database = the whole
+    /// server (the explorer lists its databases).
+    pub fn server_level(&self) -> bool {
+        self.engine.networked() && self.database.trim().is_empty()
+    }
 }
 
 /// "Test connection": a throw-away session that reports the server version
@@ -340,10 +370,17 @@ pub fn test_connection_stages(info: &ConnectionInfo) -> TestReport {
     auth.password_command = None;
     let r = match test_connection(&auth) {
         Ok(ConnTest {
-            version, ping_ms, ..
+            version,
+            ping_ms,
+            server,
+            ..
         }) => {
             report.version = Some(version.clone());
-            Ok(format!("{version} · round trip {ping_ms} ms"))
+            let mut ok = format!("{version} · round trip {ping_ms} ms");
+            if let Some(s) = server {
+                ok.push_str(&server_note(&s));
+            }
+            Ok(ok)
         }
         Err(e) => Err(describe(&e)),
     };
@@ -363,6 +400,17 @@ pub fn test_connection_stages(info: &ConnectionInfo) -> TestReport {
     });
     push(&mut report, "read-only session", t, r);
     report
+}
+
+/// X12: what "Test connection" adds for a server source:
+/// ` · 5 databases (via postgres)`.
+pub fn server_note(s: &ServerTest) -> String {
+    let n = s.databases;
+    let mut t = format!(" · {n} database{}", if n == 1 { "" } else { "s" });
+    if let Some(via) = &s.via {
+        t.push_str(&format!(" (via {via})"));
+    }
+    t
 }
 
 /// Can a TCP connection reach `host:port` (10 s)?
@@ -500,6 +548,10 @@ impl ConnectionInfo {
         if !self.engine.networked() {
             return crate::workspace::file_label(&self.path);
         }
+        // X12: a server source has no database to name.
+        if self.server_level() {
+            return format!("{}@{}:{}", self.user, self.host, self.port);
+        }
         format!(
             "{}@{}:{}/{}",
             self.user, self.host, self.port, self.database
@@ -548,6 +600,8 @@ pub enum Request {
     },
     /// W2c: functions / procedures of the session's database.
     LoadRoutines,
+    /// X12: the server's databases (a server source's own session).
+    ListDatabases,
     /// X9: let go of the result a `Stream` run left open (also done before
     /// any other request on the session).
     CloseCursor,
@@ -608,6 +662,8 @@ pub enum Response {
     },
     /// W2c: functions / procedures (answer to `LoadRoutines`).
     Routines(Vec<RoutineInfo>),
+    /// X12: answer to `ListDatabases` (the error text when it failed).
+    Databases(Result<Vec<DatabaseInfo>, String>),
     /// X9: the result a `Stream` run left open is closed now (before the
     /// next request, or on `CloseCursor`); `Fetch more` re-runs it.
     CursorClosed(CursorEnd),
@@ -889,12 +945,17 @@ fn worker(
                 Ok(driver) => {
                     debug_assert_eq!(driver.dialect().engine(), info.engine);
                     set_cancel(driver.canceller());
+                    // X12: a server source names the database it landed in.
+                    let label = match driver.current_database() {
+                        Some(db) if info.server_level() => format!("{} (via {db})", info.label()),
+                        _ => info.label(),
+                    };
                     session = Some(Session {
                         driver,
                         in_tx: false,
                         cursor: None,
                     });
-                    Response::Connected(info.label())
+                    Response::Connected(label)
                 }
                 Err(e) => Response::ConnectError(describe(&e)),
             },
@@ -1068,6 +1129,12 @@ fn worker(
                 },
                 None => Response::Routines(Vec::new()),
             },
+            Request::ListDatabases => Response::Databases(match &mut session {
+                Some(s) => rt
+                    .block_on(s.driver.list_databases())
+                    .map_err(|e| describe(&e)),
+                None => Err("not connected".to_owned()),
+            }),
             Request::Import { id, job, cancel } => match &mut session {
                 Some(s) => {
                     let progress = |rows: usize, total: usize| {

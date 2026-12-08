@@ -876,6 +876,7 @@ pub fn test_connection(info: &ConnectionInfo) -> DbResult<ConnTest> {
         version: format!("SQLite {v}"),
         connect_ms,
         ping_ms: t.elapsed().as_millis(),
+        server: None,
     })
 }
 

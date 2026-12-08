@@ -261,3 +261,42 @@ fn mysql_live_read_only_session_refuses_writes() {
     ));
     exec(&rw, "drop table dfz_test_ro");
 }
+
+/// X12: a server source (no database) lists the user schemas, never
+/// MySQL's own; Test connection counts them. Read-only.
+#[test]
+#[ignore = "needs DBREAK_TEST_MYSQL (demo/mysql.sh)"]
+fn mysql_live_server_source_lists_databases() {
+    let Some(mut info) = live_info() else {
+        return;
+    };
+    let own = std::mem::take(&mut info.database);
+    assert!(info.server_level());
+    info.read_only = true;
+    let h = session(info.clone());
+    h.send(Request::ListDatabases);
+    let dbs = match wait(&h) {
+        Response::Databases(Ok(d)) => d,
+        other => panic!("list: {other:?}"),
+    };
+    let names: Vec<&str> = dbs.iter().map(|d| d.name.as_str()).collect();
+    assert!(names.contains(&own.as_str()), "{names:?}");
+    const SYS: [&str; 4] = ["information_schema", "performance_schema", "mysql", "sys"];
+    for sys in SYS {
+        assert!(!names.contains(&sys), "{sys} listed: {names:?}");
+    }
+    // No database chosen: none is the current one.
+    assert!(dbs.iter().all(|d| !d.is_current), "{dbs:?}");
+    // Before X12 the schema load of a session without a database panicked
+    // the worker (NULL `database()`); it lists every user schema.
+    h.send(Request::LoadSchema);
+    match wait(&h) {
+        Response::Schema(t) => assert!(t.iter().all(|t| !SYS.contains(&t.schema.as_str()))),
+        other => panic!("schema: {other:?}"),
+    }
+    let t = test_connection(&info).expect("test connection");
+    let server = t.server.expect("server test");
+    assert_eq!(server.databases, dbs.len());
+    assert_eq!(server.via, None);
+    eprintln!("mysql server source: {names:?}");
+}

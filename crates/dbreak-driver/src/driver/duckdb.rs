@@ -900,6 +900,7 @@ pub fn test_connection(info: &ConnectionInfo) -> DbResult<ConnTest> {
         version: format!("DuckDB {v}"),
         connect_ms,
         ping_ms: ms,
+        server: None,
     })
 }
 

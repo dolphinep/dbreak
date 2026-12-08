@@ -219,6 +219,80 @@ fn pg_live_paging_plan_and_read_only() {
 /// variables describe the database as seen from the SSH server, and
 /// `DBREAK_KNOWN_HOSTS` may point at a known_hosts file. Run with
 /// `cargo test ssh_tunnel_live -- --ignored`.
+/// X12: a server source (no database) logs in to the maintenance database
+/// (`postgres` first), lists the databases a session may open (no
+/// templates) and names the current one; Test connection reports both.
+/// `cargo test -p dbreak-driver --test live_pg pg_live_server -- --ignored`.
+/// Read-only.
+#[test]
+#[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
+fn pg_live_server_source_lists_databases() {
+    let Some(url) = dbreak_config::env::live_var("TEST_PG") else {
+        return;
+    };
+    let u = dbreak_config::workspace::parse_url(&url).expect("DBREAK_TEST_PG");
+    let own = u.database.clone().unwrap_or_default();
+    let info = ConnectionInfo {
+        host: u.host.unwrap_or_else(|| "127.0.0.1".into()),
+        port: u.port.unwrap_or(5432),
+        user: u.user.unwrap_or_default(),
+        password: u.password.unwrap_or_default(),
+        database: String::new(),
+        ssl: SslMode::Disable,
+        read_only: true,
+        ..Default::default()
+    };
+    assert!(info.server_level());
+    let h = DbHandle::spawn(|| {});
+    let wait = |h: &DbHandle| {
+        for _ in 0..1000 {
+            if let Some(r) = h.try_recv() {
+                return r;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no response");
+    };
+    h.send(Request::Connect(info.clone()));
+    match wait(&h) {
+        Response::Connected(label) => {
+            assert!(label.ends_with("(via postgres)"), "{label}");
+            eprintln!("connected: {label}");
+        }
+        other => panic!("connect: {other:?}"),
+    }
+    h.send(Request::ListDatabases);
+    let dbs = match wait(&h) {
+        Response::Databases(Ok(d)) => d,
+        other => panic!("list: {other:?}"),
+    };
+    let names: Vec<&str> = dbs.iter().map(|d| d.name.as_str()).collect();
+    assert!(names.contains(&own.as_str()), "{names:?}");
+    assert!(names.contains(&"postgres"), "{names:?}");
+    assert!(!names.contains(&"template0") && !names.contains(&"template1"));
+    let current: Vec<&str> = dbs
+        .iter()
+        .filter(|d| d.is_current)
+        .map(|d| d.name.as_str())
+        .collect();
+    assert_eq!(current, ["postgres"]);
+    assert!(dbs.iter().all(|d| d.owner.is_some()), "{dbs:?}");
+    let t = test_connection(&info).expect("test connection");
+    let server = t.server.expect("server test");
+    assert_eq!(server.via.as_deref(), Some("postgres"));
+    assert_eq!(server.databases, dbs.len());
+    let report = test_connection_stages(&info);
+    assert!(report.ok(), "{report:?}");
+    let auth = report
+        .stages
+        .iter()
+        .find(|s| s.name == "auth")
+        .expect("auth");
+    let text = auth.result.as_ref().expect("auth ok");
+    assert!(text.contains("(via postgres)"), "{text}");
+    eprintln!("pg server source: {names:?} · {text}");
+}
+
 #[test]
 #[ignore]
 fn ssh_tunnel_live() {

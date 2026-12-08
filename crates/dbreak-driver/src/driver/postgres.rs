@@ -25,6 +25,9 @@ pub struct PgDriver {
     cursor: Option<PgCursor>,
     /// X9 (2): `SAVEPOINT dbreak_cut` is set (see `Driver::cut_savepoint`).
     savepoint: bool,
+    /// X12: the database this session is in (the maintenance database a
+    /// server source picked, else the source's own).
+    database: String,
 }
 
 /// X9 (2): the savepoint name DBreak sets before a cut read in a transaction.
@@ -39,13 +42,14 @@ struct PgCursor {
 
 impl PgDriver {
     pub async fn connect(info: &ConnectionInfo) -> DbResult<Self> {
-        let (client, tunnel, tls) = connect(info).await?;
+        let ((client, tunnel, tls), database) = connect(info).await?;
         Ok(Self {
             client,
             _tunnel: tunnel,
             tls,
             cursor: None,
             savepoint: false,
+            database,
         })
     }
 
@@ -274,6 +278,14 @@ impl Driver for PgDriver {
             Ok((n, false))
         }))
     }
+    fn list_databases(&mut self) -> DbFuture<'_, Vec<DatabaseInfo>> {
+        Box::pin(list_databases(&self.client))
+    }
+
+    fn current_database(&self) -> Option<String> {
+        Some(self.database.clone())
+    }
+
     fn load_routines(&mut self) -> DbFuture<'_, Vec<RoutineInfo>> {
         Box::pin(async move {
             let rows = self
@@ -364,7 +376,31 @@ type Connected = (
     Option<postgres_native_tls::MakeTlsConnector>,
 );
 
-async fn connect(info: &ConnectionInfo) -> DbResult<Connected> {
+/// X12: the databases a server source (empty database) tries to log in
+/// to, in order, like `psql` without a name: `postgres`, `template1`, then
+/// the user's own. A source with a database tries only that one.
+pub fn login_databases(info: &ConnectionInfo) -> Vec<String> {
+    if !info.server_level() {
+        return vec![info.database.clone()];
+    }
+    let mut v: Vec<String> = vec!["postgres".into(), "template1".into()];
+    let user = info.user.trim();
+    if !user.is_empty() && !v.iter().any(|d| d == user) {
+        v.push(user.to_owned());
+    }
+    v
+}
+
+/// X12: a login that failed with this SQLSTATE may work in the next
+/// maintenance database: it does not exist (`3D000`) or the user may not
+/// connect to it (`42501`). Anything else (password, network) stops.
+pub fn try_next_database(sqlstate: &str) -> bool {
+    matches!(sqlstate, "3D000" | "42501")
+}
+
+/// Open a session; returns it and the database it is in (X12: a server
+/// source walks [`login_databases`]).
+async fn connect(info: &ConnectionInfo) -> DbResult<(Connected, String)> {
     let tunnel = match &info.ssh {
         Some(ssh) => Some(crate::tunnel::open(ssh, &info.host, info.port).await?),
         None => None,
@@ -373,19 +409,45 @@ async fn connect(info: &ConnectionInfo) -> DbResult<Connected> {
         Some(t) => ("127.0.0.1".to_owned(), t.local_port),
         None => (info.host.clone(), info.port),
     };
+    let dbs = login_databases(info);
+    let last = dbs.len() - 1;
+    for (i, db) in dbs.into_iter().enumerate() {
+        match login(info, &host, port, &db, tunnel.is_some()).await {
+            Ok((client, tls)) => return Ok(((client, tunnel, tls), db)),
+            Err(DriverError::Postgres(e))
+                if i < last
+                    && e.as_db_error()
+                        .is_some_and(|d| try_next_database(d.code().code())) =>
+            {
+                tracing::info!("server source: {db} refused ({e}); trying the next database");
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(err!("no database to log in to"))
+}
+
+/// TLS + login to `db` at `host:port` (already through the tunnel, if any).
+async fn login(
+    info: &ConnectionInfo,
+    host: &str,
+    port: u16,
+    db: &str,
+    tunnelled: bool,
+) -> DbResult<(Client, Option<postgres_native_tls::MakeTlsConnector>)> {
     let mut config = tokio_postgres::Config::new();
     config
-        .host(&host)
+        .host(host)
         .port(port)
         .user(&info.user)
         .password(&info.password)
-        .dbname(&info.database)
+        .dbname(db)
         .application_name("dbreak")
         .connect_timeout(std::time::Duration::from_secs(10));
     if info.read_only {
         config.options("-c default_transaction_read_only=on");
     }
-    let (client, tls) = match info.ssl {
+    Ok(match info.ssl {
         SslMode::Disable => {
             config.ssl_mode(tokio_postgres::config::SslMode::Disable);
             let (client, connection) = config.connect(NoTls).await?;
@@ -403,7 +465,7 @@ async fn connect(info: &ConnectionInfo) -> DbResult<Connected> {
                 // libpq semantics: prefer / require encrypt but do not verify.
                 b.danger_accept_invalid_certs(true)
                     .danger_accept_invalid_hostnames(true);
-            } else if tunnel.is_some() {
+            } else if tunnelled {
                 // Through a tunnel the TLS peer is 127.0.0.1; check the chain
                 // but not the name.
                 b.danger_accept_invalid_hostnames(true);
@@ -413,8 +475,32 @@ async fn connect(info: &ConnectionInfo) -> DbResult<Connected> {
             spawn_connection(connection);
             (client, Some(tls))
         }
-    };
-    Ok((client, tunnel, tls))
+    })
+}
+
+/// X12: the databases a session may connect to (no templates, none with
+/// `datallowconn` off), by name.
+async fn list_databases(client: &Client) -> DbResult<Vec<DatabaseInfo>> {
+    let rows = client
+        .query(
+            "select d.datname::text, pg_catalog.pg_get_userbyid(d.datdba)::text, \
+             pg_catalog.shobj_description(d.oid, 'pg_database'), \
+             d.datname = pg_catalog.current_database() \
+             from pg_catalog.pg_database d \
+             where d.datallowconn and not d.datistemplate \
+             order by d.datname",
+            &[],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| DatabaseInfo {
+            name: r.get(0),
+            owner: r.get(1),
+            comment: r.get(2),
+            is_current: r.get(3),
+        })
+        .collect())
 }
 
 fn spawn_connection<F>(connection: F)
@@ -432,11 +518,19 @@ where
 pub fn test_connection(info: &ConnectionInfo) -> DbResult<ConnTest> {
     crate::runtime().block_on(async {
         let started = Instant::now();
-        let (client, _tunnel, _) = connect(info).await?;
+        let ((client, _tunnel, _), db) = connect(info).await?;
         let connect_ms = started.elapsed().as_millis();
         let t = Instant::now();
         let row = client.query_one("select version()", &[]).await?;
         let ping_ms = t.elapsed().as_millis();
+        let server = if info.server_level() {
+            Some(ServerTest {
+                via: Some(db),
+                databases: list_databases(&client).await?.len(),
+            })
+        } else {
+            None
+        };
         let v: String = row.get(0);
         // "PostgreSQL 17.2 (Debian …) on x86_64…" → "PostgreSQL 17.2"
         let short = v.split(" on ").next().unwrap_or(&v);
@@ -445,6 +539,7 @@ pub fn test_connection(info: &ConnectionInfo) -> DbResult<ConnTest> {
             version: short,
             connect_ms,
             ping_ms,
+            server,
         })
     })
 }
@@ -926,4 +1021,55 @@ async fn load_triggers_sequences(client: &Client) -> DbResult<Vec<RoutineInfo>> 
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server(user: &str) -> ConnectionInfo {
+        ConnectionInfo {
+            user: user.into(),
+            database: String::new(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_server_source_tries_postgres_then_template1_then_the_user() {
+        assert_eq!(
+            login_databases(&server("alice")),
+            ["postgres", "template1", "alice"]
+        );
+        // Not twice, and no empty name.
+        assert_eq!(
+            login_databases(&server("postgres")),
+            ["postgres", "template1"]
+        );
+        assert_eq!(login_databases(&server(" ")), ["postgres", "template1"]);
+        let blank = ConnectionInfo {
+            database: "  ".into(),
+            ..server("bob")
+        };
+        assert_eq!(login_databases(&blank), ["postgres", "template1", "bob"]);
+    }
+
+    #[test]
+    fn a_source_with_a_database_tries_only_that_one() {
+        let info = ConnectionInfo {
+            database: "shop".into(),
+            ..server("alice")
+        };
+        assert_eq!(login_databases(&info), ["shop"]);
+    }
+
+    #[test]
+    fn only_missing_or_forbidden_databases_move_on() {
+        assert!(try_next_database("3D000"));
+        assert!(try_next_database("42501"));
+        // Wrong password, unknown role, too many connections: stop.
+        for code in ["28P01", "28000", "53300", "08006"] {
+            assert!(!try_next_database(code), "{code}");
+        }
+    }
 }

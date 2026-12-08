@@ -366,6 +366,20 @@ pub fn fk_action(code: &str) -> &'static str {
     }
 }
 
+/// X12: one database of a server (a "server source" lists them: a
+/// PostgreSQL / MySQL source saved with an empty database).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DatabaseInfo {
+    pub name: String,
+    /// The owner (PostgreSQL), when the engine has one.
+    pub owner: Option<String>,
+    /// The comment (`COMMENT ON DATABASE`), when there is one.
+    pub comment: Option<String>,
+    /// The session that listed it is connected to this one (the
+    /// maintenance database on PostgreSQL).
+    pub is_current: bool,
+}
+
 /// W2c: one function / procedure with its definition text.
 #[derive(Debug, Clone, Default)]
 pub struct RoutineInfo {
