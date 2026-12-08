@@ -1,7 +1,7 @@
 //! The SSH tunnel rows of the connection editor (X9 (3): system ssh or
 //! the built-in client).
 
-use super::editor::{errors_under, field, label};
+use super::editor::{cell, errors_under, field, label};
 use super::*;
 
 /// The SSH toggle, then client / host / user / key file when it is on.
@@ -15,7 +15,7 @@ pub(super) fn ssh_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, err
         // X9 (3): which client opens the tunnel.
         let have_ssh = dbreak_driver::ssh_system::ssh_program().is_some();
         label(ui, p, "  SSH client");
-        ui.vertical(|ui| {
+        cell(ui, |ui| {
             let opts = [
                 (
                     wsp::SshMode::System,
@@ -58,7 +58,7 @@ pub(super) fn ssh_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, err
         ui.end_row();
         let system = e.ssh.mode == wsp::SshMode::System;
         label(ui, p, "  SSH host");
-        ui.vertical(|ui| {
+        cell(ui, |ui| {
             ui.horizontal(|ui| {
                 field(
                     ui,
@@ -88,7 +88,7 @@ pub(super) fn ssh_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, err
         });
         ui.end_row();
         label(ui, p, "  SSH user");
-        ui.vertical(|ui| {
+        cell(ui, |ui| {
             field(
                 ui,
                 p,
@@ -107,7 +107,7 @@ pub(super) fn ssh_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, err
         });
         ui.end_row();
         label(ui, p, "  Key file");
-        ui.vertical(|ui| {
+        cell(ui, |ui| {
             field(
                 ui,
                 p,

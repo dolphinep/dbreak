@@ -1,7 +1,7 @@
 //! X8: the Password rows of the connection editor (keychain / ask /
 //! session / command) and the password command test.
 
-use super::editor::{EditorCx, EditorOut, errors_under, field, label};
+use super::editor::{EditorCx, EditorOut, cell, errors_under, field, label};
 use super::*;
 
 /// Where the password comes from (4 ways), then the command or the
@@ -55,7 +55,7 @@ pub(super) fn password_rows(
     ui.end_row();
     if e.pw_kind == wsp::PwKind::Command {
         label(ui, p, "Command");
-        ui.vertical(|ui| {
+        cell(ui, |ui| {
             field(
                 ui,
                 p,

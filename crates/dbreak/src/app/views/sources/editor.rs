@@ -26,8 +26,63 @@ pub(super) struct EditorOut {
     pub do_connect: bool,
 }
 
+/// The label key of the row being drawn (set by [`label`], read by [`cell`]).
+fn row_key_id() -> egui::Id {
+    egui::Id::unique("source_editor_row_key")
+}
+
+/// The height of a single-line field, as [`field`] last drew one.
+fn field_h_id() -> egui::Id {
+    egui::Id::unique("source_editor_field_h")
+}
+
+/// The label of a grid row, at the top of the row: level with the row's
+/// first line (a field) even when an error or a hint makes the row taller
+/// (an egui grid centres every cell vertically). A row whose content can
+/// grow draws it with [`cell`], which keeps its height for the label's
+/// next frame.
 pub(super) fn label(ui: &mut egui::Ui, p: &Palette, t: &str) {
-    ui.label(RichText::new(t).color(p.text_dim));
+    let key = egui::Id::unique(("source_editor_row_h", t));
+    let row_h = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
+    let field_h = ui
+        .data(|d| d.get_temp::<f32>(field_h_id()))
+        .unwrap_or(ui.spacing().interact_size.y);
+    let galley = egui::WidgetText::from(RichText::new(t).color(p.text_dim)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        TextStyle::Body,
+    );
+    // The first line: a field, or the whole row when that is shorter.
+    let line = if row_h > 0.0 {
+        field_h.min(row_h)
+    } else {
+        field_h
+    };
+    let size = egui::vec2(galley.size().x, row_h.max(line));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let y = rect.top() + ((line - galley.size().y) / 2.0).max(0.0);
+    ui.painter()
+        .galley(egui::pos2(rect.left(), y), galley, p.text_dim);
+    ui.data_mut(|d| d.insert_temp(row_key_id(), Some(key)));
+}
+
+/// The content cell of a row a [`label`] started, top to bottom; its
+/// height sizes the label next frame (drawn now when it changed).
+pub(super) fn cell<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let r = ui.vertical(add);
+    if let Some(key) = ui
+        .data_mut(|d| d.remove_temp::<Option<egui::Id>>(row_key_id()))
+        .flatten()
+    {
+        let h = r.response.rect.height();
+        let old = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
+        if (h - old).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(key, h));
+            ui.ctx().request_repaint();
+        }
+    }
+    r.inner
 }
 
 /// X12: a text field of the editor. Typing and leaving it go to the
@@ -42,6 +97,7 @@ pub(super) fn field(
     te: egui::TextEdit<'_>,
 ) -> egui::Response {
     let r = ui.add(te);
+    ui.data_mut(|d| d.insert_temp(field_h_id(), r.rect.height()));
     if r.changed() {
         inline.touch.changed(f);
     }
@@ -235,7 +291,7 @@ fn url_row(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
 /// Name, Group, Colour, Type.
 fn general_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, errs: &[FieldError]) {
     label(ui, p, "Name");
-    ui.vertical(|ui| {
+    cell(ui, |ui| {
         field(
             ui,
             p,
@@ -310,7 +366,7 @@ fn general_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, errs: &[Fi
 /// Host + port, User (networked engines).
 fn network_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, errs: &[FieldError]) {
     label(ui, p, "Host");
-    ui.vertical(|ui| {
+    cell(ui, |ui| {
         ui.horizontal(|ui| {
             field(
                 ui,
@@ -334,7 +390,7 @@ fn network_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, errs: &[Fi
     });
     ui.end_row();
     label(ui, p, "User");
-    ui.vertical(|ui| {
+    cell(ui, |ui| {
         field(
             ui,
             p,
@@ -351,7 +407,7 @@ fn network_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, errs: &[Fi
 /// Database, SSL (networked engines).
 fn database_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, errs: &[FieldError]) {
     label(ui, p, "Database");
-    ui.vertical(|ui| {
+    cell(ui, |ui| {
         field(
             ui,
             p,
@@ -382,7 +438,7 @@ fn database_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, errs: &[F
 /// data files of an "Open data file" source.
 fn file_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, errs: &[FieldError]) {
     label(ui, p, "File");
-    ui.vertical(|ui| {
+    cell(ui, |ui| {
         let hint = if e.draft.kind == wsp::Kind::Duckdb {
             "~/data/shop.duckdb  or  :memory:"
         } else {
@@ -407,7 +463,7 @@ fn file_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, errs: &[Field
     ui.end_row();
     if !e.draft.data_files.is_empty() {
         label(ui, p, "Data files");
-        ui.vertical(|ui| {
+        cell(ui, |ui| {
             for f in &e.draft.data_files {
                 ui.label(
                     RichText::new(dbreak_core::text::clip(f, 60))
@@ -495,27 +551,24 @@ fn access_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
     );
     ui.end_row();
     label(ui, p, "Access");
-    ui.vertical(|ui| {
-                            // X9: read-only / read-write / full (docs/SAFETY.md).
-                            let mut mode = e.draft.access();
-                            let opts: Vec<(wsp::AccessMode, &str, bool, &str)> =
-                                wsp::AccessMode::ALL
-                                    .iter()
-                                    .map(|m| (*m, m.label(), true, m.help()))
-                                    .collect();
-                            if w::segmented(ui, &mut mode, &opts) {
-                                e.draft.set_access(mode);
-                            }
-                            ui.label(
-                                RichText::new(mode.help())
-                                    .size(FS_SMALL)
-                                    .color(if mode == wsp::AccessMode::ReadOnly {
-                                        p.danger
-                                    } else {
-                                        p.text_dim
-                                    }),
-                            );
-                            ui.horizontal(|ui| {
+    cell(ui, |ui| {
+        // X9: read-only / read-write / full (docs/SAFETY.md).
+        let mut mode = e.draft.access();
+        let opts: Vec<(wsp::AccessMode, &str, bool, &str)> = wsp::AccessMode::ALL
+            .iter()
+            .map(|m| (*m, m.label(), true, m.help()))
+            .collect();
+        if w::segmented(ui, &mut mode, &opts) {
+            e.draft.set_access(mode);
+        }
+        ui.label(RichText::new(mode.help()).size(FS_SMALL).color(
+            if mode == wsp::AccessMode::ReadOnly {
+                p.danger
+            } else {
+                p.text_dim
+            },
+        ));
+        ui.horizontal(|ui| {
                                 if e.draft.group != Group::Prod {
                                     let mut ask = !e.draft.no_confirm;
                                     if ui
@@ -540,14 +593,14 @@ fn access_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
                                     );
                                 }
                             });
-                        });
+    });
     ui.end_row();
 }
 
 /// X9 (4): what the AI assistant / MCP clients see.
 fn privacy_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
     label(ui, p, "AI privacy");
-    ui.vertical(|ui| {
+    cell(ui, |ui| {
         let mut pv = e.draft.ai_privacy();
         let opts: Vec<(wsp::AiPrivacy, &str, bool, &str)> = wsp::AiPrivacy::ALL
             .iter()
