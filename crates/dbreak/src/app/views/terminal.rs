@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use egui::{Margin, RichText, Sense, Stroke, vec2};
 
 use super::*;
-use crate::logging::LogErr;
 use crate::ui::tokens::{self, ACTIVITY_BAR_W, semibold};
 use crate::workspace::{DataSource, Kind, SslMode};
 
@@ -241,6 +240,8 @@ pub(super) fn launch(ds: &DataSource, dir: &Path, app: &str) -> Result<PathBuf, 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+
+        use crate::logging::LogErr;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
             .log_warn("make the terminal script executable");
     }
