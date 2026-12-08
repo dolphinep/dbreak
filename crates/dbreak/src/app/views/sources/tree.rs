@@ -1,12 +1,13 @@
 //! X13: the explorer tree's model, without egui: a stable key per node, the
 //! open / closed state, the one selected node, and keyboard navigation over
-//! the rows drawn in the last frame ([`VisRow`], built while drawing).
+//! the rows drawn in the last frame ([`VisRow`], built while drawing), and
+//! what of it is kept in `layout.json` between runs ([`SavedTree`]).
 //!
 //! The explorer draws its rows itself (`sources::tree_row`): a click on a
 //! row selects it, only the chevron opens or closes it, and a double-click
 //! opens a table (or toggles any other node).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One node of the explorer, as a key that stays the same between frames
 /// (and runs: X13 keeps the open nodes in `layout.json`).
@@ -166,6 +167,84 @@ pub(in crate::app) fn step(rows: &[VisRow], cur: Option<usize>, mv: Move) -> Ste
     }
 }
 
+/// X13: the tree in `layout.json`, under the key `explorer` (an object the
+/// dock state does not know, so a version before X13 loads the file and
+/// drops it). Every field is optional; keys this version cannot read (a
+/// newer node kind) are skipped one by one.
+#[derive(Clone, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(in crate::app) struct SavedTree {
+    /// Nodes opened by hand.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_keys"
+    )]
+    pub open: Vec<NodeKey>,
+    /// Nodes closed by hand (ones open by default: the `public` schema).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_keys"
+    )]
+    pub closed: Vec<NodeKey>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_key"
+    )]
+    pub selected: Option<NodeKey>,
+    /// Follow the active tab.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locate: bool,
+    /// Collapse all was the last word on the nodes open by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub collapsed: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn lenient_keys<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<NodeKey>, D::Error> {
+    let raw: Vec<serde_json::Value> = serde::Deserialize::deserialize(d)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect())
+}
+
+fn lenient_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<NodeKey>, D::Error> {
+    let raw: Option<serde_json::Value> = serde::Deserialize::deserialize(d)?;
+    Ok(raw.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+impl SavedTree {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl NodeKey {
+    /// The source id this node lives under (a database's: its server's).
+    pub fn root_source(&self) -> &str {
+        let id = match self {
+            Self::Source(id)
+            | Self::Database(id, _)
+            | Self::Schema(id, _)
+            | Self::Table(id, ..) => id,
+            Self::Folder { source, .. }
+            | Self::Column { source, .. }
+            | Self::Item { source, .. } => source,
+        };
+        crate::workspace::split_child_id(id).map_or(id.as_str(), |(parent, _)| parent)
+    }
+
+    /// Leaves (columns, keys, routines…) have no open state to keep.
+    fn opens(&self) -> bool {
+        !matches!(self, Self::Column { .. } | Self::Item { .. })
+    }
+}
+
 /// How many frames a scroll request waits for its row to be drawn (a
 /// path just opened draws the row a frame later).
 const SCROLL_FRAMES: u8 = 4;
@@ -222,6 +301,10 @@ pub(in crate::app) struct ExplorerTree {
     pub locate: bool,
     /// The table last selected by following the active tab.
     pub followed: Option<NodeKey>,
+    /// Open sources that show a Connect row instead of connecting: opened
+    /// by a restored layout (nothing connects at start) or disconnected
+    /// by hand. Opening, double-clicking or connecting one releases it.
+    held: BTreeSet<String>,
     /// The selected node (at most one).
     pub sel: Option<NodeKey>,
     /// The rows drawn in the last frame, top to bottom.
@@ -247,7 +330,60 @@ impl ExplorerTree {
     }
 
     pub fn set_open(&mut self, key: NodeKey, open: bool) {
+        if open && let NodeKey::Source(id) = &key {
+            self.held.remove(id);
+        }
         self.open.insert(key, open);
+    }
+
+    /// Source `id` waits for a click before it connects.
+    pub fn is_held(&self, id: &str) -> bool {
+        self.held.contains(id)
+    }
+
+    pub fn hold(&mut self, id: &str) {
+        self.held.insert(id.to_owned());
+    }
+
+    pub fn release(&mut self, id: &str) {
+        self.held.remove(id);
+    }
+
+    /// What `layout.json` keeps: nodes of sources `keep` says still exist.
+    pub fn saved(&self, keep: impl Fn(&str) -> bool) -> SavedTree {
+        let mut out = SavedTree {
+            locate: self.locate,
+            collapsed: self.defaults_off,
+            selected: self.sel.clone().filter(|k| keep(k.root_source())),
+            ..Default::default()
+        };
+        for (k, open) in &self.open {
+            if k.opens() && keep(k.root_source()) {
+                if *open {
+                    out.open.push(k.clone());
+                } else {
+                    out.closed.push(k.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// The tree as a run before left it; open sources wait for a click
+    /// (nothing connects at start).
+    pub fn restore(&mut self, saved: SavedTree) {
+        for k in saved.open {
+            if let NodeKey::Source(id) = &k {
+                self.held.insert(id.clone());
+            }
+            self.open.insert(k, true);
+        }
+        for k in saved.closed {
+            self.open.insert(k, false);
+        }
+        self.sel = saved.selected;
+        self.locate = saved.locate;
+        self.defaults_off = saved.collapsed;
     }
 
     /// Index of the selected row among the rows drawn last.
@@ -523,6 +659,77 @@ mod tests {
         // Opening one by hand works as before.
         t.set_open(src.clone(), true);
         assert!(t.is_open(&src, false));
+    }
+
+    #[test]
+    fn the_saved_tree_round_trips_and_holds_restored_sources() {
+        let mut t = ExplorerTree::default();
+        let pg = NodeKey::Source("pg".into());
+        let db = NodeKey::Database("srv".into(), "shop".into());
+        let public = NodeKey::Schema("pg".into(), "public".into());
+        let gone = NodeKey::Source("deleted".into());
+        t.set_open(pg.clone(), true);
+        t.set_open(db.clone(), true);
+        t.set_open(public.clone(), false);
+        t.set_open(gone, true);
+        t.set_open(table("menu"), true);
+        t.sel = Some(table("menu"));
+        t.locate = true;
+        let keep = |id: &str| id != "deleted";
+        let saved = t.saved(keep);
+        assert_eq!(saved.open, vec![pg.clone(), db.clone(), table("menu")]);
+        assert_eq!(saved.closed, vec![public.clone()]);
+        assert_eq!(saved.selected, Some(table("menu")));
+        assert!(saved.locate && !saved.collapsed);
+        let text = serde_json::to_string(&saved).unwrap();
+        let back: SavedTree = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, saved);
+
+        let mut r = ExplorerTree::default();
+        r.restore(back);
+        assert!(r.is_open(&pg, false));
+        assert!(r.is_open(&db, false));
+        assert!(!r.is_open(&public, true));
+        assert_eq!(r.sel, Some(table("menu")));
+        assert!(r.locate);
+        // A restored open source waits for a click; opening it by hand
+        // (or connecting) releases it.
+        assert!(r.is_held("pg"));
+        r.set_open(pg, true);
+        assert!(!r.is_held("pg"));
+    }
+
+    #[test]
+    fn a_saved_tree_skips_what_it_cannot_read() {
+        // Nothing saved: no key at all.
+        assert!(ExplorerTree::default().saved(|_| true).is_empty());
+        assert_eq!(serde_json::to_string(&SavedTree::default()).unwrap(), "{}");
+        let text = r#"{
+            "open": [{"source": "pg"}, {"bucket": ["s3", "x"]}, 7],
+            "selected": {"bucket": ["s3", "x"]},
+            "future_field": true
+        }"#;
+        let t: SavedTree = serde_json::from_str(text).unwrap();
+        assert_eq!(t.open, vec![NodeKey::Source("pg".into())]);
+        assert_eq!(t.selected, None);
+        assert!(t.closed.is_empty() && !t.locate);
+    }
+
+    #[test]
+    fn nodes_know_the_source_they_live_under() {
+        assert_eq!(NodeKey::Source("pg".into()).root_source(), "pg");
+        assert_eq!(
+            NodeKey::Database("srv".into(), "shop".into()).root_source(),
+            "srv"
+        );
+        assert_eq!(
+            NodeKey::Table("srv/shop".into(), "public".into(), "t".into()).root_source(),
+            "srv"
+        );
+        assert_eq!(
+            NodeKey::folder("pg", "public", "", "routines").root_source(),
+            "pg"
+        );
     }
 
     #[test]

@@ -22,7 +22,7 @@ mod test;
 mod tree;
 mod validate;
 
-pub(in crate::app) use tree::{ExplorerTree, NodeKey};
+pub(in crate::app) use tree::{ExplorerTree, NodeKey, SavedTree};
 use tree::{Move, Step, VisRow};
 pub(in crate::app) use validate::{Field, FieldError};
 
@@ -2102,9 +2102,15 @@ impl DBreakApp {
                 }
                 ExplorerAct::Connect(si) => {
                     self.sources[si].failed = None;
+                    self.tree.release(&self.sources[si].ds.id);
                     self.connect_source(si);
                 }
-                ExplorerAct::Disconnect(si) => self.disconnect_source(si),
+                ExplorerAct::Disconnect(si) => {
+                    // X13: an open node stays disconnected (it used to
+                    // connect again at once).
+                    self.tree.hold(&self.sources[si].ds.id);
+                    self.disconnect_source(si);
+                }
                 ExplorerAct::Reload(si) => self.reload_schema(si),
                 ExplorerAct::Edit(si) => self.open_editor(si),
                 ExplorerAct::Duplicate(si) => self.duplicate_source(si),
@@ -2508,7 +2514,14 @@ impl DBreakApp {
         // Unsaved (env / demo) sources start open; saved ones (and X12 the
         // databases of a server source) connect when you open them.
         let open = self.tree.is_open(&key, !s.saved && s.parent.is_none());
-        if open && s.connected.is_none() && !s.connecting && s.failed.is_none() {
+        // X13: a source opened by the restored layout (or disconnected by
+        // hand) waits for a click on Connect.
+        if open
+            && s.connected.is_none()
+            && !s.connecting
+            && s.failed.is_none()
+            && !self.tree.is_held(&s.ds.id)
+        {
             out.acts.push(ExplorerAct::Connect(si));
         }
         let active = self.consoles[self.active].source == s.ds.id;
@@ -2656,7 +2669,12 @@ impl DBreakApp {
         }
         if s.connected.is_none() {
             self.tree_note(ui, depth, |ui| {
-                ui.label(RichText::new("not connected").color(p.text_faint));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("not connected").color(p.text_faint));
+                    if ui.small_button("Connect").clicked() {
+                        out.acts.push(ExplorerAct::Connect(si));
+                    }
+                });
             });
             return true;
         }

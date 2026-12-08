@@ -730,6 +730,10 @@ impl DBreakApp {
             term: TermState::default(),
             dialogs: Dialogs::default(),
         };
+        // X13: the explorer as the last run left it (nothing connects).
+        if let Some(saved) = app.ws_dir.as_deref().and_then(shell::load_explorer) {
+            app.tree.restore(saved);
+        }
         app.load_favorites();
         if let Some(note) = keymap_page::load_keymap(egui_ctx, app.persist) {
             app.log(note, true);

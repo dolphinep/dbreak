@@ -178,6 +178,30 @@ pub(super) fn load_layout(dir: &std::path::Path, uids: &[u64]) -> Option<(DockSt
     parse_layout(&text, uids)
 }
 
+/// X13: the explorer part of a workspace's `layout.json` (`None` when the
+/// file or the key is missing or unreadable).
+pub(super) fn load_explorer(dir: &std::path::Path) -> Option<sources::SavedTree> {
+    parse_explorer(&std::fs::read_to_string(dir.join("layout.json")).ok()?)
+}
+
+/// X13: the `explorer` object of a layout file, if any.
+pub(super) fn parse_explorer(text: &str) -> Option<sources::SavedTree> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    serde_json::from_value(v.get("explorer")?.clone()).ok()
+}
+
+/// The text of `layout.json`: the dock state, plus (X13) the explorer
+/// under its own key when there is anything to keep. A version before X13
+/// reads the dock state and ignores the key.
+pub(super) fn layout_json(dock: &DockState<Tab>, tree: &sources::SavedTree) -> Option<String> {
+    let mut v = serde_json::to_value(dock).ok()?;
+    if !tree.is_empty() {
+        v.as_object_mut()?
+            .insert("explorer".into(), serde_json::to_value(tree).ok()?);
+    }
+    serde_json::to_string(&v).ok()
+}
+
 /// A saved layout with only the consoles that were restored (`uids`); result,
 /// table and diagram tabs are not restored. A layout from before W1b (no
 /// tool window: neither `Problems` nor `Terminal`) is replaced by the default
@@ -691,11 +715,9 @@ impl DBreakApp {
         let Some(dir) = self.ws_dir.clone() else {
             return;
         };
-        let Some(json) = self
-            .dock
-            .as_ref()
-            .and_then(|d| serde_json::to_string(d).ok())
-        else {
+        // X13: the explorer's nodes of sources that still exist.
+        let tree = self.tree.saved(|id| self.src_index(id).is_some());
+        let Some(json) = self.dock.as_ref().and_then(|d| layout_json(d, &tree)) else {
             return;
         };
         let settings = Settings {
@@ -2780,6 +2802,48 @@ mod tests {
                 .any(|t| matches!(t, Tab::Table(_) | Tab::Erd(_)))
         );
         assert!(tabs.contains(&Tab::Console(3)));
+    }
+
+    /// X13: the explorer rides along in `layout.json` under its own key:
+    /// files without it load as before, files with it load in a version
+    /// that does not know it (the dock state ignores the key).
+    #[test]
+    fn layout_keeps_the_explorer_under_its_own_key() {
+        let d = default_dock(3);
+        // Without the key: the file the app wrote before X13.
+        let old = to_json(&d);
+        assert!(parse_layout(&old, &[3]).is_some());
+        assert_eq!(parse_explorer(&old), None);
+        // Nothing to keep: no key, same text as before.
+        let none = layout_json(&d, &sources::SavedTree::default()).unwrap();
+        assert!(!none.contains("explorer"));
+        // With the key.
+        let tree = sources::SavedTree {
+            open: vec![sources::NodeKey::Source("pg".into())],
+            selected: Some(sources::NodeKey::Table(
+                "pg".into(),
+                "public".into(),
+                "menu".into(),
+            )),
+            locate: true,
+            ..Default::default()
+        };
+        let text = layout_json(&d, &tree)
+            .unwrap()
+            .replace("\"x\":null", "\"x\":0.0")
+            .replace("\"y\":null", "\"y\":0.0");
+        assert!(text.contains("\"explorer\""));
+        assert_eq!(parse_explorer(&text), Some(tree));
+        let (back, migrated) = parse_layout(&text, &[3]).unwrap();
+        assert!(!migrated);
+        assert_eq!(tabs_of(&back), tabs_of(&d));
+        // What a version before X13 does with it: the dock state alone.
+        let prev: DockState<Tab> = serde_json::from_str(&text).unwrap();
+        assert_eq!(tabs_of(&prev), tabs_of(&d));
+        // A broken explorer object does not cost the layout.
+        let broken = text.replace("\"locate\":true", "\"locate\":\"yes\"");
+        assert_eq!(parse_explorer(&broken), None);
+        assert!(parse_layout(&broken, &[3]).is_some());
     }
 
     #[test]
