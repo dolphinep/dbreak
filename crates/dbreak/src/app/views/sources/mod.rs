@@ -23,6 +23,7 @@ mod tree;
 mod validate;
 
 pub(in crate::app) use tree::{ExplorerTree, NodeKey};
+use tree::{Move, Step, VisRow};
 pub(in crate::app) use validate::{Field, FieldError};
 
 use super::*;
@@ -505,6 +506,8 @@ pub(super) enum ExplorerAct {
     Select(NodeKey),
     /// X13: open / close a node (its chevron, a double-click, a menu).
     SetOpen(NodeKey, bool),
+    /// X13: the row waiting to be scrolled into view was drawn.
+    Scrolled,
 }
 
 /// X12: the open databases of a server source (`open`, by name) that the
@@ -1886,7 +1889,19 @@ impl DBreakApp {
                 w::badge(ui, &total.to_string(), p.text_dim, p.surface2);
             }
         });
-        search_box(ui, &mut self.explorer_filter, "Filter tables…");
+        let filter_box = search_box(ui, &mut self.explorer_filter, "Filter tables…");
+        // X13: ↓ in the filter box goes down into the tree.
+        if filter_box.has_focus()
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown))
+        {
+            ui.memory_mut(|m| m.request_focus(tree_id()));
+            if self.tree.selected_row().is_none()
+                && let Some(r) = self.tree.rows.first()
+            {
+                let key = r.key.clone();
+                self.tree.select_and_show(key, false);
+            }
+        }
         // W2c: a .csv dropped on the window while the explorer is open
         // imports into the connected source; X9 (3): other data files (and
         // a .csv with nothing connected) open as tables of a DuckDB source.
@@ -1950,10 +1965,27 @@ impl DBreakApp {
                 }
             });
         } else {
+            let focused = ui.memory(|m| m.has_focus(tree_id()));
+            if focused {
+                // Arrows and Esc belong to the tree while it has the focus.
+                ui.memory_mut(|m| {
+                    m.set_focus_lock_filter(
+                        tree_id(),
+                        egui::EventFilter {
+                            tab: false,
+                            horizontal_arrows: true,
+                            vertical_arrows: true,
+                            escape: true,
+                        },
+                    )
+                });
+                self.tree_keys(ui, filter_box.id, &mut acts);
+            }
             let filter = self.explorer_filter.trim().to_ascii_lowercase();
             let mut out = TreeOut {
                 acts: Vec::new(),
-                focused: ui.memory(|m| m.has_focus(tree_id())),
+                rows: Vec::new(),
+                focused,
             };
             let area = egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -1978,6 +2010,8 @@ impl DBreakApp {
                 bg.request_focus();
             }
             acts.append(&mut out.acts);
+            self.tree.rows = out.rows;
+            self.tree.age_scroll();
         }
         if new_source {
             self.open_editor_new();
@@ -2058,7 +2092,141 @@ impl DBreakApp {
                     ui.memory_mut(|m| m.request_focus(tree_id()));
                 }
                 ExplorerAct::SetOpen(key, open) => self.tree.set_open(key, open),
+                ExplorerAct::Scrolled => self.tree.scroll_done(),
             }
+        }
+    }
+
+    /// X13: the keys of the focused tree: ↑ ↓ Home End move the selection
+    /// over the drawn rows, → / ← open / close or go to the first child /
+    /// the parent, Enter opens, Esc clears the filter (else the selection),
+    /// typed text goes to the filter box (`filter_id`).
+    fn tree_keys(&mut self, ui: &mut egui::Ui, filter_id: egui::Id, acts: &mut Vec<ExplorerAct>) {
+        use egui::{Key, Modifiers};
+        let (mv, enter, esc, typed) = ui.input_mut(|i| {
+            let mut mv = None;
+            for (k, m) in [
+                (Key::ArrowUp, Move::Up),
+                (Key::ArrowDown, Move::Down),
+                (Key::ArrowLeft, Move::Left),
+                (Key::ArrowRight, Move::Right),
+                (Key::Home, Move::Home),
+                (Key::End, Move::End),
+            ] {
+                if i.consume_key(Modifiers::NONE, k) {
+                    mv = Some(m);
+                }
+            }
+            let enter = i.consume_key(Modifiers::NONE, Key::Enter);
+            let esc = i.consume_key(Modifiers::NONE, Key::Escape);
+            let mut typed = String::new();
+            if !i.modifiers.command && !i.modifiers.ctrl {
+                i.events.retain(|e| match e {
+                    egui::Event::Text(t) if !t.chars().any(char::is_control) => {
+                        typed.push_str(t);
+                        false
+                    }
+                    _ => true,
+                });
+            }
+            (mv, enter, esc, typed)
+        });
+        let cur = self.tree.selected_row();
+        if let Some(mv) = mv {
+            match tree::step(&self.tree.rows, cur, mv) {
+                Step::Select(i) => {
+                    let key = self.tree.rows[i].key.clone();
+                    self.tree.select_and_show(key, false);
+                }
+                Step::SetOpen(i, open) => {
+                    acts.push(ExplorerAct::SetOpen(self.tree.rows[i].key.clone(), open));
+                }
+                Step::Stay => {}
+            }
+        }
+        if enter && let Some(i) = cur {
+            let row = self.tree.rows[i].clone();
+            self.activate_node(&row, acts);
+        }
+        if esc {
+            if self.explorer_filter.is_empty() {
+                self.tree.sel = None;
+            } else {
+                self.explorer_filter.clear();
+            }
+        }
+        if !typed.is_empty() {
+            self.explorer_filter.push_str(&typed);
+            let ctx = ui.ctx();
+            let mut st = egui::TextEdit::load_state(ctx, filter_id).unwrap_or_default();
+            let end = egui::text::CCursor::new(self.explorer_filter.chars().count());
+            st.cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(end)));
+            st.store(ctx, filter_id);
+            ui.memory_mut(|m| m.request_focus(filter_id));
+        }
+    }
+
+    /// X13: Enter (and the double-click of a few kinds) on a row: a table
+    /// opens, a source that is not connected connects and opens, a routine
+    /// shows its DDL, any other node opens / closes.
+    fn activate_node(&self, row: &VisRow, acts: &mut Vec<ExplorerAct>) {
+        let toggle = |acts: &mut Vec<ExplorerAct>| {
+            if let Some(open) = row.open {
+                acts.push(ExplorerAct::SetOpen(row.key.clone(), !open));
+            }
+        };
+        match &row.key {
+            NodeKey::Table(src, schema, name) => {
+                if let Some(si) = self.src_index(src) {
+                    acts.push(ExplorerAct::OpenTable(
+                        si,
+                        schema.clone(),
+                        name.clone(),
+                        false,
+                    ));
+                }
+            }
+            NodeKey::Source(_) | NodeKey::Database(..) => {
+                let si = match &row.key {
+                    NodeKey::Database(server, db) => self.src_index(&wsp::child_id(server, db)),
+                    _ => self.src_index(match &row.key {
+                        NodeKey::Source(id) => id,
+                        _ => "",
+                    }),
+                };
+                match si.map(|si| (si, &self.sources[si])) {
+                    Some((si, s)) if s.connected.is_none() && !s.connecting => {
+                        acts.push(ExplorerAct::Connect(si));
+                        acts.push(ExplorerAct::SetOpen(row.key.clone(), true));
+                    }
+                    _ => toggle(acts),
+                }
+            }
+            NodeKey::Item {
+                source,
+                schema,
+                table,
+                folder,
+                name,
+            } if table.is_empty() => {
+                let Some(si) = self.src_index(source) else {
+                    return;
+                };
+                if let Some(r) = self.sources[si].routines.iter().find(|r| {
+                    &r.schema == schema
+                        && object_item_name(r) == *name
+                        && folder_of(&r.kind) == Some(folder.as_str())
+                }) {
+                    acts.push(ExplorerAct::ObjectDdl(
+                        si,
+                        r.schema.clone(),
+                        r.name.clone(),
+                        r.kind.clone(),
+                    ));
+                }
+            }
+            _ => toggle(acts),
         }
     }
 
@@ -2121,6 +2289,18 @@ impl DBreakApp {
         if row.clicked() || row.secondary_clicked() {
             out.acts.push(ExplorerAct::Select(key.clone()));
         }
+        if let Some(centre) = self.tree.scroll_request(key) {
+            ui.scroll_to_rect(rect, centre.then_some(egui::Align::Center));
+            out.acts.push(ExplorerAct::Scrolled);
+        }
+        out.rows.push(VisRow {
+            key: key.clone(),
+            depth,
+            open: match expand {
+                Expand::Leaf => None,
+                Expand::Node(open) => Some(open),
+            },
+        });
         let inner =
             egui::Rect::from_min_max(egui::pos2(chevron.right() + 2.0, rect.top()), rect.max);
         let mut child = ui.new_child(
@@ -2706,33 +2886,16 @@ impl DBreakApp {
         let p = pal(ui);
         let s = &self.sources[si];
         let sid = s.ds.id.as_str();
-        type InGroup = fn(&RoutineKind) -> bool;
-        let groups: [(&str, InGroup, &str); 3] = [
-            (
-                "routines",
-                |k| {
-                    matches!(
-                        k,
-                        RoutineKind::Function
-                            | RoutineKind::Procedure
-                            | RoutineKind::Aggregate
-                            | RoutineKind::Window
-                    )
-                },
-                icon::FUNCTION,
-            ),
-            (
-                "sequences",
-                |k| *k == RoutineKind::Sequence,
-                icon::LIST_NUMBERS,
-            ),
-            ("triggers", |k| *k == RoutineKind::Trigger, icon::LIGHTNING),
+        let groups: [(&str, &str); 3] = [
+            ("routines", icon::FUNCTION),
+            ("sequences", icon::LIST_NUMBERS),
+            ("triggers", icon::LIGHTNING),
         ];
-        for (label, in_group, glyph) in groups {
+        for (label, glyph) in groups {
             let objs: Vec<&crate::driver::RoutineInfo> = s
                 .routines
                 .iter()
-                .filter(|r| r.schema == schema && in_group(&r.kind))
+                .filter(|r| r.schema == schema && folder_of(&r.kind) == Some(label))
                 .filter(|r| filter.is_empty() || r.name.to_ascii_lowercase().contains(filter))
                 .collect();
             if objs.is_empty() {
@@ -2750,15 +2913,8 @@ impl DBreakApp {
                 continue;
             }
             for r in objs {
-                let detail = if r.kind == RoutineKind::Trigger {
-                    format!("on {}", r.table)
-                } else if r.kind == RoutineKind::Sequence {
-                    String::new()
-                } else {
-                    format!("({})", r.args)
-                };
-                // Overloads share a name, triggers too (one per table).
-                let item = item_key(sid, schema, "", label, &format!("{} {detail}", r.name));
+                let detail = object_detail(r);
+                let item = item_key(sid, schema, "", label, &object_item_name(r));
                 let r2 = self
                     .tree_row(ui, out, &item, depth + 1, Expand::Leaf, |ui| {
                         ui.label(RichText::new(glyph).color(p.text_faint));
@@ -2785,9 +2941,11 @@ impl DBreakApp {
 }
 
 /// X13: what the tree collects while it is drawn: the acts to run once it
-/// is drawn.
+/// is drawn and the visible rows.
 pub(super) struct TreeOut {
     pub acts: Vec<ExplorerAct>,
+    /// The rows in drawing order (the keyboard walks them next frame).
+    rows: Vec<VisRow>,
     /// The tree has the keyboard focus: the selection is drawn in the
     /// active colour (else the inactive one).
     focused: bool,
@@ -2807,6 +2965,35 @@ const CHEVRON_W: f32 = 14.0;
 /// X13: the explorer tree as one focusable widget (keyboard focus).
 fn tree_id() -> egui::Id {
     egui::Id::unique("dbreak.explorer.tree")
+}
+
+/// X6: the explorer folder a routine kind is listed in (other kinds are
+/// not listed).
+fn folder_of(k: &RoutineKind) -> Option<&'static str> {
+    Some(match k {
+        RoutineKind::Function
+        | RoutineKind::Procedure
+        | RoutineKind::Aggregate
+        | RoutineKind::Window => "routines",
+        RoutineKind::Sequence => "sequences",
+        RoutineKind::Trigger => "triggers",
+        RoutineKind::Other(_) => return None,
+    })
+}
+
+/// What follows a routine's name in its row: `(args)`, `on table`.
+fn object_detail(r: &crate::driver::RoutineInfo) -> String {
+    match r.kind {
+        RoutineKind::Trigger => format!("on {}", r.table),
+        RoutineKind::Sequence => String::new(),
+        _ => format!("({})", r.args),
+    }
+}
+
+/// X13: the name in a routine's [`NodeKey::Item`]: overloads share a name,
+/// triggers too (one per table), so the detail is part of it.
+fn object_item_name(r: &crate::driver::RoutineInfo) -> String {
+    format!("{} {}", r.name, object_detail(r))
 }
 
 /// X13: the key of a key / index / routine / sequence / trigger row.

@@ -1113,7 +1113,9 @@ impl DBreakApp {
 // ------------------------------------------------------------------ editing
 
 /// Search field with a magnifying-glass icon (explorer, history).
-fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str) {
+/// Returns the text field's response (X13: the explorer moves the focus
+/// into and out of it).
+fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Response {
     let p = pal(ui);
     egui::Frame::new()
         .fill(p.bg)
@@ -1123,9 +1125,11 @@ fn search_box(ui: &mut egui::Ui, text: &mut String, hint: &str) {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(icon::MAGNIFYING_GLASS).color(p.text_faint));
-                ui.add(w::bare_input(text, hint, f32::INFINITY));
-            });
-        });
+                ui.add(w::bare_input(text, hint, f32::INFINITY))
+            })
+            .inner
+        })
+        .inner
 }
 
 /// (console, tab) of the first explorer-opened tab showing `schema.name` from

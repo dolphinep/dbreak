@@ -1,5 +1,6 @@
 //! X13: the explorer tree's model, without egui: a stable key per node, the
-//! open / closed state, the one selected node.
+//! open / closed state, the one selected node, and keyboard navigation over
+//! the rows drawn in the last frame ([`VisRow`], built while drawing).
 //!
 //! The explorer draws its rows itself (`sources::tree_row`): a click on a
 //! row selects it, only the chevron opens or closes it, and a double-click
@@ -63,6 +64,85 @@ impl NodeKey {
     }
 }
 
+/// One row as drawn, top to bottom (the tree's flat, visible order).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct VisRow {
+    pub key: NodeKey,
+    /// 0 = a source root.
+    pub depth: usize,
+    /// `None` for a leaf (no chevron), else whether it is open.
+    pub open: Option<bool>,
+}
+
+/// A navigation key in the tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Move {
+    Up,
+    Down,
+    /// Close an open node, else go to the parent.
+    Left,
+    /// Open a closed node, else go to its first child.
+    Right,
+    Home,
+    End,
+}
+
+/// What a [`Move`] does to the rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Step {
+    /// Select this row.
+    Select(usize),
+    /// Open (true) or close this row.
+    SetOpen(usize, bool),
+    /// Nothing to do (an edge, a leaf, no rows).
+    Stay,
+}
+
+/// The parent of row `i`: the nearest row above with a smaller depth.
+pub(in crate::app) fn parent(rows: &[VisRow], i: usize) -> Option<usize> {
+    let d = rows.get(i)?.depth;
+    rows[..i].iter().rposition(|r| r.depth < d)
+}
+
+/// The first child of row `i` (the next row, when it is deeper).
+pub(in crate::app) fn first_child(rows: &[VisRow], i: usize) -> Option<usize> {
+    let d = rows.get(i)?.depth;
+    rows.get(i + 1).filter(|r| r.depth > d).map(|_| i + 1)
+}
+
+/// What `mv` does from the selected row `cur` (`None`: nothing selected,
+/// or the selection is not drawn: Up / Down start at an end).
+pub(in crate::app) fn step(rows: &[VisRow], cur: Option<usize>, mv: Move) -> Step {
+    let Some(last) = rows.len().checked_sub(1) else {
+        return Step::Stay;
+    };
+    let Some(i) = cur.filter(|&i| i <= last) else {
+        return match mv {
+            Move::Up | Move::End => Step::Select(last),
+            _ => Step::Select(0),
+        };
+    };
+    match mv {
+        Move::Up => Step::Select(i.saturating_sub(1)),
+        Move::Down => Step::Select((i + 1).min(last)),
+        Move::Home => Step::Select(0),
+        Move::End => Step::Select(last),
+        Move::Right => match rows[i].open {
+            Some(false) => Step::SetOpen(i, true),
+            Some(true) => first_child(rows, i).map_or(Step::Stay, Step::Select),
+            None => Step::Stay,
+        },
+        Move::Left => match rows[i].open {
+            Some(true) => Step::SetOpen(i, false),
+            _ => parent(rows, i).map_or(Step::Stay, Step::Select),
+        },
+    }
+}
+
+/// How many frames a scroll request waits for its row to be drawn (a
+/// path just opened draws the row a frame later).
+const SCROLL_FRAMES: u8 = 4;
+
 /// The explorer's state: what is open, what is selected.
 #[derive(Default, Debug)]
 pub(in crate::app) struct ExplorerTree {
@@ -71,6 +151,11 @@ pub(in crate::app) struct ExplorerTree {
     open: BTreeMap<NodeKey, bool>,
     /// The selected node (at most one).
     pub sel: Option<NodeKey>,
+    /// The rows drawn in the last frame, top to bottom.
+    pub rows: Vec<VisRow>,
+    /// Bring this row into view when it is drawn (centred = true), for a
+    /// few frames at most.
+    scroll_to: Option<(NodeKey, bool, u8)>,
 }
 
 impl ExplorerTree {
@@ -81,6 +166,42 @@ impl ExplorerTree {
 
     pub fn set_open(&mut self, key: NodeKey, open: bool) {
         self.open.insert(key, open);
+    }
+
+    /// Index of the selected row among the rows drawn last.
+    pub fn selected_row(&self) -> Option<usize> {
+        let sel = self.sel.as_ref()?;
+        self.rows.iter().position(|r| &r.key == sel)
+    }
+
+    /// Select `key` and bring its row into view.
+    pub fn select_and_show(&mut self, key: NodeKey, centre: bool) {
+        self.scroll_to = Some((key.clone(), centre, SCROLL_FRAMES));
+        self.sel = Some(key);
+    }
+
+    /// Whether row `key` should be scrolled into view now (and how: centred
+    /// or just visible); [`Self::scroll_done`] once it was.
+    pub fn scroll_request(&self, key: &NodeKey) -> Option<bool> {
+        match &self.scroll_to {
+            Some((k, centre, _)) if k == key => Some(*centre),
+            _ => None,
+        }
+    }
+
+    /// The row of the scroll request was drawn (and scrolled to).
+    pub fn scroll_done(&mut self) {
+        self.scroll_to = None;
+    }
+
+    /// The scroll request ages by a frame (dropped when its row never came).
+    pub fn age_scroll(&mut self) {
+        if let Some((_, _, n)) = &mut self.scroll_to {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                self.scroll_to = None;
+            }
+        }
     }
 
     /// X13: a table opened anywhere (explorer, Go to anything, ERD,
@@ -113,6 +234,114 @@ mod tests {
         assert!(!t.is_open(&k, true));
         t.set_open(k.clone(), true);
         assert!(t.is_open(&k, false));
+    }
+
+    fn row(depth: usize, open: Option<bool>, name: &str) -> VisRow {
+        VisRow {
+            key: NodeKey::Source(name.into()),
+            depth,
+            open,
+        }
+    }
+
+    /// pg (open) / public (open) / menu (closed) / orders (leaf) /
+    /// shop (closed) / mysql (closed).
+    fn sample() -> Vec<VisRow> {
+        vec![
+            row(0, Some(true), "pg"),
+            row(1, Some(true), "public"),
+            row(2, Some(false), "menu"),
+            row(2, None, "orders"),
+            row(1, Some(false), "shop"),
+            row(0, Some(false), "mysql"),
+        ]
+    }
+
+    #[test]
+    fn parent_and_first_child_follow_the_depths() {
+        let rows = sample();
+        assert_eq!(parent(&rows, 0), None);
+        assert_eq!(parent(&rows, 1), Some(0));
+        assert_eq!(parent(&rows, 3), Some(1));
+        assert_eq!(parent(&rows, 4), Some(0));
+        assert_eq!(parent(&rows, 5), None);
+        assert_eq!(first_child(&rows, 0), Some(1));
+        assert_eq!(first_child(&rows, 1), Some(2));
+        // Closed or leaf: the next row is a sibling, not a child.
+        assert_eq!(first_child(&rows, 2), None);
+        assert_eq!(first_child(&rows, 3), None);
+        assert_eq!(first_child(&rows, 5), None);
+        assert_eq!(parent(&rows, 9), None);
+    }
+
+    #[test]
+    fn arrow_keys_walk_the_visible_rows() {
+        use Move::*;
+        let rows = sample();
+        let cases: &[(Option<usize>, Move, Step)] = &[
+            // Nothing selected: Down / Home start at the top, Up / End at
+            // the bottom.
+            (None, Down, Step::Select(0)),
+            (None, Home, Step::Select(0)),
+            (None, Up, Step::Select(5)),
+            (None, End, Step::Select(5)),
+            (None, Right, Step::Select(0)),
+            // A selection that is not drawn any more counts as none.
+            (Some(42), Down, Step::Select(0)),
+            (Some(0), Up, Step::Select(0)),
+            (Some(0), Down, Step::Select(1)),
+            (Some(5), Down, Step::Select(5)),
+            (Some(4), Up, Step::Select(3)),
+            (Some(3), Home, Step::Select(0)),
+            (Some(1), End, Step::Select(5)),
+            // Right: open a closed node, go into an open one, stay on a leaf.
+            (Some(2), Right, Step::SetOpen(2, true)),
+            (Some(0), Right, Step::Select(1)),
+            (Some(1), Right, Step::Select(2)),
+            (Some(3), Right, Step::Stay),
+            // Left: close an open node, else go to the parent; a closed
+            // root stays.
+            (Some(1), Left, Step::SetOpen(1, false)),
+            (Some(3), Left, Step::Select(1)),
+            (Some(2), Left, Step::Select(1)),
+            (Some(4), Left, Step::Select(0)),
+            (Some(5), Left, Step::Stay),
+        ];
+        for (cur, mv, want) in cases {
+            assert_eq!(step(&rows, *cur, *mv), *want, "{cur:?} {mv:?}");
+        }
+        assert_eq!(step(&[], Some(0), Down), Step::Stay);
+    }
+
+    #[test]
+    fn a_scroll_request_waits_a_few_frames_for_its_row() {
+        let mut t = ExplorerTree::default();
+        let k = table("menu");
+        t.select_and_show(k.clone(), true);
+        assert_eq!(t.sel, Some(k.clone()));
+        assert_eq!(t.scroll_request(&table("orders")), None);
+        assert_eq!(t.scroll_request(&k), Some(true));
+        t.scroll_done();
+        assert_eq!(t.scroll_request(&k), None, "done once drawn");
+        t.select_and_show(k.clone(), false);
+        for _ in 0..SCROLL_FRAMES {
+            assert_eq!(t.scroll_request(&k), Some(false));
+            t.age_scroll();
+        }
+        assert_eq!(t.scroll_request(&k), None, "dropped when never drawn");
+    }
+
+    #[test]
+    fn the_selected_row_is_found_among_the_drawn_rows() {
+        let mut t = ExplorerTree {
+            rows: sample(),
+            ..Default::default()
+        };
+        assert_eq!(t.selected_row(), None);
+        t.sel = Some(NodeKey::Source("orders".into()));
+        assert_eq!(t.selected_row(), Some(3));
+        t.sel = Some(table("hidden"));
+        assert_eq!(t.selected_row(), None);
     }
 
     #[test]
