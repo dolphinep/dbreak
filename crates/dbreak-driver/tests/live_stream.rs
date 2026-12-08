@@ -11,6 +11,10 @@
 //!
 //! They create nothing but a temp table that dies with its transaction.
 
+// The helpers below only have callers with one of these engines (the
+// duckdb-only CI job builds this file too).
+#![cfg(any(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+
 #[cfg(feature = "sqlite")]
 use std::thread;
 use std::time::{Duration, Instant};
