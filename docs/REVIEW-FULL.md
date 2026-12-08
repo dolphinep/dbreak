@@ -21,7 +21,7 @@ Status column: **open** until a fix commit is listed.
 
 | # | Finding | Where | Rule | Status |
 |---|---|---|---|---|
-| S1 | `--mcp` reads the keychain for every Save-mode source at startup, before any connect | `crates/dbreak-mcp/src/mcp/mod.rs:112-121` | ARCHITECTURE.md invariants "No store is read at start"; SECURITY.md; docs/SECRETS.md:30 | open |
+| S1 | `--mcp` reads the keychain for every Save-mode source at startup, before any connect | `crates/dbreak-mcp/src/mcp/mod.rs:112-121` | ARCHITECTURE.md invariants "No store is read at start"; SECURITY.md; docs/SECRETS.md:30 | fixed a02b5f4 |
 | S2 | Library crates return `Result<_, String>` instead of `thiserror` types: driver `test_connection` (`driver/mod.rs:219`, `postgres.rs:431`, `mysql.rs:960`, `sqlite.rs:876`, `duckdb.rs:906`), `driver/mod.rs:493` turns `DriverError` into a String; `dbreak-mcp` has no error type (`tools.rs:252,486,492,557,565`, `proposals.rs:308-351`, `server.rs:270,296`, `mod.rs:97`); `dbreak-erd` (`design.rs:612,969,1232`, `structure.rs:97,135`, `png.rs:6`, `sqlimport/layouts.rs:322,629`); also `ai/mod.rs:186`, `core/export.rs:416,552`, `find.rs:26`, `view.rs:529`, `ui/keymap.rs:944`, `theme/vscode.rs:267`, `config/semantics.rs:65,74`, `workspace.rs:787` | CLAUDE.md workspace layers | open |
 | S3 | X11 `fit::row` signature carries text: `c.source.as_str()` (`views/console.rs:180`); `views/assistant.rs:856` uses `Id::unique(model.as_str())` and bare `3, 24.0` instead of a `LEVELS` constant | CLAUDE.md X11 "`sig` = a few values, not text" | open |
 | S4 | Toolbar rows still collapsed by hand outside `fit::row`: `views/erd.rs:1242-1247` (`TOOLBAR_WIDE` 1180 at `:1496`), `structure.rs:138`, `table.rs:493` (`find_bar`), `results.rs:352`, `migrations.rs:296` (`timeline_bar`) | CLAUDE.md X11 | open |
@@ -29,7 +29,7 @@ Status column: **open** until a fix commit is listed.
 | S6 | Hard-coded colours: `Color32::WHITE` on `p.danger` (`dbreak-ui/src/ui/dialog.rs:136`, no `on_danger` role); five swatch literals (`views/sources.rs:1585-1589`); `[0x88; 3]` fallback grey (`confirm.rs:319`, `commit_preview.rs:204`) | CLAUDE.md X2 "never hard-code a colour" | open |
 | S7 | `let _ =` drops errors silently: a failed proposal-file write (`views/proposals.rs:503`), a partial export left behind (`driver/mod.rs:1020,1027`), `secrets/file.rs:389`, `dbreak-term/src/pty.rs:249-250`, `ai/claude.rs:179` | CONTRIBUTING.md code style (`LogErr`) | open |
 | S8 | Threads started outside `logging::spawn`, with `.expect("spawn ai thread")` (`ai/mod.rs:372-398`, `ai/agent.rs:303-347`); `views/proposals.rs:179-195` re-implements it inline | CLAUDE.md "use `logging::spawn`" | open |
-| S9 | `eprintln!` in a library crate (`dbreak-mcp/src/mcp/mod.rs:133,136,149`) | CLAUDE.md "logging is `tracing`" | open |
+| S9 | `eprintln!` in a library crate (`dbreak-mcp/src/mcp/mod.rs:133,136,149`) | CLAUDE.md "logging is `tracing`" | fixed a02b5f4 |
 
 ### Smells (judgement calls, worst first)
 
@@ -48,7 +48,7 @@ Status column: **open** until a fix commit is listed.
 | S20 | Speculative Generality: unused params hidden with `let _ = x;` (`design.rs:2661,2783`, `mysql.rs:216`, `compare.rs:970`, `dbml/map.rs:864`, `sql.rs:209`); `agent_cli::parse_all` public but test-only (`mod.rs:695`); `fixture()` built into the release library for one demo (`mod.rs:685`) | | delete / `#[cfg(test)]` / `#[cfg(feature = "demo")]` | open |
 | S21 | Divergent Change: `result_view` 1,130 lines (`results.rs:179`), `sources.rs:1488` 722 lines, `console.rs:149` 594 lines, `DBreakApp` ~127 fields | | split by reason to change | open |
 | S22 | Message Chains in Design demos: `new_design(..)` then `v.design.as_mut().expect("design")` 8 times (`design.rs:1481…1626`); repeated `tables.iter().find(\|t\| t.name == n)` (`design.rs:1483,3193`, `datagen_win.rs:180`) | | return `&mut DesignState`; `Design::table_named` | open |
-| S23 | Smaller: `test_connection` returns `(String, u128, u128)`; `views/editor.rs` vs `editors.rs`; `csrc` (74 calls); `McpEndpoint` derives `Debug` with its `bearer` field (`agent_cli/mod.rs:133-137`) while `ConnectionInfo` redacts (`driver/mod.rs:397`) | | | open |
+| S23 | Smaller: `test_connection` returns `(String, u128, u128)`; `views/editor.rs` vs `editors.rs`; `csrc` (74 calls); `McpEndpoint` derives `Debug` with its `bearer` field (`agent_cli/mod.rs:133-137`) while `ConnectionInfo` redacts (`driver/mod.rs:397`) | | | open (bearer part fixed a02b5f4; the rest open) |
 
 Standards totals: 9 hard, 14 smells. Worst: S1.
 
@@ -61,25 +61,25 @@ Standards totals: 9 hard, 14 smells. Worst: S1.
 | P1 | One tokio runtime (X7): only the driver shares one; AI (`ai/mod.rs:380`, `agent.rs:311,424`, `ollama.rs:146`) and MCP (`server.rs:271`, and a 2-worker runtime per agent-CLI question at `server.rs:334-341`) build their own; `ARCHITECTURE.md:22,27` still claims one | `dbreak-v4.md:38` "runtime tokio เดียว"; `code-structure.md:378` | | open |
 | P2 | PlantUML export (X6) listed as done, not implemented (`PLAN.md:126` admits it) | `dbreak-v4.md:36` | only `devlog.md:250` | open |
 | P3 | VS Code theme `include` not resolved; no separate syntax theme (`THEMES.md:141` says so) | `uxui.md` §3.6 | `theme/vscode.rs:2` | open (low) |
-| P4 | Stale docs: `README.md:176` "v4 = X0–X8 done"; repo `CLAUDE.md` and `PLAN.md:132` say DuckDB is default in the app while `crates/dbreak/Cargo.toml:12,19` make it opt-in; `README.md:24` lists Open data file without the `--features duckdb` note; README does not mention the X10 agent-CLI providers | | | open |
+| P4 | Stale docs: `README.md:176` "v4 = X0–X8 done"; repo `CLAUDE.md` and `PLAN.md:132` say DuckDB is default in the app while `crates/dbreak/Cargo.toml:12,19` make it opt-in; `README.md:24` lists Open data file without the `--features duckdb` note; README does not mention the X10 agent-CLI providers | | | fixed c1c8fa0 |
 
 ### Not asked for (scope creep)
 
 | # | Finding | Status |
 |---|---|---|
 | C1 | X11 has no row in `dbreak-v4.md` (owner asked for it in chat on 7 Dec; recorded only in `PLAN.md:137`) | open (add the row) |
-| C2 | `skip_commit_preview` lets a `full` non-prod source skip the commit preview (`workspace.rs:187`, `commands.rs:539-545`) while `dbreak-v4.md:40` says the preview shows every time; `SAFETY.md:122` discloses it | open (owner decision) |
-| C3 | `SHELL`, `LOGNAME`, `XDG_*` passed to agent CLIs (`process.rs:30-39`) but `ASSISTANT.md:57-59` lists neither `SHELL` nor `LOGNAME` | open (doc) |
+| C2 | `skip_commit_preview` lets a `full` non-prod source skip the commit preview (`workspace.rs:187`, `commands.rs:539-545`) while `dbreak-v4.md:40` says the preview shows every time; `SAFETY.md:122` discloses it | fixed c1c8fa0 (decision: keep, prod never skips) |
+| C3 | `SHELL`, `LOGNAME`, `XDG_*` passed to agent CLIs (`process.rs:30-39`) but `ASSISTANT.md:57-59` lists neither `SHELL` nor `LOGNAME` | fixed a02b5f4 |
 
 ### Implemented, but wrong against the spec or a doc
 
 | # | Finding | Doc line | Code | Status |
 |---|---|---|---|---|
-| W1 | **Codex and Copilot are not isolated to DBreak's server.** Claude Code (`--strict-mcp-config`) and Gemini keep the promise; Codex only adds `-c mcp_servers.dbreak.*` while `CODEX_HOME` is passed through (`process.rs:42`), so the user's own servers in Codex `config.toml` still load with `approval_policy="never"`; Copilot's `--additional-mcp-config` adds to the user's config and only `shell` / `write` are denied (`copilot.rs:44-65`). Rows from `run_query` can flow to third-party MCP servers | `ASSISTANT.md:89-90` "its own MCP servers and built-in tools are off" | `codex.rs:44-84`, `copilot.rs:44-65` | open |
-| W2 | "sample rows go only when *share sample rows* is on" is not true: the switch gates only the chat context (`assistant.rs:246`); with the agent loop on (default) and privacy `schema_and_samples` (default for non-prod), `run_query` rows reach the model, and through X10 the CLI vendor | `SECURITY.md:20-21`; `ASSISTANT.md:141,196` | `ai/mod.rs:97` | open |
-| W3 | Default password mode: new sources start as `ask` (`workspace.rs:206`); keychain is only the value for a missing field | `SECRETS.md:16` "Save (keychain, default)" | | open (doc) |
-| W4 | `read_file(App::DBeaver, path)` reads any file the picker hands it; only the default paths avoid `credentials-config.json` | `SECRETS.md:135-136` "never opens it" | `connimport/mod.rs:246-268` | open (low) |
-| W5 | README wording "reading its shipped bytecode for *behaviour*" sits badly next to the clean-room rule in `CLAUDE.md` | `README.md:6-8` | | open (owner decision) |
+| W1 | **Codex and Copilot are not isolated to DBreak's server.** Claude Code (`--strict-mcp-config`) and Gemini keep the promise; Codex only adds `-c mcp_servers.dbreak.*` while `CODEX_HOME` is passed through (`process.rs:42`), so the user's own servers in Codex `config.toml` still load with `approval_policy="never"`; Copilot's `--additional-mcp-config` adds to the user's config and only `shell` / `write` are denied (`copilot.rs:44-65`). Rows from `run_query` can flow to third-party MCP servers | `ASSISTANT.md:89-90` "its own MCP servers and built-in tools are off" | `codex.rs:44-84`, `copilot.rs:44-65` | fixed a02b5f4 |
+| W2 | "sample rows go only when *share sample rows* is on" is not true: the switch gates only the chat context (`assistant.rs:246`); with the agent loop on (default) and privacy `schema_and_samples` (default for non-prod), `run_query` rows reach the model, and through X10 the CLI vendor | `SECURITY.md:20-21`; `ASSISTANT.md:141,196` | `ai/mod.rs:97` | fixed a02b5f4 |
+| W3 | Default password mode: new sources start as `ask` (`workspace.rs:206`); keychain is only the value for a missing field | `SECRETS.md:16` "Save (keychain, default)" | | fixed a02b5f4 |
+| W4 | `read_file(App::DBeaver, path)` reads any file the picker hands it; only the default paths avoid `credentials-config.json` | `SECRETS.md:135-136` "never opens it" | `connimport/mod.rs:246-268` | fixed a02b5f4 |
+| W5 | README wording "reading its shipped bytecode for *behaviour*" sits badly next to the clean-room rule in `CLAUDE.md` | `README.md:6-8` | | fixed c1c8fa0 |
 
 Spec totals: 4 missing/partial, 3 unasked, 5 wrong. Worst: W1.
 

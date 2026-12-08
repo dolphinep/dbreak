@@ -9,6 +9,36 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+## Review fixes (8 Dec 2026)
+
+Fixes for rows of `docs/REVIEW-FULL.md` (status column there).
+
+- **S1** `dbreak --mcp` reads no password at start: a Save-mode source asks
+  the keychain on its first connect (`DbBackend::with_password_lookup`).
+- **S9** headless MCP logs through `tracing` on stderr; `--mcp` shows
+  `dbreak_mcp` info (start line, one line per call) by default.
+- **S23** `McpEndpoint`'s Debug output hides the per-run bearer.
+- **W1** Codex runs with `--ignore-user-config` (the user's own
+  `mcp_servers` never load; login still found in `CODEX_HOME`, Codex uses
+  its default model). Copilot hides every built-in tool, denies every
+  built-in permission kind and allows only the `dbreak` server; the user's
+  own Copilot servers may start but none of their tools is allowed
+  (`docs/ASSISTANT.md` says exactly what each CLI gets).
+- **W2** *Share sample rows* now also gates the agent: off (the default),
+  the Assistant's `run_query` sends column names + row count only, for
+  every provider including the agent CLIs; rows stay in the tool card.
+- **W3** `docs/SECRETS.md`: new sources start as Ask; `keychain` is the
+  value for a missing field in older files.
+- **W4** Connection import refuses a file named `credentials-config.json`
+  (any case) before opening it, even when picked by hand.
+- **C2** Commit preview: kept the per-source skip setting, but the rule is
+  one tested function and prod never skips.
+- **C3** `docs/ASSISTANT.md` lists the agent CLI environment exactly.
+- **P4** README status (X0–X11), agent-CLI providers and the
+  `--features duckdb` note; CLAUDE.md / PLAN.md: DuckDB is opt-in.
+- **W5** README: clean-room rebuild from using DataGrip and its public docs;
+  no JetBrains code or bytecode read.
+
 ### Whole-project review (7 Dec 2026)
 
 - `docs/REVIEW-FULL.md`: two-axis review (Standards / Spec) of the whole
