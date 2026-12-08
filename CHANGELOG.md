@@ -38,6 +38,24 @@ Fixes for rows of `docs/REVIEW-FULL.md` (status column there).
   `--features duckdb` note; CLAUDE.md / PLAN.md: DuckDB is opt-in.
 - **W5** README: clean-room rebuild from using DataGrip and its public docs;
   no JetBrains code or bytecode read.
+- **S5** Assistant Send is `Cmd::AssistantSend` (new keymap area
+  Assistant, ⌘↵ / Ctrl+↵), rebindable in the Keymap window.
+- **S6** New theme role `on_danger` (text on the danger fill) in all 11
+  presets, the VS Code import and user theme files (derived from `danger`
+  when missing; checked at AA). Source colour swatches come from
+  `workspace::SWATCHES`; the "no colour" grey is `text_faint`. On
+  dbreak-dark the destructive button text is now dark instead of white.
+- **S7** Dropped errors are logged (`LogErr` / `tracing::debug!`); each
+  ignorable channel send says why.
+- **S8 / S16 / P1** One tokio runtime for the process
+  (`dbreak_driver::runtime()`, 4 workers): AI jobs get its `Handle`, the
+  MCP stdio and HTTP servers run on it (HTTP stop cancels the sessions and
+  aborts the connections). AI job threads share one helper and go
+  through `logging::spawn`, as do proposal writes.
+- **S2** Library crates return `thiserror` types (`CoreError`,
+  `ConfigError`, `DriverError`, `ErdError`, `AiError`, `McpError`,
+  `UiError`); messages are unchanged. Test connection keeps the
+  `DriverError`.
 
 ### Whole-project review (7 Dec 2026)
 
