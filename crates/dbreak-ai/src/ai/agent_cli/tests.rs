@@ -2,10 +2,8 @@
 //! in a temp folder for the process side. No test starts a real CLI.
 
 use super::*;
-use crate::ai::AiResult;
 use crate::ai::Turn;
 use serde_json::json;
-use std::sync::mpsc;
 
 fn tools(evs: &[CliEv]) -> Vec<(String, String)> {
     evs.iter()
@@ -326,8 +324,10 @@ fn plans_point_every_cli_at_the_per_run_server_only() {
 #[cfg(unix)]
 mod fake_cli {
     use super::*;
+    use crate::ai::AiResult;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex as StdMutex;
+    use std::sync::mpsc;
 
     struct Fake {
         dir: PathBuf,
