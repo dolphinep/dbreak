@@ -120,13 +120,33 @@ fn fk_clause(d: &dyn Dialect, f: &FkDef) -> String {
 }
 
 fn index_sql(d: &dyn Dialect, t: &TableRef, name: &str, cols: &[String], unique: bool) -> String {
-    format!(
-        "create {}index {} on {} ({})",
+    index_sql_using(d, t, name, cols, unique, None)
+}
+
+/// X14: with an index method: PostgreSQL `… on t using gin (c)`, MySQL
+/// `… on t (c) using hash`; SQLite and DuckDB have none (ignored).
+fn index_sql_using(
+    d: &dyn Dialect,
+    t: &TableRef,
+    name: &str,
+    cols: &[String],
+    unique: bool,
+    method: Option<&str>,
+) -> String {
+    let method = method
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+    let head = format!(
+        "create {}index {} on {}",
         if unique { "unique " } else { "" },
         q(d, name),
         table(d, t),
-        list(d, cols)
-    )
+    );
+    match (d.engine(), method) {
+        (Engine::Postgres, Some(m)) => format!("{head} using {m} ({})", list(d, cols)),
+        (Engine::Mysql, Some(m)) => format!("{head} ({}) using {m}", list(d, cols)),
+        _ => format!("{head} ({})", list(d, cols)),
+    }
 }
 
 fn create_table(d: &dyn Dialect, n: &NewTable) -> Vec<Statement> {
@@ -172,8 +192,13 @@ fn create_table(d: &dyn Dialect, n: &NewTable) -> Vec<Statement> {
     }
     let mut out = vec![Statement::run(head)];
     for i in &n.indexes {
-        out.push(Statement::run(index_sql(
-            d, &n.table, &i.name, &i.columns, i.unique,
+        out.push(Statement::run(index_sql_using(
+            d,
+            &n.table,
+            &i.name,
+            &i.columns,
+            i.unique,
+            i.method.as_deref(),
         )));
     }
     if e == Engine::Postgres {
@@ -467,12 +492,13 @@ pub fn ddl_for(changes: &[Change], d: &dyn Dialect) -> Vec<Statement> {
                     }
                 }
             }
-            Change::AddIndex { table: t, index } => out.push(Statement::run(index_sql(
+            Change::AddIndex { table: t, index } => out.push(Statement::run(index_sql_using(
                 d,
                 t,
                 &index.name,
                 &index.columns,
                 index.unique,
+                index.method.as_deref(),
             ))),
             Change::DropIndex {
                 table: t,
@@ -964,6 +990,7 @@ mod tests {
                 name: "w3_stock_item_idx".into(),
                 columns: vec![item_id],
                 unique: false,
+                method: None,
                 constraint: false,
             });
         d

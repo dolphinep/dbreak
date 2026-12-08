@@ -917,6 +917,7 @@ fn rename_indexes(s: &Design, t: &Design, changes: &mut Vec<Change>) {
                     name: i.name.clone(),
                     columns: cols,
                     unique: i.unique,
+                    method: None,
                 },
             });
         }

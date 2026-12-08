@@ -89,6 +89,7 @@ impl DBreakApp {
                         "filter-row",
                         "filter-values",
                         "structure",
+                        "structure-pickers",
                         "aggregate",
                         "paste-rows",
                         "design",

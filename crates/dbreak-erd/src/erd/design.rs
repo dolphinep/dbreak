@@ -339,6 +339,11 @@ pub struct DIndex {
     pub columns: Vec<u32>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub unique: bool,
+    /// X14: index method (`btree` / `hash` / `gin` / `gist` / `brin` on
+    /// PostgreSQL, `BTREE` / `HASH` on MySQL); None = the engine's default
+    /// (and every index read from a live schema). Optional in `.design.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
     /// Live schema only: a UNIQUE constraint (dropped as a constraint).
     #[serde(skip)]
     pub constraint: bool,
@@ -737,6 +742,7 @@ impl Design {
                     name: i.name.clone(),
                     columns: cols,
                     unique: i.unique,
+                    method: None,
                     constraint: unique_constraints.contains(i.name.as_str())
                         || i.name.starts_with("sqlite_autoindex"),
                 });
@@ -896,11 +902,27 @@ impl Design {
     /// FK `from_table.from_col → to_table.to_col`, named like PostgreSQL
     /// names them (`orders_customer_id_fkey`). Returns its id.
     pub fn add_fk(&mut self, from: (u32, u32), to: (u32, u32)) -> Option<u32> {
+        self.add_fk_multi((from.0, &[from.1]), (to.0, &[to.1]))
+    }
+
+    /// X14: a foreign key over several columns (paired in order), named
+    /// `<table>_<col>[_<col>…]_fkey` (a number added when taken).
+    pub fn add_fk_multi(&mut self, from: (u32, &[u32]), to: (u32, &[u32])) -> Option<u32> {
+        if from.1.is_empty() || from.1.len() != to.1.len() {
+            return None;
+        }
         let id = self.fresh_id();
         let t = self.table(from.0)?;
-        let col = t.col(from.1)?.name.clone();
-        self.table(to.0)?.col(to.1)?;
-        let base = format!("{}_{}_fkey", t.name, col);
+        let cols: Vec<String> = from
+            .1
+            .iter()
+            .map(|c| t.col(*c).map(|c| c.name.clone()))
+            .collect::<Option<_>>()?;
+        let target = self.table(to.0)?;
+        if to.1.iter().any(|c| target.col(*c).is_none()) {
+            return None;
+        }
+        let base = format!("{}_{}_fkey", t.name, cols.join("_"));
         let taken: BTreeSet<String> = self
             .tables
             .iter()
@@ -917,9 +939,9 @@ impl Design {
         self.table_mut(from.0)?.fks.push(DFk {
             id,
             name,
-            columns: vec![from.1],
+            columns: from.1.to_vec(),
             ref_table: to.0,
-            ref_columns: vec![to.1],
+            ref_columns: to.1.to_vec(),
             ..Default::default()
         });
         self.sync_fks();
@@ -1014,6 +1036,7 @@ impl Design {
                             name,
                             columns: f.columns.clone(),
                             unique: true,
+                            method: None,
                             constraint: false,
                         });
                         used_id = true;
@@ -1421,6 +1444,8 @@ pub struct IndexDef {
     pub name: String,
     pub columns: Vec<String>,
     pub unique: bool,
+    /// X14: `using …` (see [`DIndex::method`]).
+    pub method: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1757,6 +1782,7 @@ fn diff_tables(current: &Design, design: &Design) -> Vec<Change> {
                     name: i.name.clone(),
                     columns: t.col_names(&i.columns),
                     unique: i.unique,
+                    method: i.method.clone(),
                 },
             });
         }
@@ -1906,6 +1932,7 @@ fn diff_tables(current: &Design, design: &Design) -> Vec<Change> {
                     name: i.name.clone(),
                     columns: t.col_names(&i.columns),
                     unique: i.unique,
+                    method: i.method.clone(),
                 })
                 .collect(),
             comment: t.comment.clone().filter(|s| !s.trim().is_empty()),

@@ -101,6 +101,7 @@ pub(super) const MODES: &[&str] = &[
     "sqlite",
     "stage",
     "structure",
+    "structure-pickers",
     "submit",
     "suggest-join",
     "suggest-where",
@@ -663,7 +664,9 @@ impl DBreakApp {
         }
         // X6 "structure": shop.orders on its Structure side with a new
         // column, a comment, an index and a check pending (nothing applied).
-        if mode == "structure" {
+        // X14 "structure-pickers": the same tab with the type list of a
+        // column open and the new-index / new-FK pickers filled in.
+        if mode == "structure" || mode == "structure-pickers" {
             let now = ctx.input(|i| i.time);
             let ci = self.active;
             if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
@@ -685,7 +688,11 @@ impl DBreakApp {
                     .iter_mut()
                     .find_map(|t| t.structure.as_mut())
                 {
-                    structure::demo_edits(v);
+                    if mode == "structure" {
+                        structure::demo_edits(v);
+                    } else {
+                        structure::demo_pickers(v);
+                    }
                 }
                 self.demo_state = DemoStep::Step(4);
                 self.demo_t0 = now;

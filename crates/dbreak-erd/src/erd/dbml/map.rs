@@ -567,6 +567,7 @@ pub fn to_design(doc: &Document, prev: &Design) -> Mapped {
                 name,
                 columns: cols,
                 unique,
+                method: old_ix.and_then(|i| i.method.clone()),
                 constraint: old_ix.is_some_and(|i| i.constraint),
             });
         }
@@ -794,6 +795,7 @@ pub fn to_design(doc: &Document, prev: &Design) -> Mapped {
                     name: format!("{}_{}_key", t.name, names.join("_")),
                     columns: cols,
                     unique: true,
+                    method: None,
                     constraint: false,
                 });
             }

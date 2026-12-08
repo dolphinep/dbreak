@@ -315,6 +315,138 @@ pub fn hint(text: impl Into<String>) -> RichText {
         .color(super::tokens::active().placeholder)
 }
 
+/// X14: an editable combo — a text field with a drop-down of `options`
+/// beside it: pick an entry, or type any value (`varchar(40)`, a custom
+/// type). `selected` = the entry the text is (highlighted in the list);
+/// None with text = custom, said at the top of the list.
+pub fn combo_text(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    text: &mut String,
+    options: &[&str],
+    selected: Option<usize>,
+    width: f32,
+    placeholder: &str,
+) -> ComboText {
+    let mut changed = false;
+    let mut popup = egui::Id::NULL;
+    ui.push_id(id_salt, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(text)
+                        .font(egui::TextStyle::Monospace)
+                        .hint_text(hint(placeholder))
+                        .desired_width((width - 18.0).max(24.0)),
+                )
+                .changed();
+            // egui keeps a combo's open state under `<button id>.with("popup")`,
+            // the button id made from `IdSalt::new(salt)`.
+            popup = ui
+                .make_persistent_id(egui::IdSalt::new("pick"))
+                .with("popup");
+            egui::ComboBox::from_id_salt("pick")
+                .selected_text("")
+                .width(14.0)
+                .height(320.0)
+                .show_ui(ui, |ui| {
+                    if selected.is_none() && !text.trim().is_empty() {
+                        ui.label(hint(format!("custom: {}", text.trim())));
+                        ui.separator();
+                    }
+                    for (i, o) in options.iter().enumerate() {
+                        if ui
+                            .selectable_label(selected == Some(i), RichText::new(*o).monospace())
+                            .clicked()
+                            && text.as_str() != *o
+                        {
+                            *text = (*o).to_owned();
+                            changed = true;
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("pick from the list, or type any value");
+        });
+    });
+    ComboText { changed, popup }
+}
+
+/// What [`combo_text`] did.
+#[derive(Clone, Copy, Debug)]
+pub struct ComboText {
+    /// The text changed (typed or picked).
+    pub changed: bool,
+    /// Id of the drop-down's open state (`egui::Popup::open_id` opens it).
+    pub popup: egui::Id,
+}
+
+/// X14: an ordered multi-pick (index columns, FK columns): the picked
+/// values as numbered chips in order, each with a remove button, then a
+/// drop-down of the `options` not picked yet. Order = pick order (remove
+/// and add again to move one to the end). True when `picked` changed.
+pub fn ordered_pick(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    picked: &mut Vec<String>,
+    options: &[String],
+    add_label: &str,
+) -> bool {
+    let p = pal(ui);
+    let mut changed = false;
+    ui.push_id(id_salt, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let mut remove = None;
+            for (i, v) in picked.iter().enumerate() {
+                Frame::new()
+                    .fill(p.surface2)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(S2 as i8, 1))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = S1;
+                        ui.label(
+                            RichText::new(format!("{}", i + 1))
+                                .size(FS_SMALL)
+                                .color(p.text_faint),
+                        );
+                        ui.label(RichText::new(v).monospace().color(p.text));
+                        if ui
+                            .add(egui::Button::new(icon_text(icon::X).size(FS_SMALL)).frame(false))
+                            .on_hover_text("remove")
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                    });
+            }
+            if let Some(i) = remove {
+                picked.remove(i);
+                changed = true;
+            }
+            let left: Vec<&String> = options.iter().filter(|o| !picked.contains(o)).collect();
+            ui.add_enabled_ui(!left.is_empty(), |ui| {
+                egui::ComboBox::from_id_salt("add")
+                    .selected_text(hint(add_label))
+                    .height(320.0)
+                    .show_ui(ui, |ui| {
+                        for o in left {
+                            if ui
+                                .selectable_label(false, RichText::new(o).monospace())
+                                .clicked()
+                            {
+                                picked.push(o.clone());
+                                changed = true;
+                            }
+                        }
+                    });
+            });
+        });
+    });
+    changed
+}
+
 /// Text input without its own frame, for use inside a chip / group.
 pub fn bare_input<'t>(text: &'t mut String, hint: &str, width: f32) -> egui::TextEdit<'t> {
     // Cleanup round: centred in a fixed-height line, so the hint and the

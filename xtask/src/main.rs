@@ -292,6 +292,12 @@ const SHOTS: &[Shot] = &[
     // X13: a table opened from the explorer selected in it (schema open,
     // header buttons, the tree focused); read-only
     s("explorer-selection", "x13-explorer-selection", PG),
+    // X14: Structure tab pickers (type list open, new index / FK filled in,
+    // nothing added or applied)
+    env(
+        s("structure-pickers", "x14-structure-pickers", PG),
+        &[("DBREAK_WINDOW", "1440x980")],
+    ),
     // X11: toolbars of a narrow leaf beside the docked Assistant (console
     // with its result under the editor; an explorer table at the minimum
     // window width); read-only, Fake provider

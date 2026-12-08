@@ -132,6 +132,7 @@ impl Applier<'_> {
                     name,
                     columns: cols,
                     unique: ci.unique,
+                    method: None,
                     constraint: false,
                 });
                 self.d.sync_fks();
@@ -702,6 +703,7 @@ impl Applier<'_> {
                         name: n,
                         columns: cols,
                         unique: true,
+                        method: None,
                         constraint: true,
                     });
                 }
@@ -730,6 +732,7 @@ impl Applier<'_> {
                     name: n,
                     columns: cols,
                     unique: false,
+                    method: None,
                     constraint: false,
                 });
             }

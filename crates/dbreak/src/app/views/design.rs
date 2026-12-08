@@ -3092,6 +3092,7 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
                     name,
                     columns: vec![cid],
                     unique: false,
+                    method: None,
                     constraint: false,
                 });
             }

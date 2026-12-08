@@ -9,8 +9,10 @@ use dbreak_core::model::RoutineKind;
 use egui::{Margin, RichText};
 
 use super::*;
-use crate::erd::design::{DColumn, PType};
-use crate::erd::structure::{Structure, live_checks};
+use crate::erd::design::{DColumn, FkAction, PType};
+use crate::erd::pickers;
+use crate::erd::structure::{FkSpec, Structure, live_checks};
+use dbreak_core::model::TableInfo;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub(super) enum View {
@@ -24,16 +26,58 @@ pub(super) struct StructView {
     pub s: Structure,
     /// `schema_gen` of the source when `s` was built.
     gen_: u64,
-    new_index: (String, String, bool),
-    new_fk: String,
+    new_index: NewIndex,
+    new_fk: NewFk,
     new_check: String,
     pub applying: Option<u64>,
     pub error: Option<String>,
+    /// X14: open this column's type list once (the `structure-pickers` demo).
+    open_type: Option<u32>,
+}
+
+/// X14: the new-index row: name, picked columns in key order, unique,
+/// method (index into [`pickers::index_methods`]; 0 = the engine default).
+#[derive(Default, Clone)]
+pub(super) struct NewIndex {
+    name: String,
+    cols: Vec<String>,
+    unique: bool,
+    method: usize,
+}
+
+/// X14: the new-foreign-key row: local columns → target table → target
+/// columns, ON DELETE / ON UPDATE; `text` = the old `a > t.b` form (still
+/// accepted, under "type it instead").
+#[derive(Default, Clone)]
+pub(super) struct NewFk {
+    cols: Vec<String>,
+    /// (schema, table).
+    target: Option<(String, String)>,
+    ref_cols: Vec<String>,
+    on_delete: FkAction,
+    on_update: FkAction,
+    text: String,
+}
+
+impl NewFk {
+    fn spec(&self) -> Option<FkSpec> {
+        let (schema, table) = self.target.clone()?;
+        Some(FkSpec {
+            columns: self.cols.clone(),
+            ref_schema: schema,
+            ref_table: table,
+            ref_columns: self.ref_cols.clone(),
+            on_delete: self.on_delete,
+            on_update: self.on_update,
+        })
+    }
 }
 
 /// Actions collected while drawing (applied after the borrow ends).
 #[derive(Default)]
 struct Out {
+    /// X14: a picked foreign key (needs the source's tables).
+    add_fk: Option<FkSpec>,
     apply: bool,
     console: Option<String>,
     copy: Option<String>,
@@ -211,10 +255,11 @@ impl DBreakApp {
                         s,
                         gen_,
                         new_index: Default::default(),
-                        new_fk: String::new(),
+                        new_fk: Default::default(),
                         new_check: String::new(),
                         applying: None,
                         error: None,
+                        open_type: None,
                     })
                 });
         }
@@ -233,12 +278,6 @@ impl DBreakApp {
             .iter()
             .filter(|r| r.kind == RoutineKind::Trigger && r.schema == schema && r.table == name)
             .cloned()
-            .collect();
-        let others: Vec<String> = src
-            .tables
-            .iter()
-            .filter(|t| t.schema == schema)
-            .map(|t| t.name.clone())
             .collect();
         let d = db::dialect(engine);
         let pending = v.s.pending(d);
@@ -328,7 +367,7 @@ impl DBreakApp {
                     .show(ui, |ui| {
                         columns_section(ui, p, &mut v);
                         indexes_section(ui, p, &mut v);
-                        fks_section(ui, p, &mut v, &others);
+                        fks_section(ui, p, &mut v, &src.tables, &mut out);
                         checks_section(ui, p, &mut v, &live_checks(&live));
                         // Triggers: read-only, Show DDL.
                         section(ui, p, "Triggers", triggers.len());
@@ -353,6 +392,15 @@ impl DBreakApp {
                         }
                     });
             });
+        if let Some(spec) = out.add_fk.take() {
+            match v.s.add_fk_spec(&spec, &self.sources[si].tables) {
+                Ok(_) => {
+                    v.new_fk = NewFk::default();
+                    v.error = None;
+                }
+                Err(e) => v.error = Some(e.to_string()),
+            }
+        }
         let uid = self.consoles[ci].tabs[active].uid;
         self.consoles[ci].tabs[active].structure = Some(v);
         if let Some(t) = out.trigger {
@@ -556,6 +604,44 @@ pub(super) fn demo_edits(v: &mut StructView) {
         .push("placed_at <= now() + interval '1 day'".into());
 }
 
+#[cfg(feature = "demo")]
+/// X14 demo `structure-pickers`: two new columns (one with a custom type),
+/// the new-index and new-FK pickers filled in (not added), and the type
+/// list of `status` open.
+pub(super) fn demo_pickers(v: &mut StructView) {
+    let tid = v.s.table;
+    for (name, ty) in [("referred_by", "integer"), ("coupon_code", "varchar(40)")] {
+        let id = v.s.add_column();
+        if let Some(c) =
+            v.s.doc
+                .table_mut(tid)
+                .and_then(|t| t.columns.iter_mut().find(|c| c.id == id))
+        {
+            c.name = name.into();
+            c.ty = PType::parse(ty);
+            c.raw = ty.into();
+        }
+    }
+    v.new_index = NewIndex {
+        name: String::new(),
+        cols: vec!["customer_id".into(), "placed_at".into()],
+        unique: false,
+        method: 0,
+    };
+    v.new_fk = NewFk {
+        cols: vec!["referred_by".into()],
+        target: Some(("shop".into(), "customers".into())),
+        ref_cols: vec!["id".into()],
+        on_delete: FkAction::SetNull,
+        ..Default::default()
+    };
+    v.open_type =
+        v.s.doc
+            .table(tid)
+            .and_then(|t| t.columns.iter().find(|c| c.name == "status"))
+            .map(|c| c.id);
+}
+
 fn columns_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView) {
     let tid = v.s.table;
     let n = v.s.doc.table(tid).map_or(0, |t| t.columns.len());
@@ -565,7 +651,7 @@ fn columns_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView) {
         p,
         &[
             ("name", 110.0),
-            ("type", 110.0),
+            ("type", 140.0),
             ("null", 28.0),
             ("default", 100.0),
             ("pk", 24.0),
@@ -580,6 +666,7 @@ fn columns_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView) {
     let mut drop: Option<u32> = None;
     let mut touched = false;
     let engine = v.s.doc.engine;
+    let open_type = v.open_type.take();
     if let Some(t) = v.s.doc.table_mut(tid) {
         for c in &mut t.columns {
             let was = base.iter().find(|b| b.id == c.id);
@@ -598,11 +685,22 @@ fn columns_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView) {
                 touched |= ui
                     .add_sized([110.0, 20.0], egui::TextEdit::singleline(&mut c.name))
                     .changed();
+                // X14: the engine's common types, or any typed type.
                 let mut ty = c.type_sql(engine);
-                if ui
-                    .add_sized([110.0, 20.0], egui::TextEdit::singleline(&mut ty))
-                    .changed()
-                {
+                let at = pickers::type_index(engine, &ty);
+                let combo = w::combo_text(
+                    ui,
+                    ("col_type", c.id),
+                    &mut ty,
+                    pickers::type_menu(engine),
+                    at,
+                    140.0,
+                    "type",
+                );
+                if open_type == Some(c.id) {
+                    egui::Popup::open_id(ui.ctx(), combo.popup);
+                }
+                if combo.changed {
                     c.ty = PType::parse(&ty);
                     c.raw = ty;
                     touched = true;
@@ -678,6 +776,7 @@ fn indexes_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView) {
         .iter()
         .map(|i| (i.id, i.name.clone(), names(&i.columns), i.unique))
         .collect();
+    let cols: Vec<String> = t.columns.iter().map(|c| c.name.clone()).collect();
     section(ui, p, "Indexes", rows.len() + usize::from(!pk.is_empty()));
     if !pk.is_empty() {
         ui.horizontal(|ui| {
@@ -707,22 +806,48 @@ fn indexes_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView) {
     if let Some(id) = drop {
         v.s.drop_index(id);
     }
-    ui.horizontal(|ui| {
-        let (n, c, u) = &mut v.new_index;
+    // X14: name, the table's columns picked in key order, method, unique.
+    let methods = pickers::index_methods(v.s.doc.engine);
+    ui.horizontal_wrapped(|ui| {
+        let ni = &mut v.new_index;
         ui.add(
-            egui::TextEdit::singleline(n)
+            egui::TextEdit::singleline(&mut ni.name)
                 .hint_text(w::hint("name (optional)"))
                 .desired_width(150.0),
         );
-        ui.add(
-            egui::TextEdit::singleline(c)
-                .hint_text(w::hint("col_a, col_b"))
-                .desired_width(160.0),
-        );
-        ui.checkbox(u, "unique");
-        if ui.small_button(format!("{}  Index", icon::PLUS)).clicked() {
-            let (n, c, u) = v.new_index.clone();
-            match v.s.add_index(&n, &c, u) {
+        w::ordered_pick(ui, "new_index_cols", &mut ni.cols, &cols, "add column");
+        if !methods.is_empty() {
+            ni.method = ni.method.min(methods.len() - 1);
+            egui::ComboBox::from_id_salt("new_index_method")
+                .selected_text(format!("using {}", methods[ni.method]))
+                .show_ui(ui, |ui| {
+                    for (i, m) in methods.iter().enumerate() {
+                        let label = if i == 0 {
+                            format!("{m} (default)")
+                        } else {
+                            (*m).to_owned()
+                        };
+                        ui.selectable_value(&mut ni.method, i, label);
+                    }
+                })
+                .response
+                .on_hover_text("index method");
+        }
+        ui.checkbox(&mut ni.unique, "unique");
+        if ui
+            .add_enabled(
+                !ni.cols.is_empty(),
+                egui::Button::new(format!("{}  Index", icon::PLUS)).small(),
+            )
+            .on_disabled_hover_text("pick the columns first")
+            .clicked()
+        {
+            let ni = v.new_index.clone();
+            // The engine default (first entry) adds no `using` clause.
+            let method = (ni.method > 0)
+                .then(|| methods.get(ni.method).copied())
+                .flatten();
+            match v.s.add_index_cols(&ni.name, &ni.cols, ni.unique, method) {
                 Ok(()) => {
                     v.new_index = Default::default();
                     v.error = None;
@@ -733,7 +858,13 @@ fn indexes_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView) {
     });
 }
 
-fn fks_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView, others: &[String]) {
+fn fks_section(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    v: &mut StructView,
+    tables: &[TableInfo],
+    out: &mut Out,
+) {
     let tid = v.s.table;
     let Some(t) = v.s.doc.table(tid) else {
         return;
@@ -785,26 +916,181 @@ fn fks_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView, others: &[Str
     if let Some(id) = drop {
         v.s.drop_fk(id);
     }
-    ui.horizontal(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut v.new_fk)
-                .hint_text(w::hint("customer_id > customers.id"))
-                .desired_width(240.0),
-        )
-        .on_hover_text(format!("tables here: {}", others.join(", ")));
+    new_fk_row(ui, p, v, tables, out);
+}
+
+/// X14: the new-foreign-key pickers: local columns → target table (this
+/// schema first, then the others, qualified) → target columns (its primary
+/// key filled in when picked) → ON DELETE / ON UPDATE → + Foreign key. The
+/// old `a > t.b` text form stays under "type it instead".
+fn new_fk_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    v: &mut StructView,
+    tables: &[TableInfo],
+    out: &mut Out,
+) {
+    let tid = v.s.table;
+    let Some(t) = v.s.doc.table(tid) else {
+        return;
+    };
+    let schema = t.schema.clone();
+    let own: Vec<String> = t.columns.iter().map(|c| c.name.clone()).collect();
+    let engine = v.s.doc.engine;
+    let nf = &mut v.new_fk;
+    let is_table = |t: &&TableInfo| t.view_def.is_none() && t.kind.contains("TABLE");
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("columns").size(FS_SMALL).color(p.text_faint));
+        w::ordered_pick(ui, "new_fk_cols", &mut nf.cols, &own, "add column");
+        ui.label(RichText::new(icon::ARROW_RIGHT).color(p.text_faint));
+        let shown = nf.target.as_ref().map_or_else(
+            || w::hint("target table"),
+            |(s, n)| {
+                RichText::new(if *s == schema {
+                    n.clone()
+                } else {
+                    format!("{s}.{n}")
+                })
+                .monospace()
+            },
+        );
+        let mut picked: Option<(String, String)> = None;
+        egui::ComboBox::from_id_salt("new_fk_target")
+            .selected_text(shown)
+            .height(360.0)
+            .show_ui(ui, |ui| {
+                let same = tables
+                    .iter()
+                    .filter(is_table)
+                    .filter(|t| t.schema == schema);
+                let rest = tables
+                    .iter()
+                    .filter(is_table)
+                    .filter(|t| t.schema != schema);
+                for t in same {
+                    let on = nf.target.as_ref() == Some(&(t.schema.clone(), t.name.clone()));
+                    if ui
+                        .selectable_label(on, RichText::new(&t.name).monospace())
+                        .clicked()
+                    {
+                        picked = Some((t.schema.clone(), t.name.clone()));
+                    }
+                }
+                let mut first = true;
+                for t in rest {
+                    if first {
+                        ui.separator();
+                        ui.label(w::hint("other schemas"));
+                        first = false;
+                    }
+                    let on = nf.target.as_ref() == Some(&(t.schema.clone(), t.name.clone()));
+                    if ui
+                        .selectable_label(
+                            on,
+                            RichText::new(format!("{}.{}", t.schema, t.name)).monospace(),
+                        )
+                        .clicked()
+                    {
+                        picked = Some((t.schema.clone(), t.name.clone()));
+                    }
+                }
+            });
+        if let Some(target) = picked
+            && nf.target.as_ref() != Some(&target)
+        {
+            // The target's primary key is what an FK points at nearly always.
+            nf.ref_cols = tables
+                .iter()
+                .find(|t| t.schema == target.0 && t.name == target.1)
+                .map(|t| {
+                    t.columns
+                        .iter()
+                        .filter(|c| c.is_pk)
+                        .map(|c| c.name.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            nf.target = Some(target);
+        }
+        if let Some((ts, tn)) = &nf.target {
+            let theirs: Vec<String> = tables
+                .iter()
+                .find(|t| &t.schema == ts && &t.name == tn)
+                .map(|t| t.columns.iter().map(|c| c.name.clone()).collect())
+                .unwrap_or_default();
+            ui.label(RichText::new("(").color(p.text_faint));
+            w::ordered_pick(
+                ui,
+                "new_fk_ref_cols",
+                &mut nf.ref_cols,
+                &theirs,
+                "add column",
+            );
+            ui.label(RichText::new(")").color(p.text_faint));
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        let actions = pickers::fk_actions(engine);
+        for (label, slot, salt) in [
+            ("on delete", &mut nf.on_delete, "new_fk_on_delete"),
+            ("on update", &mut nf.on_update, "new_fk_on_update"),
+        ] {
+            ui.label(RichText::new(label).size(FS_SMALL).color(p.text_faint));
+            if !actions.contains(slot) {
+                *slot = FkAction::NoAction;
+            }
+            egui::ComboBox::from_id_salt(salt)
+                .selected_text(slot.sql().to_uppercase())
+                .show_ui(ui, |ui| {
+                    for a in actions {
+                        ui.selectable_value(slot, *a, a.sql().to_uppercase());
+                    }
+                });
+        }
+        let spec = nf.spec();
+        let ready = spec
+            .as_ref()
+            .is_some_and(|s| !s.columns.is_empty() && s.columns.len() == s.ref_columns.len());
         if ui
-            .small_button(format!("{}  Foreign key", icon::PLUS))
+            .add_enabled(
+                ready,
+                egui::Button::new(format!("{}  Foreign key", icon::PLUS)).small(),
+            )
+            .on_disabled_hover_text("pick the columns, the target table and as many target columns")
             .clicked()
         {
-            let text = v.new_fk.clone();
-            match v.s.add_fk(&text) {
-                Ok(()) => {
-                    v.new_fk.clear();
-                    v.error = None;
-                }
-                Err(e) => v.error = Some(e.to_string()),
-            }
+            out.add_fk = spec;
         }
+    });
+    // The pre-X14 text form, for typing it in one go.
+    egui::CollapsingHeader::new(
+        RichText::new("type it instead")
+            .size(FS_SMALL)
+            .color(p.text_dim),
+    )
+    .id_salt("new_fk_text")
+    .default_open(false)
+    .show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut v.new_fk.text)
+                    .hint_text(w::hint("customer_id > customers.id"))
+                    .desired_width(240.0),
+            );
+            if ui
+                .small_button(format!("{}  Foreign key", icon::PLUS))
+                .clicked()
+            {
+                let text = v.new_fk.text.clone();
+                match v.s.add_fk(&text) {
+                    Ok(()) => {
+                        v.new_fk = NewFk::default();
+                        v.error = None;
+                    }
+                    Err(e) => v.error = Some(e.to_string()),
+                }
+            }
+        });
     });
 }
 
