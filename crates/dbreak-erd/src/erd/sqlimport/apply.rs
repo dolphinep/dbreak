@@ -20,6 +20,7 @@ use crate::erd::design::{
     DCheck, DColumn, DEnum, DEnumValue, DFk, DIndex, DTable, Design, FkAction, PType,
 };
 use crate::model::Engine;
+use dbreak_core::text::clip;
 
 /// What became of one statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1195,14 +1196,6 @@ fn action(a: ReferentialAction) -> FkAction {
 fn next_pos(d: &Design) -> [f32; 2] {
     let i = d.tables.len() as f32;
     [(i % 4.0) * 280.0, (i / 4.0).floor() * 260.0]
-}
-
-fn clip(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_owned()
-    } else {
-        format!("{}…", s.chars().take(n).collect::<String>())
-    }
 }
 
 /// Lower-case a type text outside quotes, no space after commas

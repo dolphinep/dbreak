@@ -333,7 +333,7 @@ impl DBreakApp {
                 let line: Vec<String> = r
                     .cells()
                     .map(|v| match v {
-                        Some(s) => crate::celledit::clip_chars(&s, 80).replace(['\t', '\n'], " "),
+                        Some(s) => dbreak_core::text::clip_chars(&s, 80).replace(['\t', '\n'], " "),
                         None => "\\N".to_owned(),
                     })
                     .collect();

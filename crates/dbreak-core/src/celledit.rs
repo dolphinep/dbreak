@@ -333,32 +333,6 @@ pub fn hex_head(bytes: &[u8], n: usize) -> String {
     parts.join(" ")
 }
 
-// ------------------------------------------------------------ Thai-safe clipping
-
-/// Thai marks that sit on the previous character (no advance of their own).
-pub fn is_thai_mark(c: char) -> bool {
-    matches!(c, '\u{0E31}' | '\u{0E34}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}')
-}
-
-/// The first `n` characters, extended over trailing combining marks so a
-/// tone mark or vowel is never cut off its consonant (which would draw a
-/// dotted circle). Marks of other scripts (U+0300 block) count too.
-pub fn clip_chars(s: &str, n: usize) -> &str {
-    let mut it = s.char_indices();
-    let Some((base, _)) = it.nth(n) else {
-        return s;
-    };
-    let mut end = base;
-    for (i, c) in s[base..].char_indices() {
-        if is_thai_mark(c) || ('\u{0300}'..='\u{036F}').contains(&c) {
-            end = base + i + c.len_utf8();
-        } else {
-            break;
-        }
-    }
-    &s[..end]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,15 +459,5 @@ mod tests {
     fn bytes_as_hex() {
         assert_eq!(hex_literal(&[0x89, 0x50, 0x4e]), "\\x89504e");
         assert_eq!(hex_head(&[1, 2, 3], 2), "01 02 …");
-    }
-
-    #[test]
-    fn clipping_never_orphans_thai_marks() {
-        // ป + ั + ้ + น: cutting after 1 char must keep both marks.
-        assert_eq!(clip_chars("ปั้น", 1), "ปั้");
-        assert_eq!(clip_chars("น้ำพริก", 1), "น้");
-        assert_eq!(clip_chars("abc", 2), "ab");
-        assert_eq!(clip_chars("ab", 5), "ab");
-        assert_eq!(clip_chars("cafe\u{301}!", 4), "cafe\u{301}");
     }
 }

@@ -16,6 +16,7 @@ use crate::secrets::Secrets;
 use crate::sql;
 use crate::workspace::{self as wsp, DataSource, Group};
 use crate::{complete, ddl, export, plan, view};
+use dbreak_core::text::with_commas;
 
 use crate::logging::LogErr;
 use crate::ui::highlight::highlight;
@@ -1255,18 +1256,6 @@ fn is_numeric(v: &str) -> bool {
             b.is_ascii_digit() || b == b'.' || b == b'-' || b == b'+' || b == b'e' || b == b'E'
         })
         && v.bytes().any(|b| b.is_ascii_digit())
-}
-
-fn with_commas(n: usize) -> String {
-    let s = n.to_string();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
 }
 
 fn tab_title(sql_text: &str) -> String {

@@ -35,6 +35,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use dbreak_core::text;
+
 use super::agent::{ShownRows, ToolOutput};
 use super::{AiEvent, AiProvider, ChatFuture, ChatRequest, Role, Usage};
 
@@ -260,13 +262,9 @@ pub fn tool_name(raw: &str) -> String {
     raw.to_owned()
 }
 
-fn clip(s: &str, n: usize) -> String {
-    let one = s.lines().next().unwrap_or_default().trim();
-    if one.chars().count() <= n {
-        one.to_owned()
-    } else {
-        format!("{}…", one.chars().take(n).collect::<String>())
-    }
+/// The first line of `s`, trimmed.
+fn first_line(s: &str) -> &str {
+    s.lines().next().unwrap_or_default().trim()
 }
 
 /// A tool card from the text the CLI echoed (no record from the server:
@@ -276,7 +274,7 @@ pub fn output_from_text(name: &str, text: &str, is_error: bool) -> ToolOutput {
         return ToolOutput {
             for_model: text.to_owned(),
             is_error: true,
-            summary: clip(text, 160),
+            summary: text::clip(first_line(text), 160),
             ..Default::default()
         };
     }
@@ -341,7 +339,7 @@ pub fn output_from_text(name: &str, text: &str, is_error: bool) -> ToolOutput {
         };
         format!("{} {what}{}", a.len(), if a.len() == 1 { "" } else { "s" })
     } else {
-        clip(text, 80)
+        text::clip(first_line(text), 80)
     };
     ToolOutput {
         for_model: text.to_owned(),
@@ -538,7 +536,7 @@ impl AgentCli {
                     ).into());
                 }
                 if let Some(e) = err {
-                    return Err(format!("{label}: {}", clip(&e, 400)).into());
+                    return Err(format!("{label}: {}", text::clip(first_line(&e), 400)).into());
                 }
                 if !success {
                     return Err(if tail.is_empty() {

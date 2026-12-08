@@ -314,16 +314,6 @@ fn arg<'a>(args: &'a Map<String, Value>, k: &str) -> McpResult<&'a str> {
         .ok_or_else(|| format!("missing argument `{k}`").into())
 }
 
-fn clip(s: &str) -> String {
-    if s.chars().count() <= CELL_CHARS {
-        s.to_owned()
-    } else {
-        let mut t: String = s.chars().take(CELL_CHARS).collect();
-        t.push('…');
-        t
-    }
-}
-
 fn page_json(p: &Page, limit: usize) -> Value {
     let rows: Vec<Value> = p
         .rows
@@ -332,7 +322,10 @@ fn page_json(p: &Page, limit: usize) -> Value {
         .map(|r| {
             Value::Array(
                 r.cells()
-                    .map(|c| c.map(|s| Value::String(clip(&s))).unwrap_or(Value::Null))
+                    .map(|c| {
+                        c.map(|s| Value::String(dbreak_core::text::clip(&s, CELL_CHARS)))
+                            .unwrap_or(Value::Null)
+                    })
                     .collect(),
             )
         })

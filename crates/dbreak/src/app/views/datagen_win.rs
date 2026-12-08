@@ -329,7 +329,7 @@ impl DBreakApp {
                                     for (k, c) in t.cols.iter_mut().enumerate() {
                                         ui.label(RichText::new(&c.name).monospace().color(p.text));
                                         ui.label(
-                                            RichText::new(crate::celledit::clip_chars(&c.ty, 24))
+                                            RichText::new(dbreak_core::text::clip_chars(&c.ty, 24))
                                                 .size(FS_SMALL)
                                                 .color(p.text_faint),
                                         );

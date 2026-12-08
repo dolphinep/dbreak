@@ -12,6 +12,10 @@ use super::*;
 use crate::ai::{self, AiEvent, AiProvider, ProviderKind, Role, Turn, Usage};
 use crate::ui::tokens::{self, semibold};
 
+fn clip(s: &str, n: usize) -> String {
+    dbreak_core::text::clip_with(s, n, " …")
+}
+
 /// One message in the chat.
 pub(super) struct Msg {
     pub role: Role,
@@ -102,16 +106,6 @@ pub(super) enum Ask {
     FixError,
     ExplainPlan,
     WriteQuery,
-}
-
-fn clip(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_owned()
-    } else {
-        let mut t: String = s.chars().take(n).collect();
-        t.push_str(" …");
-        t
-    }
 }
 
 /// X11: levels of the Assistant header row: 0 = everything, 1 = the model

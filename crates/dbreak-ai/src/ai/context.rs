@@ -9,6 +9,11 @@ use std::collections::BTreeMap;
 
 use crate::model::TableInfo;
 
+/// Cut text for the model, marked so it knows something is missing.
+fn clip(s: &str, max: usize) -> String {
+    dbreak_core::text::clip_with(s, max, " …(cut)")
+}
+
 /// Rough token count (≈ 4 characters per token), enough for budgeting.
 pub fn approx_tokens(s: &str) -> usize {
     s.chars().count().div_ceil(4)
@@ -152,16 +157,6 @@ impl Built {
         }
         parts.push(format!("~{} tokens", self.approx_tokens));
         parts.join(" · ")
-    }
-}
-
-fn clip(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_owned()
-    } else {
-        let mut t: String = s.chars().take(max).collect();
-        t.push_str(" …(cut)");
-        t
     }
 }
 

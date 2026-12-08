@@ -5,6 +5,7 @@
 
 use crate::dialect::Dialect;
 use crate::model::{Engine, Page, TableInfo, TypeKind};
+use crate::text::with_commas;
 use crate::view::{Chip, Op};
 
 // ------------------------------------------------------------ foreign keys
@@ -237,18 +238,6 @@ pub fn table_stats_lines(st: &TableStats, schema_estimate: Option<i64>) -> Vec<S
         format!("analyzed  {}", st.analyzed.clone().unwrap_or_else(na)),
         format!("vacuumed  {}", st.vacuumed.clone().unwrap_or_else(na)),
     ]
-}
-
-fn with_commas(n: i64) -> String {
-    let s = n.unsigned_abs().to_string();
-    let mut out = String::new();
-    for (i, ch) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    if n < 0 { format!("-{out}") } else { out }
 }
 
 // ------------------------------------------------------------ column stats

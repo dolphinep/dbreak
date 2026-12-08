@@ -14,6 +14,7 @@ use super::*;
 use crate::erd::dbml::{self, Problem, lexer::Tok, map::SourceMap, print};
 use crate::erd::design::Design;
 use crate::ui::suggest_popup;
+use dbreak_core::text::clip;
 
 /// Typing pause before the text is parsed again.
 pub(super) const DEBOUNCE: f64 = 0.15;
@@ -476,14 +477,6 @@ pub(super) fn squiggle(painter: &egui::Painter, x0: f32, x1: f32, y: f32, col: C
     }
     if pts.len() >= 2 {
         painter.add(egui::Shape::line(pts, Stroke::new(1.0, col)));
-    }
-}
-
-fn clip(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_owned()
-    } else {
-        format!("{}…", s.chars().take(n).collect::<String>())
     }
 }
 

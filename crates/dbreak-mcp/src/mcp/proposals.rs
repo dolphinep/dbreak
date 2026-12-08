@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use dbreak_core::text;
 use serde::{Deserialize, Serialize};
 
 use crate::sql::{self, Effect};
@@ -120,7 +121,7 @@ pub fn classify(access: AccessMode, statements: &[String]) -> McpResult<Vec<Prop
                 Effect::Read | Effect::Lock => {
                     return Err(format!(
                         "refused: `{}` does not change anything; use run_query for reads",
-                        clip(&st.text)
+                        text::clip(&text::one_line(&st.text), 60)
                     )
                     .into());
                 }
@@ -130,7 +131,7 @@ pub fn classify(access: AccessMode, statements: &[String]) -> McpResult<Vec<Prop
             if !access.allows(c) {
                 return Err(format!(
                     "refused: `{}` is DDL and this data source is {} (DDL needs full access)",
-                    clip(&st.text),
+                    text::clip(&text::one_line(&st.text), 60),
                     access.label()
                 )
                 .into());
@@ -160,15 +161,6 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-fn clip(s: &str) -> String {
-    let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() <= 60 {
-        one
-    } else {
-        format!("{}…", one.chars().take(60).collect::<String>())
-    }
 }
 
 fn now() -> u64 {

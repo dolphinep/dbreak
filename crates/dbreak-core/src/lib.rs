@@ -26,4 +26,5 @@ pub mod plangraph;
 pub mod rows;
 pub mod sql;
 pub mod suggest;
+pub mod text;
 pub mod view;

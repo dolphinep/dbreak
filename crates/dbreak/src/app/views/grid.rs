@@ -838,7 +838,7 @@ impl Cells<'_> {
             Some(v) => {
                 let one_line = v.lines().next().unwrap_or("");
                 // W4b: never cut a Thai tone mark / vowel off its consonant.
-                let short = crate::celledit::clip_chars(one_line, 400).to_owned();
+                let short = dbreak_core::text::clip_chars(one_line, 400).to_owned();
                 let right = self.numeric[c] || (type_name.is_empty() && is_numeric(v));
                 let is_fk = self.fk_cols.get(c).copied().unwrap_or(false);
                 let mut text = RichText::new(short).color(if is_deleted {
@@ -861,7 +861,7 @@ impl Cells<'_> {
                     text = text.strikethrough();
                 }
                 let tip = |ui: &mut egui::Ui| {
-                    let shown = crate::celledit::clip_chars(v, 600);
+                    let shown = dbreak_core::text::clip_chars(v, 600);
                     ui.label(RichText::new(shown).monospace());
                 };
                 if right {

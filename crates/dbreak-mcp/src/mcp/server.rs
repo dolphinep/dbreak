@@ -8,6 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use dbreak_core::text;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     ListResourcesResult, ListToolsResult, PaginatedRequestParams, ReadResourceRequestParams,
@@ -45,15 +46,6 @@ call list_sources first, then list_tables / describe_table / get_erd to learn th
 run_query or explain with one SELECT-style statement at a time. Writes are refused: to change \
 something, call propose_change; the user reviews and applies it in DBreak, and get_proposal \
 tells you the outcome.";
-
-fn clip(s: &str, n: usize) -> String {
-    let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() <= n {
-        one
-    } else {
-        format!("{}…", one.chars().take(n).collect::<String>())
-    }
-}
 
 impl Server {
     pub fn new(db: Arc<dyn Db>, log: LogFn) -> Self {
@@ -183,7 +175,7 @@ impl ServerHandler for Server {
                         .as_str()
                         .map(str::to_owned)
                         .unwrap_or_else(|| v.to_string());
-                    parts.push(format!("{k}={}", clip(&v, 80)));
+                    parts.push(format!("{k}={}", text::clip(&text::one_line(&v), 80)));
                 }
             }
             parts.join(", ")
@@ -205,7 +197,7 @@ impl ServerHandler for Server {
             Err(e) => {
                 (self.log)(format!(
                     "mcp: {name}({shown}) · {} · {ms} ms",
-                    clip(&e.to_string(), 160)
+                    text::clip(&text::one_line(&e.to_string()), 160)
                 ));
                 Ok(CallToolResult::error(vec![ContentBlock::text(e.to_string())]).into())
             }
