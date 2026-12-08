@@ -138,9 +138,16 @@ background first.
 **Settings → Appearance → Import VS Code theme**, the Welcome tab, or the
 palette (`Import theme…`) read:
 
-- a VS Code colour theme `.json` (comments and trailing commas allowed;
-  `include` is not followed), or
-- a TextMate `.tmTheme` (property list).
+- a VS Code colour theme `.json` (comments and trailing commas allowed).
+  An `include` of another theme file is followed one level: the path is
+  relative to the theme file and must stay inside that file's folder (or a
+  subfolder); the included file's own `include` is not followed; a missing,
+  unreadable or out-of-folder include is noted in Output and the import
+  goes on with the file's own colours. The including file's colours and
+  token rules win over the included ones. Nothing is fetched from the
+  network. There is no separate syntax theme: `tokenColors` of the same
+  file (and its include) are mapped by scope prefix, see below.
+- or a TextMate `.tmTheme` (property list).
 
 The theme is saved as a user TOML (so you can edit it further) and
 selected. Every note — what was mapped, what kept the base value, colours

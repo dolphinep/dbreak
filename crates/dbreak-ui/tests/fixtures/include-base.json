@@ -1,0 +1,15 @@
+// Hand-written base theme for the include test (not copied from any published file).
+{
+  "name": "Include Base",
+  "type": "dark",
+  "include": "./nowhere.json", // one level only: never followed from here
+  "colors": {
+    "editor.background": "#1E1E2E",
+    "editor.foreground": "#CDD6F4",
+    "sideBar.background": "#181825",
+  },
+  "tokenColors": [
+    { "scope": "keyword", "settings": { "foreground": "#CBA6F7" } },
+    { "scope": "string", "settings": { "foreground": "#A6E3A1" } },
+  ],
+}

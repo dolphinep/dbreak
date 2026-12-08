@@ -1,6 +1,7 @@
 //! X2: import a VS Code colour theme (`.json`, JSON with comments and
-//! trailing commas; `include` is not followed) or a TextMate `.tmTheme`
-//! into a DBreak [`Theme`]. The mapping follows `planning/dbreak-v4/uxui.md`
+//! trailing commas; P3: an `include` of another theme file is followed one
+//! level by [`import_file`], relative to the theme file and only inside its
+//! folder) or a TextMate `.tmTheme` into a DBreak [`Theme`]. The mapping follows `planning/dbreak-v4/uxui.md`
 //! §3.6: for every DBreak role a list of VS Code keys, the first present
 //! wins; syntax roles come from `tokenColors` by longest scope prefix.
 //! Missing roles keep the base theme's value (DBreak Dark / Light / High
@@ -166,8 +167,20 @@ fn last_scope(s: &str) -> String {
 }
 
 fn from_json(text: &str) -> UiResult<Source> {
+    from_json_with_include(text).map(|(s, _)| s)
+}
+
+/// The theme and its `include` (another theme file, relative to this one),
+/// which [`import_file`] resolves.
+fn from_json_with_include(text: &str) -> UiResult<(Source, Option<String>)> {
     let v: serde_json::Value = serde_json::from_str(&strip_jsonc(text))
         .map_err(|e| format!("not a VS Code theme: {e}"))?;
+    let include = v
+        .get("include")
+        .and_then(|i| i.as_str())
+        .map(str::trim)
+        .filter(|i| !i.is_empty())
+        .map(str::to_owned);
     let mut s = Source {
         name: v
             .get("name")
@@ -205,10 +218,96 @@ fn from_json(text: &str) -> UiResult<Source> {
             }
         }
     }
-    if s.colors.is_empty() && s.rules.is_empty() {
+    if s.colors.is_empty() && s.rules.is_empty() && include.is_none() {
         return Err("no colors or tokenColors in this file".into());
     }
-    Ok(s)
+    Ok((s, include))
+}
+
+/// `base` under `top`: the including file's colours and rules win (a rule
+/// of the same scope later in the list wins ties in [`Source::token`]).
+fn layer(base: Source, top: Source) -> Source {
+    let mut colors = base.colors;
+    colors.extend(top.colors);
+    let mut rules = base.rules;
+    rules.extend(top.rules);
+    Source {
+        name: if top.name.trim().is_empty() {
+            base.name
+        } else {
+            top.name
+        },
+        kind: top.kind.or(base.kind),
+        colors,
+        rules,
+    }
+}
+
+/// Where an `include` may point: the including file's folder or below,
+/// never itself. `None` with the reason when it does not.
+fn resolve_include(theme: &std::path::Path, include: &str) -> Result<std::path::PathBuf, String> {
+    let dir = theme
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let dir = dir.canonicalize().map_err(|e| format!("{e}"))?;
+    let target = dir
+        .join(include)
+        .canonicalize()
+        .map_err(|e| format!("{e}"))?;
+    if !target.starts_with(&dir) {
+        return Err("outside the theme's folder".into());
+    }
+    if theme.canonicalize().ok().as_deref() == Some(target.as_path()) {
+        return Err("the file includes itself".into());
+    }
+    Ok(target)
+}
+
+/// Read a theme file and import it (`.tmTheme` or VS Code JSON). P3: a
+/// JSON theme's `include` is followed one level — the included file's own
+/// `include` is not — and must stay inside the including file's folder; a
+/// missing or unreadable include is noted and the import goes on without
+/// it. Nothing is fetched from the network.
+pub fn import_file(path: &std::path::Path) -> UiResult<(Theme, Vec<String>)> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{e}"))?;
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "imported".into());
+    if text.trim_start().starts_with('<') {
+        return Ok(map(from_tmtheme(&text)?, &stem));
+    }
+    let (top, include) = from_json_with_include(&text)?;
+    let mut pre = Vec::new();
+    let src = match include {
+        None => top,
+        Some(inc) => match resolve_include(path, &inc)
+            .and_then(|p| std::fs::read_to_string(&p).map_err(|e| format!("{e}")))
+            .and_then(|t| from_json_with_include(&t).map_err(|e| e.to_string()))
+        {
+            Ok((base, nested)) => {
+                pre.push(format!("include {inc}: merged under this file's colours"));
+                if let Some(n) = nested {
+                    pre.push(format!(
+                        "include {inc}: its own include {n} is not followed (one level)"
+                    ));
+                }
+                layer(base, top)
+            }
+            Err(e) => {
+                pre.push(format!("include {inc}: {e}; continuing without it"));
+                top
+            }
+        },
+    };
+    if src.colors.is_empty() && src.rules.is_empty() {
+        return Err("no colors or tokenColors in this file".into());
+    }
+    let (t, mut notes) = map(src, &stem);
+    pre.append(&mut notes);
+    Ok((t, pre))
 }
 
 fn from_tmtheme(text: &str) -> UiResult<Source> {
@@ -657,6 +756,74 @@ mod tests {
         assert_eq!(t.syntax.keyword, c("#7A1FA2"));
         assert_eq!(t.syntax.string, c("#1B6E2A"));
         assert_eq!(t.terminal.cursor, c("#0055AA"));
+    }
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    #[test]
+    fn include_is_resolved_one_level_beside_the_file() {
+        let (t, notes) = import_file(&fixture("include-top-color-theme.json")).unwrap();
+        assert_eq!(t.meta.name, "Include Top");
+        // From the included base, not overridden.
+        assert_eq!(t.ui.bg, c("#1E1E2E"));
+        assert_eq!(t.syntax.string, c("#A6E3A1"));
+        // Overridden by the including file.
+        assert_eq!(t.ui.text, c("#F0F0F0"));
+        assert_eq!(t.syntax.keyword, c("#FF79C6"));
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.starts_with("include ./include-base.json: merged")),
+            "{notes:?}"
+        );
+        // The base's own include is not followed, and said so.
+        assert!(notes.iter().any(|n| n.contains("one level")), "{notes:?}");
+    }
+
+    #[test]
+    fn missing_include_is_noted_and_skipped() {
+        let (t, notes) = import_file(&fixture("onedarkish-color-theme.json")).unwrap();
+        assert_eq!(t.meta.name, "One Darkish");
+        assert_eq!(t.ui.bg, c("#282C34"));
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.starts_with("include ./base-theme.json:")
+                    && n.ends_with("continuing without it")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn include_outside_the_folder_is_refused() {
+        let dir =
+            std::env::temp_dir().join(format!("dbreak-vscode-include-{}", std::process::id()));
+        let inner = dir.join("themes");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(
+            dir.join("outside.json"),
+            "{\"colors\": {\"editor.background\": \"#000000\"}}",
+        )
+        .unwrap();
+        let top = inner.join("top-color-theme.json");
+        std::fs::write(
+            &top,
+            "{\"name\": \"Top\", \"include\": \"../outside.json\", \"colors\": {\"editor.foreground\": \"#FFFFFF\"}}",
+        )
+        .unwrap();
+        let (t, notes) = import_file(&top).unwrap();
+        assert_ne!(t.ui.bg, c("#000000"));
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("outside the theme's folder")),
+            "{notes:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

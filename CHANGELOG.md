@@ -51,6 +51,12 @@ Fixes for rows of `docs/REVIEW-FULL.md` (status column there).
   above `--`, `*` = NOT NULL, `<<PK>>` / `<<FK>>` / `<<unique>>`) and one
   crow's-foot line per FK (`}o--||`, `}|--||`, `|o--||`, `}o--o|`, N:M
   for a collapsed junction); tested on the shop fixture.
+- **P3** VS Code theme import follows a theme's `include` one level
+  (`theme::vscode::import_file`): relative to the theme file, only inside
+  its folder, never the network; the including file's colours win; a
+  missing / unreadable / out-of-folder include is noted in Output and the
+  import goes on without it. Fixtures `include-top-color-theme.json` +
+  `include-base.json`; `docs/THEMES.md` says exactly what is followed.
 - **S5** Assistant Send is `Cmd::AssistantSend` (new keymap area
   Assistant, ⌘↵ / Ctrl+↵), rebindable in the Keymap window.
 - **S6** New theme role `on_danger` (text on the danger fill) in all 11

@@ -384,19 +384,8 @@ impl DBreakApp {
     }
 
     pub(super) fn import_theme_file(&mut self, ctx: &egui::Context, path: &std::path::Path) {
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) => {
-                self.toasts
-                    .push(ToastKind::Error, format!("{}: {e}", file_label(path)));
-                return;
-            }
-        };
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "imported".into());
-        match th::vscode::import(&text, &stem) {
+        // P3: reads the file and follows its `include` one level.
+        match th::vscode::import_file(path) {
             Ok((t, notes)) => {
                 for n in &notes {
                     self.log(format!("import {}: {n}", file_label(path)), false);
