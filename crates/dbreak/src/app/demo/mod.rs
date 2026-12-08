@@ -71,6 +71,7 @@ pub(super) const MODES: &[&str] = &[
     "multicursor",
     "mysql",
     "narrow",
+    "narrow-erd",
     "narrow-table",
     "newrow",
     "palette",
@@ -124,7 +125,14 @@ impl DBreakApp {
         };
         if matches!(
             mode.as_str(),
-            "erd" | "erd-light" | "erd-focus" | "graph" | "erd-export" | "erd-path" | "erd-present"
+            "erd"
+                | "erd-light"
+                | "erd-focus"
+                | "graph"
+                | "erd-export"
+                | "erd-path"
+                | "erd-present"
+                | "narrow-erd"
         ) {
             self.erd_demo(ctx, &mode);
             return;

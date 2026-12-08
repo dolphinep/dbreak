@@ -168,6 +168,8 @@ impl DBreakApp {
                 // tools move into ⋯, and only then the source picker and
                 // chips wrap onto a second row ([`ConsoleBar::at`]).
                 let slim = self.top_bar == appearance::TopBar::Slim;
+                // The source is named by its index (the combo has a fixed
+                // width per level, so the name's text never changes the row).
                 let c = &self.consoles[self.active];
                 let si = self.csrc(self.active);
                 let sig = egui::Id::unique((
@@ -176,8 +178,7 @@ impl DBreakApp {
                     c.connected,
                     c.connecting,
                     self.tx_mode == TxMode::Auto,
-                    si.map(|i| self.sources[i].ds.guarded()),
-                    c.source.as_str(),
+                    si.map(|i| (i, self.sources[i].ds.guarded())),
                 ))
                 .value();
                 let row_id = egui::Id::unique("console_toolbar");

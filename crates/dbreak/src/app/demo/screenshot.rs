@@ -48,6 +48,7 @@ impl DBreakApp {
                         "erd-focus",
                         "erd-path",
                         "erd-present",
+                        "narrow-erd",
                         "graph",
                         "sqlite",
                         "mysql",

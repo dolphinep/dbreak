@@ -482,6 +482,19 @@ fn room(ui: &egui::Ui) -> f32 {
 }
 
 /// Cmd+F bar; returns the cell to select when the current match moved.
+/// X11: levels of the find bar row: 0 = everything, 1 = the "this page
+/// only" note goes (it is in the box's tooltip), 2 and 3 = the box narrows.
+const FIND_LEVELS: usize = 4;
+
+/// X11: width of the find box at a level of the find bar row.
+fn find_input_w(level: usize) -> f32 {
+    match level {
+        0 | 1 => 220.0,
+        2 => 150.0,
+        _ => 80.0,
+    }
+}
+
 pub(super) fn find_bar(ui: &mut egui::Ui, t: &mut ResultTab, matches: usize) -> bool {
     let p = pal(ui);
     let mut moved = false;
@@ -490,80 +503,103 @@ pub(super) fn find_bar(ui: &mut egui::Ui, t: &mut ResultTab, matches: usize) -> 
         return false;
     };
     moved |= std::mem::take(&mut f.jump);
-    ui.horizontal(|ui| {
-        // X11: the box narrows with the leaf; the note goes when it no
-        // longer fits (it is in the box's tooltip).
-        let input_w = (ui.available_width() - 190.0).clamp(80.0, 220.0);
-        egui::Frame::new()
-            .fill(p.bg)
-            .stroke(egui::Stroke::new(1.0, p.yolk))
-            .corner_radius(CornerRadius::same(crate::ui::tokens::RADIUS))
-            .inner_margin(Margin::symmetric(S2 as i8, 0))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(icon::MAGNIFYING_GLASS).color(p.yolk_text));
-                    let before = f.text.clone();
-                    let r = ui
-                        .add(w::bare_input(&mut f.text, "find in page", input_w))
-                        .on_hover_text("find in this page only");
-                    if f.focus {
-                        r.request_focus();
-                        f.focus = false;
-                    }
-                    if f.text != before {
-                        f.current = 0;
-                        moved = true;
-                    }
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        let back = ui.input(|i| i.modifiers.shift);
-                        if matches > 0 {
-                            f.current = if back {
-                                (f.current + matches - 1) % matches
-                            } else {
-                                (f.current + 1) % matches
-                            };
-                        }
-                        moved = true;
-                        r.request_focus();
-                    }
-                    if ui.input(|i| i.key_pressed(Key::Escape)) {
-                        close = true;
-                    }
-                });
-            });
-        let count = if f.text.is_empty() {
-            String::new()
-        } else if matches == 0 {
-            "no matches".into()
-        } else {
-            format!("{} / {matches}", f.current.min(matches - 1) + 1)
-        };
-        ui.label(
-            RichText::new(count)
-                .monospace()
-                .size(FS_SMALL)
-                .color(p.text_dim),
-        );
-        if w::icon_button_enabled(ui, matches > 0, icon::CARET_UP, "previous match (⇧↵)").clicked()
-        {
-            f.current = (f.current + matches - 1) % matches;
-            moved = true;
-        }
-        if w::icon_button_enabled(ui, matches > 0, icon::CARET_DOWN, "next match (↵)").clicked() {
-            f.current = (f.current + 1) % matches;
-            moved = true;
-        }
-        if w::icon_button(ui, icon::X, "close (Esc)").clicked() {
-            close = true;
-        }
-        if ui.available_width() > 90.0 {
-            ui.label(
-                RichText::new("this page only")
-                    .size(FS_SMALL)
-                    .color(p.text_faint),
-            );
-        }
-    });
+    let sig = egui::Id::unique((
+        f.text.is_empty(),
+        crate::ui::fit::digits(matches),
+        crate::ui::fit::digits(f.current + 1),
+    ))
+    .value();
+    crate::ui::fit::row(
+        ui,
+        egui::Id::unique("find_in_result_bar"),
+        sig,
+        FIND_LEVELS,
+        structure::TOOLBAR_ROW_H,
+        crate::ui::fit::Place::Follow,
+        |ui, side, fit| match side {
+            crate::ui::fit::Side::Left => {
+                egui::Frame::new()
+                    .fill(p.bg)
+                    .stroke(egui::Stroke::new(1.0, p.yolk))
+                    .corner_radius(CornerRadius::same(crate::ui::tokens::RADIUS))
+                    .inner_margin(Margin::symmetric(S2 as i8, 0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(icon::MAGNIFYING_GLASS).color(p.yolk_text));
+                            let before = f.text.clone();
+                            let r = ui
+                                .add(w::bare_input(
+                                    &mut f.text,
+                                    "find in page",
+                                    find_input_w(fit.level),
+                                ))
+                                .on_hover_text("find in this page only");
+                            if f.focus {
+                                r.request_focus();
+                                f.focus = false;
+                            }
+                            if f.text != before {
+                                f.current = 0;
+                                moved = true;
+                            }
+                            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                                let back = ui.input(|i| i.modifiers.shift);
+                                if matches > 0 {
+                                    f.current = if back {
+                                        (f.current + matches - 1) % matches
+                                    } else {
+                                        (f.current + 1) % matches
+                                    };
+                                }
+                                moved = true;
+                                r.request_focus();
+                            }
+                            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                                close = true;
+                            }
+                        });
+                    });
+                let count = if f.text.is_empty() {
+                    String::new()
+                } else if matches == 0 {
+                    "no matches".into()
+                } else {
+                    format!("{} / {matches}", f.current.min(matches - 1) + 1)
+                };
+                ui.label(
+                    RichText::new(count)
+                        .monospace()
+                        .size(FS_SMALL)
+                        .color(p.text_dim),
+                );
+                if w::icon_button_enabled(ui, matches > 0, icon::CARET_UP, "previous match (⇧↵)")
+                    .clicked()
+                {
+                    f.current = (f.current + matches - 1) % matches;
+                    moved = true;
+                }
+                if w::icon_button_enabled(ui, matches > 0, icon::CARET_DOWN, "next match (↵)")
+                    .clicked()
+                {
+                    f.current = (f.current + 1) % matches;
+                    moved = true;
+                }
+                if w::icon_button(ui, icon::X, "close (Esc)").clicked() {
+                    close = true;
+                }
+            }
+            crate::ui::fit::Side::Right => {
+                if fit.level < 1 {
+                    ui.label(
+                        RichText::new("this page only")
+                            .size(FS_SMALL)
+                            .color(p.text_faint),
+                    );
+                }
+            }
+            crate::ui::fit::Side::Rest => {}
+        },
+    );
     if close {
         t.find = None;
         return false;

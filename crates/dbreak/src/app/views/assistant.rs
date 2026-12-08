@@ -114,6 +114,12 @@ fn clip(s: &str, n: usize) -> String {
     }
 }
 
+/// X11: levels of the Assistant header row: 0 = everything, 1 = the model
+/// chip goes (its text is in the title's tooltip), 2 = the title goes too.
+const HEADER_LEVELS: usize = 3;
+/// Height of the Assistant header row.
+const HEADER_ROW_H: f32 = 24.0;
+
 impl DBreakApp {
     /// Demo and screenshot runs never reach the network.
     fn ai_offline_demo(&self) -> bool {
@@ -867,20 +873,23 @@ impl DBreakApp {
             .show(ui, |ui| {
                 // X11: fits a narrow leaf: the model chip goes first (its
                 // text moves into the title's tooltip), then the title.
+                // The signature is the model chip's length (its width
+                // class), never the text itself.
                 let model = self.ai_model_label();
+                let sig = egui::Id::unique(model.chars().count()).value();
                 crate::ui::fit::row(
                     ui,
                     egui::Id::unique("assistant_header"),
-                    egui::Id::unique(model.as_str()).value(),
-                    3,
-                    24.0,
+                    sig,
+                    HEADER_LEVELS,
+                    HEADER_ROW_H,
                     crate::ui::fit::Place::Edge,
                     |ui, side, fit| match side {
                         crate::ui::fit::Side::Left => {
                             let tip = format!("{model} (provider and model: Settings → Assistant)");
                             ui.label(RichText::new(icon::SPARKLE).color(p.accent_text))
                                 .on_hover_text(&tip);
-                            if fit.level < 2 {
+                            if fit.level < HEADER_LEVELS - 1 {
                                 ui.label(RichText::new("Assistant").family(semibold()))
                                     .on_hover_text(&tip);
                             }

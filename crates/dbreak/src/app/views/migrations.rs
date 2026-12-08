@@ -257,6 +257,41 @@ pub(super) fn marks(v: &erd::ErdView) -> Marks {
     m
 }
 
+/// Height of the timeline bar row.
+const TIMELINE_ROW_H: f32 = 26.0;
+
+/// X11: what the timeline bar shows at one collapse level. Level 0 is the
+/// wide row; each level gives up one more thing, in this order:
+/// 1. the change summary (`+1 ~2`) moves into the label's tooltip,
+/// 2. the label shortens to `k/n` (the full one on hover), the slider narrows,
+/// 3. First and HEAD move into ⋯, the slider narrows again;
+///
+/// after that the close button wraps onto a second row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TimelineBar {
+    summary_in_row: bool,
+    full_label: bool,
+    ends_in_row: bool,
+    slider_w: f32,
+}
+
+impl TimelineBar {
+    const LEVELS: usize = 4;
+
+    fn at(level: usize) -> Self {
+        Self {
+            summary_in_row: level < 1,
+            full_label: level < 2,
+            ends_in_row: level < 3,
+            slider_w: match level {
+                0 | 1 => 220.0,
+                2 => 140.0,
+                _ => 80.0,
+            },
+        }
+    }
+}
+
 /// What the timeline bar asks for.
 pub(super) enum BarAct {
     Goto(usize),
@@ -309,106 +344,194 @@ pub(super) fn timeline_bar(ui: &mut egui::Ui, v: &mut erd::ErdView, keys: bool) 
                 (tl.next_at - now).max(0.02),
             ));
     }
+    // X11: the row fits its leaf: the change summary goes first (into the
+    // label's tooltip), then the label shortens to `k/n` and the slider
+    // narrows, then First / HEAD move into ⋯ ([`TimelineBar::at`]).
+    let label = tl.label();
+    let sum = tl
+        .at
+        .checked_sub(1)
+        .and_then(|i| tl.t.steps.get(i))
+        .map(|s| s.changed.summary())
+        .unwrap_or_default();
+    let sig = egui::Id::unique((
+        crate::ui::fit::digits(n),
+        tl.at < n,
+        // Width classes of the label and the summary, never their text.
+        label.chars().count() / 4,
+        sum.chars().count(),
+    ))
+    .value();
     Frame::new()
         .fill(p.surface)
         .inner_margin(Margin::symmetric(S2 as i8, 3))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = S1;
-                ui.label(RichText::new(icon::CLOCK_COUNTER_CLOCKWISE).color(p.text_dim))
-                    .on_hover_text(format!(
-                        "{} migrations · {}",
-                        tl.t.tool.label(),
-                        tl.t.engine.label()
-                    ));
-                if w::icon_button_enabled(ui, tl.at > 0, icon::SKIP_BACK, "first (empty design)")
-                    .clicked()
-                {
-                    tl.playing = false;
-                    act = Some(BarAct::Goto(0));
-                }
-                let prev_tip = crate::keymap::hint(
-                    ui.ctx(),
-                    "previous migration",
-                    crate::keymap::Cmd::ErdTimelinePrev,
-                );
-                if w::icon_button_enabled(ui, tl.at > 0, icon::CARET_LEFT, &prev_tip).clicked() {
-                    tl.playing = false;
-                    act = Some(BarAct::Goto(tl.at.saturating_sub(1)));
-                }
-                let play_tip = crate::keymap::hint(
-                    ui.ctx(),
-                    "play / pause",
-                    crate::keymap::Cmd::ErdTimelinePlay,
-                );
-                let glyph = if tl.playing { icon::PAUSE } else { icon::PLAY };
-                if w::icon_button(ui, glyph, &play_tip).clicked() {
-                    toggle_play(tl, now);
-                }
-                let next_tip = crate::keymap::hint(
-                    ui.ctx(),
-                    "next migration",
-                    crate::keymap::Cmd::ErdTimelineNext,
-                );
-                if w::icon_button_enabled(ui, tl.at < n, icon::CARET_RIGHT, &next_tip).clicked() {
-                    tl.playing = false;
-                    act = Some(BarAct::Goto((tl.at + 1).min(n)));
-                }
-                if w::icon_button_enabled(ui, tl.at < n, icon::SKIP_FORWARD, "HEAD (editable)")
-                    .clicked()
-                {
-                    tl.playing = false;
-                    act = Some(BarAct::Goto(n));
-                }
-                let mut k = tl.at;
-                ui.spacing_mut().slider_width = 220.0;
-                let slider = ui.add(
-                    egui::Slider::new(&mut k, 0..=n)
-                        .show_value(false)
-                        .step_by(1.0),
-                );
-                if slider.changed() && k != tl.at {
-                    tl.playing = false;
-                    act = Some(BarAct::Goto(k));
-                }
-                // Ticks: failed steps in red, warned in yellow.
-                let r = slider.rect;
-                let span = (r.width() - 12.0).max(1.0);
-                for (i, s) in tl.t.steps.iter().enumerate() {
-                    let c = match s.status {
-                        Status::Failed => p.danger,
-                        Status::Warnings => p.yolk,
-                        Status::Skipped => p.text_faint,
-                        Status::Applied => continue,
-                    };
-                    let x = r.left() + 6.0 + span * (i + 1) as f32 / n.max(1) as f32;
-                    ui.painter()
-                        .circle_filled(egui::pos2(x, r.bottom() - 1.0), 2.5, c);
-                }
-                let label = tl.label();
-                let (text, color) = if tl.at < n {
-                    (format!("{label}  ·  read-only"), p.text_dim)
-                } else {
-                    (format!("{label}  ·  HEAD"), p.text)
-                };
-                ui.label(RichText::new(text).size(FS_SMALL).color(color));
-                if let Some(s) = tl.at.checked_sub(1).and_then(|i| tl.t.steps.get(i)) {
-                    let sum = s.changed.summary();
-                    if !sum.is_empty() {
-                        ui.label(RichText::new(sum).size(FS_SMALL).color(p.text_faint))
-                            .on_hover_text(
-                                "tables added (+), changed (~), dropped (−) by this migration",
+            crate::ui::fit::row(
+                ui,
+                egui::Id::unique("erd_timeline_bar"),
+                sig,
+                TimelineBar::LEVELS,
+                TIMELINE_ROW_H,
+                crate::ui::fit::Place::Edge,
+                |ui, side, fit| {
+                    let bar = TimelineBar::at(fit.level);
+                    ui.spacing_mut().item_spacing.x = S1;
+                    match side {
+                        crate::ui::fit::Side::Left => {
+                            ui.label(RichText::new(icon::CLOCK_COUNTER_CLOCKWISE).color(p.text_dim))
+                                .on_hover_text(format!(
+                                    "{} migrations · {}",
+                                    tl.t.tool.label(),
+                                    tl.t.engine.label()
+                                ));
+                            if bar.ends_in_row
+                                && w::icon_button_enabled(
+                                    ui,
+                                    tl.at > 0,
+                                    icon::SKIP_BACK,
+                                    "first (empty design)",
+                                )
+                                .clicked()
+                            {
+                                tl.playing = false;
+                                act = Some(BarAct::Goto(0));
+                            }
+                            let prev_tip = crate::keymap::hint(
+                                ui.ctx(),
+                                "previous migration",
+                                crate::keymap::Cmd::ErdTimelinePrev,
                             );
+                            if w::icon_button_enabled(ui, tl.at > 0, icon::CARET_LEFT, &prev_tip)
+                                .clicked()
+                            {
+                                tl.playing = false;
+                                act = Some(BarAct::Goto(tl.at.saturating_sub(1)));
+                            }
+                            let play_tip = crate::keymap::hint(
+                                ui.ctx(),
+                                "play / pause",
+                                crate::keymap::Cmd::ErdTimelinePlay,
+                            );
+                            let glyph = if tl.playing { icon::PAUSE } else { icon::PLAY };
+                            if w::icon_button(ui, glyph, &play_tip).clicked() {
+                                toggle_play(tl, now);
+                            }
+                            let next_tip = crate::keymap::hint(
+                                ui.ctx(),
+                                "next migration",
+                                crate::keymap::Cmd::ErdTimelineNext,
+                            );
+                            if w::icon_button_enabled(ui, tl.at < n, icon::CARET_RIGHT, &next_tip)
+                                .clicked()
+                            {
+                                tl.playing = false;
+                                act = Some(BarAct::Goto((tl.at + 1).min(n)));
+                            }
+                            if bar.ends_in_row
+                                && w::icon_button_enabled(
+                                    ui,
+                                    tl.at < n,
+                                    icon::SKIP_FORWARD,
+                                    "HEAD (editable)",
+                                )
+                                .clicked()
+                            {
+                                tl.playing = false;
+                                act = Some(BarAct::Goto(n));
+                            }
+                            let mut k = tl.at;
+                            ui.spacing_mut().slider_width = bar.slider_w;
+                            let slider = ui.add(
+                                egui::Slider::new(&mut k, 0..=n)
+                                    .show_value(false)
+                                    .step_by(1.0),
+                            );
+                            if slider.changed() && k != tl.at {
+                                tl.playing = false;
+                                act = Some(BarAct::Goto(k));
+                            }
+                            // Ticks: failed steps in red, warned in yellow.
+                            let r = slider.rect;
+                            let span = (r.width() - 12.0).max(1.0);
+                            for (i, s) in tl.t.steps.iter().enumerate() {
+                                let c = match s.status {
+                                    Status::Failed => p.danger,
+                                    Status::Warnings => p.yolk,
+                                    Status::Skipped => p.text_faint,
+                                    Status::Applied => continue,
+                                };
+                                let x = r.left() + 6.0 + span * (i + 1) as f32 / n.max(1) as f32;
+                                ui.painter()
+                                    .circle_filled(egui::pos2(x, r.bottom() - 1.0), 2.5, c);
+                            }
+                            let shown = if bar.full_label {
+                                label.clone()
+                            } else {
+                                format!("{}/{n}", tl.at)
+                            };
+                            let (text, color) = if tl.at < n {
+                                (format!("{shown}  ·  read-only"), p.text_dim)
+                            } else {
+                                (format!("{shown}  ·  HEAD"), p.text)
+                            };
+                            let mut tip = label.clone();
+                            if !bar.summary_in_row && !sum.is_empty() {
+                                tip.push_str(&format!(
+                                    "\n{sum}: tables added (+), changed (~), dropped (−)"
+                                ));
+                            }
+                            ui.label(RichText::new(text).size(FS_SMALL).color(color))
+                                .on_hover_text(tip);
+                            if bar.summary_in_row && !sum.is_empty() {
+                                ui.label(RichText::new(&sum).size(FS_SMALL).color(p.text_faint))
+                                    .on_hover_text(
+                                        "tables added (+), changed (~), dropped (−) by this migration",
+                                    );
+                            }
+                        }
+                        crate::ui::fit::Side::Right => {
+                            if !bar.ends_in_row {
+                                ui.menu_button(w::icon_text(icon::DOTS_THREE), |ui| {
+                                    if ui
+                                        .add_enabled(
+                                            tl.at > 0,
+                                            egui::Button::new(format!(
+                                                "{}  First (empty design)",
+                                                icon::SKIP_BACK
+                                            )),
+                                        )
+                                        .clicked()
+                                    {
+                                        tl.playing = false;
+                                        act = Some(BarAct::Goto(0));
+                                        ui.close();
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            tl.at < n,
+                                            egui::Button::new(format!(
+                                                "{}  HEAD (editable)",
+                                                icon::SKIP_FORWARD
+                                            )),
+                                        )
+                                        .clicked()
+                                    {
+                                        tl.playing = false;
+                                        act = Some(BarAct::Goto(n));
+                                        ui.close();
+                                    }
+                                });
+                            }
+                            if w::icon_button(ui, icon::X, "close the timeline (the design stays)")
+                                .clicked()
+                            {
+                                act = Some(BarAct::Close);
+                            }
+                        }
+                        crate::ui::fit::Side::Rest => {}
                     }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if w::icon_button(ui, icon::X, "close the timeline (the design stays)")
-                        .clicked()
-                    {
-                        act = Some(BarAct::Close);
-                    }
-                });
-            });
+                },
+            );
         });
     act
 }
@@ -1271,4 +1394,23 @@ fn preview(ui: &mut egui::Ui, p: &Palette, plan: &NewMigration) {
                 ui.add_space(S1);
             }
         });
+}
+
+#[cfg(test)]
+mod timeline_bar_tests {
+    use super::TimelineBar;
+
+    #[test]
+    fn each_level_gives_up_one_more_thing() {
+        let rows: Vec<TimelineBar> = (0..TimelineBar::LEVELS).map(TimelineBar::at).collect();
+        assert!(rows[0].summary_in_row && rows[0].full_label && rows[0].ends_in_row);
+        for pair in rows.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            assert!(a != b, "level {a:?} and {b:?} draw the same row");
+            assert!(a.summary_in_row >= b.summary_in_row);
+            assert!(a.full_label >= b.full_label);
+            assert!(a.ends_in_row >= b.ends_in_row);
+            assert!(a.slider_w >= b.slider_w);
+        }
+    }
 }

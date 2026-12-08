@@ -1,6 +1,7 @@
 //! Result tabs: toolbar, grid host, pager, export and row count.
 
 use super::*;
+use crate::ui::fit::digits;
 
 impl DBreakApp {
     /// Results-in-editor: every console statement's result under the text,
@@ -350,10 +351,7 @@ impl DBreakApp {
                 }
                 if t.page.is_none() {
                     if let Some(v) = tview.as_mut() {
-                        ui.horizontal(|ui| {
-                            ui.set_height(structure::TOOLBAR_ROW_H);
-                            structure::view_toggle(ui, v, ui.available_width() > 240.0);
-                        });
+                        structure::toggle_row(ui, v, None);
                     }
                     if t.running {
                         ui.horizontal(|ui| {
@@ -1488,23 +1486,9 @@ fn paging_note(paging: Paging) -> Option<String> {
     }
 }
 
-/// X11: the number of decimal digits of `n` (toolbar row signatures keep
-/// numbers as their width class, not their value).
-pub(super) fn digits(n: usize) -> u32 {
-    n.checked_ilog10().map_or(1, |d| d + 1)
-}
-
 #[cfg(test)]
 mod results_bar_tests {
-    use super::{ChipForm, ResultsBar, digits};
-
-    #[test]
-    fn digits_count_decimal_places() {
-        assert_eq!(digits(0), 1);
-        assert_eq!(digits(9), 1);
-        assert_eq!(digits(10), 2);
-        assert_eq!(digits(2503), 4);
-    }
+    use super::{ChipForm, ResultsBar};
 
     #[test]
     fn level_zero_is_the_wide_row() {

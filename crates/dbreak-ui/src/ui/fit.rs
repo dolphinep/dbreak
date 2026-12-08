@@ -93,6 +93,12 @@ pub fn pick(avail: f32, gap: f32, levels: usize, left: &[f32], right: &[f32]) ->
     }
 }
 
+/// The number of decimal digits of `n`: row signatures keep numbers as
+/// their width class, not their value.
+pub fn digits(n: usize) -> u32 {
+    n.checked_ilog10().map_or(1, |d| d + 1)
+}
+
 /// Measured widths of one row, per level (`-1` = not measured yet), for
 /// the content described by `sig`.
 #[derive(Clone, Copy, Debug)]
@@ -215,7 +221,15 @@ pub fn row(
 
 #[cfg(test)]
 mod tests {
-    use super::{Fit, pick};
+    use super::{Fit, digits, pick};
+
+    #[test]
+    fn digits_count_decimal_places() {
+        assert_eq!(digits(0), 1);
+        assert_eq!(digits(9), 1);
+        assert_eq!(digits(10), 2);
+        assert_eq!(digits(2503), 4);
+    }
 
     const L: [f32; 4] = [300.0, 260.0, 200.0, 150.0];
     const R: [f32; 4] = [400.0, 300.0, 180.0, 100.0];

@@ -291,6 +291,12 @@ const SHOTS: &[Shot] = &[
         s("narrow-table", "x11-narrow-900", PG),
         &[("DBREAK_WINDOW", "900x650")],
     ),
+    // Review fixes (S4): the ERD toolbar of a narrow leaf (shop schema,
+    // Assistant docked beside it); read-only, needs demo/seed-erd.sql
+    env(
+        s("narrow-erd", "x11-narrow-erd", PG),
+        &[("DBREAK_WINDOW", "900x650")],
+    ),
     // Cleanup round: the Find-in-result bar (placeholder) under the WHERE box
     s("find-in-result", "c1-find-in-result", PG),
     // X6b: the three UI fonts on the same table

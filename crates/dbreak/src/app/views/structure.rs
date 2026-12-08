@@ -70,6 +70,43 @@ pub(super) fn view_toggle(ui: &mut egui::Ui, view: &mut View, labels: bool) -> b
     )
 }
 
+/// X11: levels of a toggle-only toolbar row ([`toggle_row`]): 0 = toggle
+/// labels + the hint, 1 = the hint becomes an info icon (its text on hover),
+/// 2 = the toggle shows icons only.
+const TOGGLE_ROW_LEVELS: usize = 3;
+
+/// X11: a table tab's toolbar row that holds only the `Data | Structure`
+/// toggle and an optional hint (the Structure side, and a table tab with
+/// no page yet). Goes through [`crate::ui::fit::row`] like every toolbar row.
+pub(super) fn toggle_row(ui: &mut egui::Ui, view: &mut View, hint: Option<&str>) {
+    let p = pal(ui);
+    crate::ui::fit::row(
+        ui,
+        egui::Id::unique(("table_toggle_row", hint.is_some())),
+        0,
+        TOGGLE_ROW_LEVELS,
+        TOOLBAR_ROW_H,
+        crate::ui::fit::Place::Follow,
+        |ui, side, fit| match side {
+            crate::ui::fit::Side::Left => {
+                view_toggle(ui, view, fit.level < 2);
+            }
+            crate::ui::fit::Side::Right => {
+                let Some(hint) = hint else {
+                    return;
+                };
+                if fit.level < 1 {
+                    ui.label(RichText::new(hint).size(FS_SMALL).color(p.text_faint));
+                } else {
+                    ui.label(RichText::new(icon::INFO).color(p.text_faint))
+                        .on_hover_text(hint);
+                }
+            }
+            crate::ui::fit::Side::Rest => {}
+        },
+    );
+}
+
 fn header_row(ui: &mut egui::Ui, p: &Palette, cols: &[(&str, f32)]) {
     ui.horizontal(|ui| {
         for (h, w) in cols {
@@ -123,7 +160,6 @@ impl DBreakApp {
             self.consoles[ci].tabs[active].view = View::Data;
             return false;
         };
-        let p = pal(ui);
         let mut view = View::Structure;
         egui::Frame::new()
             .inner_margin(Margin {
@@ -133,25 +169,13 @@ impl DBreakApp {
                 bottom: S1 as i8,
             })
             .show(ui, |ui| {
-                // X11: fits the leaf: the hint is elided first (its full
-                // text on hover), the toggle drops its labels when narrow.
-                ui.horizontal(|ui| {
-                    ui.set_height(TOOLBAR_ROW_H);
-                    view_toggle(ui, &mut view, ui.available_width() > 240.0);
-                    ui.add_space(S2);
-                    if ui.available_width() > 60.0 {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(
-                                    "edits only grow the Pending DDL; nothing runs until Apply",
-                                )
-                                .size(FS_SMALL)
-                                .color(p.text_faint),
-                            )
-                            .truncate(),
-                        );
-                    }
-                });
+                // X11: fits the leaf: the hint becomes an info icon first,
+                // then the toggle drops its labels.
+                toggle_row(
+                    ui,
+                    &mut view,
+                    Some("edits only grow the Pending DDL; nothing runs until Apply"),
+                );
             });
         self.consoles[ci].tabs[active].view = view;
         if view != View::Structure {

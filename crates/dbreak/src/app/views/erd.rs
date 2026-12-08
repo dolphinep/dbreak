@@ -1241,241 +1241,482 @@ fn table_menu(ui: &mut egui::Ui, si: usize, schema: &str, name: &str, acts: &mut
     }
 }
 
+/// Height of the ERD toolbar row.
+const ERD_ROW_H: f32 = 26.0;
+
+/// X11: what the ERD toolbar row shows at one collapse level (both the
+/// diagram and the Design-mode row). Level 0 is the wide row; each level
+/// gives up one more thing, in this order:
+/// 1. the count (`n tables · m relations`, the design's name) moves into ⋯,
+///    the file buttons (Export; Design mode: New, Open, Save, Compare)
+///    keep only their icons and the pickers narrow,
+/// 2. the Columns switch, the N:M / 1:N toggles and Re-layout move into ⋯,
+/// 3. the other labels go (icons only, names in the tooltips),
+/// 4. zoom − / % / + (and undo / redo in Design mode) move into ⋯,
+/// 5. the Diagram | Graph switch and Hops (Design mode: Code and Close)
+///    move into ⋯; the pickers narrow again,
+/// 6. the data-source picker and Export (Design mode: Open and Compare)
+///    move into ⋯;
+///
+/// leaving the schema picker, Design, Fit (New, Save, + Table), ⋯ and the
+/// pane toggle; after that the right group wraps onto a second row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ErdBar {
+    pub count_in_row: bool,
+    pub file_labels: bool,
+    pub extras_in_row: bool,
+    pub labels: bool,
+    pub zoom_in_row: bool,
+    pub mode_in_row: bool,
+    pub rare_in_row: bool,
+    pub source_w: f32,
+    pub schema_w: f32,
+}
+
+impl ErdBar {
+    pub const LEVELS: usize = 7;
+
+    pub fn at(level: usize) -> Self {
+        let (source_w, schema_w) = match level {
+            0 => (150.0, 110.0),
+            1..=4 => (120.0, 90.0),
+            _ => (96.0, 72.0),
+        };
+        Self {
+            count_in_row: level < 1,
+            file_labels: level < 1,
+            extras_in_row: level < 2,
+            labels: level < 3,
+            zoom_in_row: level < 4,
+            mode_in_row: level < 5,
+            rare_in_row: level < 6,
+            source_w,
+            schema_w,
+        }
+    }
+}
+
 fn erd_toolbar(ui: &mut egui::Ui, v: &mut ErdView, targets: &Targets, acts: &mut Vec<ErdAct>) {
     let p = pal(ui);
-    // X3: below this width the less used controls move into "⋯" so Export
-    // and the pane toggle always fit (1280 px window with the explorer).
-    let narrow = ui.available_width() < TOOLBAR_WIDE;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = S1 + 2.0;
-        // W1b: where the diagram points; switching redraws at once.
-        let current = targets
-            .sources
-            .iter()
-            .find(|(id, _)| *id == v.source)
-            .map(|(_, n)| n.clone())
-            .unwrap_or_else(|| v.source.clone());
+    use crate::ui::fit::digits;
+    let sig = egui::Id::unique((
+        (v.design_on, v.mode == Mode::Graph, v.design.is_some()),
+        matches!(v.scope, Scope::Focus { .. }),
+        (
+            digits(v.model.tables.len()),
+            digits(v.model.relations.len()),
+        ),
+        // The zoom label's width class (`80 %` / `100 %`).
+        digits((v.canvas.zoom * 100.0).round().max(0.0) as usize),
+        // The design's name as its length, never its text.
+        v.design
+            .as_ref()
+            .map(|d| (d.doc.name.chars().count(), digits(d.doc.tables.len()))),
+    ))
+    .value();
+    crate::ui::fit::row(
+        ui,
+        egui::Id::unique("erd_toolbar"),
+        sig,
+        ErdBar::LEVELS,
+        ERD_ROW_H,
+        crate::ui::fit::Place::Edge,
+        |ui, side, fit| {
+            let bar = ErdBar::at(fit.level);
+            ui.spacing_mut().item_spacing.x = S1 + 2.0;
+            match side {
+                crate::ui::fit::Side::Left => erd_left(ui, p, v, targets, acts, bar),
+                crate::ui::fit::Side::Right if v.design_on => design_right(ui, p, v, bar),
+                crate::ui::fit::Side::Right => erd_right(ui, p, v, acts, bar),
+                crate::ui::fit::Side::Rest => {}
+            }
+        },
+    );
+}
+
+/// A segment of the toolbar's small switches; true when clicked.
+fn seg(ui: &mut egui::Ui, p: &Palette, on: bool, text: &str, tip: &str) -> bool {
+    let t = RichText::new(text)
+        .size(12.0)
+        .color(if on { p.text } else { p.text_dim });
+    ui.add(
+        egui::Button::new(t)
+            .fill(if on { p.bg } else { Color32::TRANSPARENT })
+            .frame_when_inactive(on)
+            .min_size(vec2(0.0, 22.0)),
+    )
+    .on_hover_text(tip)
+    .clicked()
+}
+
+/// `glyph label` with labels, else the glyph alone.
+fn seg_text(bar: ErdBar, glyph: &str, label: &str) -> String {
+    if bar.labels {
+        format!("{glyph} {label}")
+    } else {
+        glyph.to_owned()
+    }
+}
+
+fn set_mode(v: &mut ErdView, mode: Mode) {
+    if v.mode == mode {
+        return;
+    }
+    v.mode = mode;
+    if mode == Mode::Graph && v.sim.is_none() {
+        v.sim = Some(Sim::new(&v.model));
+    }
+    v.canvas.fit_pending = true;
+}
+
+fn set_hops(v: &mut ErdView, h: usize) {
+    if let Scope::Focus { hops, .. } = &mut v.scope
+        && *hops != h
+    {
+        *hops = h;
+        v.built = 0;
+        v.saved.clear();
+    }
+}
+
+fn set_shown(v: &mut ErdView, s: Shown) {
+    if v.shown != s {
+        v.shown = s;
+        v.relayout(false);
+    }
+}
+
+/// The diagram's count line.
+fn count_text(v: &ErdView) -> String {
+    format!(
+        "{} tables · {} relations",
+        v.model.tables.len(),
+        v.model.relations.len()
+    )
+}
+
+/// The left group: pickers, Design, then the diagram (or Design) tools.
+fn erd_left(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    v: &mut ErdView,
+    targets: &Targets,
+    acts: &mut Vec<ErdAct>,
+    bar: ErdBar,
+) {
+    // W1b: where the diagram points; switching redraws at once.
+    let current = targets
+        .sources
+        .iter()
+        .find(|(id, _)| *id == v.source)
+        .map(|(_, n)| n.clone())
+        .unwrap_or_else(|| v.source.clone());
+    if bar.rare_in_row {
         egui::ComboBox::from_id_salt(("erd_source", v.uid))
             .selected_text(format!("{}  {current}", icon::DATABASE))
-            .width(if narrow { 120.0 } else { 150.0 })
-            .show_ui(ui, |ui| {
-                for (id, name) in &targets.sources {
-                    if ui.selectable_label(*id == v.source, name).clicked() {
-                        acts.push(ErdAct::Source(id.clone()));
-                    }
-                }
-            })
+            .width(bar.source_w)
+            .show_ui(ui, |ui| source_items(ui, &v.source, targets, acts))
             .response
-            .on_hover_text("data source of this diagram");
-        let schema = v.scope.schema().unwrap_or("…").to_owned();
-        egui::ComboBox::from_id_salt(("erd_schema", v.uid))
-            .selected_text(format!("{}  {schema}", icon::FOLDER_SIMPLE))
-            .width(if narrow { 90.0 } else { 110.0 })
-            .show_ui(ui, |ui| {
-                for s in &targets.schemas {
-                    let on = v.scope == Scope::Schema(s.clone());
-                    if ui.selectable_label(on, s).clicked() {
-                        acts.push(ErdAct::Schema(s.clone()));
-                    }
+            .on_hover_text(format!("data source of this diagram: {current}"));
+    }
+    let schema = v.scope.schema().unwrap_or("…").to_owned();
+    egui::ComboBox::from_id_salt(("erd_schema", v.uid))
+        .selected_text(format!("{}  {schema}", icon::FOLDER_SIMPLE))
+        .width(bar.schema_w)
+        .show_ui(ui, |ui| {
+            for s in &targets.schemas {
+                let on = v.scope == Scope::Schema(s.clone());
+                if ui.selectable_label(on, s).clicked() {
+                    acts.push(ErdAct::Schema(s.clone()));
                 }
-            })
-            .response
-            .on_hover_text("schema shown (positions are kept per schema)");
-        w::vsep(ui);
-        let seg = |ui: &mut egui::Ui, on: bool, text: &str, tip: &str| {
-            let t = RichText::new(text)
-                .size(12.0)
-                .color(if on { p.text } else { p.text_dim });
-            ui.add(
-                egui::Button::new(t)
-                    .fill(if on { p.bg } else { Color32::TRANSPARENT })
-                    .frame_when_inactive(on)
-                    .min_size(vec2(0.0, 22.0)),
-            )
-            .on_hover_text(tip)
-            .clicked()
-        };
-        // W3a: Design mode toggle.
-        if seg(
+            }
+        })
+        .response
+        .on_hover_text(format!(
+            "schema shown: {schema} (positions are kept per schema)"
+        ));
+    w::vsep(ui);
+    // W3a: Design mode toggle.
+    if seg(
+        ui,
+        p,
+        v.design_on,
+        &seg_text(bar, icon::PENCIL_RULER, "Design"),
+        "design mode: edit tables, columns and FKs, get the DDL",
+    ) {
+        v.design_on = !v.design_on;
+        v.mode = Mode::Diagram;
+        v.canvas.selected.clear();
+        v.canvas.fit_pending = true;
+    }
+    if v.design_on {
+        design_tools(ui, p, v, targets, acts, bar);
+        return;
+    }
+    if bar.mode_in_row {
+        w::toolbar_group(ui, |ui| {
+            if seg(
+                ui,
+                p,
+                v.mode == Mode::Diagram,
+                &seg_text(bar, icon::GRAPH, "Diagram"),
+                "Diagram: tables with columns",
+            ) {
+                set_mode(v, Mode::Diagram);
+            }
+            if seg(
+                ui,
+                p,
+                v.mode == Mode::Graph,
+                &seg_text(bar, icon::SHARE_NETWORK, "Graph"),
+                "Graph: tables as circles sized by rows, FK edges",
+            ) {
+                set_mode(v, Mode::Graph);
+            }
+        });
+    }
+    if v.mode == Mode::Diagram && bar.extras_in_row {
+        w::toolbar_group(ui, |ui| {
+            ui.label(RichText::new("Columns").size(12.0).color(p.text_faint));
+            for (s, label) in [(Shown::All, "All"), (Shown::Keys, "Keys only")] {
+                if seg(ui, p, v.shown == s, label, "show columns") {
+                    set_shown(v, s);
+                }
+            }
+        });
+        nm_toggles(ui, v, false);
+    }
+    if bar.mode_in_row
+        && let Scope::Focus { hops, .. } = &v.scope
+    {
+        let h = *hops;
+        w::toolbar_group(ui, |ui| {
+            ui.label(RichText::new("Hops").size(12.0).color(p.text_faint));
+            for n in 1..=3 {
+                if seg(
+                    ui,
+                    p,
+                    h == n,
+                    &n.to_string(),
+                    "neighbours this many relations away",
+                ) {
+                    set_hops(v, n);
+                }
+            }
+        });
+    }
+    w::vsep(ui);
+    w::toolbar_group(ui, |ui| {
+        if bar.zoom_in_row {
+            zoom_buttons(ui, v, true);
+        }
+        if tool_btn(
             ui,
-            v.design_on,
-            &format!("{} Design", icon::PENCIL_RULER),
-            "design mode: edit tables, columns and FKs, get the DDL",
-        ) {
-            v.design_on = !v.design_on;
-            v.mode = Mode::Diagram;
-            v.canvas.selected.clear();
+            !bar.labels,
+            true,
+            icon::CORNERS_OUT,
+            "Fit",
+            "fit everything (F)",
+        )
+        .clicked()
+        {
             v.canvas.fit_pending = true;
         }
-        if v.design_on {
-            design_tools(ui, v, targets, acts, narrow);
-            return;
-        }
-        w::toolbar_group(ui, |ui| {
-            if seg(
-                ui,
-                v.mode == Mode::Diagram,
-                &format!("{} Diagram", icon::GRAPH),
-                "tables with columns",
-            ) && v.mode != Mode::Diagram
-            {
-                v.mode = Mode::Diagram;
-                v.canvas.fit_pending = true;
-            }
-            if seg(
-                ui,
-                v.mode == Mode::Graph,
-                &format!("{} Graph", icon::SHARE_NETWORK),
-                "tables as circles sized by rows, FK edges",
-            ) && v.mode != Mode::Graph
-            {
-                v.mode = Mode::Graph;
-                if v.sim.is_none() {
-                    v.sim = Some(Sim::new(&v.model));
-                }
-                v.canvas.fit_pending = true;
-            }
-        });
-        if v.mode == Mode::Diagram && !narrow {
-            w::toolbar_group(ui, |ui| {
-                ui.label(RichText::new("Columns").size(12.0).color(p.text_faint));
-                for (s, label) in [(Shown::All, "All"), (Shown::Keys, "Keys only")] {
-                    if seg(ui, v.shown == s, label, "show columns") && v.shown != s {
-                        v.shown = s;
-                        v.relayout(false);
-                    }
-                }
-            });
-            if !narrow {
-                nm_toggles(ui, v, false);
-            }
-        }
-        if let Scope::Focus { hops, .. } = &mut v.scope {
-            w::toolbar_group(ui, |ui| {
-                ui.label(RichText::new("Hops").size(12.0).color(p.text_faint));
-                let mut h = *hops;
-                for n in 1..=3 {
-                    if seg(
-                        ui,
-                        h == n,
-                        &n.to_string(),
-                        "neighbours this many relations away",
-                    ) {
-                        h = n;
-                    }
-                }
-                if h != *hops {
-                    *hops = h;
-                    v.built = 0;
-                    v.saved.clear();
-                }
-            });
-        }
-        w::vsep(ui);
-        w::toolbar_group(ui, |ui| {
-            if w::icon_button(ui, icon::MAGNIFYING_GLASS_MINUS, "zoom out (-)").clicked() {
-                v.canvas.zoom_by(0.8, None);
-            }
-            let pct = format!("{:.0} %", v.canvas.zoom * 100.0);
-            if ui
-                .add(egui::Button::new(RichText::new(pct).size(12.0)).frame_when_inactive(false))
-                .on_hover_text("actual size (100 %)")
-                .clicked()
-            {
-                v.canvas.reset_zoom();
-            }
-            if w::icon_button(ui, icon::MAGNIFYING_GLASS_PLUS, "zoom in (+)").clicked() {
-                v.canvas.zoom_by(1.25, None);
-            }
-            if w::icon_label_button(ui, true, icon::CORNERS_OUT, "Fit", "fit everything (F)")
-                .clicked()
-            {
-                v.canvas.fit_pending = true;
-            }
-        });
-        if !narrow && relayout_button(ui, v, true) {
-            acts.push(ErdAct::Save);
-        }
-        // X3: everything that does not fit, plus present mode.
-        let r = w::icon_button(
-            ui,
-            icon::DOTS_THREE,
-            "more: columns, N:M, re-layout, present",
-        );
-        egui::Popup::menu(&r)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                if v.mode == Mode::Diagram {
-                    ui.label(RichText::new("Columns").size(FS_SMALL).color(p.text_faint));
-                    for (s, label) in [(Shown::All, "All columns"), (Shown::Keys, "Keys only")] {
-                        if ui.radio(v.shown == s, label).clicked() && v.shown != s {
-                            v.shown = s;
-                            v.relayout(false);
-                        }
-                    }
-                    ui.separator();
-                    if ui
-                        .checkbox(&mut v.collapse_nm, "Collapse N:M junction tables")
-                        .changed()
-                    {
-                        v.built = 0;
-                    }
-                    ui.checkbox(&mut v.canvas.chips, "Cardinality labels (1:N)");
-                    ui.separator();
-                }
-                if relayout_button(ui, v, false) {
-                    acts.push(ErdAct::Save);
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        v.mode == Mode::Diagram,
-                        egui::Button::new(format!("{}  Present", icon::PRESENTATION)),
-                    )
-                    .on_hover_text(crate::keymap::hint(
-                        ui.ctx(),
-                        "full-canvas walk through the tables",
-                        crate::keymap::Cmd::ErdPresent,
-                    ))
-                    .clicked()
-                {
-                    start_present(v);
-                    ui.close();
-                }
+    });
+    if bar.extras_in_row && relayout_button(ui, v, true) {
+        acts.push(ErdAct::Save);
+    }
+    // X3: everything that does not fit, plus present mode.
+    let r = w::icon_button(
+        ui,
+        icon::DOTS_THREE,
+        "more: view, columns, N:M, zoom, re-layout, present",
+    );
+    egui::Popup::menu(&r)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            if !bar.count_in_row {
                 ui.label(
-                    RichText::new("Select two tables to see the path between them.")
+                    RichText::new(count_text(v))
                         .size(FS_SMALL)
                         .color(p.text_faint),
                 );
-            });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            w::icon_toggle(ui, &mut v.side, icon::SIDEBAR_SIMPLE, "details pane");
-            let r = if narrow {
-                w::icon_button(ui, icon::EXPORT, "export: SVG or PNG")
-            } else {
-                w::icon_label_button(ui, true, icon::EXPORT, "Export…", "save as SVG or PNG")
-            };
-            egui::Popup::menu(&r).show(|ui| {
-                if ui.button(format!("{}  SVG", icon::FILE_SVG)).clicked() {
-                    acts.push(ErdAct::Export(false));
+                ui.separator();
+            }
+            if !bar.mode_in_row {
+                ui.label(RichText::new("View").size(FS_SMALL).color(p.text_faint));
+                for (m, label) in [(Mode::Diagram, "Diagram"), (Mode::Graph, "Graph")] {
+                    if ui.radio(v.mode == m, label).clicked() {
+                        set_mode(v, m);
+                    }
                 }
-                if ui.button(format!("{}  PNG (2×)", icon::FILE_PNG)).clicked() {
-                    acts.push(ErdAct::Export(true));
+                if let Scope::Focus { hops, .. } = &v.scope {
+                    let h = *hops;
+                    ui.label(RichText::new("Hops").size(FS_SMALL).color(p.text_faint));
+                    ui.horizontal(|ui| {
+                        for n in 1..=3 {
+                            if ui.radio(h == n, n.to_string()).clicked() {
+                                set_hops(v, n);
+                            }
+                        }
+                    });
                 }
-            });
-            if ui.available_width() > 150.0 {
-                ui.label(
-                    RichText::new(format!(
-                        "{} tables · {} relations",
-                        v.model.tables.len(),
-                        v.model.relations.len()
-                    ))
+                ui.separator();
+            }
+            if v.mode == Mode::Diagram {
+                ui.label(RichText::new("Columns").size(FS_SMALL).color(p.text_faint));
+                for (s, label) in [(Shown::All, "All columns"), (Shown::Keys, "Keys only")] {
+                    if ui.radio(v.shown == s, label).clicked() {
+                        set_shown(v, s);
+                    }
+                }
+                ui.separator();
+                if ui
+                    .checkbox(&mut v.collapse_nm, "Collapse N:M junction tables")
+                    .changed()
+                {
+                    v.built = 0;
+                }
+                ui.checkbox(&mut v.canvas.chips, "Cardinality labels (1:N)");
+                ui.separator();
+            }
+            if !bar.zoom_in_row {
+                ui.horizontal(|ui| zoom_buttons(ui, v, true));
+                ui.separator();
+            }
+            if !bar.rare_in_row {
+                ui.menu_button(format!("{}  Data source", icon::DATABASE), |ui| {
+                    source_items(ui, &v.source, targets, acts);
+                });
+                export_items(ui, acts);
+                ui.separator();
+            }
+            if relayout_button(ui, v, false) {
+                acts.push(ErdAct::Save);
+                ui.close();
+            }
+            if ui
+                .add_enabled(
+                    v.mode == Mode::Diagram,
+                    egui::Button::new(format!("{}  Present", icon::PRESENTATION)),
+                )
+                .on_hover_text(crate::keymap::hint(
+                    ui.ctx(),
+                    "full-canvas walk through the tables",
+                    crate::keymap::Cmd::ErdPresent,
+                ))
+                .clicked()
+            {
+                start_present(v);
+                ui.close();
+            }
+            ui.label(
+                RichText::new("Select two tables to see the path between them.")
                     .size(FS_SMALL)
                     .color(p.text_faint),
-                );
-            }
+            );
         });
-    });
+}
+
+/// Zoom out, the zoom percentage (click = 100 %) when `pct`, zoom in.
+fn zoom_buttons(ui: &mut egui::Ui, v: &mut ErdView, pct: bool) {
+    if w::icon_button(ui, icon::MAGNIFYING_GLASS_MINUS, "zoom out (-)").clicked() {
+        v.canvas.zoom_by(0.8, None);
+    }
+    if pct {
+        let pct = format!("{:.0} %", v.canvas.zoom * 100.0);
+        if ui
+            .add(egui::Button::new(RichText::new(pct).size(12.0)).frame_when_inactive(false))
+            .on_hover_text("actual size (100 %)")
+            .clicked()
+        {
+            v.canvas.reset_zoom();
+        }
+    }
+    if w::icon_button(ui, icon::MAGNIFYING_GLASS_PLUS, "zoom in (+)").clicked() {
+        v.canvas.zoom_by(1.25, None);
+    }
+}
+
+/// The right group of the diagram row: count, Export, the pane toggle.
+fn erd_right(ui: &mut egui::Ui, p: &Palette, v: &mut ErdView, acts: &mut Vec<ErdAct>, bar: ErdBar) {
+    if bar.count_in_row {
+        ui.label(
+            RichText::new(count_text(v))
+                .size(FS_SMALL)
+                .color(p.text_faint),
+        );
+    }
+    if bar.rare_in_row {
+        let r = tool_btn(
+            ui,
+            !bar.file_labels,
+            true,
+            icon::EXPORT,
+            "Export…",
+            "save as SVG or PNG",
+        );
+        egui::Popup::menu(&r).show(|ui| export_items(ui, acts));
+    }
+    w::icon_toggle(ui, &mut v.side, icon::SIDEBAR_SIMPLE, "details pane");
+}
+
+/// The data sources a diagram can point at (the picker, or ⋯).
+fn source_items(ui: &mut egui::Ui, source: &str, targets: &Targets, acts: &mut Vec<ErdAct>) {
+    for (id, name) in &targets.sources {
+        if ui.selectable_label(id == source, name).clicked() {
+            acts.push(ErdAct::Source(id.clone()));
+            ui.close();
+        }
+    }
+}
+
+/// Export as SVG / PNG (the Export button's menu, or ⋯ when it moved).
+fn export_items(ui: &mut egui::Ui, acts: &mut Vec<ErdAct>) {
+    if ui
+        .button(format!("{}  Export SVG…", icon::FILE_SVG))
+        .clicked()
+    {
+        acts.push(ErdAct::Export(false));
+        ui.close();
+    }
+    if ui
+        .button(format!("{}  Export PNG (2×)…", icon::FILE_PNG))
+        .clicked()
+    {
+        acts.push(ErdAct::Export(true));
+        ui.close();
+    }
+}
+
+/// The saved designs of the workspace (the Open button's menu, or ⋯).
+fn open_items(ui: &mut egui::Ui, targets: &Targets, acts: &mut Vec<ErdAct>) {
+    for n in &targets.designs {
+        if ui.button(n).clicked() {
+            acts.push(ErdAct::Design(design::DesignAct::Open(n.clone())));
+            ui.close();
+        }
+    }
+}
+
+/// The right group of the Design-mode row: the design's name, the pane
+/// toggle.
+fn design_right(ui: &mut egui::Ui, p: &Palette, v: &mut ErdView, bar: ErdBar) {
+    if bar.count_in_row
+        && let Some(ds) = &v.design
+    {
+        ui.label(
+            RichText::new(format!("{} · {} tables", ds.doc.name, ds.doc.tables.len()))
+                .size(FS_SMALL)
+                .color(p.text_faint),
+        );
+    }
+    w::icon_toggle(
+        ui,
+        &mut v.side,
+        icon::SIDEBAR_SIMPLE,
+        "details + pending DDL",
+    );
 }
 
 /// X3: an icon + label toolbar button that keeps only its icon when narrow.
@@ -1493,9 +1734,6 @@ fn tool_btn(
         w::icon_label_button(ui, enabled, glyph, label, tip)
     }
 }
-
-/// X3: toolbar width under which controls fold into "⋯".
-const TOOLBAR_WIDE: f32 = 1180.0;
 
 /// Re-layout (toolbar button or menu row); true when positions changed
 /// and should be saved.
@@ -1783,6 +2021,11 @@ impl DBreakApp {
                 if mode == "erd-light" {
                     self.select_theme(ctx, "dbreak-light");
                 }
+                // X11 `narrow-erd`: the Assistant docked beside the diagram
+                // leaves the ERD toolbar a narrow leaf (Fake provider, idle).
+                if mode == "narrow-erd" {
+                    self.show_assistant = true;
+                }
                 self.show_log = false;
                 // W1b: the diagram gets the height; the empty tool window folds.
                 self.tool_collapse = Some(Some(true));
@@ -1906,16 +2149,18 @@ fn nm_toggles(ui: &mut egui::Ui, v: &mut ErdView, design: bool) {
     });
 }
 
-/// W3a: the Design-mode part of the toolbar.
+/// W3a: the Design-mode part of the toolbar's left group (X11: collapses
+/// with the row, see [`ErdBar`]).
 fn design_tools(
     ui: &mut egui::Ui,
+    p: &Palette,
     v: &mut ErdView,
     targets: &Targets,
     acts: &mut Vec<ErdAct>,
-    narrow: bool,
+    bar: ErdBar,
 ) {
     use super::design::DesignAct;
-    let p = pal(ui);
+    let narrow = !bar.file_labels;
     w::vsep(ui);
     let r = tool_btn(
         ui,
@@ -1971,22 +2216,18 @@ fn design_tools(
             }
             ui.data_mut(|d| d.insert_temp(id, name));
         });
-    let r = tool_btn(
-        ui,
-        narrow,
-        !targets.designs.is_empty(),
-        icon::FOLDER_OPEN,
-        "Open",
-        "open a saved design of this workspace",
-    );
-    egui::Popup::menu(&r).show(|ui| {
-        for n in &targets.designs {
-            if ui.button(n).clicked() {
-                acts.push(ErdAct::Design(DesignAct::Open(n.clone())));
-            }
-        }
-    });
-    if v.design.is_some() && !narrow {
+    if bar.rare_in_row {
+        let r = tool_btn(
+            ui,
+            narrow,
+            !targets.designs.is_empty(),
+            icon::FOLDER_OPEN,
+            "Open",
+            "open a saved design of this workspace",
+        );
+        egui::Popup::menu(&r).show(|ui| open_items(ui, targets, acts));
+    }
+    if v.design.is_some() && bar.extras_in_row {
         nm_toggles(ui, v, true);
     }
     let Some(ds) = v.design.as_mut() else {
@@ -2005,11 +2246,9 @@ fn design_tools(
         acts.push(ErdAct::Design(DesignAct::Save));
     }
     let compare_tip = "compare design with a schema: differences + migration script";
-    if if narrow {
-        w::icon_button(ui, icon::GIT_DIFF, compare_tip).clicked()
-    } else {
-        w::icon_label_button(ui, true, icon::GIT_DIFF, "Compare…", compare_tip).clicked()
-    } {
+    if bar.rare_in_row
+        && tool_btn(ui, narrow, true, icon::GIT_DIFF, "Compare…", compare_tip).clicked()
+    {
         acts.push(ErdAct::Design(DesignAct::Compare));
     }
     // X4: the DBML code pane + the file / export overflow.
@@ -2018,22 +2257,119 @@ fn design_tools(
         "DBML code beside the diagram",
         crate::keymap::Cmd::ErdCodePane,
     );
-    let t = RichText::new(format!("{} Code", icon::CODE))
-        .size(12.0)
-        .color(if v.code_on { p.on_accent } else { p.text });
-    if ui
-        .add(
-            egui::Button::new(t)
-                .fill(if v.code_on { p.accent } else { p.bg })
-                .min_size(vec2(0.0, 22.0)),
-        )
-        .on_hover_text(code_tip)
-        .clicked()
-    {
-        acts.push(ErdAct::Design(DesignAct::ToggleCode));
+    if bar.mode_in_row {
+        let t = RichText::new(seg_text(bar, icon::CODE, "Code"))
+            .size(12.0)
+            .color(if v.code_on { p.on_accent } else { p.text });
+        if ui
+            .add(
+                egui::Button::new(t)
+                    .fill(if v.code_on { p.accent } else { p.bg })
+                    .min_size(vec2(0.0, 22.0)),
+            )
+            .on_hover_text(&code_tip)
+            .clicked()
+        {
+            acts.push(ErdAct::Design(DesignAct::ToggleCode));
+        }
     }
-    let r = w::icon_button(ui, icon::DOTS_THREE, "DBML / Mermaid import and export");
+    let r = w::icon_button(
+        ui,
+        icon::DOTS_THREE,
+        "more: DBML / Mermaid import and export, migrations, snapshots, export",
+    );
     egui::Popup::menu(&r).show(|ui| {
+        if !bar.count_in_row {
+            ui.label(
+                RichText::new(format!("{} · {} tables", ds.doc.name, ds.doc.tables.len()))
+                    .size(FS_SMALL)
+                    .color(p.text_faint),
+            );
+            ui.separator();
+        }
+        if !bar.rare_in_row {
+            ui.menu_button(format!("{}  Data source", icon::DATABASE), |ui| {
+                source_items(ui, &v.source, targets, acts);
+            });
+            if targets.designs.is_empty() {
+                ui.add_enabled(
+                    false,
+                    egui::Button::new(format!("{}  Open design", icon::FOLDER_OPEN)),
+                )
+                .on_disabled_hover_text("no saved designs in this workspace");
+            } else {
+                ui.menu_button(format!("{}  Open design", icon::FOLDER_OPEN), |ui| {
+                    open_items(ui, targets, acts);
+                });
+            }
+            if ui
+                .button(format!("{}  Compare…", icon::GIT_DIFF))
+                .on_hover_text(compare_tip)
+                .clicked()
+            {
+                acts.push(ErdAct::Design(DesignAct::Compare));
+                ui.close();
+            }
+            ui.separator();
+        }
+        if !bar.mode_in_row {
+            if ui
+                .selectable_label(v.code_on, format!("{}  DBML code pane", icon::CODE))
+                .on_hover_text(&code_tip)
+                .clicked()
+            {
+                acts.push(ErdAct::Design(DesignAct::ToggleCode));
+                ui.close();
+            }
+            if ui
+                .button(format!("{}  Close design", icon::X))
+                .on_hover_text("close this design (it stays saved)")
+                .clicked()
+            {
+                acts.push(ErdAct::Design(DesignAct::Close));
+                ui.close();
+            }
+            ui.separator();
+        }
+        if !bar.extras_in_row {
+            ui.checkbox(&mut v.collapse_nm, "Collapse N:M junction tables");
+            ui.checkbox(&mut v.canvas.chips, "Cardinality labels (1:N)");
+            ui.separator();
+        }
+        if !bar.zoom_in_row {
+            ui.horizontal(|ui| {
+                if ui
+                    .button(icon::ARROW_U_UP_LEFT)
+                    .on_hover_text(crate::keymap::hint(
+                        ui.ctx(),
+                        "undo",
+                        crate::keymap::Cmd::ErdUndo,
+                    ))
+                    .clicked()
+                {
+                    ds.undo();
+                }
+                if ui
+                    .button(icon::ARROW_U_UP_RIGHT)
+                    .on_hover_text(crate::keymap::hint(
+                        ui.ctx(),
+                        "redo",
+                        crate::keymap::Cmd::ErdRedo,
+                    ))
+                    .clicked()
+                {
+                    ds.redo();
+                }
+                ui.separator();
+                if w::icon_button(ui, icon::MAGNIFYING_GLASS_MINUS, "zoom out (-)").clicked() {
+                    v.canvas.zoom_by(0.8, None);
+                }
+                if w::icon_button(ui, icon::MAGNIFYING_GLASS_PLUS, "zoom in (+)").clicked() {
+                    v.canvas.zoom_by(1.25, None);
+                }
+            });
+            ui.separator();
+        }
         let items: [(&str, &str, DesignAct); 5] = [
             (
                 icon::FILE_ARROW_UP,
@@ -2129,24 +2465,11 @@ fn design_tools(
             });
         }
         ui.separator();
-        if ui
-            .button(format!("{}  Export SVG…", icon::FILE_SVG))
-            .clicked()
-        {
-            acts.push(ErdAct::Export(false));
-            ui.close();
-        }
-        if ui
-            .button(format!("{}  Export PNG (2×)…", icon::FILE_PNG))
-            .clicked()
-        {
-            acts.push(ErdAct::Export(true));
-            ui.close();
-        }
+        export_items(ui, acts);
     });
     w::vsep(ui);
     let armed = ds.placing;
-    let t = RichText::new(format!("{} Table", icon::PLUS))
+    let t = RichText::new(seg_text(bar, icon::PLUS, "Table"))
         .size(12.0)
         .color(if armed { p.on_accent } else { p.text });
     if ui
@@ -2155,7 +2478,7 @@ fn design_tools(
                 .fill(if armed { p.accent } else { p.bg })
                 .min_size(vec2(0.0, 22.0)),
         )
-        .on_hover_text("then click on the canvas to place a table")
+        .on_hover_text("new table: then click on the canvas to place it")
         .clicked()
     {
         ds.placing = !ds.placing;
@@ -2163,60 +2486,73 @@ fn design_tools(
     if ds.placing && ui.input(|i| i.key_pressed(Key::Escape)) {
         ds.placing = false;
     }
+    if bar.zoom_in_row {
+        w::toolbar_group(ui, |ui| {
+            if w::icon_button(
+                ui,
+                icon::ARROW_U_UP_LEFT,
+                &crate::keymap::hint(ui.ctx(), "undo", crate::keymap::Cmd::ErdUndo),
+            )
+            .clicked()
+            {
+                ds.undo();
+            }
+            if w::icon_button(
+                ui,
+                icon::ARROW_U_UP_RIGHT,
+                &crate::keymap::hint(ui.ctx(), "redo", crate::keymap::Cmd::ErdRedo),
+            )
+            .clicked()
+            {
+                ds.redo();
+            }
+        });
+    }
     w::toolbar_group(ui, |ui| {
-        if w::icon_button(
-            ui,
-            icon::ARROW_U_UP_LEFT,
-            &crate::keymap::hint(ui.ctx(), "undo", crate::keymap::Cmd::ErdUndo),
-        )
-        .clicked()
-        {
-            ds.undo();
-        }
-        if w::icon_button(
-            ui,
-            icon::ARROW_U_UP_RIGHT,
-            &crate::keymap::hint(ui.ctx(), "redo", crate::keymap::Cmd::ErdRedo),
-        )
-        .clicked()
-        {
-            ds.redo();
-        }
-    });
-    w::toolbar_group(ui, |ui| {
-        if w::icon_button(ui, icon::MAGNIFYING_GLASS_MINUS, "zoom out (-)").clicked() {
-            v.canvas.zoom_by(0.8, None);
-        }
-        if w::icon_button(ui, icon::MAGNIFYING_GLASS_PLUS, "zoom in (+)").clicked() {
-            v.canvas.zoom_by(1.25, None);
+        if bar.zoom_in_row {
+            zoom_buttons(ui, v, false);
         }
         if w::icon_button(ui, icon::CORNERS_OUT, "fit everything (F)").clicked() {
             v.canvas.fit_pending = true;
         }
     });
-    if w::icon_button(ui, icon::X, "close this design (it stays saved)").clicked() {
+    if bar.mode_in_row
+        && w::icon_button(ui, icon::X, "close this design (it stays saved)").clicked()
+    {
         acts.push(ErdAct::Design(DesignAct::Close));
     }
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        w::icon_toggle(
-            ui,
-            &mut v.side,
-            icon::SIDEBAR_SIMPLE,
-            "details + pending DDL",
-        );
-        if ui.available_width() > 150.0 {
-            ui.label(
-                RichText::new(format!("{} · {} tables", ds.doc.name, ds.doc.tables.len()))
-                    .size(FS_SMALL)
-                    .color(p.text_faint),
-            );
-        }
-    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn erd_bar_gives_up_one_thing_per_level() {
+        let rows: Vec<ErdBar> = (0..ErdBar::LEVELS).map(ErdBar::at).collect();
+        let wide = rows[0];
+        assert!(wide.count_in_row && wide.extras_in_row && wide.labels);
+        assert!(wide.zoom_in_row && wide.mode_in_row);
+        for pair in rows.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            assert!(a != b, "level {a:?} and {b:?} draw the same row");
+            assert!(a.count_in_row >= b.count_in_row);
+            assert!(a.file_labels >= b.file_labels);
+            assert!(a.extras_in_row >= b.extras_in_row);
+            assert!(a.labels >= b.labels);
+            assert!(a.zoom_in_row >= b.zoom_in_row);
+            assert!(a.mode_in_row >= b.mode_in_row);
+            assert!(a.rare_in_row >= b.rare_in_row);
+            assert!(a.source_w >= b.source_w && a.schema_w >= b.schema_w);
+        }
+        // Labels go before anything that is not a label moves into ⋯
+        // except the count and the extras.
+        let b = ErdBar::at(2);
+        assert!(b.labels && b.zoom_in_row && b.mode_in_row);
+        let last = ErdBar::at(ErdBar::LEVELS - 1);
+        assert!(!last.mode_in_row && !last.zoom_in_row && !last.labels);
+        assert!(!last.rare_in_row);
+    }
 
     #[test]
     fn erd_tab_title_names_source_and_schema() {
