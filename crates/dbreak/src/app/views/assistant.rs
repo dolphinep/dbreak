@@ -1141,12 +1141,23 @@ impl DBreakApp {
         match self.ai.provider {
             ProviderKind::Claude => {
                 ui.label(dim("Model"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.ai.claude_model)
-                        .hint_text(w::hint(ai::DEFAULT_CLAUDE_MODEL))
-                        .desired_width(f32::INFINITY),
+                // X14: pick a known model, or type any model id.
+                let at = ai::CLAUDE_MODELS
+                    .iter()
+                    .position(|m| *m == self.ai.claude_model.trim());
+                let width = ui.available_width();
+                w::combo_text(
+                    ui,
+                    "claude_model",
+                    &mut self.ai.claude_model,
+                    ai::CLAUDE_MODELS,
+                    at,
+                    width,
+                    ai::DEFAULT_CLAUDE_MODEL,
                 );
-                ui.label(small("e.g. claude-sonnet-5-5 (default), claude-opus-5-5"));
+                ui.label(small(
+                    "empty = claude-sonnet-5-5 (default); any model id can be typed",
+                ));
                 ui.add_space(S1);
                 ui.label(dim("API key"));
                 ui.horizontal(|ui| {

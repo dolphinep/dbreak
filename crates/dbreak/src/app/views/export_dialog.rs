@@ -52,6 +52,12 @@ pub(super) struct ExportAsk {
     pub downloads: bool,
 }
 
+/// X14: delimiters offered by the CSV delimiter combo (`\t` = tab).
+const DELIMITERS: &[&str] = &[",", ";", "|", "\\t"];
+
+/// X14: NULL spellings offered by the "null as" combo (empty = the hint).
+const NULL_AS: &[&str] = &["NULL", "null", "\\N"];
+
 /// The question in front of a big export: `Export about 1,204,000 rows
 /// (≈ 310 MB)?`.
 pub(super) fn ask_text(a: &ExportAsk) -> String {
@@ -307,11 +313,21 @@ impl DBreakApp {
                             ui.horizontal(|ui| {
                                 if *f == Format::Csv {
                                     ui.label(RichText::new("delimiter").color(p.text_dim));
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut dlg.delimiter)
-                                            .desired_width(28.0)
-                                            .char_limit(2),
+                                    // X14: the usual ones to pick, any one character
+                                    // (or `\t`) to type.
+                                    let at = DELIMITERS.iter().position(|d| *d == dlg.delimiter);
+                                    w::combo_text(
+                                        ui,
+                                        "export_delimiter",
+                                        &mut dlg.delimiter,
+                                        DELIMITERS,
+                                        at,
+                                        58.0,
+                                        ",",
                                     );
+                                    if dlg.delimiter.chars().count() > 2 {
+                                        dlg.delimiter = dlg.delimiter.chars().take(2).collect();
+                                    }
                                 }
                                 if matches!(f, Format::Csv | Format::Tsv | Format::Xlsx) {
                                     ui.checkbox(&mut dlg.opts.header, "header row");
@@ -326,14 +342,19 @@ impl DBreakApp {
                                     Format::Csv | Format::Tsv | Format::Markdown | Format::Xlsx
                                 ) {
                                     ui.label(RichText::new("null as").color(p.text_dim));
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut dlg.opts.null_as)
-                                            .desired_width(70.0)
-                                            .hint_text(w::hint(if *f == Format::Markdown {
-                                                "NULL"
-                                            } else {
-                                                "(empty)"
-                                            })),
+                                    let at = NULL_AS.iter().position(|n| *n == dlg.opts.null_as);
+                                    w::combo_text(
+                                        ui,
+                                        "export_null_as",
+                                        &mut dlg.opts.null_as,
+                                        NULL_AS,
+                                        at,
+                                        96.0,
+                                        if *f == Format::Markdown {
+                                            "NULL"
+                                        } else {
+                                            "(empty)"
+                                        },
                                     );
                                 }
                                 if !f.is_sql() {

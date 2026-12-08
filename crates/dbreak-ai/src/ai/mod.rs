@@ -34,6 +34,15 @@ pub mod openai;
 /// Keychain account of the Anthropic API key (service `dbreak`).
 pub const ANTHROPIC_KEY_ID: &str = "ai-anthropic-api-key";
 pub const DEFAULT_CLAUDE_MODEL: &str = "claude-sonnet-5-5";
+/// X14: the Claude models Settings → AI offers in its model combo (the
+/// default first); any other model id can still be typed.
+pub const CLAUDE_MODELS: &[&str] = &[
+    DEFAULT_CLAUDE_MODEL,
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-fable-5-2",
+    "claude-fable-5-1",
+];
 pub const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
 /// X9 (4): keychain account of the OpenAI-compatible server's key (same
 /// rules as the Anthropic key: never in settings.json).

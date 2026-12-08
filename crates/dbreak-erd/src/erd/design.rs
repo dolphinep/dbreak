@@ -60,56 +60,6 @@ pub enum PType {
 }
 
 impl PType {
-    /// The choices of the type dropdown (parameters at their defaults).
-    pub const MENU: [PType; 20] = [
-        PType::Integer,
-        PType::BigInt,
-        PType::SmallInt,
-        PType::Serial,
-        PType::BigSerial,
-        PType::Numeric(10, 2),
-        PType::Real,
-        PType::Double,
-        PType::Boolean,
-        PType::Text,
-        PType::Varchar(255),
-        PType::Char(2),
-        PType::Date,
-        PType::Time,
-        PType::Timestamp,
-        PType::TimestampTz,
-        PType::Uuid,
-        PType::Json,
-        PType::Bytes,
-        PType::Custom,
-    ];
-
-    /// Short engine-neutral name for the dropdown.
-    pub fn label(self) -> String {
-        match self {
-            PType::Integer => "integer".into(),
-            PType::BigInt => "bigint".into(),
-            PType::SmallInt => "smallint".into(),
-            PType::Serial => "serial".into(),
-            PType::BigSerial => "bigserial".into(),
-            PType::Numeric(p, s) => format!("numeric({p},{s})"),
-            PType::Real => "real".into(),
-            PType::Double => "double".into(),
-            PType::Boolean => "boolean".into(),
-            PType::Text => "text".into(),
-            PType::Varchar(n) => format!("varchar({n})"),
-            PType::Char(n) => format!("char({n})"),
-            PType::Date => "date".into(),
-            PType::Time => "time".into(),
-            PType::Timestamp => "timestamp".into(),
-            PType::TimestampTz => "timestamptz".into(),
-            PType::Uuid => "uuid".into(),
-            PType::Json => "json".into(),
-            PType::Bytes => "bytes".into(),
-            PType::Custom => "custom…".into(),
-        }
-    }
-
     /// The type as `engine` spells it (`Custom` gives an empty string).
     pub fn sql(self, engine: Engine) -> String {
         use Engine::*;

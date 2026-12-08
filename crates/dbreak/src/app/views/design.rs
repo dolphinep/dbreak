@@ -2972,36 +2972,25 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
                     egui::TextEdit::singleline(&mut c.name).id_salt(("col_name", cid)),
                 );
                 field(r, &mut key);
-                ui.push_id((cid, "ty"), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        let mut text = c.type_sql(engine);
-                        let r = ui.add(
-                            egui::TextEdit::singleline(&mut text)
-                                .font(TextStyle::Monospace)
-                                .desired_width(96.0),
-                        );
-                        if field(r, &mut key) {
-                            c.ty = PType::parse(&text);
-                            c.raw = text;
-                        }
-                        egui::ComboBox::from_id_salt("pick")
-                            .selected_text("")
-                            .width(14.0)
-                            .show_ui(ui, |ui| {
-                                for t in PType::MENU {
-                                    if ui.selectable_label(false, t.label()).clicked() {
-                                        if t == PType::Custom {
-                                            c.raw = c.type_sql(engine);
-                                        } else {
-                                            c.raw.clear();
-                                        }
-                                        c.ty = t;
-                                    }
-                                }
-                            });
-                    });
-                });
+                // X14: the engine's common types (erd::pickers), or any
+                // typed type; the current one is highlighted in the list.
+                let mut text = c.type_sql(engine);
+                let at = crate::erd::pickers::type_index(engine, &text);
+                let combo = w::combo_text(
+                    ui,
+                    (cid, "ty"),
+                    &mut text,
+                    crate::erd::pickers::type_menu(engine),
+                    at,
+                    118.0,
+                    "type",
+                );
+                if combo.changed {
+                    c.ty = PType::parse(&text);
+                    c.raw = text;
+                    // One undo step per field: the combo's stable id.
+                    key = Some(combo.popup);
+                }
                 ui.checkbox(&mut c.nullable, "")
                     .on_hover_text("NULL allowed");
                 if ui
