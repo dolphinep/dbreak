@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+# Several pushes in a row only need the newest one checked: cancel the
+# older runs of the same branch (macOS runners queue for a long time).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   # Live database / PTY tests are #[ignore]d and need DBREAK_TEST_* URLs;
