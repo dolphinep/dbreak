@@ -4,6 +4,7 @@
 //! No I/O; the app sends the SQL text and parses the pages it gets back.
 
 use crate::dialect::Dialect;
+use crate::model::ConstraintKind;
 use crate::model::{Engine, Page, TableInfo, TypeKind};
 use crate::text::with_commas;
 use crate::view::{Chip, Op};
@@ -54,7 +55,7 @@ fn columns_from_definition(def: &str) -> Vec<String> {
 pub fn outgoing(t: &TableInfo) -> Vec<FkOut> {
     t.constraints
         .iter()
-        .filter(|k| k.kind == "f")
+        .filter(|k| k.kind == ConstraintKind::Foreign)
         .filter_map(|k| {
             let (ref_schema, ref_table) = k.ref_table.clone()?;
             let columns = if k.columns.is_empty() {
@@ -400,7 +401,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, (cols, (rs, rt), rc))| ConstraintInfo {
                     name: format!("{name}_fk{i}"),
-                    kind: "f".into(),
+                    kind: ConstraintKind::Foreign,
                     definition: String::new(),
                     columns: cols.iter().map(|s| s.to_string()).collect(),
                     ref_table: Some((rs.to_string(), rt.to_string())),
@@ -437,7 +438,7 @@ mod tests {
         // PostgreSQL-style constraint without a column list: from the text.
         t.constraints.push(ConstraintInfo {
             name: "orders_addr_fk".into(),
-            kind: "f".into(),
+            kind: ConstraintKind::Foreign,
             definition: "FOREIGN KEY (shipping_address_id) REFERENCES shop.addresses(id)".into(),
             ref_table: Some(("shop".into(), "addresses".into())),
             ref_columns: vec!["id".into()],

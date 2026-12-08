@@ -15,6 +15,7 @@
 //! DBML file round-trips; v1 files load (the new parts start empty).
 
 use crate::erd::ErdResult;
+use dbreak_core::model::ConstraintKind;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -664,12 +665,16 @@ impl Design {
             let fk_names: BTreeSet<&str> = t
                 .constraints
                 .iter()
-                .filter(|k| k.kind == "f")
+                .filter(|k| k.kind == ConstraintKind::Foreign)
                 .map(|k| k.name.as_str())
                 .collect();
             let mut unique_one: BTreeMap<&str, &str> = BTreeMap::new();
             let mut unique_constraints: BTreeSet<&str> = BTreeSet::new();
-            for k in t.constraints.iter().filter(|k| k.kind == "u") {
+            for k in t
+                .constraints
+                .iter()
+                .filter(|k| k.kind == ConstraintKind::Unique)
+            {
                 unique_constraints.insert(&k.name);
                 if k.columns.len() == 1 {
                     unique_one.insert(&k.columns[0], &k.name);
@@ -684,7 +689,7 @@ impl Design {
                 pk_name: t
                     .constraints
                     .iter()
-                    .find(|k| k.kind == "p")
+                    .find(|k| k.kind == ConstraintKind::Primary)
                     .map(|k| k.name.clone()),
                 ..Default::default()
             };
@@ -741,7 +746,11 @@ impl Design {
             d.tables.push(table);
         }
         for (ti, t) in picked.iter().enumerate() {
-            for k in t.constraints.iter().filter(|k| k.kind == "f") {
+            for k in t
+                .constraints
+                .iter()
+                .filter(|k| k.kind == ConstraintKind::Foreign)
+            {
                 let Some(rt) = &k.ref_table else { continue };
                 let Some(&ref_id) = ids.get(rt) else { continue };
                 let Some(rti) = d.index_of(ref_id) else {
@@ -2159,13 +2168,13 @@ pub(crate) mod tests {
                 constraints: vec![
                     ConstraintInfo {
                         name: "customers_pkey".into(),
-                        kind: "p".into(),
+                        kind: ConstraintKind::Primary,
                         columns: vec!["id".into()],
                         ..Default::default()
                     },
                     ConstraintInfo {
                         name: "customers_email_key".into(),
-                        kind: "u".into(),
+                        kind: ConstraintKind::Unique,
                         columns: vec!["email".into()],
                         ..Default::default()
                     },
@@ -2199,13 +2208,13 @@ pub(crate) mod tests {
                 constraints: vec![
                     ConstraintInfo {
                         name: "orders_pkey".into(),
-                        kind: "p".into(),
+                        kind: ConstraintKind::Primary,
                         columns: vec!["id".into()],
                         ..Default::default()
                     },
                     ConstraintInfo {
                         name: "orders_customer_id_fkey".into(),
-                        kind: "f".into(),
+                        kind: ConstraintKind::Foreign,
                         columns: vec!["customer_id".into()],
                         ref_table: Some(("shop".into(), "customers".into())),
                         ref_columns: vec!["id".into()],
@@ -2621,7 +2630,7 @@ pub(crate) mod tests {
         let mut tables = shop();
         tables[1].constraints.push(ConstraintInfo {
             name: "orders_customer_id_key".into(),
-            kind: "u".into(),
+            kind: ConstraintKind::Unique,
             columns: vec!["customer_id".into()],
             ..Default::default()
         });

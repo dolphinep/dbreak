@@ -1,5 +1,6 @@
 //! Result grid, execution-plan tree and column statistics.
 
+use dbreak_core::model::ConstraintKind;
 use std::cell::RefCell;
 use std::collections::HashSet;
 
@@ -93,7 +94,7 @@ pub(super) enum KeyMark {
 pub(super) fn fk_columns(t: &TableInfo) -> Vec<String> {
     t.constraints
         .iter()
-        .filter(|k| k.kind == "f")
+        .filter(|k| k.kind == ConstraintKind::Foreign)
         .filter_map(|k| {
             let rest = k.definition.strip_prefix("FOREIGN KEY")?.trim_start();
             let inner = rest.strip_prefix('(')?.split(')').next()?;
@@ -2646,7 +2647,7 @@ mod tests {
                 .iter()
                 .map(|(kind, def)| ConstraintInfo {
                     name: "k".into(),
-                    kind: (*kind).into(),
+                    kind: ConstraintKind::from_code(kind),
                     definition: (*def).into(),
                     ..Default::default()
                 })

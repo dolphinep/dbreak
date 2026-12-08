@@ -4,6 +4,7 @@ use crate::erd::compare::{self, Options, SideInfo};
 use crate::erd::design::{FkAction, PType};
 use crate::erd::model::Cardinality;
 use crate::model::TableInfo;
+use dbreak_core::model::ConstraintKind;
 
 fn pg(text: &str) -> (Design, Report) {
     design_from_sql("t", Engine::Postgres, "public", text)
@@ -135,7 +136,7 @@ fn auto_columns_round_trip_through_compare() {
             }],
             constraints: vec![crate::model::ConstraintInfo {
                 name: "t_pkey".into(),
-                kind: "p".into(),
+                kind: ConstraintKind::Primary,
                 columns: vec!["id".into()],
                 ..Default::default()
             }],

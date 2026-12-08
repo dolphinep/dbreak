@@ -7,6 +7,7 @@
 //! line with the match highlighted. Enter / click opens the console at that
 //! line, or the table / column / DDL.
 
+use dbreak_core::model::RoutineKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -205,11 +206,7 @@ impl DBreakApp {
                     path: None,
                 });
             }
-            for r in src
-                .routines
-                .iter()
-                .filter(|r| !matches!(r.kind.as_str(), "TRIGGER" | "SEQUENCE"))
-            {
+            for r in src.routines.iter().filter(|r| r.kind.is_routine()) {
                 docs.push(Doc {
                     target: Target::Object(Obj {
                         source: src.ds.id.clone(),
@@ -219,7 +216,7 @@ impl DBreakApp {
                         columns: Vec::new(),
                     }),
                     title: format!("{} · {}.{}({})", src.ds.name, r.schema, r.name, r.args),
-                    badge: if r.kind == "PROCEDURE" {
+                    badge: if r.kind == RoutineKind::Procedure {
                         "procedure"
                     } else {
                         "function"
@@ -417,14 +414,14 @@ impl DBreakApp {
         si: usize,
         schema: &str,
         name: &str,
-        kind: Option<&str>,
+        kind: Option<&RoutineKind>,
     ) {
         let Some(r) = self.sources[si]
             .routines
             .iter()
             .filter(|r| match kind {
-                Some(k) => r.kind == k,
-                None => !matches!(r.kind.as_str(), "TRIGGER" | "SEQUENCE"),
+                Some(k) => r.kind == *k,
+                None => r.kind.is_routine(),
             })
             .find(|r| r.schema == schema && r.name == name)
             .cloned()
@@ -437,7 +434,7 @@ impl DBreakApp {
         let text = if r.definition.trim().is_empty() {
             format!(
                 "-- {} {}.{}({}): no definition available",
-                r.kind.to_lowercase(),
+                r.kind.name().to_lowercase(),
                 r.schema,
                 r.name,
                 r.args
@@ -450,7 +447,7 @@ impl DBreakApp {
             uid: shell::new_uid(),
             source_id,
             source_name,
-            title: if matches!(r.kind.as_str(), "TRIGGER" | "SEQUENCE") {
+            title: if !r.kind.is_routine() {
                 format!("DDL {name}")
             } else {
                 format!("DDL {name}()")

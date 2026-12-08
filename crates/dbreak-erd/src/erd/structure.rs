@@ -9,6 +9,7 @@ use super::design::{DColumn, DIndex, Design, PType, diff};
 use crate::dialect::Dialect;
 use crate::erd::ErdResult;
 use crate::model::{Engine, TableInfo};
+use dbreak_core::model::ConstraintKind;
 
 /// The edited copy of one table and its CHECK edits.
 #[derive(Debug, Clone)]
@@ -29,7 +30,7 @@ pub struct Structure {
 pub fn live_checks(t: &TableInfo) -> Vec<(String, String)> {
     t.constraints
         .iter()
-        .filter(|k| k.kind == "c")
+        .filter(|k| k.kind == ConstraintKind::Check)
         .map(|k| (k.name.clone(), k.definition.clone()))
         .collect()
 }
@@ -217,7 +218,7 @@ mod tests {
             columns: vec![col("id", "integer", true), col("name", "text", false)],
             constraints: vec![ConstraintInfo {
                 name: "customers_pkey".into(),
-                kind: "p".into(),
+                kind: ConstraintKind::Primary,
                 columns: vec!["id".into()],
                 ..Default::default()
             }],
@@ -242,13 +243,13 @@ mod tests {
             constraints: vec![
                 ConstraintInfo {
                     name: "orders_pkey".into(),
-                    kind: "p".into(),
+                    kind: ConstraintKind::Primary,
                     columns: vec!["id".into()],
                     ..Default::default()
                 },
                 ConstraintInfo {
                     name: "orders_total_check".into(),
-                    kind: "c".into(),
+                    kind: ConstraintKind::Check,
                     definition: "CHECK ((total >= (0)::numeric))".into(),
                     ..Default::default()
                 },

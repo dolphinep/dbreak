@@ -1991,6 +1991,7 @@ fn qualified_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::ConstraintKind;
     use crate::model::{ColumnInfo, ConstraintInfo};
 
     fn col(name: &str, ty: &str) -> ColumnInfo {
@@ -2026,7 +2027,7 @@ mod tests {
     fn fk(t: &mut TableInfo, cols: &[&str], to: &str, ref_cols: &[&str]) {
         t.constraints.push(ConstraintInfo {
             name: format!("{}_{}_fkey", t.name, cols[0]),
-            kind: "f".into(),
+            kind: ConstraintKind::Foreign,
             columns: cols.iter().map(|c| (*c).into()).collect(),
             ref_table: Some(("public".into(), to.into())),
             ref_columns: ref_cols.iter().map(|c| (*c).into()).collect(),

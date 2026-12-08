@@ -4,6 +4,7 @@
 //! known table and column, and what an existing index already covers.
 
 use crate::ai::AiResult;
+use dbreak_core::model::ConstraintKind;
 use serde::{Deserialize, Serialize};
 
 use crate::model::TableInfo;
@@ -166,7 +167,9 @@ pub fn precheck(
             existing.extend(
                 t.constraints
                     .iter()
-                    .filter(|c| c.kind == "p" || c.kind == "u")
+                    .filter(|c| {
+                        c.kind == ConstraintKind::Primary || c.kind == ConstraintKind::Unique
+                    })
                     .map(|c| (c.name.clone(), c.columns.clone())),
             );
             for (name, cols) in &existing {
@@ -221,7 +224,7 @@ mod tests {
             ],
             constraints: vec![ConstraintInfo {
                 name: "orders_pkey".into(),
-                kind: "p".into(),
+                kind: ConstraintKind::Primary,
                 columns: vec!["id".into()],
                 ..Default::default()
             }],

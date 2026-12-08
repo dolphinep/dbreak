@@ -3,6 +3,7 @@
 //! `DBREAK_TEST_MYSQL`.
 #![cfg(feature = "mysql")]
 
+use dbreak_core::model::ConstraintKind;
 use std::thread;
 use std::time::Duration;
 
@@ -111,7 +112,7 @@ fn mysql_live_introspection_paging_and_submit() {
     let fk = child
         .constraints
         .iter()
-        .find(|k| k.kind == "f")
+        .find(|k| k.kind == ConstraintKind::Foreign)
         .expect("fk");
     assert_eq!(fk.columns, vec!["parent_id"]);
     assert_eq!(fk.ref_columns, vec!["id"]);
@@ -126,7 +127,12 @@ fn mysql_live_introspection_paging_and_submit() {
     );
     let parent = tables.iter().find(|t| t.name == "dfz_test_parent").unwrap();
     assert!(parent.columns[0].is_pk && parent.columns[0].identity == "d");
-    assert!(parent.constraints.iter().any(|k| k.kind == "u"));
+    assert!(
+        parent
+            .constraints
+            .iter()
+            .any(|k| k.kind == ConstraintKind::Unique)
+    );
 
     // Table paging: limit 501 → "500+", then the exact end.
     let d = dialect(Engine::Mysql);

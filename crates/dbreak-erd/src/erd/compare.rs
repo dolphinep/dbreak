@@ -1078,6 +1078,7 @@ fn plural(n: usize) -> &'static str {
 mod tests {
     use super::*;
     use crate::model::{ColumnInfo, ConstraintInfo, IndexInfo};
+    use dbreak_core::model::ConstraintKind;
 
     struct C {
         name: String,
@@ -1146,7 +1147,7 @@ mod tests {
         if !pk.is_empty() {
             t.constraints.push(ConstraintInfo {
                 name: format!("{name}_pkey"),
-                kind: "p".into(),
+                kind: ConstraintKind::Primary,
                 columns: pk.clone(),
                 ..Default::default()
             });
@@ -1164,7 +1165,7 @@ mod tests {
     fn fk(t: &mut TableInfo, name: &str, col: &str, to: &str, on_delete: &str) {
         t.constraints.push(ConstraintInfo {
             name: name.into(),
-            kind: "f".into(),
+            kind: ConstraintKind::Foreign,
             columns: vec![col.into()],
             ref_table: Some((t.schema.clone(), to.into())),
             ref_columns: vec!["id".into()],

@@ -4,6 +4,7 @@
 //! worker shape (one session, one request at a time) stays the same.
 //! Introspection reads `sqlite_master` and the `pragma_*` table functions.
 
+use dbreak_core::model::{ConstraintKind, RoutineKind};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -464,7 +465,7 @@ fn load_schema_blocking(conn: &mut Connection) -> DbResult<Vec<TableInfo>> {
                     "pk" => pk_name = Some(iname.clone()),
                     "u" => t.constraints.push(ConstraintInfo {
                         name: iname.clone(),
-                        kind: "u".into(),
+                        kind: ConstraintKind::Unique,
                         definition: format!("UNIQUE ({})", list(&icols)),
                         columns: icols.clone(),
                         ..Default::default()
@@ -484,7 +485,7 @@ fn load_schema_blocking(conn: &mut Connection) -> DbResult<Vec<TableInfo>> {
                     0,
                     ConstraintInfo {
                         name: pk_name.unwrap_or_else(|| format!("{name}_pk")),
-                        kind: "p".into(),
+                        kind: ConstraintKind::Primary,
                         definition: format!("PRIMARY KEY ({})", list(&pk)),
                         columns: pk.clone(),
                         ..Default::default()
@@ -523,7 +524,7 @@ fn load_schema_blocking(conn: &mut Connection) -> DbResult<Vec<TableInfo>> {
                 let refs: Vec<String> = parts.iter().filter_map(|p| p.3.clone()).collect();
                 t.constraints.push(ConstraintInfo {
                     name: format!("fk_{name}_{id}"),
-                    kind: "f".into(),
+                    kind: ConstraintKind::Foreign,
                     definition: String::new(),
                     columns: own,
                     ref_table: Some((schema.clone(), first.1.clone())),
@@ -696,7 +697,7 @@ impl Driver for SqliteDriver {
                 Ok(RoutineInfo {
                     schema: "main".into(),
                     name: r.get(0)?,
-                    kind: "TRIGGER".into(),
+                    kind: RoutineKind::Trigger,
                     args: String::new(),
                     table: r.get(1)?,
                     definition: format!("{};", r.get::<_, String>(2)?),

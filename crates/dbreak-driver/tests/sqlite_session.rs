@@ -2,6 +2,7 @@
 //! `src/driver/sqlite.rs`): in-memory databases, so they always run.
 #![cfg(feature = "sqlite")]
 
+use dbreak_core::model::ConstraintKind;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -83,13 +84,13 @@ fn sqlite_introspection_reads_keys_indexes_and_counts() {
     let pk = child
         .constraints
         .iter()
-        .find(|k| k.kind == "p")
+        .find(|k| k.kind == ConstraintKind::Primary)
         .expect("pk");
     assert_eq!(pk.columns, vec!["a", "b"]);
     let fk = child
         .constraints
         .iter()
-        .find(|k| k.kind == "f")
+        .find(|k| k.kind == ConstraintKind::Foreign)
         .expect("fk");
     assert_eq!(fk.columns, vec!["parent_id"]);
     // `references parent` without columns = the parent's primary key.
@@ -118,7 +119,12 @@ fn sqlite_introspection_reads_keys_indexes_and_counts() {
     let parent = &tables[1];
     assert_eq!(parent.row_estimate, Some(2));
     assert!(parent.columns[0].is_pk && parent.columns[0].has_default);
-    assert!(parent.constraints.iter().any(|k| k.kind == "u"));
+    assert!(
+        parent
+            .constraints
+            .iter()
+            .any(|k| k.kind == ConstraintKind::Unique)
+    );
     assert_eq!(tables[2].kind, "VIEW");
     // The ERD side of this check lives with the ERD acceptance tests
     // (`sqlite_introspection_builds_the_erd_model`).

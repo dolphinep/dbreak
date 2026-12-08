@@ -8,6 +8,7 @@
 //! `Problems` (linter findings of the active console) and `Terminal`.
 
 use crate::keymap as km;
+use dbreak_core::model::RoutineKind;
 use std::collections::HashSet;
 
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke, vec2};
@@ -2005,9 +2006,9 @@ impl DBreakApp {
             for r in self.sources[i]
                 .routines
                 .iter()
-                .filter(|r| !matches!(r.kind.as_str(), "TRIGGER" | "SEQUENCE"))
+                .filter(|r| r.kind.is_routine())
             {
-                let proc = r.kind == "PROCEDURE";
+                let proc = r.kind == RoutineKind::Procedure;
                 v.push((
                     PaletteItem {
                         icon: icon::FUNCTION,

@@ -3,6 +3,7 @@
 //! cursor export, out-of-band cancel. Moved here from `db.rs` in V5 with no
 //! change in behaviour.
 
+use dbreak_core::model::{ConstraintKind, RoutineKind};
 use tokio_postgres::types::Type;
 use tokio_postgres::{Client, NoTls, SimpleQueryMessage};
 
@@ -297,7 +298,7 @@ impl Driver for PgDriver {
                 .map(|r| RoutineInfo {
                     schema: r.get(0),
                     name: r.get(1),
-                    kind: r.get(2),
+                    kind: RoutineKind::from_name(r.get(2)),
                     args: r.get::<_, Option<String>>(3).unwrap_or_default(),
                     definition: r.get::<_, Option<String>>(4).unwrap_or_default(),
                     table: String::new(),
@@ -510,13 +511,13 @@ async fn load_schema(client: &Client) -> DbResult<Vec<TableInfo>> {
     let mut keys: Vec<KeyRef> = Vec::new();
     for r in &cons {
         let oid: u32 = r.get(0);
-        let kind: String = r.get(2);
+        let kind = ConstraintKind::from_code(r.get(2));
         let own: Vec<i16> = r.get::<_, Option<Vec<i16>>>(4).unwrap_or_default();
-        if kind == "p" {
+        if kind == ConstraintKind::Primary {
             pk_cols.insert(oid, own.clone());
         }
         if let Some(i) = index_of(oid, &tables) {
-            let fk = kind == "f";
+            let fk = kind == ConstraintKind::Foreign;
             let action = |k: String| {
                 if fk {
                     k.trim().to_owned()
@@ -596,7 +597,7 @@ async fn load_schema(client: &Client) -> DbResult<Vec<TableInfo>> {
             index_of(ref_oid, &tables).map(|j| (tables[j].schema.clone(), tables[j].name.clone()));
         let k = &mut tables[ti].constraints[ki];
         k.columns = cols;
-        if k.kind == "f" {
+        if k.kind == ConstraintKind::Foreign {
             k.ref_columns = names(ref_oid, &ref_nums);
             k.ref_table = target;
         }
@@ -885,7 +886,7 @@ async fn load_triggers_sequences(client: &Client) -> DbResult<Vec<RoutineInfo>> 
         .map(|r| RoutineInfo {
             schema: r.get(0),
             name: r.get(1),
-            kind: "TRIGGER".into(),
+            kind: RoutineKind::Trigger,
             args: String::new(),
             table: r.get(2),
             definition: format!("{};", r.get::<_, String>(3)),
@@ -915,7 +916,7 @@ async fn load_triggers_sequences(client: &Client) -> DbResult<Vec<RoutineInfo>> 
             ),
             schema,
             name,
-            kind: "SEQUENCE".into(),
+            kind: RoutineKind::Sequence,
             args: String::new(),
             table: String::new(),
         });

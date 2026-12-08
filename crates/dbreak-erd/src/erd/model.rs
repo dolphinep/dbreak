@@ -2,6 +2,7 @@
 //! foreign keys between them as relations with a cardinality. Built from the
 //! introspection model (`db::TableInfo`), pure and cheap (no queries).
 
+use dbreak_core::model::ConstraintKind;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use crate::model::TableInfo;
@@ -55,7 +56,7 @@ pub struct Index {
 #[derive(Debug, Clone, Default)]
 pub struct Constraint {
     pub name: String,
-    pub kind: String,
+    pub kind: ConstraintKind,
     pub definition: String,
 }
 
@@ -162,7 +163,11 @@ impl Model {
             .map(|(i, t)| ((t.schema.clone(), t.name.clone()), i))
             .collect();
         for (from, t) in picked.iter().enumerate() {
-            for k in t.constraints.iter().filter(|k| k.kind == "f") {
+            for k in t
+                .constraints
+                .iter()
+                .filter(|k| k.kind == ConstraintKind::Foreign)
+            {
                 let Some(target) = &k.ref_table else {
                     continue;
                 };
@@ -174,7 +179,7 @@ impl Model {
                 }
                 let own: BTreeSet<&str> = k.columns.iter().map(String::as_str).collect();
                 let unique = t.constraints.iter().any(|u| {
-                    matches!(u.kind.as_str(), "p" | "u")
+                    u.kind.is_key()
                         && u.columns
                             .iter()
                             .map(String::as_str)
@@ -460,7 +465,7 @@ impl Model {
 fn table_of(t: &TableInfo) -> Table {
     let mut unique: BTreeSet<&str> = BTreeSet::new();
     for k in &t.constraints {
-        if matches!(k.kind.as_str(), "p" | "u") && k.columns.len() == 1 {
+        if k.kind.is_key() && k.columns.len() == 1 {
             unique.insert(&k.columns[0]);
         }
     }
@@ -519,7 +524,7 @@ fn table_of(t: &TableInfo) -> Table {
 /// Fake introspection results for tests (here and in the other ERD modules).
 #[cfg(test)]
 pub mod fixture {
-    use crate::model::{ColumnInfo, ConstraintInfo, IndexInfo, TableInfo};
+    use crate::model::{ColumnInfo, ConstraintInfo, ConstraintKind, IndexInfo, TableInfo};
 
     pub fn col(name: &str, ty: &str, nullable: bool, pk: bool) -> ColumnInfo {
         ColumnInfo {
@@ -534,7 +539,7 @@ pub mod fixture {
     pub fn pk(name: &str, cols: &[&str]) -> ConstraintInfo {
         ConstraintInfo {
             name: name.into(),
-            kind: "p".into(),
+            kind: ConstraintKind::Primary,
             definition: format!("PRIMARY KEY ({})", cols.join(", ")),
             columns: cols.iter().map(|c| (*c).into()).collect(),
             ..Default::default()
@@ -543,7 +548,7 @@ pub mod fixture {
 
     pub fn unique(name: &str, cols: &[&str]) -> ConstraintInfo {
         ConstraintInfo {
-            kind: "u".into(),
+            kind: ConstraintKind::Unique,
             definition: format!("UNIQUE ({})", cols.join(", ")),
             ..pk(name, cols)
         }
@@ -559,7 +564,7 @@ pub mod fixture {
     ) -> ConstraintInfo {
         ConstraintInfo {
             name: name.into(),
-            kind: "f".into(),
+            kind: ConstraintKind::Foreign,
             definition: format!(
                 "FOREIGN KEY ({}) REFERENCES {table}({})",
                 cols.join(", "),

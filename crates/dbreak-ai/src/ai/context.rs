@@ -5,6 +5,7 @@
 //!
 //! Never connection details: no host, user or password.
 
+use dbreak_core::model::ConstraintKind;
 use std::collections::BTreeMap;
 
 use crate::model::TableInfo;
@@ -164,7 +165,11 @@ impl Built {
 /// `keys_only`: primary / foreign key columns only, with a count of the rest.
 pub fn table_line(t: &TableInfo, keys_only: bool) -> String {
     let mut fk: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
-    for k in t.constraints.iter().filter(|k| k.kind == "f") {
+    for k in t
+        .constraints
+        .iter()
+        .filter(|k| k.kind == ConstraintKind::Foreign)
+    {
         if let Some((s, n)) = &k.ref_table {
             for (i, c) in k.columns.iter().enumerate() {
                 let rc = k.ref_columns.get(i).map(String::as_str).unwrap_or("?");
@@ -400,7 +405,7 @@ mod tests {
             columns,
             constraints: vec![ConstraintInfo {
                 name: format!("fk_{i}"),
-                kind: "f".into(),
+                kind: ConstraintKind::Foreign,
                 columns: vec!["parent_id".into()],
                 ref_table: Some(("public".into(), "table_0".into())),
                 ref_columns: vec!["id".into()],

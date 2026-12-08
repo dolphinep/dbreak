@@ -2,6 +2,8 @@
 //! session and schema model; consoles bind to one; the prod guard; the
 //! explorer roots; the connection editor.
 
+use dbreak_core::model::ConstraintKind;
+use dbreak_core::model::RoutineKind;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 use std::sync::mpsc::Receiver;
@@ -364,7 +366,7 @@ impl SourceEditor {
 pub(super) enum ExplorerAct {
     /// X6: Show DDL of a routine / trigger / sequence (source, schema,
     /// name, kind).
-    ObjectDdl(usize, String, String, String),
+    ObjectDdl(usize, String, String, RoutineKind),
     /// Source, schema, table, always a new tab (else reuse an open one).
     OpenTable(usize, String, String, bool),
     /// W1a: Truncate… (false) / Drop… (true) through the confirmation dialog.
@@ -2693,13 +2695,15 @@ impl DBreakApp {
                             .id_salt((sid, &key, "keys"))
                             .show(ui, |ui| {
                                 for k in &t.constraints {
-                                    let (g, kind) = match k.kind.as_str() {
-                                        "p" => (icon::KEY, "PK"),
-                                        "f" => (icon::LINK, "FK"),
-                                        "u" => (icon::FINGERPRINT, "UQ"),
-                                        "c" => (icon::CHECK_SQUARE, "CK"),
-                                        _ => (icon::CIRCLE_DASHED, ""),
+                                    let g = match k.kind {
+                                        ConstraintKind::Primary => icon::KEY,
+                                        ConstraintKind::Foreign => icon::LINK,
+                                        ConstraintKind::Unique => icon::FINGERPRINT,
+                                        ConstraintKind::Check => icon::CHECK_SQUARE,
+                                        ConstraintKind::Exclusion => icon::PROHIBIT,
+                                        ConstraintKind::Other(_) => icon::CIRCLE_DASHED,
                                     };
+                                    let kind = k.kind.badge();
                                     ui.horizontal(|ui| {
                                         ui.label(RichText::new(g).color(p.text_dim));
                                         ui.label(&k.name);
@@ -2827,20 +2831,33 @@ impl DBreakApp {
     ) {
         let p = pal(ui);
         let s = &self.sources[si];
-        let groups: [(&str, &[&str], &str); 3] = [
+        type InGroup = fn(&RoutineKind) -> bool;
+        let groups: [(&str, InGroup, &str); 3] = [
             (
                 "routines",
-                &["FUNCTION", "PROCEDURE", "AGGREGATE", "WINDOW"],
+                |k| {
+                    matches!(
+                        k,
+                        RoutineKind::Function
+                            | RoutineKind::Procedure
+                            | RoutineKind::Aggregate
+                            | RoutineKind::Window
+                    )
+                },
                 icon::FUNCTION,
             ),
-            ("sequences", &["SEQUENCE"], icon::LIST_NUMBERS),
-            ("triggers", &["TRIGGER"], icon::LIGHTNING),
+            (
+                "sequences",
+                |k| *k == RoutineKind::Sequence,
+                icon::LIST_NUMBERS,
+            ),
+            ("triggers", |k| *k == RoutineKind::Trigger, icon::LIGHTNING),
         ];
-        for (label, kinds, glyph) in groups {
+        for (label, in_group, glyph) in groups {
             let objs: Vec<&crate::driver::RoutineInfo> = s
                 .routines
                 .iter()
-                .filter(|r| r.schema == schema && kinds.contains(&r.kind.as_str()))
+                .filter(|r| r.schema == schema && in_group(&r.kind))
                 .filter(|r| filter.is_empty() || r.name.to_ascii_lowercase().contains(filter))
                 .collect();
             if objs.is_empty() {
@@ -2857,9 +2874,9 @@ impl DBreakApp {
                             ui.spacing_mut().item_spacing.x = S1 + 2.0;
                             ui.label(RichText::new(glyph).color(p.text_faint));
                             ui.label(RichText::new(&r.name).color(p.text));
-                            let detail = if r.kind == "TRIGGER" {
+                            let detail = if r.kind == RoutineKind::Trigger {
                                 format!("on {}", r.table)
-                            } else if r.kind == "SEQUENCE" {
+                            } else if r.kind == RoutineKind::Sequence {
                                 String::new()
                             } else {
                                 format!("({})", r.args)

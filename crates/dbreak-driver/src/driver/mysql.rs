@@ -6,6 +6,7 @@
 //! the server's own formatting reaches the grid; `:name` parameters bind as
 //! `?` over the binary protocol.
 
+use dbreak_core::model::{ConstraintKind, RoutineKind};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -443,7 +444,7 @@ async fn load_routines(conn: &mut Conn) -> DbResult<Vec<RoutineInfo>> {
             RoutineInfo {
                 schema,
                 name,
-                kind,
+                kind: RoutineKind::from_name(&kind),
                 args,
                 definition,
                 table: String::new(),
@@ -482,7 +483,7 @@ async fn load_triggers(conn: &mut Conn) -> DbResult<Vec<RoutineInfo>> {
             RoutineInfo {
                 schema,
                 name,
-                kind: "TRIGGER".into(),
+                kind: RoutineKind::Trigger,
                 args: String::new(),
                 definition,
                 table,
@@ -651,16 +652,16 @@ async fn load_schema(conn: &mut Conn) -> DbResult<Vec<TableInfo>> {
         };
         match cell_s(r, 3).as_str() {
             "PRIMARY KEY" => {
-                k.kind = "p".into();
+                k.kind = ConstraintKind::Primary;
                 k.definition = format!("PRIMARY KEY ({})", list(&k.columns));
             }
             "UNIQUE" => {
-                k.kind = "u".into();
+                k.kind = ConstraintKind::Unique;
                 k.definition = format!("UNIQUE ({})", list(&k.columns));
             }
             "FOREIGN KEY" => {
                 let (upd, del) = rule_of.get(&key).cloned().unwrap_or_default();
-                k.kind = "f".into();
+                k.kind = ConstraintKind::Foreign;
                 k.on_update = action_code(&upd);
                 k.on_delete = action_code(&del);
                 let target = ref_table
@@ -689,7 +690,7 @@ async fn load_schema(conn: &mut Conn) -> DbResult<Vec<TableInfo>> {
                 k.ref_columns = ref_columns;
             }
             "CHECK" => {
-                k.kind = "c".into();
+                k.kind = ConstraintKind::Check;
                 let clause = check_of
                     .get(&(key.0.clone(), key.2.clone()))
                     .cloned()

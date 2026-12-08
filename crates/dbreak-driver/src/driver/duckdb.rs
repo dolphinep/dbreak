@@ -16,6 +16,8 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use dbreak_core::model::ConstraintKind;
+
 use ::duckdb::core::{LogicalTypeHandle, LogicalTypeId};
 use ::duckdb::types::{ListType, TimeUnit, ValueRef};
 use ::duckdb::{Config, Connection, InterruptHandle, params_from_iter};
@@ -598,12 +600,13 @@ fn load_schema_blocking(conn: &mut Connection) -> DbResult<Vec<TableInfo>> {
         let ty = cell(&r, 2).unwrap_or_default();
         let columns = names_list(cell(&r, 4).as_ref());
         let kind = match ty.as_str() {
-            "PRIMARY KEY" => "p",
-            "FOREIGN KEY" => "f",
-            "UNIQUE" => "u",
-            _ => "c",
+            "PRIMARY KEY" => ConstraintKind::Primary,
+            "FOREIGN KEY" => ConstraintKind::Foreign,
+            "UNIQUE" => ConstraintKind::Unique,
+            _ => ConstraintKind::Check,
         };
-        if kind == "p" {
+        let fk = kind == ConstraintKind::Foreign;
+        if kind == ConstraintKind::Primary {
             for c in tables[ti].columns.iter_mut() {
                 if columns.contains(&c.name) {
                     c.is_pk = true;
@@ -611,28 +614,20 @@ fn load_schema_blocking(conn: &mut Connection) -> DbResult<Vec<TableInfo>> {
                 }
             }
         }
-        let ref_table = if kind == "f" {
+        let ref_table = if fk {
             cell(&r, 5).map(|t| (key.0.clone(), t))
         } else {
             None
         };
         tables[ti].constraints.push(ConstraintInfo {
             name: cell(&r, 7).unwrap_or_default(),
-            kind: kind.into(),
+            kind,
             definition: cell(&r, 3).unwrap_or_default(),
             columns,
             ref_table,
             ref_columns: names_list(cell(&r, 6).as_ref()),
-            on_delete: if kind == "f" {
-                "a".into()
-            } else {
-                String::new()
-            },
-            on_update: if kind == "f" {
-                "a".into()
-            } else {
-                String::new()
-            },
+            on_delete: if fk { "a".into() } else { String::new() },
+            on_update: if fk { "a".into() } else { String::new() },
         });
     }
     for r in text_rows(

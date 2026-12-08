@@ -1909,14 +1909,7 @@ fn side_pane(ui: &mut egui::Ui, v: &mut ErdView, si: usize, acts: &mut Vec<ErdAc
                     format!("Constraints  {}", t.constraints.len()),
                     &mut |ui| {
                         for k in &t.constraints {
-                            let kind = match k.kind.as_str() {
-                                "p" => "PK",
-                                "f" => "FK",
-                                "u" => "UQ",
-                                "c" => "CK",
-                                "x" => "EX",
-                                _ => "",
-                            };
+                            let kind = k.kind.badge();
                             ui.horizontal(|ui| {
                                 ui.label(dim(kind.to_owned()));
                                 ui.label(&k.name);

@@ -103,6 +103,7 @@ fn push_comments(out: &mut String, t: &TableInfo, full: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::ConstraintKind;
     use crate::model::{ColumnInfo, ConstraintInfo, IndexInfo};
 
     fn col(name: &str, ty: &str, nullable: bool, default: Option<&str>) -> ColumnInfo {
@@ -139,13 +140,13 @@ mod tests {
             constraints: vec![
                 ConstraintInfo {
                     name: "orders_pkey".into(),
-                    kind: "p".into(),
+                    kind: ConstraintKind::Primary,
                     definition: "PRIMARY KEY (id)".into(),
                     ..Default::default()
                 },
                 ConstraintInfo {
                     name: "orders_menu_id_fkey".into(),
-                    kind: "f".into(),
+                    kind: ConstraintKind::Foreign,
                     definition: "FOREIGN KEY (menu_id) REFERENCES menu(id)".into(),
                     ..Default::default()
                 },

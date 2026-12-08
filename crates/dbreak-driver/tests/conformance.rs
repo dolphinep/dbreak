@@ -19,6 +19,7 @@
 //! Scratch objects: PostgreSQL schema `x9_conf`, MySQL tables `x9_conf_*`
 //! in the test database; all are dropped again at the end.
 
+use dbreak_core::model::ConstraintKind;
 use std::time::{Duration, Instant};
 
 #[cfg(any(feature = "postgres", feature = "mysql"))]
@@ -385,7 +386,7 @@ fn check(cap: Cap, spec: &EngineSpec, s: &mut Session) -> Result<(), String> {
             let fk = c
                 .constraints
                 .iter()
-                .find(|k| k.kind == "f")
+                .find(|k| k.kind == ConstraintKind::Foreign)
                 .ok_or_else(|| format!("no FK on child: {:?}", c.constraints))?;
             let to = fk.ref_table.clone().unwrap_or_default().1;
             if fk.columns != ["parent_id"] || to != format!("{}parent", spec.table_prefix) {

@@ -203,11 +203,136 @@ pub struct ColumnInfo {
     pub comment: Option<String>,
 }
 
+/// What a constraint is (review S13: one enum instead of catalog letters
+/// compared as strings). Engines map their catalog codes with
+/// [`ConstraintKind::from_code`] (PostgreSQL `pg_constraint.contype`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ConstraintKind {
+    Primary,
+    Foreign,
+    Unique,
+    Check,
+    /// PostgreSQL `EXCLUDE` constraints.
+    Exclusion,
+    /// Anything else, with the engine's code (for example PostgreSQL `t`,
+    /// a constraint trigger); empty when unknown.
+    Other(String),
+}
+
+impl Default for ConstraintKind {
+    fn default() -> Self {
+        Self::Other(String::new())
+    }
+}
+
+impl ConstraintKind {
+    /// From the one-letter catalog code (`p` `f` `u` `c` `x`).
+    pub fn from_code(code: &str) -> Self {
+        match code {
+            "p" => Self::Primary,
+            "f" => Self::Foreign,
+            "u" => Self::Unique,
+            "c" => Self::Check,
+            "x" => Self::Exclusion,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+
+    /// The one-letter catalog code (the engine's own code for `Other`).
+    pub fn code(&self) -> &str {
+        match self {
+            Self::Primary => "p",
+            Self::Foreign => "f",
+            Self::Unique => "u",
+            Self::Check => "c",
+            Self::Exclusion => "x",
+            Self::Other(c) => c,
+        }
+    }
+
+    /// Words for people and the MCP tools (`primary key`, …; `Other` = its code).
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Primary => "primary key",
+            Self::Foreign => "foreign key",
+            Self::Unique => "unique",
+            Self::Check => "check",
+            Self::Exclusion => "exclusion",
+            Self::Other(c) => c,
+        }
+    }
+
+    /// The two-letter badge in the explorer and the ERD side pane (`""` for `Other`).
+    pub fn badge(&self) -> &'static str {
+        match self {
+            Self::Primary => "PK",
+            Self::Foreign => "FK",
+            Self::Unique => "UQ",
+            Self::Check => "CK",
+            Self::Exclusion => "EX",
+            Self::Other(_) => "",
+        }
+    }
+
+    /// A primary key or unique constraint (identifies a row).
+    pub fn is_key(&self) -> bool {
+        matches!(self, Self::Primary | Self::Unique)
+    }
+}
+
+/// What a [`RoutineInfo`] is (review S13).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub enum RoutineKind {
+    #[default]
+    Function,
+    Procedure,
+    Aggregate,
+    Window,
+    /// X6: a trigger (`RoutineInfo.table` = the table it fires on).
+    Trigger,
+    /// X6: a sequence.
+    Sequence,
+    /// Anything else the engine reports, upper-case.
+    Other(String),
+}
+
+impl RoutineKind {
+    /// From the engine's word (`FUNCTION`, `procedure`, …; any case).
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_uppercase().as_str() {
+            "FUNCTION" => Self::Function,
+            "PROCEDURE" => Self::Procedure,
+            "AGGREGATE" => Self::Aggregate,
+            "WINDOW" => Self::Window,
+            "TRIGGER" => Self::Trigger,
+            "SEQUENCE" => Self::Sequence,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+
+    /// The upper-case word (`FUNCTION`, …); also the DDL object type.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Function => "FUNCTION",
+            Self::Procedure => "PROCEDURE",
+            Self::Aggregate => "AGGREGATE",
+            Self::Window => "WINDOW",
+            Self::Trigger => "TRIGGER",
+            Self::Sequence => "SEQUENCE",
+            Self::Other(n) => n,
+        }
+    }
+
+    /// A callable routine (not a trigger or sequence riding along).
+    pub fn is_routine(&self) -> bool {
+        !matches!(self, Self::Trigger | Self::Sequence)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ConstraintInfo {
     pub name: String,
-    /// `p` primary key, `f` foreign key, `u` unique, `c` check, `x` exclusion
-    pub kind: String,
+    pub kind: ConstraintKind,
     pub definition: String,
     /// Constrained columns, in key order (PK, FK, unique).
     pub columns: Vec<String>,
@@ -246,9 +371,8 @@ pub fn fk_action(code: &str) -> &'static str {
 pub struct RoutineInfo {
     pub schema: String,
     pub name: String,
-    /// `FUNCTION`, `PROCEDURE`, `AGGREGATE`, `WINDOW`; X6: also `TRIGGER`
-    /// and `SEQUENCE` (shown in the explorer, Show DDL).
-    pub kind: String,
+    /// X6: triggers and sequences ride along (shown in the explorer, Show DDL).
+    pub kind: RoutineKind,
     /// Argument list as the engine prints it (`p_id integer`).
     pub args: String,
     /// `CREATE … FUNCTION …` text, when the engine gives it.
@@ -388,6 +512,38 @@ impl PageBuilder {
 mod tests {
     use super::*;
     use crate::dialect::dialect;
+
+    /// Review S13: one place maps catalog codes; exclusion constraints get
+    /// the same badge everywhere (the explorer used to drop it).
+    #[test]
+    fn constraint_and_routine_kinds_round_trip() {
+        for code in ["p", "f", "u", "c", "x", "t", ""] {
+            assert_eq!(ConstraintKind::from_code(code).code(), code);
+        }
+        assert_eq!(ConstraintKind::from_code("x"), ConstraintKind::Exclusion);
+        assert_eq!(ConstraintKind::Exclusion.badge(), "EX");
+        assert_eq!(ConstraintKind::Foreign.label(), "foreign key");
+        assert_eq!(ConstraintKind::from_code("t").label(), "t");
+        assert!(ConstraintKind::Primary.is_key() && ConstraintKind::Unique.is_key());
+        assert!(!ConstraintKind::Check.is_key());
+        assert_eq!(
+            ConstraintInfo::default().kind,
+            ConstraintKind::Other(String::new())
+        );
+        for name in [
+            "FUNCTION",
+            "PROCEDURE",
+            "AGGREGATE",
+            "WINDOW",
+            "TRIGGER",
+            "SEQUENCE",
+        ] {
+            assert_eq!(RoutineKind::from_name(name).name(), name);
+        }
+        assert_eq!(RoutineKind::from_name("procedure"), RoutineKind::Procedure);
+        assert!(!RoutineKind::Trigger.is_routine() && !RoutineKind::Sequence.is_routine());
+        assert!(RoutineKind::Function.is_routine());
+    }
 
     fn rows(n: usize) -> Vec<Vec<Option<String>>> {
         (0..n).map(|i| vec![Some(i.to_string())]).collect()

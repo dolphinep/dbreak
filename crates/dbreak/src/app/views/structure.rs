@@ -5,6 +5,7 @@
 //! linter findings, confirmation, `Request::ApplyDdl`. Triggers are listed
 //! with Show DDL.
 
+use dbreak_core::model::RoutineKind;
 use egui::{Margin, RichText};
 
 use super::*;
@@ -230,7 +231,7 @@ impl DBreakApp {
         let triggers: Vec<crate::driver::RoutineInfo> = src
             .routines
             .iter()
-            .filter(|r| r.kind == "TRIGGER" && r.schema == schema && r.table == name)
+            .filter(|r| r.kind == RoutineKind::Trigger && r.schema == schema && r.table == name)
             .cloned()
             .collect();
         let others: Vec<String> = src
@@ -355,7 +356,7 @@ impl DBreakApp {
         let uid = self.consoles[ci].tabs[active].uid;
         self.consoles[ci].tabs[active].structure = Some(v);
         if let Some(t) = out.trigger {
-            self.open_object_ddl(si, schema, &t, Some("TRIGGER"));
+            self.open_object_ddl(si, schema, &t, Some(&RoutineKind::Trigger));
         }
         if let Some(text) = out.copy {
             ui.ctx().copy_text(text);

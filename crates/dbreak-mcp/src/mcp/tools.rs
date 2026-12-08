@@ -378,7 +378,7 @@ fn describe(t: &TableInfo) -> Value {
         })).collect::<Vec<_>>(),
         "constraints": t.constraints.iter().map(|k| json!({
             "name": k.name,
-            "kind": match k.kind.as_str() { "p" => "primary key", "f" => "foreign key", "u" => "unique", "c" => "check", other => other },
+            "kind": k.kind.label(),
             "columns": k.columns,
             "references": k.ref_table.as_ref().map(|(s, n)| format!("{s}.{n}")),
             "ref_columns": k.ref_columns,
@@ -797,6 +797,7 @@ fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<T
 mod tests {
     use super::*;
     use crate::driver::{Column, ColumnInfo, ConstraintInfo};
+    use dbreak_core::model::ConstraintKind;
     use std::sync::Mutex;
 
     /// A fake database that records what it was asked to run.
@@ -820,7 +821,7 @@ mod tests {
                 columns: vec![col("id", "integer", true), col("name", "text", false)],
                 constraints: vec![ConstraintInfo {
                     name: "menu_pkey".into(),
-                    kind: "p".into(),
+                    kind: ConstraintKind::Primary,
                     columns: vec!["id".into()],
                     ..Default::default()
                 }],
@@ -833,7 +834,7 @@ mod tests {
                 columns: vec![col("id", "integer", true), col("menu_id", "integer", false)],
                 constraints: vec![ConstraintInfo {
                     name: "orders_menu_id_fkey".into(),
-                    kind: "f".into(),
+                    kind: ConstraintKind::Foreign,
                     columns: vec!["menu_id".into()],
                     ref_table: Some(("public".into(), "menu".into())),
                     ref_columns: vec!["id".into()],

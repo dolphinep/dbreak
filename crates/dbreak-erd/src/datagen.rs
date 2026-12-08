@@ -958,6 +958,7 @@ pub fn apply_choices(p: &mut GenPlan, map: &BTreeMap<String, String>, today: Nai
 mod tests {
     use super::*;
     use crate::model::{ColumnInfo, ConstraintInfo, TableInfo};
+    use dbreak_core::model::ConstraintKind;
 
     fn col(name: &str, ty: &str, pk: bool, nullable: bool) -> ColumnInfo {
         ColumnInfo {
@@ -991,7 +992,7 @@ mod tests {
             ],
             constraints: vec![ConstraintInfo {
                 name: "customers_pkey".into(),
-                kind: "p".into(),
+                kind: ConstraintKind::Primary,
                 columns: vec!["id".into()],
                 ..Default::default()
             }],
@@ -1015,13 +1016,13 @@ mod tests {
             constraints: vec![
                 ConstraintInfo {
                     name: "orders_pkey".into(),
-                    kind: "p".into(),
+                    kind: ConstraintKind::Primary,
                     columns: vec!["id".into()],
                     ..Default::default()
                 },
                 ConstraintInfo {
                     name: "orders_customer_fk".into(),
-                    kind: "f".into(),
+                    kind: ConstraintKind::Foreign,
                     columns: vec!["customer_id".into()],
                     ref_table: Some(("shop".into(), "customers".into())),
                     ref_columns: vec!["id".into()],
