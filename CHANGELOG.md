@@ -63,6 +63,17 @@ Part B: connect without choosing a database (PostgreSQL, MySQL).
   schema load (`select database()` returned NULL).
 - Demo `server-source` → `docs/screenshots/x12-server-source.png`.
 
+Part C: follow-ups after the owner's test (9 Dec 2026).
+
+- Headless `dbreak --mcp` sees the databases of a server source:
+  `list_sources` marks the server (`"server": true`, `databases` count or
+  `databases_error`) and lists one entry per database (`<server> / <db>`,
+  `id` `<server id>/<db>`, `parent`); every tool takes such a name or id
+  and connects to that database with the server's settings and password,
+  lazily, one session per database for the life of the process. Every
+  entry gains `id` and `server` (no field renamed or removed);
+  `docs/MCP.md` → "Server sources".
+
 ## Review fixes (8 Dec 2026)
 
 Fixes for rows of `docs/REVIEW-FULL.md` (status column there).

@@ -20,6 +20,14 @@ const CELL_CHARS: usize = 500;
 #[derive(Debug, Clone)]
 pub struct SourceInfo {
     pub name: String,
+    /// X12: the source's id in the workspace; a database of a server
+    /// source is `<server id>/<database>`.
+    pub id: String,
+    /// X12: a server source (PostgreSQL / MySQL saved without a database):
+    /// `list_sources` lists its databases after it.
+    pub server: bool,
+    /// X12: a database of a server source: the server's name.
+    pub parent: Option<String>,
     pub engine: &'static str,
     pub database: String,
     /// `prod`, `dev`, … or empty.
@@ -36,6 +44,24 @@ pub struct SourceInfo {
 /// What the tools need from the databases.
 pub trait Db: Send + Sync {
     fn sources(&self) -> Vec<SourceInfo>;
+    /// The source `name` resolves to, with the same matching as every tool
+    /// (exact name first, then ignoring ASCII case). X12: the backend also
+    /// resolves a database of a server source (`<server> / <db>` or
+    /// `<server id>/<db>`) without connecting.
+    fn source_info(&self, name: &str) -> Option<SourceInfo> {
+        let list = self.sources();
+        let i = list
+            .iter()
+            .position(|i| i.name == name)
+            .or_else(|| list.iter().position(|i| i.name.eq_ignore_ascii_case(name)))?;
+        list.into_iter().nth(i)
+    }
+    /// X12: the databases of server source `server`, one entry each
+    /// (`parent` set). Connects to the server; engines and sources that
+    /// are not servers have none.
+    fn databases(&self, _server: &str) -> McpResult<Vec<SourceInfo>> {
+        Ok(Vec::new())
+    }
     fn dialect(&self, source: &str) -> McpResult<&'static dyn Dialect>;
     fn tables(&self, source: &str) -> McpResult<Vec<TableInfo>>;
     /// Run one statement already checked by [`check_read_only`].
@@ -563,19 +589,17 @@ pub fn withhold_shared_rows(tool: &str, mut out: ToolOut) -> ToolOut {
 }
 
 /// The privacy of the source `name` resolves to, with the same matching as
-/// the backend (exact name first, then ignoring ASCII case), so a client
+/// the backend ([`Db::source_info`]: exact name first, then ignoring ASCII
+/// case; X12: a database of a server source has its server's), so a client
 /// cannot reach a source under another spelling without its policy.
-fn source_privacy(list: &[SourceInfo], name: &str) -> Option<AiPrivacy> {
-    list.iter()
-        .find(|i| i.name == name)
-        .or_else(|| list.iter().find(|i| i.name.eq_ignore_ascii_case(name)))
-        .map(|i| i.privacy)
+fn source_privacy(db: &dyn Db, name: &str) -> Option<AiPrivacy> {
+    db.source_info(name).map(|i| i.privacy)
 }
 
 /// The `schema://<source>` resource text, behind the same privacy gate as
 /// the tools (review #4: resources skipped it).
 pub fn schema_resource(db: &dyn Db, source: &str) -> McpResult<String> {
-    privacy_gate(source_privacy(&db.sources(), source))?;
+    privacy_gate(source_privacy(db, source))?;
     let tables = db.tables(source)?;
     Ok(schema_text(source, &tables))
 }
@@ -586,7 +610,7 @@ pub fn call_full(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResul
     let privacy = args
         .get("source")
         .and_then(Value::as_str)
-        .and_then(|s| source_privacy(&db.sources(), s));
+        .and_then(|s| source_privacy(db, s));
     privacy_gate(privacy)?;
     let sql = args.get("sql").and_then(Value::as_str);
     call_inner(db, name, args)
@@ -602,29 +626,70 @@ pub fn call_full(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResul
         })
 }
 
+/// One `list_sources` entry. X12 added `id`, `server` and (databases of a
+/// server source) `parent`; older fields keep their names and meaning.
+fn source_json(s: &SourceInfo) -> Value {
+    let mut v = json!({
+        "name": s.name,
+        "id": s.id,
+        "engine": s.engine,
+        "database": s.database,
+        "group": s.group,
+        "read_only": s.read_only,
+        "access": s.access,
+        "ai_privacy": s.privacy.key(),
+        "server": s.server,
+    });
+    if let Some(p) = &s.parent {
+        v["parent"] = json!(p);
+    }
+    v
+}
+
+/// `list_sources`: every source; X12: a server source is followed by its
+/// databases (`<server> / <db>`, usable as `source` in every tool) and says
+/// how many it has, or why they could not be listed (`databases_error`).
+/// A database listed twice (opened in the app and listed by its server)
+/// appears once.
+fn list_sources(db: &dyn Db) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push = |out: &mut Vec<Value>, v: Value, name: &str| {
+        if seen.insert(name.to_owned()) {
+            out.push(v);
+        }
+    };
+    for s in db.sources() {
+        let mut v = source_json(&s);
+        if !s.server {
+            push(&mut out, v, &s.name);
+            continue;
+        }
+        match db.databases(&s.name) {
+            Ok(children) => {
+                v["databases"] = json!(children.len());
+                push(&mut out, v, &s.name);
+                for c in children {
+                    push(&mut out, source_json(&c), &c.name);
+                }
+            }
+            Err(e) => {
+                v["databases_error"] = json!(e.to_string());
+                push(&mut out, v, &s.name);
+            }
+        }
+    }
+    out
+}
+
 fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<ToolOut> {
     let pretty = |v: Value| serde_json::to_string_pretty(&v).unwrap_or_default();
     match name {
         "list_sources" => {
-            let list = db.sources();
+            let list = list_sources(db);
             let n = list.len();
             Ok(ToolOut::new(
-                pretty(Value::Array(
-                    db.sources()
-                        .into_iter()
-                        .map(|s| {
-                            json!({
-                                "name": s.name,
-                                "engine": s.engine,
-                                "database": s.database,
-                                "group": s.group,
-                                "read_only": s.read_only,
-                                "access": s.access,
-                                "ai_privacy": s.privacy.key(),
-                            })
-                        })
-                        .collect(),
-                )),
+                pretty(Value::Array(list)),
                 plural(n, "source"),
             ))
         }
@@ -755,9 +820,7 @@ fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<T
                 })
                 .unwrap_or_default();
             let info = db
-                .sources()
-                .into_iter()
-                .find(|s| s.name.eq_ignore_ascii_case(source))
+                .source_info(source)
                 .ok_or_else(|| format!("no data source `{source}`"))?;
             let store = db
                 .proposals()
@@ -850,6 +913,9 @@ mod tests {
             vec![
                 SourceInfo {
                     name: "shop".into(),
+                    id: "shop".into(),
+                    server: false,
+                    parent: None,
                     engine: "PostgreSQL",
                     database: "shop".into(),
                     group: "prod".into(),
@@ -860,6 +926,9 @@ mod tests {
                 },
                 SourceInfo {
                     name: "dev".into(),
+                    id: "dev".into(),
+                    server: false,
+                    parent: None,
                     engine: "PostgreSQL",
                     database: "dev".into(),
                     group: "dev".into(),
@@ -870,6 +939,9 @@ mod tests {
                 },
                 SourceInfo {
                     name: "prod".into(),
+                    id: "prod".into(),
+                    server: false,
+                    parent: None,
                     engine: "PostgreSQL",
                     database: "prod".into(),
                     group: "prod".into(),
@@ -880,6 +952,9 @@ mod tests {
                 },
                 SourceInfo {
                     name: "secret".into(),
+                    id: "secret".into(),
+                    server: false,
+                    parent: None,
                     engine: "PostgreSQL",
                     database: "secret".into(),
                     group: "prod".into(),
@@ -1402,5 +1477,96 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// X12: two server sources (one up, one down) and an ordinary source;
+    /// the app has opened `srv / a` as a source of its own.
+    struct Servers;
+
+    fn info(name: &str, server: bool, parent: Option<&str>) -> SourceInfo {
+        SourceInfo {
+            name: name.into(),
+            id: name.replace(" / ", "/"),
+            server,
+            parent: parent.map(str::to_owned),
+            engine: "PostgreSQL",
+            database: String::new(),
+            group: String::new(),
+            read_only: false,
+            access: "full".into(),
+            mode: crate::workspace::AccessMode::Full,
+            privacy: AiPrivacy::SchemaAndSamples,
+        }
+    }
+
+    impl Db for Servers {
+        fn sources(&self) -> Vec<SourceInfo> {
+            vec![
+                info("srv", true, None),
+                info("down", true, None),
+                info("shop", false, None),
+                info("srv / a", false, Some("srv")),
+            ]
+        }
+        fn databases(&self, server: &str) -> McpResult<Vec<SourceInfo>> {
+            match server {
+                "srv" => Ok(vec![
+                    info("srv / a", false, Some("srv")),
+                    info("srv / b", false, Some("srv")),
+                ]),
+                _ => Err("cannot connect: connection refused".into()),
+            }
+        }
+        fn dialect(&self, _s: &str) -> McpResult<&'static dyn Dialect> {
+            Ok(crate::driver::dialect(crate::workspace::Kind::Postgres))
+        }
+        fn tables(&self, _s: &str) -> McpResult<Vec<TableInfo>> {
+            Ok(Vec::new())
+        }
+        fn query(&self, _s: &str, _sql: &str, _limit: usize) -> McpResult<Page> {
+            Err("no rows here".into())
+        }
+    }
+
+    #[test]
+    fn list_sources_lists_the_databases_of_server_sources() {
+        let out = call(&Servers, "list_sources", &Map::new()).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        let names: Vec<&str> = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        // Each database right after its server, once (the app-opened `a`
+        // is not listed twice).
+        assert_eq!(names, ["srv", "srv / a", "srv / b", "down", "shop"]);
+        assert_eq!(v[0]["server"], true);
+        assert_eq!(v[0]["databases"], 2);
+        assert_eq!(v[1]["id"], "srv/a");
+        assert_eq!(v[1]["parent"], "srv");
+        assert_eq!(v[1]["server"], false);
+        assert_eq!(v[3]["server"], true);
+        assert!(
+            v[3]["databases_error"]
+                .as_str()
+                .is_some_and(|e| e.contains("refused")),
+            "{}",
+            v[3]
+        );
+        assert!(v[3].get("databases").is_none());
+        // Older fields keep their names.
+        for key in [
+            "name",
+            "engine",
+            "database",
+            "group",
+            "read_only",
+            "access",
+            "ai_privacy",
+        ] {
+            assert!(v[4].get(key).is_some(), "{key}");
+        }
+        assert!(v[4].get("parent").is_none());
     }
 }

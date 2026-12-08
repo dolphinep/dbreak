@@ -1,6 +1,12 @@
 //! [`Db`] over the real drivers: one read-only session per data source,
 //! opened on first use and kept for the life of the server. Calls are
 //! serialised per server (one statement at a time, like a console).
+//!
+//! X12: a server source (PostgreSQL / MySQL saved without a database) also
+//! answers for each of its databases, `<server> / <db>` or
+//! `<server id>/<db>`: a source of its own made on the fly
+//! ([`DataSource::child`]: every setting and the password of the server)
+//! with its own session, opened lazily and kept like any other.
 
 use super::McpResult;
 use std::collections::HashMap;
@@ -11,7 +17,7 @@ use super::tools::{Db, SourceInfo};
 use crate::driver::{
     self as db, ConnectionInfo, DbHandle, Dialect, Page, Request, Response, RunMode, TableInfo,
 };
-use crate::workspace::{DataSource, Group};
+use crate::workspace::{self as wsp, DataSource, Group};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -82,19 +88,59 @@ impl DbBackend {
         }
     }
 
-    fn source(&self, name: &str) -> McpResult<&Source> {
-        self.sources
+    /// The source `name` names and the saved source it belongs to (itself,
+    /// or for a database of a server source the server, whose password it
+    /// uses): exact name, then ignoring ASCII case, then X12
+    /// `<server> / <db>` / `<server id>/<db>`.
+    fn resolve(&self, name: &str) -> McpResult<(DataSource, &Source)> {
+        if let Some(s) = self.sources.iter().find(|s| s.ds.name == name).or_else(|| {
+            self.sources
+                .iter()
+                .find(|s| s.ds.name.eq_ignore_ascii_case(name))
+        }) {
+            return Ok((s.ds.clone(), s));
+        }
+        if let Some((s, db)) = self
+            .sources
             .iter()
-            .find(|s| s.ds.name == name)
-            .or_else(|| {
-                self.sources
-                    .iter()
-                    .find(|s| s.ds.name.eq_ignore_ascii_case(name))
-            })
-            .ok_or_else(|| {
-                let names: Vec<&str> = self.sources.iter().map(|s| s.ds.name.as_str()).collect();
-                format!("no data source `{name}` (have: {})", names.join(", ")).into()
-            })
+            .find_map(|s| child_database(&s.ds, name).map(|db| (s, db)))
+        {
+            return Ok((s.ds.child(db), s));
+        }
+        let names: Vec<&str> = self.sources.iter().map(|s| s.ds.name.as_str()).collect();
+        Err(format!("no data source `{name}` (have: {})", names.join(", ")).into())
+    }
+
+    /// What MCP clients see of `ds`.
+    fn info(&self, ds: &DataSource) -> SourceInfo {
+        // A database of a server source: made here (`<id>/<db>`), or by the
+        // app, which serves the databases it opened as sources of their own.
+        let parent = wsp::split_child_id(&ds.id).and_then(|(pid, _)| {
+            self.sources
+                .iter()
+                .find(|s| s.ds.id == pid)
+                .map(|s| s.ds.name.clone())
+        });
+        SourceInfo {
+            name: ds.name.clone(),
+            id: ds.id.clone(),
+            server: parent.is_none() && ds.server_level(),
+            parent,
+            engine: ds.kind.label(),
+            database: if ds.kind.networked() {
+                ds.database.clone()
+            } else {
+                crate::workspace::file_label(&ds.path)
+            },
+            group: match ds.group {
+                Group::None => String::new(),
+                g => g.label().to_owned(),
+            },
+            read_only: ds.guarded(),
+            access: ds.access().label().to_owned(),
+            mode: ds.access(),
+            privacy: ds.ai_privacy(),
+        }
     }
 
     /// Run `f` with the (connected) session of `name`.
@@ -103,11 +149,11 @@ impl DbBackend {
         name: &str,
         f: impl FnOnce(&mut Session) -> McpResult<T>,
     ) -> McpResult<T> {
-        let src = self.source(name)?;
+        let (ds, owner) = self.resolve(name)?;
         let mut sessions = self.sessions.lock().map_err(|_| "session lock poisoned")?;
-        if !sessions.contains_key(&src.ds.id) {
+        if !sessions.contains_key(&ds.id) {
             let handle = DbHandle::spawn(|| {});
-            let mut info = ConnectionInfo::from_source(&src.ds, self.password(src));
+            let mut info = ConnectionInfo::from_source(&ds, self.password(owner));
             // MCP never writes: the session itself is read-only.
             info.read_only = true;
             handle.send(Request::Connect(info));
@@ -115,21 +161,21 @@ impl DbBackend {
                 match handle.recv_timeout(CONNECT_TIMEOUT) {
                     Some(Response::Connected(_)) => break,
                     Some(Response::ConnectError(e)) => {
-                        return Err(format!("{}: cannot connect: {e}", src.ds.name).into());
+                        return Err(format!("{}: cannot connect: {e}", ds.name).into());
                     }
                     Some(_) => continue,
-                    None => return Err(format!("{}: connect timed out", src.ds.name).into()),
+                    None => return Err(format!("{}: connect timed out", ds.name).into()),
                 }
             }
             sessions.insert(
-                src.ds.id.clone(),
+                ds.id.clone(),
                 Session {
                     db: handle,
                     tables: None,
                 },
             );
         }
-        let s = sessions.get_mut(&src.ds.id).expect("session just inserted");
+        let s = sessions.get_mut(&ds.id).expect("session just inserted");
         f(s)
     }
 
@@ -146,30 +192,34 @@ impl Db for DbBackend {
     }
 
     fn sources(&self) -> Vec<SourceInfo> {
-        self.sources
-            .iter()
-            .map(|s| SourceInfo {
-                name: s.ds.name.clone(),
-                engine: s.ds.kind.label(),
-                database: if s.ds.kind.networked() {
-                    s.ds.database.clone()
-                } else {
-                    crate::workspace::file_label(&s.ds.path)
-                },
-                group: match s.ds.group {
-                    Group::None => String::new(),
-                    g => g.label().to_owned(),
-                },
-                read_only: s.ds.guarded(),
-                access: s.ds.access().label().to_owned(),
-                mode: s.ds.access(),
-                privacy: s.ds.ai_privacy(),
-            })
-            .collect()
+        self.sources.iter().map(|s| self.info(&s.ds)).collect()
+    }
+
+    fn source_info(&self, name: &str) -> Option<SourceInfo> {
+        self.resolve(name).ok().map(|(ds, _)| self.info(&ds))
+    }
+
+    fn databases(&self, server: &str) -> McpResult<Vec<SourceInfo>> {
+        let (ds, _) = self.resolve(server)?;
+        if !ds.server_level() || wsp::split_child_id(&ds.id).is_some() {
+            return Err(format!("{}: not a server source (it has a database)", ds.name).into());
+        }
+        let list = self.with_session(server, |s| {
+            s.db.send(Request::ListDatabases);
+            loop {
+                match s.db.recv_timeout(QUERY_TIMEOUT) {
+                    Some(Response::Databases(r)) => return r.map_err(Into::into),
+                    Some(Response::Error { message, .. }) => return Err(message.into()),
+                    Some(_) => continue,
+                    None => return Err("listing databases timed out".into()),
+                }
+            }
+        })?;
+        Ok(list.iter().map(|d| self.info(&ds.child(&d.name))).collect())
     }
 
     fn dialect(&self, source: &str) -> McpResult<&'static dyn Dialect> {
-        Ok(db::dialect(self.source(source)?.ds.kind))
+        Ok(db::dialect(self.resolve(source)?.0.kind))
     }
 
     fn tables(&self, source: &str) -> McpResult<Vec<TableInfo>> {
@@ -194,7 +244,7 @@ impl Db for DbBackend {
 
     fn query(&self, source: &str, sql: &str, limit: usize) -> McpResult<Page> {
         let id = self.id();
-        let reassert = self.source(source)?.ds.kind == crate::workspace::Kind::Postgres;
+        let reassert = self.resolve(source)?.0.kind == crate::workspace::Kind::Postgres;
         self.with_session(source, |s| {
             if reassert {
                 // Review #3: a statement can switch the session default off
@@ -259,6 +309,28 @@ impl Db for DbBackend {
     }
 }
 
+/// X12: the database `name` asks for when it names one of server source
+/// `server`: `<server name> / <db>` (the name `list_sources` gives; spaces
+/// around the slash optional, name matched ignoring ASCII case) or
+/// `<server id>/<db>`. `None` when `server` is not a server source or the
+/// name is not one of its databases.
+fn child_database<'a>(server: &DataSource, name: &'a str) -> Option<&'a str> {
+    if !server.server_level() || wsp::split_child_id(&server.id).is_some() {
+        return None;
+    }
+    let rest = strip_prefix_ascii_ci(name, &server.name)
+        .and_then(|r| r.trim_start().strip_prefix('/'))
+        .or_else(|| name.strip_prefix(server.id.as_str())?.strip_prefix('/'))?;
+    Some(rest.trim()).filter(|d| !d.is_empty())
+}
+
+/// `s` without the leading `prefix`, compared ignoring ASCII case.
+fn strip_prefix_ascii_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &s[prefix.len()..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,5 +376,168 @@ mod tests {
         assert_eq!(b.password(&b.sources[2]), "typed");
         assert_eq!(b.password(&b.sources[3]), "");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    fn server(id: &str, name: &str) -> Source {
+        let mut ds = DataSource {
+            id: id.into(),
+            name: name.into(),
+            kind: Kind::Postgres,
+            host: "db.internal".into(),
+            user: "app".into(),
+            database: String::new(),
+            group: Group::Prod,
+            ..Default::default()
+        };
+        ds.ai.privacy = Some(crate::workspace::AiPrivacy::Nothing);
+        Source {
+            ds,
+            password: "server-pw".into(),
+        }
+    }
+
+    #[test]
+    fn a_database_of_a_server_source_resolves_by_name_or_id() {
+        let mut shop = src("ds-2", Kind::Postgres, PasswordMode::Ask, "");
+        shop.ds.name = "shop".into();
+        shop.ds.database = "shop".into();
+        let b = DbBackend::new(vec![server("ds-1", "Main PG"), shop]);
+        for spelling in [
+            "Main PG / sales",
+            "main pg/sales",
+            "Main PG /  sales ",
+            "ds-1/sales",
+        ] {
+            let (ds, owner) = b.resolve(spelling).expect(spelling);
+            assert_eq!(ds.id, "ds-1/sales", "{spelling}");
+            assert_eq!(ds.name, "Main PG / sales", "{spelling}");
+            assert_eq!(ds.database, "sales", "{spelling}");
+            assert_eq!(ds.host, "db.internal");
+            // The server's password, never one of its own.
+            assert_eq!(b.password(owner), "server-pw");
+        }
+        // The server itself and an ordinary source resolve as before.
+        assert_eq!(b.resolve("Main PG").unwrap().0.id, "ds-1");
+        assert_eq!(b.resolve("SHOP").unwrap().0.id, "ds-2");
+        // Not a server (it has a database), no database, other prefixes.
+        for bad in [
+            "shop / other",
+            "ds-2/other",
+            "Main PG /",
+            "Main PG / ",
+            "Main PGX / sales",
+            "ds-11/sales",
+        ] {
+            assert!(b.resolve(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_database_takes_the_policy_of_its_server() {
+        let b = DbBackend::new(vec![server("ds-1", "Main PG")]);
+        let server = b.source_info("Main PG").unwrap();
+        assert!(server.server);
+        assert_eq!(server.parent, None);
+        let child = b.source_info("ds-1/sales").unwrap();
+        assert!(!child.server);
+        assert_eq!(child.name, "Main PG / sales");
+        assert_eq!(child.id, "ds-1/sales");
+        assert_eq!(child.parent.as_deref(), Some("Main PG"));
+        assert_eq!(child.database, "sales");
+        assert_eq!(child.group, "prod");
+        assert!(child.read_only);
+        assert_eq!(child.privacy, crate::workspace::AiPrivacy::Nothing);
+        // The privacy gate sees it too: every tool refuses the database.
+        let err = super::super::tools::call(&b, "list_tables", &{
+            let mut m = serde_json::Map::new();
+            m.insert("source".into(), "Main PG / sales".into());
+            m
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("privacy"), "{err}");
+        // Building the list never connects: only the server is listed.
+        assert_eq!(b.sources().len(), 1);
+    }
+
+    /// A database the app opened (its own source, id `<server>/<db>`) is
+    /// marked with its parent too.
+    #[test]
+    fn an_app_opened_database_names_its_parent() {
+        let srv = server("ds-1", "Main PG");
+        let child = Source {
+            ds: srv.ds.child("sales"),
+            password: "server-pw".into(),
+        };
+        let b = DbBackend::new(vec![srv, child]);
+        let list = b.sources();
+        assert!(list[0].server);
+        assert_eq!(list[1].parent.as_deref(), Some("Main PG"));
+        assert!(!list[1].server);
+        assert!(b.databases("Main PG / sales").is_err(), "not a server");
+    }
+
+    /// Live: `dbreak --mcp` over a PostgreSQL server source lists its
+    /// databases and runs a query in one of them. Read-only.
+    #[test]
+    #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
+    fn pg_live_mcp_server_source_lists_and_queries_databases() {
+        let Some(url) = dbreak_config::env::live_var("TEST_PG") else {
+            return;
+        };
+        live_server_source(&url, Kind::Postgres, "select current_database()");
+    }
+
+    /// Live: the same over MySQL. Read-only.
+    #[test]
+    #[ignore = "needs DBREAK_TEST_MYSQL (demo/mysql.sh)"]
+    fn mysql_live_mcp_server_source_lists_and_queries_databases() {
+        let Some(url) = dbreak_config::env::live_var("TEST_MYSQL") else {
+            return;
+        };
+        live_server_source(&url, Kind::Mysql, "select database()");
+    }
+
+    fn live_server_source(url: &str, kind: Kind, current: &str) {
+        let u = crate::workspace::parse_url(url).expect("test URL");
+        let own = u.database.clone().expect("the test URL names a database");
+        let b = DbBackend::new(vec![Source {
+            ds: DataSource {
+                id: "live-srv".into(),
+                name: "live".into(),
+                kind,
+                host: u.host.unwrap_or_else(|| "127.0.0.1".into()),
+                port: u.port.unwrap_or(kind.default_port()),
+                user: u.user.unwrap_or_default(),
+                database: String::new(),
+                ssl: crate::workspace::SslMode::Disable,
+                ..Default::default()
+            },
+            password: u.password.unwrap_or_default(),
+        }]);
+        let out = super::super::tools::call(&b, "list_sources", &serde_json::Map::new())
+            .expect("list_sources");
+        let v: serde_json::Value = serde_json::from_str(&out).expect("json");
+        let list = v.as_array().expect("array");
+        eprintln!("{out}");
+        assert_eq!(list[0]["server"], true);
+        assert!(list[0]["databases"].as_u64().unwrap_or(0) >= 1);
+        let want = format!("live / {own}");
+        let entry = list
+            .iter()
+            .find(|e| e["name"] == want.as_str())
+            .unwrap_or_else(|| panic!("{want} listed"));
+        assert_eq!(entry["id"], format!("live-srv/{own}"));
+        assert_eq!(entry["parent"], "live");
+        assert_eq!(entry["database"], own.as_str());
+        for source in [want.clone(), format!("live-srv/{own}")] {
+            let page = b.query(&source, current, 1).expect("query");
+            assert_eq!(
+                page.rows.text(0, 0).as_deref(),
+                Some(own.as_str()),
+                "{source}"
+            );
+        }
+        // The database got its own session; the server kept its own.
+        assert_eq!(b.sessions.lock().unwrap().len(), 2);
     }
 }

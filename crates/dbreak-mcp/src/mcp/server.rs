@@ -476,6 +476,9 @@ mod tests {
         fn sources(&self) -> Vec<tools::SourceInfo> {
             vec![tools::SourceInfo {
                 name: "shop".into(),
+                id: "shop".into(),
+                server: false,
+                parent: None,
                 engine: "PostgreSQL",
                 database: "shop".into(),
                 group: "prod".into(),

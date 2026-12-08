@@ -30,7 +30,7 @@ for it too (`ASSISTANT.md`).
 
 | Tool | Read-only hint | What it does |
 |---|---|---|
-| `list_sources` | yes | name, engine, database, group, `read_only`, `access`, `ai_privacy` |
+| `list_sources` | yes | name, `id`, engine, database, group, `read_only`, `access`, `ai_privacy`, `server`; a server source is followed by its databases (X12, below) |
 | `list_tables` | yes | tables and views with row estimates, optional `schema` |
 | `describe_table` | yes | columns, keys, foreign keys, indexes, constraints |
 | `run_query` | yes | ONE read-only statement, up to `limit` rows (default 100, max 1000; sent as written, DBreak stops reading) |
@@ -46,6 +46,40 @@ Review round (7 Dec 2026): on PostgreSQL the backend sets
 `explain` also refuse `set_config`, MySQL `/*! … */` comments, functions
 that read files (`read_text`, `read_csv`, … on DuckDB; `load_file`,
 `pg_read_file`, `lo_import`, …) and DuckDB `FROM 'path'` scans.
+
+## Server sources (X12)
+
+A PostgreSQL / MySQL source saved without a database is a **server
+source**. `list_sources` marks it `"server": true` and follows it with one
+entry per database on the server (the same list the explorer shows:
+PostgreSQL without templates and databases that refuse connections, MySQL
+without `information_schema`, `performance_schema`, `mysql` and `sys`):
+
+```json
+[
+  {"name": "pg16", "id": "ds-1", "engine": "PostgreSQL", "database": "",
+   "server": true, "databases": 2, "group": "dev", "read_only": false,
+   "access": "full", "ai_privacy": "schema_and_samples"},
+  {"name": "pg16 / shop", "id": "ds-1/shop", "engine": "PostgreSQL",
+   "database": "shop", "server": false, "parent": "pg16", "group": "dev",
+   "read_only": false, "access": "full", "ai_privacy": "schema_and_samples"}
+]
+```
+
+* Pass a database's `name` (`pg16 / shop`; spaces around `/` optional,
+  case ignored like every source name) or `id` (`ds-1/shop`) as `source`
+  to any tool. It connects to that database with every setting of the
+  server (host, user, SSH, access mode, AI privacy) and the server's
+  password, read-only, on first use, and keeps that session for the life
+  of the process like any source. The server's own session only lists the
+  databases.
+* Listing connects to the server (each `list_sources` call asks it again).
+  When it cannot, the server entry carries `databases_error` instead of
+  `databases` and the tools still take a database by name.
+* A database the app has opened (in-app HTTP server) is listed once, under
+  its server.
+* `id` and `server` are on every entry, `parent` only on databases; the
+  older fields keep their names and meaning.
 
 ## Proposals: `propose_change` / `get_proposal`
 
