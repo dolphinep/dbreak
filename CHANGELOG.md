@@ -77,6 +77,23 @@ Part C: follow-ups after the owner's test (9 Dec 2026).
   closed when the server lists its databases again (Reload, reconnect):
   its consoles move to the server and Output says "database <db> is gone
   on the server".
+- **Browse…** beside the Database field (PostgreSQL, MySQL): connects with
+  the values in the form (password command, SSH tunnel, the typed or the
+  stored password; the database typed is ignored), lists the server's
+  databases in a small list under the field (a filter box above 8) and
+  fills the field on click. It checks host, port, user, password command
+  and the SSH fields first (inline, the first one focused); a failure is
+  said under the field. Runs in the background with a spinner.
+- A connection URL that does not parse is said under the URL line (red
+  border + message) instead of in the note.
+- A name another source already has (trimmed, any case) is a yellow
+  warning under Name; Save still works.
+- The connection editor's form scrolls when the window is too short for it
+  (URL line and buttons stay); Save / Test scroll to the first failing
+  field.
+- Demo `source-browse` (Edit of the PG* source, database cleared, Browse…
+  against the demo server, read-only) → `docs/screenshots/x12-source-browse.png`;
+  `x12-source-errors.png` re-shot with the URL error and the name warning.
 
 ## Review fixes (8 Dec 2026)
 

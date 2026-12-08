@@ -282,7 +282,8 @@ Demos `source-ssh` (→ `x9-source-ssh.png`, nothing connects) and `duckdb-file`
 `validate` → `Vec<FieldError { field: Field, msg }>` in form order, `Touch` = shown after leaving an edited field or
 after Save / Test (`SourceEditor::check_all` also focuses the first failing field), `shown`); every editor text field goes
 through `editor::field` + `errors_under`; `built()` returns the first error; `database` is never required.
-Demo `source-errors` (→ `x12-source-errors.png`, nothing saved). Editor rows: `editor::label` (top of the row, height from
+Demo `source-errors` (→ `x12-source-errors.png`, nothing saved; X12 C adds a URL error + the duplicate-name warning and
+waits a few frames for the rows to settle). Editor rows: `editor::label` (top of the row, height from
 the last frame) + `editor::cell` for content that can grow (errors, hints) — never a bare `ui.vertical` after a label.
 **X12 (B) server sources:** `DataSource::server_level` (networked + empty `database`), `DataSource::child` / `child_id` /
 `split_child_id` (`<parent>/<db>`); driver `Driver::list_databases` / `current_database`, `Request::ListDatabases` →
@@ -294,6 +295,14 @@ password: keychain, prompt, MCP, Assistant), `tree_name`; `open_database`, `remo
 its own (`set_source_access` goes to the parent) and is removed when the parent's connection changes or it is deleted.
 Live tests `pg_live_server_source_lists_databases`, `mysql_live_server_source_lists_databases`. Demo `server-source`
 (the PG* source with the database cleared, `breakfast` opened, console bound to it → `x12-server-source.png`, read-only).
+**X12 (C):** MCP `DbBackend::resolve` (`<server> / <db>` or `<server id>/<db>` → `DataSource::child`, server's password),
+`Db::source_info` (privacy gate + `propose_change`) / `Db::databases`; `list_sources` adds `id` / `server` / `parent` /
+`databases` | `databases_error` (`docs/MCP.md` → "Server sources"; live `*_live_mcp_server_source_*`). `gone_databases` +
+`close_gone_databases` (a database the server stops listing is closed, consoles to the server). Editor: `browse.rs`
+(Browse… = `driver::list_server_databases` on a thread, `validate::connect_errors` first, popup `Area` under the field),
+`FieldError.severity` (`Severity::Warning` = duplicate name, `yolk`, never blocks; `errors()` = blocking only,
+`problems()` = all), `SourceEditor.url_error`, `taken_names`; the form is in a `ScrollArea`. Demo `source-browse`
+(→ `x12-source-browse.png`, needs the demo PG, read-only).
 Cleanup round (7 Dec): demo `find-in-result` (public.menu, filter `id < 40`, Find in page open → `c1-find-in-result.png`,
 read-only; the shot for the centred single-line inputs).
 **X10 agent CLI providers (`docs/ASSISTANT.md` → "Using your subscription via an agent CLI"):** `ProviderKind::AgentCli`

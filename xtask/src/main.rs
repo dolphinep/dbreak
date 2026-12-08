@@ -281,7 +281,11 @@ const SHOTS: &[Shot] = &[
     s("source-ssh", "x9-source-ssh", PG),
     s("duckdb-file", "x9-duckdb-file", "demo/data (in the repo)"),
     // X12: inline errors in the source editor after Save (nothing saved)
+    // (X12 C: + URL error and duplicate-name warning)
     s("source-errors", "x12-source-errors", PG),
+    // X12 C: Browse… beside Database lists the demo server's databases
+    // (read-only session, nothing saved)
+    s("source-browse", "x12-source-browse", PG),
     // X12: a server source (no database) with its databases, one opened
     // and a console bound to it (read-only)
     s("server-source", "x12-server-source", PG),

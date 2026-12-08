@@ -25,6 +25,8 @@ one release at a time.
   settings, a database file that is not there) once you leave it or click Save / Test.
   Leave the database empty (PostgreSQL, MySQL) to browse every database on the server:
   each one opens as its own node with schemas and tables, settings taken from the server.
+  Browse… beside the Database field lists the server's databases with the values in the
+  form; `dbreak --mcp` lists and reaches them too. A name another source has is a warning.
 - **Open data file:** CSV, TSV, Parquet and JSON files become tables you can query
   (and join) in a console, through an in-memory DuckDB (needs a build with
   `--features duckdb`).

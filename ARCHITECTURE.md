@@ -39,6 +39,9 @@ network.
   server's id, id `<server>/<db>`, `DataSource::child`: every setting of
   the server, never saved) with its own introspection session; everything
   that binds to a source binds to the child by its id.
+  X12 C: the MCP backend resolves `<server> / <db>` (or `<server id>/<db>`)
+  the same way, so headless `dbreak --mcp` makes such a child on demand; a
+  database the server no longer lists is closed when it lists them again.
 * Other background work uses named threads (`logging::spawn`) and an
   `mpsc` channel the UI polls: the assistant (`ai/`), find in files, PNG
   export, connection tests.

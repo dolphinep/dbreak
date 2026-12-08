@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, RichText, Sense};
 
+mod browse;
 mod editor;
 mod password;
 mod ssh;
@@ -288,6 +289,12 @@ pub(super) struct SourceEditor {
     pub path_new: bool,
     /// X12: which fields show their error, and the field to focus.
     pub inline: validate::Inline,
+    /// X12 C: the names of the other sources (a duplicate is a warning).
+    pub taken_names: Vec<String>,
+    /// X12 C: why the URL line did not parse (shown under it).
+    pub url_error: Option<String>,
+    /// X12 C: the Browse… button beside Database.
+    pub browse: browse::Browse,
 }
 
 impl SourceEditor {
@@ -306,6 +313,9 @@ impl SourceEditor {
             cmd_test: CmdTest::Idle,
             path_new: false,
             inline: validate::Inline::default(),
+            taken_names: Vec::new(),
+            url_error: None,
+            browse: browse::Browse::Idle,
             port: draft.port.to_string(),
             ssh_port: ssh.port.to_string(),
             use_ssh: draft.ssh.is_some(),
@@ -320,9 +330,17 @@ impl SourceEditor {
         }
     }
 
-    /// X12: every problem of the draft, in form order.
-    pub(in crate::app) fn errors(&self) -> Vec<FieldError> {
+    /// X12: every problem of the draft (errors and warnings), in form
+    /// order: what the window draws.
+    pub(in crate::app) fn problems(&self) -> Vec<FieldError> {
         validate::validate(self)
+    }
+
+    /// X12: the problems that stop Save / Test connection (no warnings).
+    pub(in crate::app) fn errors(&self) -> Vec<FieldError> {
+        let mut v = self.problems();
+        v.retain(FieldError::is_error);
+        v
     }
 
     /// X12: Save / Test clicked: show every field's error and focus the
@@ -340,6 +358,12 @@ impl SourceEditor {
         if let Some(err) = self.errors().into_iter().next() {
             return Err(err.msg);
         }
+        Ok(self.folded())
+    }
+
+    /// The draft with the port / SSH fields folded in, unchecked (Browse…
+    /// checks only what a connection needs first).
+    fn folded(&self) -> DataSource {
         let mut d = self.draft.clone();
         // X9: the mode is always written once the source is saved.
         let mode = d.access();
@@ -350,7 +374,7 @@ impl SourceEditor {
             d.path = d.path.trim().to_owned();
             d.port = 0;
             d.ssh = None;
-            return Ok(d);
+            return d;
         }
         d.host = d.host.trim().to_owned();
         d.user = d.user.trim().to_owned();
@@ -362,10 +386,10 @@ impl SourceEditor {
             s.port = validate::port(&self.ssh_port).unwrap_or(22);
             s
         });
-        Ok(d)
+        d
     }
 
-    fn apply_url(&mut self) {
+    pub(in crate::app) fn apply_url(&mut self) {
         match wsp::parse_url(&self.url) {
             Ok(u) => {
                 let kind = u.kind.unwrap_or(wsp::Kind::Postgres);
@@ -401,6 +425,7 @@ impl SourceEditor {
                 }
                 // Never keep a URL with a password on screen.
                 self.url.clear();
+                self.url_error = None;
                 self.note = Some((
                     true,
                     if pw {
@@ -410,7 +435,8 @@ impl SourceEditor {
                     },
                 ));
             }
-            Err(e) => self.note = Some((false, e.to_string())),
+            // X12 C: said under the URL line, not in the note.
+            Err(e) => self.url_error = Some(e.to_string()),
         }
     }
 }
@@ -1579,7 +1605,19 @@ impl DBreakApp {
             ..Default::default()
         };
         d.name = String::new();
-        self.dialogs.source_editor = Some(SourceEditor::new(d, None));
+        let mut e = SourceEditor::new(d, None);
+        e.taken_names = self.source_names_except("");
+        self.dialogs.source_editor = Some(e);
+    }
+
+    /// X12 C: the names of the saved / env sources but `id` (databases of
+    /// server sources are not sources of their own).
+    fn source_names_except(&self, id: &str) -> Vec<String> {
+        self.sources
+            .iter()
+            .filter(|s| s.parent.is_none() && s.ds.id != id)
+            .map(|s| s.ds.name.clone())
+            .collect()
     }
 
     pub(super) fn open_editor(&mut self, si: usize) {
@@ -1587,7 +1625,9 @@ impl DBreakApp {
         let si = self.parent_index(si).unwrap_or(si);
         let ds = self.sources[si].ds.clone();
         let id = ds.id.clone();
-        self.dialogs.source_editor = Some(SourceEditor::new(ds, Some(id)));
+        let mut e = SourceEditor::new(ds, Some(id.clone()));
+        e.taken_names = self.source_names_except(&id);
+        self.dialogs.source_editor = Some(e);
     }
 
     pub(super) fn duplicate_source(&mut self, si: usize) {
@@ -1595,6 +1635,7 @@ impl DBreakApp {
         let d = self.sources[si].ds.duplicate(wsp::new_id());
         let pw = self.known_password(si);
         let mut e = SourceEditor::new(d, None);
+        e.taken_names = self.source_names_except("");
         if let Some(pw) = pw {
             e.password = pw;
             e.password_changed = true;
@@ -2552,6 +2593,27 @@ impl DBreakApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_url_that_does_not_parse_is_said_under_the_url_line() {
+        let mut e = SourceEditor::new(DataSource::default(), None);
+        e.url = "postgres://app@db.internal:notaport/shop".into();
+        e.apply_url();
+        assert!(e.url_error.is_some(), "error under the URL");
+        assert!(e.note.is_none(), "not in the note");
+        assert_eq!(
+            e.url, "postgres://app@db.internal:notaport/shop",
+            "kept to fix"
+        );
+        e.url = "postgres://app:pw@db.internal:5433/shop".into();
+        e.apply_url();
+        assert_eq!(e.url_error, None);
+        assert!(e.url.is_empty(), "a URL with a password never stays");
+        assert_eq!(e.draft.host, "db.internal");
+        assert_eq!(e.port, "5433");
+        assert_eq!(e.draft.database, "shop");
+        assert!(e.note.as_ref().is_some_and(|(ok, _)| *ok));
+    }
 
     #[test]
     fn databases_dropped_on_the_server_are_found() {

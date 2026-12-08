@@ -3,6 +3,9 @@
 //! [`Touch`] decides which of them are shown: nothing when the window
 //! opens, a field once the user left it after editing, every field after
 //! the first Save / Save & connect / Test connection click.
+//! X12 C: a problem has a [`Severity`]; a warning (another source has the
+//! same name) shows at once and never blocks Save. Browse… checks only the
+//! fields a connection needs ([`connect_errors`]).
 //!
 //! Pure apart from the file checks, which go through an `exists` function
 //! so the table tests run without a disk.
@@ -32,11 +35,48 @@ pub(in crate::app) enum Field {
     PasswordCommand,
 }
 
+/// How bad a problem is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::app) enum Severity {
+    /// Save / Test connection refuse the draft until it is fixed.
+    Error,
+    /// Said under the field (theme `yolk`), never blocks anything.
+    Warning,
+}
+
 /// One problem of the draft.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(in crate::app) struct FieldError {
     pub field: Field,
     pub msg: String,
+    pub severity: Severity,
+}
+
+impl FieldError {
+    pub fn is_error(&self) -> bool {
+        self.severity == Severity::Error
+    }
+}
+
+/// The fields a connection needs (Browse… checks only these).
+const CONNECT_FIELDS: [Field; 8] = [
+    Field::Host,
+    Field::Port,
+    Field::User,
+    Field::PasswordCommand,
+    Field::SshHost,
+    Field::SshUser,
+    Field::SshPort,
+    Field::SshKey,
+];
+
+/// X12 C: the errors that stop a connection to the server (Browse…): host,
+/// port, user, password command and the SSH tunnel; not the name or the
+/// database.
+pub(in crate::app) fn connect_errors(errs: &[FieldError]) -> Vec<&FieldError> {
+    errs.iter()
+        .filter(|e| e.is_error() && CONNECT_FIELDS.contains(&e.field))
+        .collect()
 }
 
 /// A TCP port: a number from 1 to 65535 (spaces around it are fine).
@@ -52,11 +92,29 @@ pub(in crate::app) fn validate(e: &SourceEditor) -> Vec<FieldError> {
 /// [`validate`] with the file check passed in (tests).
 pub(super) fn validate_with(e: &SourceEditor, exists: &dyn Fn(&Path) -> bool) -> Vec<FieldError> {
     let mut out = Vec::new();
-    let mut err = |field: Field, msg: String| out.push(FieldError { field, msg });
+    let mut add = |field: Field, msg: String, severity: Severity| {
+        out.push(FieldError {
+            field,
+            msg,
+            severity,
+        })
+    };
     let d = &e.draft;
-    if d.name.trim().is_empty() {
-        err(Field::Name, "give the data source a name".into());
+    let name = d.name.trim();
+    if name.is_empty() {
+        add(
+            Field::Name,
+            "give the data source a name".into(),
+            Severity::Error,
+        );
+    } else if name_taken(&e.taken_names, name) {
+        add(
+            Field::Name,
+            format!("another source is called {name}"),
+            Severity::Warning,
+        );
     }
+    let mut err = |field: Field, msg: String| add(field, msg, Severity::Error);
     if d.kind.networked() {
         if d.host.trim().is_empty() {
             err(
@@ -122,6 +180,14 @@ pub(super) fn validate_with(e: &SourceEditor, exists: &dyn Fn(&Path) -> bool) ->
     out
 }
 
+/// X12 C: `name` is already used by one of `taken` (the other sources),
+/// trimmed and ignoring case (Unicode lower case, so Thai and accented
+/// names compare too).
+fn name_taken(taken: &[String], name: &str) -> bool {
+    let want = name.trim().to_lowercase();
+    taken.iter().any(|t| t.trim().to_lowercase() == want)
+}
+
 /// The SSH tunnel rows (only when the tunnel is on).
 fn ssh_errors(
     e: &SourceEditor,
@@ -183,6 +249,12 @@ impl Touch {
         self.all = true;
     }
 
+    /// X12 C: show `f` from now on (Browse… with a field a connection
+    /// needs left wrong).
+    pub fn reveal(&mut self, f: Field) {
+        self.left.insert(f);
+    }
+
     pub fn shows(&self, f: Field) -> bool {
         self.all || self.left.contains(&f)
     }
@@ -197,16 +269,15 @@ pub(in crate::app) struct Inline {
     pub focus: Option<Field>,
 }
 
-/// The message to draw under `f`, if any.
+/// The problem to draw under `f`, if any: an error once the field shows
+/// ([`Touch`]), a warning at once.
 pub(in crate::app) fn shown<'a>(
     errs: &'a [FieldError],
     touch: &Touch,
     f: Field,
-) -> Option<&'a str> {
-    if !touch.shows(f) {
-        return None;
-    }
-    errs.iter().find(|e| e.field == f).map(|e| e.msg.as_str())
+) -> Option<&'a FieldError> {
+    errs.iter()
+        .find(|e| e.field == f && (!e.is_error() || touch.shows(f)))
 }
 
 #[cfg(test)]
@@ -251,8 +322,13 @@ mod tests {
         SourceEditor::new(ds, None)
     }
 
+    /// The fields with an error (warnings left out).
     fn fields(e: &SourceEditor) -> Vec<Field> {
-        validate_with(e, &on_disk).iter().map(|x| x.field).collect()
+        validate_with(e, &on_disk)
+            .iter()
+            .filter(|x| x.is_error())
+            .map(|x| x.field)
+            .collect()
     }
 
     #[test]
@@ -427,39 +503,104 @@ mod tests {
         );
     }
 
+    fn msg<'a>(errs: &'a [FieldError], t: &Touch, f: Field) -> Option<&'a str> {
+        shown(errs, t, f).map(|e| e.msg.as_str())
+    }
+
     #[test]
     fn nothing_shows_until_a_field_is_left_after_editing() {
         let errs = vec![
             FieldError {
                 field: Field::Host,
                 msg: "host".into(),
+                severity: Severity::Error,
             },
             FieldError {
                 field: Field::User,
                 msg: "user".into(),
+                severity: Severity::Error,
             },
         ];
         let mut t = Touch::default();
-        assert_eq!(shown(&errs, &t, Field::Host), None, "fresh dialog");
+        assert_eq!(msg(&errs, &t, Field::Host), None, "fresh dialog");
         // Tabbing through without typing shows nothing.
         t.left(Field::Host);
-        assert_eq!(shown(&errs, &t, Field::Host), None);
+        assert_eq!(msg(&errs, &t, Field::Host), None);
         // Typing alone is not enough: wait until the field is left.
         t.changed(Field::Host);
-        assert_eq!(shown(&errs, &t, Field::Host), None);
+        assert_eq!(msg(&errs, &t, Field::Host), None);
         t.left(Field::Host);
-        assert_eq!(shown(&errs, &t, Field::Host), Some("host"));
-        assert_eq!(
-            shown(&errs, &t, Field::User),
-            None,
-            "other fields stay quiet"
-        );
+        assert_eq!(msg(&errs, &t, Field::Host), Some("host"));
+        assert_eq!(msg(&errs, &t, Field::User), None, "other fields stay quiet");
         // A field without an error shows nothing even when touched.
         t.changed(Field::Name);
         t.left(Field::Name);
-        assert_eq!(shown(&errs, &t, Field::Name), None);
+        assert_eq!(msg(&errs, &t, Field::Name), None);
         // Save / Test shows them all.
         t.all();
-        assert_eq!(shown(&errs, &t, Field::User), Some("user"));
+        assert_eq!(msg(&errs, &t, Field::User), Some("user"));
+    }
+
+    #[test]
+    fn a_name_another_source_has_is_a_warning_only() {
+        for k in [Kind::Postgres, Kind::Mysql, Kind::Sqlite, Kind::Duckdb] {
+            let mut e = if k.networked() { net(k) } else { file(k, FILE) };
+            e.taken_names = vec!["dev".into(), " Shop ".into()];
+            let all = validate_with(&e, &on_disk);
+            assert_eq!(all.len(), 1, "{k:?}: {all:?}");
+            assert_eq!(all[0].field, Field::Name);
+            assert_eq!(all[0].severity, Severity::Warning);
+            assert_eq!(all[0].msg, "another source is called shop");
+            // Never blocks: no error for Save / Test.
+            assert_eq!(fields(&e), [], "{k:?}");
+            // Shown at once, before the field was touched.
+            assert_eq!(
+                msg(&all, &Touch::default(), Field::Name),
+                Some("another source is called shop")
+            );
+        }
+        // Case and spaces do not matter; Unicode lower case too.
+        let mut e = net(Kind::Postgres);
+        e.taken_names = vec!["ร้านกาแฟ Ä".into()];
+        e.draft.name = "  ร้านกาแฟ ä ".into();
+        assert_eq!(validate_with(&e, &on_disk).len(), 1);
+        // A different name, or no name at all (that is an error, not both).
+        e.draft.name = "ร้านกาแฟ 2".into();
+        assert_eq!(validate_with(&e, &on_disk), []);
+        e.draft.name = " ".into();
+        let all = validate_with(&e, &on_disk);
+        assert_eq!(all.len(), 1);
+        assert!(all[0].is_error());
+    }
+
+    #[test]
+    fn browse_checks_only_what_a_connection_needs() {
+        let mut e = net(Kind::Postgres);
+        e.draft.name.clear();
+        e.draft.database.clear();
+        let all = validate_with(&e, &on_disk);
+        assert!(
+            connect_errors(&all).is_empty(),
+            "no name is fine for Browse…"
+        );
+        e.draft.host.clear();
+        e.port = "0".into();
+        e.use_ssh = true;
+        e.ssh.mode = SshMode::Builtin;
+        e.ssh.host = "bastion".into();
+        e.ssh.user.clear();
+        let all = validate_with(&e, &on_disk);
+        let got: Vec<Field> = connect_errors(&all).iter().map(|x| x.field).collect();
+        assert_eq!(got, [Field::Host, Field::Port, Field::SshUser]);
+        // Browse… reveals them without touching the rest.
+        let mut t = Touch::default();
+        for f in &got {
+            t.reveal(*f);
+        }
+        assert_eq!(
+            msg(&all, &t, Field::Host),
+            Some("type the host (localhost for this machine)")
+        );
+        assert_eq!(msg(&all, &t, Field::Name), None);
     }
 }

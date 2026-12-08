@@ -95,14 +95,7 @@ impl DBreakApp {
                 return;
             }
         };
-        let pw = if e.password_changed {
-            e.password.clone()
-        } else {
-            let id = e.editing.clone().unwrap_or_default();
-            self.src_index(&id)
-                .and_then(|si| self.known_password(si))
-                .unwrap_or_default()
-        };
+        let pw = self.editor_password();
         let mut info = ConnectionInfo::from_source(&ds, pw);
         info.read_only = true;
         let (tx, rx) = std::sync::mpsc::channel();

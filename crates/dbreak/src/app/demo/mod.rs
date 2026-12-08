@@ -92,6 +92,7 @@ pub(super) const MODES: &[&str] = &[
     "settings-security",
     "sort",
     "source-command",
+    "source-browse",
     "source-errors",
     "source-new",
     "source-ssh",
@@ -1133,21 +1134,75 @@ impl DBreakApp {
             }
             return;
         }
+        // X12 C "source-browse": Edit of the PG* source with the database
+        // cleared, Browse… clicked: the server's databases in the list under
+        // the field (read-only session; nothing saved).
+        if mode == "source-browse" {
+            match self.demo_state {
+                DemoStep::Start => {
+                    if self.sources.is_empty() {
+                        self.demo_state = DemoStep::Ready;
+                        return;
+                    }
+                    self.open_editor(0);
+                    if let Some(e) = self.dialogs.source_editor.as_mut() {
+                        e.draft.database.clear();
+                    }
+                    self.start_browse();
+                    self.demo_state = DemoStep::Step(10);
+                }
+                DemoStep::Step(n) => {
+                    let open = self
+                        .dialogs
+                        .source_editor
+                        .as_ref()
+                        .is_some_and(|e| !e.browsing());
+                    // A few frames after the list arrived (or failed).
+                    self.demo_state = if !open {
+                        DemoStep::Step(10)
+                    } else if n < 14 {
+                        DemoStep::Step(n + 1)
+                    } else {
+                        DemoStep::Ready
+                    };
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                }
+                DemoStep::Ready => {}
+            }
+            return;
+        }
         // X12 "source-errors": the New data source window after a Save
         // click with the host and user left empty and a bad port: inline
-        // errors, focus on Host. Nothing is saved.
+        // errors, focus on Host. X12 C: a URL that does not parse (said
+        // under the URL line) and the name of the PG* source (a warning).
+        // Nothing is saved.
         if mode == "source-errors" {
             if self.demo_state == DemoStep::Start {
+                let taken = self
+                    .sources
+                    .first()
+                    .map_or_else(|| "staging".to_owned(), |s| s.ds.name.clone());
                 self.open_editor_new();
                 if let Some(e) = self.dialogs.source_editor.as_mut() {
-                    e.draft.name = "staging".into();
+                    e.url = "postgres://staging.internal:54x".into();
+                    e.apply_url();
+                    e.draft.name = taken;
                     e.draft.host.clear();
                     e.port = "5432x".into();
                     e.draft.user.clear();
                     e.draft.database.clear();
                     e.check_all();
                 }
-                self.demo_state = DemoStep::Ready;
+                self.demo_state = DemoStep::Step(10);
+            } else if let DemoStep::Step(n) = self.demo_state {
+                // A few frames for the rows to settle (the first frame
+                // wraps the messages narrow).
+                self.demo_state = if n < 14 {
+                    DemoStep::Step(n + 1)
+                } else {
+                    DemoStep::Ready
+                };
+                ctx.request_repaint();
             }
             return;
         }
