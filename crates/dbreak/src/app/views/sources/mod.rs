@@ -508,6 +508,9 @@ pub(super) enum ExplorerAct {
     SetOpen(NodeKey, bool),
     /// X13: the row waiting to be scrolled into view was drawn.
     Scrolled,
+    /// X13: Refresh a node (⌘R / F5 in the tree, the menus): its schema,
+    /// and a table's open tabs ([`tree::refresh_of`]).
+    Refresh(NodeKey),
 }
 
 /// X12: the open databases of a server source (`open`, by name) that the
@@ -2093,8 +2096,66 @@ impl DBreakApp {
                 }
                 ExplorerAct::SetOpen(key, open) => self.tree.set_open(key, open),
                 ExplorerAct::Scrolled => self.tree.scroll_done(),
+                ExplorerAct::Refresh(key) => self.refresh_node(&key),
             }
         }
+    }
+
+    /// X13: Refresh of `key`: reload its source's schema (a database not
+    /// opened yet: its server's list), and for a table the page of every
+    /// tab showing it (tabs with staged edits or a run in flight are left
+    /// alone, and said so).
+    pub(super) fn refresh_node(&mut self, key: &NodeKey) {
+        let r = tree::refresh_of(key);
+        let si = self
+            .src_index(&r.source)
+            .or_else(|| r.server.as_deref().and_then(|s| self.src_index(s)));
+        let Some(si) = si else {
+            return;
+        };
+        self.reload_schema(si);
+        if let Some((schema, name)) = r.table {
+            let kept = self.reload_table_tabs(&r.source, &schema, &name);
+            if kept > 0 {
+                self.notify(
+                    ToastKind::Info,
+                    format!(
+                        "{name}: {kept} tab(s) with staged edits or a running query were not reloaded"
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Reload the page of every tab showing `schema.name` of source
+    /// `source_id` (any console); the number of tabs left as they are.
+    fn reload_table_tabs(&mut self, source_id: &str, schema: &str, name: &str) -> usize {
+        let prev = self.active;
+        let mut kept = 0;
+        for ci in 0..self.consoles.len() {
+            let mut todo = Vec::new();
+            for (ti, t) in self.consoles[ci].tabs.iter().enumerate() {
+                let same = t.source_id == source_id
+                    && t.table().is_some_and(|(s, n, _)| s == schema && n == name);
+                if !same {
+                    continue;
+                }
+                match &t.page {
+                    Some(p) if t.pending.is_empty() && !t.running => todo.push((ti, p.offset)),
+                    _ => kept += 1,
+                }
+            }
+            if todo.is_empty() {
+                continue;
+            }
+            // `reload_page` loads a tab of the active console.
+            self.active = ci;
+            for (ti, offset) in todo {
+                self.reload_page(ti, offset);
+            }
+        }
+        self.active = prev;
+        kept
     }
 
     /// X13: the keys of the focused tree: ↑ ↓ Home End move the selection
@@ -2103,7 +2164,11 @@ impl DBreakApp {
     /// typed text goes to the filter box (`filter_id`).
     fn tree_keys(&mut self, ui: &mut egui::Ui, filter_id: egui::Id, acts: &mut Vec<ExplorerAct>) {
         use egui::{Key, Modifiers};
-        let (mv, enter, esc, typed) = ui.input_mut(|i| {
+        let km = crate::keymap::of(ui.ctx());
+        let (mv, enter, esc, typed, refresh) = ui.input_mut(|i| {
+            // Before F5 reaches the grid's Reload page (handled after the
+            // dock): the focused tree wins.
+            let refresh = km.consume(i, crate::keymap::Cmd::ExplorerRefresh);
             let mut mv = None;
             for (k, m) in [
                 (Key::ArrowUp, Move::Up),
@@ -2129,8 +2194,11 @@ impl DBreakApp {
                     _ => true,
                 });
             }
-            (mv, enter, esc, typed)
+            (mv, enter, esc, typed, refresh)
         });
+        if refresh && let Some(key) = self.tree.sel.clone() {
+            acts.push(ExplorerAct::Refresh(key));
+        }
         let cur = self.tree.selected_row();
         if let Some(mv) = mv {
             match tree::step(&self.tree.rows, cur, mv) {
@@ -2742,7 +2810,7 @@ impl DBreakApp {
                 };
                 let force = demo == Some(menus::DemoMenu::Column) && c.name == menus::DEMO_COLUMN;
                 menus::menu_on(&r, force, |ui| {
-                    self.column_menu(ui, si, t, &c.name, &mut out.acts)
+                    self.column_menu(ui, si, t, &ckey, &mut out.acts)
                 });
             }
         }

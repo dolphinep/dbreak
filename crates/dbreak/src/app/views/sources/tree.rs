@@ -53,6 +53,33 @@ pub(in crate::app) enum NodeKey {
 }
 
 impl NodeKey {
+    /// The table this node is or belongs to (a table, its folders,
+    /// columns, keys and indexes): (source, schema, table).
+    pub fn table(&self) -> Option<(&str, &str, &str)> {
+        match self {
+            Self::Table(s, sc, t) => Some((s, sc, t)),
+            Self::Folder {
+                source,
+                schema,
+                table,
+                ..
+            }
+            | Self::Column {
+                source,
+                schema,
+                table,
+                ..
+            }
+            | Self::Item {
+                source,
+                schema,
+                table,
+                ..
+            } if !table.is_empty() => Some((source, schema, table)),
+            _ => None,
+        }
+    }
+
     /// A folder under a table (`table` = "" for one under a schema).
     pub fn folder(source: &str, schema: &str, table: &str, folder: &str) -> Self {
         Self::Folder {
@@ -142,6 +169,45 @@ pub(in crate::app) fn step(rows: &[VisRow], cur: Option<usize>, mv: Move) -> Ste
 /// How many frames a scroll request waits for its row to be drawn (a
 /// path just opened draws the row a frame later).
 const SCROLL_FRAMES: u8 = 4;
+
+/// X13: what Refresh (⌘R / F5, the menus) reloads for a node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct Refresh {
+    /// The source whose schema reloads (a server source: its databases).
+    pub source: String,
+    /// X12: a database row: its server, reloaded instead while the database
+    /// is not open (no source of its own yet).
+    pub server: Option<String>,
+    /// A table (or a node of it): every open tab of it reloads its page too.
+    pub table: Option<(String, String)>,
+}
+
+/// What refreshing `key` reloads.
+pub(in crate::app) fn refresh_of(key: &NodeKey) -> Refresh {
+    let plain = |source: &str| Refresh {
+        source: source.to_owned(),
+        server: None,
+        table: None,
+    };
+    if let Some((source, schema, table)) = key.table() {
+        return Refresh {
+            table: Some((schema.to_owned(), table.to_owned())),
+            ..plain(source)
+        };
+    }
+    match key {
+        NodeKey::Database(server, db) => Refresh {
+            server: Some(server.clone()),
+            ..plain(&crate::workspace::child_id(server, db))
+        },
+        NodeKey::Source(source)
+        | NodeKey::Schema(source, _)
+        | NodeKey::Table(source, ..)
+        | NodeKey::Folder { source, .. }
+        | NodeKey::Column { source, .. }
+        | NodeKey::Item { source, .. } => plain(source),
+    }
+}
 
 /// The explorer's state: what is open, what is selected.
 #[derive(Default, Debug)]
@@ -342,6 +408,86 @@ mod tests {
         assert_eq!(t.selected_row(), Some(3));
         t.sel = Some(table("hidden"));
         assert_eq!(t.selected_row(), None);
+    }
+
+    #[test]
+    fn refresh_reloads_the_schema_and_a_tables_open_tabs() {
+        let col = NodeKey::Column {
+            source: "pg".into(),
+            schema: "public".into(),
+            table: "menu".into(),
+            column: "price".into(),
+        };
+        let menu = Some(("public".to_owned(), "menu".to_owned()));
+        /// Node, source reloaded, server instead, table whose tabs reload.
+        type Case<'a> = (NodeKey, &'a str, Option<&'a str>, Option<(String, String)>);
+        let cases: Vec<Case> = vec![
+            (NodeKey::Source("pg".into()), "pg", None, None),
+            (
+                NodeKey::Database("srv".into(), "shop".into()),
+                "srv/shop",
+                Some("srv"),
+                None,
+            ),
+            (
+                NodeKey::Schema("pg".into(), "public".into()),
+                "pg",
+                None,
+                None,
+            ),
+            (table("menu"), "pg", None, menu.clone()),
+            (col, "pg", None, menu.clone()),
+            (
+                NodeKey::folder("pg", "public", "menu", "indexes"),
+                "pg",
+                None,
+                menu.clone(),
+            ),
+            (
+                NodeKey::Item {
+                    source: "pg".into(),
+                    schema: "public".into(),
+                    table: "menu".into(),
+                    folder: "keys".into(),
+                    name: "menu_pkey".into(),
+                },
+                "pg",
+                None,
+                menu,
+            ),
+            // A routine belongs to its schema, not to a table.
+            (
+                NodeKey::Item {
+                    source: "pg".into(),
+                    schema: "public".into(),
+                    table: String::new(),
+                    folder: "routines".into(),
+                    name: "f ()".into(),
+                },
+                "pg",
+                None,
+                None,
+            ),
+            (
+                NodeKey::folder("pg", "public", "", "routines"),
+                "pg",
+                None,
+                None,
+            ),
+            // A table of an opened database of a server source.
+            (
+                NodeKey::Table("srv/shop".into(), "public".into(), "orders".into()),
+                "srv/shop",
+                None,
+                Some(("public".into(), "orders".into())),
+            ),
+        ];
+        for (key, source, server, tbl) in cases {
+            let r = refresh_of(&key);
+            assert_eq!(r.source, source, "{key:?}");
+            assert_eq!(r.server.as_deref(), server, "{key:?}");
+            assert_eq!(r.table, tbl, "{key:?}");
+        }
     }
 
     #[test]

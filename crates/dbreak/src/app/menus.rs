@@ -108,6 +108,19 @@ fn item(ui: &mut egui::Ui, glyph: &str, label: &str) -> bool {
     hit
 }
 
+/// X13: Refresh, with the explorer's chord beside it (⌘R / F5 while the
+/// tree has the focus).
+fn refresh_item(ui: &mut egui::Ui, key: &NodeKey, acts: &mut Vec<ExplorerAct>) {
+    let keys = crate::keymap::label(ui.ctx(), crate::keymap::Cmd::ExplorerRefresh);
+    let hit = ui
+        .add(egui::Button::new(format!("{}  Refresh", icon::ARROWS_CLOCKWISE)).shortcut_text(keys))
+        .clicked();
+    if hit {
+        ui.close();
+        acts.push(ExplorerAct::Refresh(key.clone()));
+    }
+}
+
 /// A red entry (writes).
 fn danger_item(ui: &mut egui::Ui, glyph: &str, label: &str) -> bool {
     let p = pal(ui);
@@ -166,6 +179,8 @@ impl DBreakApp {
         if item(ui, icon::COPY_SIMPLE, "Copy name") {
             acts.push(ExplorerAct::Copy(db.to_owned(), "database name"));
         }
+        ui.separator();
+        refresh_item(ui, key, acts);
     }
 
     pub(super) fn source_menu(&self, ui: &mut egui::Ui, si: usize, acts: &mut Vec<ExplorerAct>) {
@@ -183,9 +198,7 @@ impl DBreakApp {
         if item(ui, icon::FILE_SQL, "New console") {
             acts.push(ExplorerAct::NewConsole(si));
         }
-        if item(ui, icon::ARROWS_CLOCKWISE, "Refresh") {
-            acts.push(ExplorerAct::Reload(si));
-        }
+        refresh_item(ui, &s.node_key(), acts);
         ui.separator();
         if item(
             ui,
@@ -256,9 +269,8 @@ impl DBreakApp {
         if item(ui, icon::COPY_SIMPLE, "Copy name") {
             acts.push(ExplorerAct::Copy(schema.to_owned(), "schema name"));
         }
-        if item(ui, icon::ARROWS_CLOCKWISE, "Refresh") {
-            acts.push(ExplorerAct::Reload(si));
-        }
+        let key = NodeKey::Schema(self.sources[si].ds.id.clone(), schema.to_owned());
+        refresh_item(ui, &key, acts);
     }
 
     pub(super) fn table_menu(
@@ -344,19 +356,22 @@ impl DBreakApp {
             }
         }
         ui.separator();
-        if item(ui, icon::ARROWS_CLOCKWISE, "Refresh") {
-            acts.push(ExplorerAct::Reload(si));
-        }
+        let key = NodeKey::Table(self.sources[si].ds.id.clone(), s, n);
+        refresh_item(ui, &key, acts);
     }
 
+    /// `key` is the column's node (its name is the last part).
     pub(super) fn column_menu(
         &self,
         ui: &mut egui::Ui,
         si: usize,
         t: &TableInfo,
-        column: &str,
+        key: &NodeKey,
         acts: &mut Vec<ExplorerAct>,
     ) {
+        let NodeKey::Column { column, .. } = key else {
+            return;
+        };
         if item(ui, icon::COPY_SIMPLE, "Copy name") {
             acts.push(ExplorerAct::Copy(column.to_owned(), "column name"));
         }
@@ -377,6 +392,8 @@ impl DBreakApp {
                 column.to_owned(),
             ));
         }
+        ui.separator();
+        refresh_item(ui, key, acts);
     }
 
     // ---------------------------------------------------------- actions

@@ -35,17 +35,20 @@ pub enum Area {
     Terminal,
     /// The Assistant tab's message box.
     Assistant,
+    /// X13: the explorer tree while it has the keyboard focus.
+    Explorer,
     Navigation,
     Window,
 }
 
 impl Area {
-    pub const ALL: [Area; 7] = [
+    pub const ALL: [Area; 8] = [
         Area::Console,
         Area::Grid,
         Area::Erd,
         Area::Terminal,
         Area::Assistant,
+        Area::Explorer,
         Area::Navigation,
         Area::Window,
     ];
@@ -57,6 +60,7 @@ impl Area {
             Area::Erd => "ERD",
             Area::Terminal => "Terminal",
             Area::Assistant => "Assistant",
+            Area::Explorer => "Explorer",
             Area::Navigation => "Navigation",
             Area::Window => "Window",
         }
@@ -139,6 +143,17 @@ pub enum Cmd {
     // Assistant
     /// Send the message typed in the Assistant tab.
     AssistantSend,
+    // Explorer
+    /// X13: reload the selected node (schema; a table's open tabs too).
+    ExplorerRefresh,
+    /// X13: arrows / Home / End in the focused tree.
+    ExplorerMove,
+    /// X13: Enter on the selected node.
+    ExplorerOpen,
+    /// X13: Esc in the focused tree.
+    ExplorerEscape,
+    /// X13: typing in the focused tree filters it.
+    ExplorerType,
     // Navigation
     Palette,
     FindInFiles,
@@ -643,6 +658,49 @@ pub static DEFS: &[Def] = &[
         &["cmd+Enter", "ctrl+Enter"],
     ),
     d(
+        Cmd::ExplorerRefresh,
+        "explorer.refresh",
+        "Refresh selected (schema; a table's open tabs too)",
+        A::Explorer,
+        &["cmd+R", "F5"],
+    )
+    .in_palette("Refresh selected in explorer"),
+    fixed(
+        Cmd::ExplorerMove,
+        "explorer.move",
+        "Move the selection; → open / first child, ← close / parent",
+        A::Explorer,
+        &[
+            "ArrowUp",
+            "ArrowDown",
+            "ArrowRight",
+            "ArrowLeft",
+            "Home",
+            "End",
+        ],
+    ),
+    fixed(
+        Cmd::ExplorerOpen,
+        "explorer.open",
+        "Open: table → tab, source → connect, others open / close",
+        A::Explorer,
+        &["Enter"],
+    ),
+    fixed(
+        Cmd::ExplorerEscape,
+        "explorer.escape",
+        "Clear the filter (else the selection)",
+        A::Explorer,
+        &["Escape"],
+    ),
+    fixed(
+        Cmd::ExplorerType,
+        "explorer.type",
+        "Typing goes to the filter box",
+        A::Explorer,
+        &[],
+    ),
+    d(
         Cmd::Palette,
         "nav.palette",
         "Command palette / go to anything",
@@ -1141,6 +1199,50 @@ mod tests {
         // Same chord as Run, but in another area: no clash with the console.
         assert!(!km.clashes(Cmd::AssistantSend, enter).contains(&Cmd::Run));
         assert!(Area::ALL.contains(&Area::Assistant));
+    }
+
+    #[test]
+    fn explorer_commands_have_their_own_area_and_defaults() {
+        let km = Keymap::default();
+        let f5 = Chord::parse("F5").unwrap();
+        let cmd_r = Chord::parse("cmd+R").unwrap();
+        assert_eq!(def(Cmd::ExplorerRefresh).area, Area::Explorer);
+        assert_eq!(km.chords(Cmd::ExplorerRefresh), vec![cmd_r, f5]);
+        assert!(Area::ALL.contains(&Area::Explorer));
+        assert!(!Area::Explorer.global());
+        for c in [
+            Cmd::ExplorerMove,
+            Cmd::ExplorerOpen,
+            Cmd::ExplorerEscape,
+            Cmd::ExplorerType,
+        ] {
+            assert!(def(c).fixed, "{c:?} is handled by the tree itself");
+            assert_eq!(def(c).area, Area::Explorer);
+        }
+        // No chord twice inside the Explorer area.
+        let mut seen = Vec::new();
+        for d in DEFS.iter().filter(|d| d.area == Area::Explorer) {
+            for c in km.chords(d.cmd) {
+                assert!(!seen.contains(&c), "{} repeats {c:?}", d.id);
+                seen.push(c);
+            }
+        }
+    }
+
+    /// F5 is both Reload page (grid) and Refresh selected (explorer) on
+    /// purpose: the focus decides (the explorer takes it only while the
+    /// tree has the keyboard focus; docs/KEYMAP.md says so).
+    #[test]
+    fn grid_and_explorer_share_f5_on_purpose() {
+        let km = Keymap::default();
+        let f5 = Chord::parse("F5").unwrap();
+        assert!(km.chords(Cmd::ReloadPage).contains(&f5));
+        assert!(km.chords(Cmd::ExplorerRefresh).contains(&f5));
+        assert!(km.conflicts().is_empty());
+        assert!(
+            !km.clashes(Cmd::ExplorerRefresh, f5)
+                .contains(&Cmd::ReloadPage)
+        );
     }
 
     #[test]
