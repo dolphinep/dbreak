@@ -64,7 +64,9 @@ one release at a time.
   a DBML pane beside the Design canvas, live both ways (edits on the canvas
   patch only the lines they touch, comments stay), table groups, sticky
   notes, enum nodes and header colours on the canvas, `.dbml` import /
-  export, Mermaid `erDiagram` export (`docs/DBML.md`). **Migrations:**
+  export, Mermaid `erDiagram` export (`docs/DBML.md`); the diagram itself
+  exports as SVG, PNG or PlantUML (`Export → PlantUML…`, entities per
+  schema with crow's-foot relations). **Migrations:**
   drop a Flyway / golang-migrate / sqlx / dbmate / diesel / Liquibase /
   Prisma folder on the ERD and scrub its schema history on a timeline
   (applied in memory, never on a database; down migrations checked), write

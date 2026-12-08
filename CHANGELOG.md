@@ -45,6 +45,12 @@ Fixes for rows of `docs/REVIEW-FULL.md` (status column there).
   `test.rs`), `console_view` as toolbar / editor keys / editor area /
   panels / completion methods, and `DBreakApp` fields grouped into
   `history`, `values`, `erd`, `term`, `dialogs` (`state/groups.rs`).
+- **P2** ERD `Export → PlantUML…` (also in ⋯ on narrow leaves): pure
+  `dbreak-erd::erd::plantuml` writes `@startuml` … `@enduml` with one
+  `entity "schema.table"` per table in a `package` per schema (PK columns
+  above `--`, `*` = NOT NULL, `<<PK>>` / `<<FK>>` / `<<unique>>`) and one
+  crow's-foot line per FK (`}o--||`, `}|--||`, `|o--||`, `}o--o|`, N:M
+  for a collapsed junction); tested on the shop fixture.
 - **S5** Assistant Send is `Cmd::AssistantSend` (new keymap area
   Assistant, ⌘↵ / Ctrl+↵), rebindable in the Keymap window.
 - **S6** New theme role `on_danger` (text on the danger fill) in all 11

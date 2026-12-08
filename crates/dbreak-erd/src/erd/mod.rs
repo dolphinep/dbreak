@@ -19,6 +19,7 @@ pub mod geom;
 pub mod graph;
 pub mod layout;
 pub mod model;
+pub mod plantuml;
 pub mod png;
 pub mod sqlimport;
 pub mod structure;

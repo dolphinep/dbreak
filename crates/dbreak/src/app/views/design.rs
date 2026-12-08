@@ -190,6 +190,11 @@ impl DesignState {
         crate::erd::svg::diagram_with(&self.model, &self.rects, Shown::All, &p.erd_colors(), &x)
     }
 
+    /// P2: the design as PlantUML (`erd::plantuml`).
+    pub fn plantuml(&self) -> String {
+        crate::erd::plantuml::plantuml(&self.model)
+    }
+
     fn table_at(&self, i: usize) -> Option<&DTable> {
         self.doc.tables.get(i)
     }

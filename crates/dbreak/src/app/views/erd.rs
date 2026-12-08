@@ -283,6 +283,16 @@ impl ErdView {
             _ => crate::erd::svg::diagram(&self.model, &self.rects, self.shown, &p.erd_colors()),
         }
     }
+
+    /// P2: the diagram (or the design) as PlantUML.
+    pub fn plantuml(&self) -> String {
+        if self.design_on
+            && let Some(ds) = &self.design
+        {
+            return ds.plantuml();
+        }
+        crate::erd::plantuml::plantuml(&self.model)
+    }
 }
 
 /// `<workspace>/erd/<source>.json`: scope key → table → top-left.
@@ -319,6 +329,8 @@ enum ErdAct {
     Ddl(usize, String, String),
     Focus(usize, String),
     Export(bool),
+    /// P2: `Export PlantUML…` (`.puml`).
+    ExportPlantUml,
     Save,
     /// W1b toolbar: switch to another data source (its biggest schema).
     Source(String),
@@ -500,6 +512,21 @@ impl DBreakApp {
                     None
                 }
             }
+        }
+    }
+
+    /// P2: write the diagram as PlantUML (`.puml`) through the same save
+    /// picker as SVG / PNG, with a toast.
+    pub(super) fn export_plantuml(&mut self, vi: usize) {
+        let v = &self.erd.views[vi];
+        let text = v.plantuml();
+        let name = v.file_name();
+        let Some(path) = self.pick_save_path(&name, "puml") else {
+            return;
+        };
+        match export::write_file(&path, text.as_bytes()) {
+            Ok(()) => self.notify(ToastKind::Success, format!("Saved {}", home_label(&path))),
+            Err(e) => self.notify(ToastKind::Error, format!("PlantUML not saved: {e}")),
         }
     }
 
@@ -775,6 +802,7 @@ impl DBreakApp {
                 ErdAct::Export(png) => {
                     self.export_erd(vi, png);
                 }
+                ErdAct::ExportPlantUml => self.export_plantuml(vi),
                 ErdAct::Save => self.save_erd_positions(vi),
                 ErdAct::Source(id) => self.retarget_erd(vi, id, Scope::Default),
                 ErdAct::Schema(s) => {
@@ -1657,7 +1685,7 @@ fn erd_right(ui: &mut egui::Ui, p: &Palette, v: &mut ErdView, acts: &mut Vec<Erd
             true,
             icon::EXPORT,
             "Export…",
-            "save as SVG or PNG",
+            "save as SVG, PNG or PlantUML",
         );
         egui::Popup::menu(&r).show(|ui| export_items(ui, acts));
     }
@@ -1688,6 +1716,14 @@ fn export_items(ui: &mut egui::Ui, acts: &mut Vec<ErdAct>) {
         .clicked()
     {
         acts.push(ErdAct::Export(true));
+        ui.close();
+    }
+    if ui
+        .button(format!("{}  Export PlantUML…", icon::FILE_CODE))
+        .on_hover_text("entities per schema + crow's-foot relations (.puml)")
+        .clicked()
+    {
+        acts.push(ErdAct::ExportPlantUml);
         ui.close();
     }
 }
