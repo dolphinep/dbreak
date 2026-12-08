@@ -92,7 +92,7 @@ mod security;
 #[path = "views/settings_page.rs"]
 mod settings_page;
 mod shell;
-#[path = "views/sources.rs"]
+#[path = "views/sources/mod.rs"]
 mod sources;
 #[path = "views/structure.rs"]
 mod structure;
@@ -124,7 +124,7 @@ mod edits;
 mod responses;
 #[path = "state/results.rs"]
 mod results_state;
-#[path = "views/results.rs"]
+#[path = "views/results/mod.rs"]
 mod results_ui;
 #[cfg(feature = "demo")]
 #[path = "demo/screenshot.rs"]
