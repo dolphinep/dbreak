@@ -273,6 +273,7 @@ impl DBreakApp {
         let uid = self.consoles[ci].tabs[ti].uid;
         self.focus_result = Some(uid);
         self.focus_table = Some(uid);
+        self.tree.opened_table(source_id, schema, name);
         true
     }
 
@@ -289,6 +290,8 @@ impl DBreakApp {
         }
         self.ensure_console(self.active);
         let (source_id, source_name) = self.tab_source(self.active);
+        // X13: the explorer selects what was opened (its Refresh acts on it).
+        self.tree.opened_table(&source_id, &schema, &name);
         self.consoles[self.active].tabs.push(ResultTab {
             uid: shell::new_uid(),
             source_id,

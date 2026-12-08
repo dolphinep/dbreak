@@ -1,7 +1,8 @@
 //! V3: data sources. Several at once, each with its own introspection
 //! session and schema model; consoles bind to one; the prod guard; the
 //! explorer roots. The connection editor window is `editor` (sections:
-//! `password`, `ssh`, `test`; X12 inline errors from `validate`).
+//! `password`, `ssh`, `test`; X12 inline errors from `validate`). X13: the
+//! explorer draws its own rows (`tree_row`) over the model in `tree`.
 
 use dbreak_core::model::ConstraintKind;
 use dbreak_core::model::RoutineKind;
@@ -18,8 +19,10 @@ mod editor;
 mod password;
 mod ssh;
 mod test;
+mod tree;
 mod validate;
 
+pub(in crate::app) use tree::{ExplorerTree, NodeKey};
 pub(in crate::app) use validate::{Field, FieldError};
 
 use super::*;
@@ -120,6 +123,16 @@ impl SourceState {
         }
     }
 
+    /// X13: the explorer node of this source: its root, or (X12) the
+    /// database row under its server (the key the row had before it was
+    /// opened).
+    pub fn node_key(&self) -> NodeKey {
+        match &self.parent {
+            Some(parent) => NodeKey::Database(parent.clone(), self.ds.database.clone()),
+            None => NodeKey::Source(self.ds.id.clone()),
+        }
+    }
+
     /// X9: the access mode in force: the source's own, or `full` while
     /// "allow writes for 10 minutes" runs.
     pub fn effective_access(&self) -> wsp::AccessMode {
@@ -197,12 +210,6 @@ impl SourceHeader {
             );
         });
     }
-}
-
-/// X12: the collapsing id of a database node of a server source, before
-/// and after its source exists (one id, so an opened row stays open).
-pub(super) fn database_node_id(child_id: &str) -> egui::Id {
-    egui::Id::unique(("database_node", child_id))
 }
 
 /// "● name" with the dot in the source colour.
@@ -461,7 +468,6 @@ pub(super) enum ExplorerAct {
     NewConsole(usize),
     /// W2a: a terminal tab with this source's environment.
     Terminal(usize),
-    Toggle(egui::Id),
     /// V4: diagram of a schema, or of a table with its neighbours.
     Erd(usize, erd::Scope, Option<String>),
     // ---- W2b menus
@@ -494,6 +500,11 @@ pub(super) enum ExplorerAct {
     DatabaseConsole(usize, String),
     /// X12: close an opened database of a server source.
     CloseDatabase(usize),
+    /// X13: select a node (a click or right-click on its row); the tree
+    /// takes the keyboard focus.
+    Select(NodeKey),
+    /// X13: open / close a node (its chevron, a double-click, a menu).
+    SetOpen(NodeKey, bool),
 }
 
 /// X12: the open databases of a server source (`open`, by name) that the
@@ -1940,22 +1951,42 @@ impl DBreakApp {
             });
         } else {
             let filter = self.explorer_filter.trim().to_ascii_lowercase();
-            egui::ScrollArea::vertical()
+            let mut out = TreeOut {
+                acts: Vec::new(),
+                focused: ui.memory(|m| m.has_focus(tree_id())),
+            };
+            let area = egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     for si in 0..self.sources.len() {
                         // X12: databases of a server source sit under it.
                         if self.sources[si].parent.is_none() {
-                            self.source_node(ui, si, &filter, &mut acts);
+                            self.source_node(ui, &mut out, si, &filter, 0);
                         }
                     }
                 });
+            // X13: the tree is one focusable widget over its rows (it
+            // senses nothing, so the rows still get every click): a press
+            // anywhere in it gives it the keyboard focus.
+            let bg = ui.interact(
+                area.inner_rect,
+                tree_id(),
+                Sense::focusable_noninteractive(),
+            );
+            if bg.contains_pointer() && ui.input(|i| i.pointer.any_pressed()) {
+                bg.request_focus();
+            }
+            acts.append(&mut out.acts);
         }
         if new_source {
             self.open_editor_new();
         }
         if open_files {
             self.pick_data_files();
+        }
+        if !acts.is_empty() {
+            ui.ctx().request_repaint();
         }
         for a in acts {
             match a {
@@ -2022,172 +2053,263 @@ impl DBreakApp {
                     self.new_console_bound(&id);
                 }
                 ExplorerAct::CloseDatabase(si) => self.delete_source(si),
-                ExplorerAct::Toggle(id) => {
-                    let mut st = egui::collapsing_header::CollapsingState::load_with_default_open(
-                        ui.ctx(),
-                        id,
-                        false,
-                    );
-                    st.toggle(ui);
-                    st.store(ui.ctx());
+                ExplorerAct::Select(key) => {
+                    self.tree.sel = Some(key);
+                    ui.memory_mut(|m| m.request_focus(tree_id()));
                 }
+                ExplorerAct::SetOpen(key, open) => self.tree.set_open(key, open),
             }
         }
     }
 
-    /// One data source root: header row, then schemas → tables.
-    fn source_node(&self, ui: &mut egui::Ui, si: usize, filter: &str, acts: &mut Vec<ExplorerAct>) {
+    /// X13: one explorer row, the whole width of the panel: a click (or a
+    /// right-click) selects it, the chevron (and only it) opens / closes
+    /// it. The row's response is returned for its double-click, tooltip
+    /// and menu; `content` draws the icon, name and badges after the
+    /// chevron (labels there are never selectable, so the row gets the
+    /// clicks).
+    fn tree_row(
+        &self,
+        ui: &mut egui::Ui,
+        out: &mut TreeOut,
+        key: &NodeKey,
+        depth: usize,
+        expand: Expand,
+        content: impl FnOnce(&mut egui::Ui),
+    ) -> egui::Response {
+        let p = pal(ui);
+        let h = ui.spacing().interact_size.y;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::hover());
+        let id = egui::Id::unique(("explorer.row", key));
+        let row = ui.interact(rect, id, Sense::click());
+        if ui.is_rect_visible(rect) {
+            let fill = if self.tree.sel.as_ref() == Some(key) {
+                if out.focused {
+                    p.row_selected
+                } else {
+                    p.selection_inactive
+                }
+            } else if row.hovered() {
+                p.surface3
+            } else {
+                Color32::TRANSPARENT
+            };
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(crate::ui::tokens::RADIUS), fill);
+        }
+        let x = rect.left() + depth as f32 * ui.spacing().indent;
+        let chevron =
+            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(CHEVRON_W, h));
+        if let Expand::Node(open) = expand {
+            let c = ui.interact(chevron, id.with("chevron"), Sense::click());
+            let glyph = if open {
+                icon::CARET_DOWN
+            } else {
+                icon::CARET_RIGHT
+            };
+            ui.painter().text(
+                chevron.center(),
+                egui::Align2::CENTER_CENTER,
+                glyph,
+                FontId::new(11.0, crate::ui::fonts::icons()),
+                if c.hovered() { p.text } else { p.text_faint },
+            );
+            if c.clicked() {
+                out.acts.push(ExplorerAct::SetOpen(key.clone(), !open));
+            }
+        }
+        if row.clicked() || row.secondary_clicked() {
+            out.acts.push(ExplorerAct::Select(key.clone()));
+        }
+        let inner =
+            egui::Rect::from_min_max(egui::pos2(chevron.right() + 2.0, rect.top()), rect.max);
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(inner)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        child.set_clip_rect(inner.intersect(ui.clip_rect()));
+        child.style_mut().interaction.selectable_labels = false;
+        child.spacing_mut().item_spacing.x = S1 + 2.0;
+        content(&mut child);
+        row
+    }
+
+    /// X13: a line inside the tree that is not a node (connecting…, an
+    /// error with Retry): indented like a row at `depth`, never selected.
+    fn tree_note(&self, ui: &mut egui::Ui, depth: usize, add: impl FnOnce(&mut egui::Ui)) {
+        ui.horizontal(|ui| {
+            ui.add_space(depth as f32 * ui.spacing().indent + CHEVRON_W + 2.0);
+            ui.vertical(add);
+        });
+    }
+
+    /// One data source root (X12: or an opened database of a server
+    /// source): its row, then schemas → tables when open.
+    fn source_node(
+        &self,
+        ui: &mut egui::Ui,
+        out: &mut TreeOut,
+        si: usize,
+        filter: &str,
+        depth: usize,
+    ) {
         let p = pal(ui);
         let s = &self.sources[si];
-        let id = if s.parent.is_some() {
-            database_node_id(&s.ds.id)
-        } else {
-            ui.make_persistent_id(("source", &s.ds.id))
-        };
+        let key = s.node_key();
         // Unsaved (env / demo) sources start open; saved ones (and X12 the
         // databases of a server source) connect when you open them.
-        let state = egui::collapsing_header::CollapsingState::load_with_default_open(
-            ui.ctx(),
-            id,
-            !s.saved && s.parent.is_none(),
-        );
-        if state.is_open() && s.connected.is_none() && !s.connecting && s.failed.is_none() {
-            acts.push(ExplorerAct::Connect(si));
+        let open = self.tree.is_open(&key, !s.saved && s.parent.is_none());
+        if open && s.connected.is_none() && !s.connecting && s.failed.is_none() {
+            out.acts.push(ExplorerAct::Connect(si));
         }
         let active = self.consoles[self.active].source == s.ds.id;
-        let (_, header, _) = state
-            .show_header(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = S1 + 2.0;
-                let glyph = if s.ds.ssh.is_some() {
-                    icon::TREE_VIEW
-                } else {
-                    engine_icon(s.ds.kind)
-                };
-                let col = src_color(&s.ds);
-                ui.label(RichText::new(glyph).color(col))
-                    .on_hover_text(s.ds.kind.label());
-                let name = RichText::new(s.tree_name())
+        let r = self.tree_row(ui, out, &key, depth, Expand::Node(open), |ui| {
+            let glyph = if s.ds.ssh.is_some() {
+                icon::TREE_VIEW
+            } else {
+                engine_icon(s.ds.kind)
+            };
+            let col = src_color(&s.ds);
+            ui.label(RichText::new(glyph).color(col))
+                .on_hover_text(s.ds.kind.label());
+            ui.label(
+                RichText::new(s.tree_name())
                     .family(crate::ui::tokens::semibold())
-                    .color(if active { p.text } else { p.text_dim });
-                let r = ui
-                    .add(egui::Label::new(name).sense(Sense::click()))
-                    .on_hover_text(format!(
-                        "{}{}\ndouble-click: open · right-click: more",
-                        s.ds.label(),
-                        match &s.failed {
-                            Some(e) => format!("\n{}", clip_error(e)),
-                            None => String::new(),
-                        }
+                    .color(if active { p.text } else { p.text_dim }),
+            );
+            // X12: a database of a server source shows its state only
+            // (engine, group and access are its server's).
+            let child = s.parent.is_some();
+            if !child {
+                w::badge(ui, s.ds.kind.short(), p.text_faint, p.surface2)
+                    .on_hover_text(s.ds.kind.label());
+            }
+            if !child && s.ds.group != Group::None {
+                w::badge(ui, s.ds.group.label(), col, p.surface2);
+            }
+            if let Some(Ok(dbs)) = &s.databases {
+                w::badge(ui, &dbs.len().to_string(), p.text_dim, p.surface2).on_hover_text(
+                    "databases on this server (the source has no database of its own); \
+                     right-click → Refresh to list them again",
+                );
+            }
+            if child {
+            } else if !s.saved && !s.ds.data_files.is_empty() {
+                w::badge(ui, "files", p.text_faint, p.surface2).on_hover_text(format!(
+                    "data files opened as views (this session only):\n{}",
+                    s.ds.data_files.join("\n")
+                ));
+            } else if !s.saved {
+                w::badge(ui, "env", p.text_faint, p.surface2)
+                    .on_hover_text("from environment variables; Edit → Save to keep it");
+            }
+            // X9: the access mode (full, the old default, shows nothing;
+            // X12: a database of a server source shows its server's).
+            match if child {
+                wsp::AccessMode::Full
+            } else {
+                s.effective_access()
+            } {
+                wsp::AccessMode::ReadOnly => {
+                    w::badge(ui, "RO", p.danger, p.danger_bg)
+                        .on_hover_text(format!("read-only: {}", wsp::AccessMode::ReadOnly.help()));
+                }
+                wsp::AccessMode::ReadWrite => {
+                    w::badge(ui, "RW", p.yolk_text, p.cell_modified).on_hover_text(format!(
+                        "read-write: {}",
+                        wsp::AccessMode::ReadWrite.help()
                     ));
-                // X12: a database of a server source shows its state only
-                // (engine, group and access are its server's).
-                let child = s.parent.is_some();
-                if !child {
-                    w::badge(ui, s.ds.kind.short(), p.text_faint, p.surface2)
-                        .on_hover_text(s.ds.kind.label());
                 }
-                if !child && s.ds.group != Group::None {
-                    w::badge(ui, s.ds.group.label(), col, p.surface2);
-                }
-                if let Some(Ok(dbs)) = &s.databases {
-                    w::badge(ui, &dbs.len().to_string(), p.text_dim, p.surface2).on_hover_text(
-                        "databases on this server (the source has no database of its own); \
-                         right-click → Refresh to list them again",
-                    );
-                }
-                if child {
-                } else if !s.saved && !s.ds.data_files.is_empty() {
-                    w::badge(ui, "files", p.text_faint, p.surface2).on_hover_text(format!(
-                        "data files opened as views (this session only):\n{}",
-                        s.ds.data_files.join("\n")
-                    ));
-                } else if !s.saved {
-                    w::badge(ui, "env", p.text_faint, p.surface2)
-                        .on_hover_text("from environment variables; Edit → Save to keep it");
-                }
-                // X9: the access mode (full, the old default, shows nothing;
-                // X12: a database of a server source shows its server's).
-                match if child {
-                    wsp::AccessMode::Full
-                } else {
-                    s.effective_access()
-                } {
-                    wsp::AccessMode::ReadOnly => {
-                        w::badge(ui, "RO", p.danger, p.danger_bg).on_hover_text(format!(
-                            "read-only: {}",
-                            wsp::AccessMode::ReadOnly.help()
-                        ));
-                    }
-                    wsp::AccessMode::ReadWrite => {
-                        w::badge(ui, "RW", p.yolk_text, p.cell_modified).on_hover_text(format!(
-                            "read-write: {}",
-                            wsp::AccessMode::ReadWrite.help()
-                        ));
-                    }
-                    wsp::AccessMode::Full if s.ds.access() != wsp::AccessMode::Full => {
-                        ui.label(
-                            RichText::new(icon::LOCK_SIMPLE_OPEN)
-                                .color(p.yolk_text)
-                                .size(12.0),
-                        )
-                        .on_hover_text("writes allowed for a while");
-                    }
-                    wsp::AccessMode::Full => {}
-                }
-                if s.connecting {
-                    ui.add(egui::Spinner::new().size(11.0));
-                } else if s.connected.is_some() {
-                    w::dot(ui, p.success);
-                } else if s.failed.is_some() {
+                wsp::AccessMode::Full if s.ds.access() != wsp::AccessMode::Full => {
                     ui.label(
-                        RichText::new(icon::WARNING_CIRCLE)
-                            .color(p.danger)
+                        RichText::new(icon::LOCK_SIMPLE_OPEN)
+                            .color(p.yolk_text)
                             .size(12.0),
-                    );
+                    )
+                    .on_hover_text("writes allowed for a while");
                 }
-                r
-            })
-            .body(|ui| {
-                if s.is_server() {
-                    self.server_body(ui, si, filter, acts);
-                } else {
-                    self.source_body(ui, si, filter, acts);
-                }
-            });
-        let r = header.inner;
+                wsp::AccessMode::Full => {}
+            }
+            if s.connecting {
+                ui.add(egui::Spinner::new().size(11.0));
+            } else if s.connected.is_some() {
+                w::dot(ui, p.success);
+            } else if s.failed.is_some() {
+                ui.label(
+                    RichText::new(icon::WARNING_CIRCLE)
+                        .color(p.danger)
+                        .size(12.0),
+                );
+            }
+        });
+        let r = r.on_hover_text(format!(
+            "{}{}\ndouble-click: open · right-click: more",
+            s.ds.label(),
+            match &s.failed {
+                Some(e) => format!("\n{}", clip_error(e)),
+                None => String::new(),
+            }
+        ));
         if r.double_clicked() {
-            acts.push(ExplorerAct::Toggle(id));
+            // X13: a source that is not connected connects and opens;
+            // any other toggles.
+            if s.connected.is_none() && !s.connecting {
+                out.acts.push(ExplorerAct::Connect(si));
+                out.acts.push(ExplorerAct::SetOpen(key.clone(), true));
+            } else {
+                out.acts.push(ExplorerAct::SetOpen(key.clone(), !open));
+            }
         }
         let force = self.demo_menu() == Some(menus::DemoMenu::Source) && si == 0;
-        menus::menu_on(&r, force, |ui| self.source_menu(ui, si, acts));
+        menus::menu_on(&r, force, |ui| self.source_menu(ui, si, &mut out.acts));
+        if open {
+            if s.is_server() {
+                self.server_body(ui, out, si, filter, depth + 1);
+            } else {
+                self.source_body(ui, out, si, filter, depth + 1);
+            }
+        }
     }
 
     /// Connecting / failed / not connected: the line that says so (true =
     /// drawn, nothing else to show).
-    fn connection_rows(&self, ui: &mut egui::Ui, si: usize, acts: &mut Vec<ExplorerAct>) -> bool {
+    fn connection_rows(
+        &self,
+        ui: &mut egui::Ui,
+        out: &mut TreeOut,
+        si: usize,
+        depth: usize,
+    ) -> bool {
         let p = pal(ui);
         let s = &self.sources[si];
         if s.connecting {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new("connecting…").color(p.text_faint));
+            self.tree_note(ui, depth, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("connecting…").color(p.text_faint));
+                });
             });
             return true;
         }
         if let Some(e) = &s.failed {
-            ui.label(RichText::new(clip_error(e)).size(FS_SMALL).color(p.danger));
-            ui.horizontal(|ui| {
-                if ui.small_button("Retry").clicked() {
-                    acts.push(ExplorerAct::Connect(si));
-                }
-                if ui.small_button("Edit…").clicked() {
-                    acts.push(ExplorerAct::Edit(si));
-                }
+            self.tree_note(ui, depth, |ui| {
+                ui.label(RichText::new(clip_error(e)).size(FS_SMALL).color(p.danger));
+                ui.horizontal(|ui| {
+                    if ui.small_button("Retry").clicked() {
+                        out.acts.push(ExplorerAct::Connect(si));
+                    }
+                    if ui.small_button("Edit…").clicked() {
+                        out.acts.push(ExplorerAct::Edit(si));
+                    }
+                });
             });
             return true;
         }
         if s.connected.is_none() {
-            ui.label(RichText::new("not connected").color(p.text_faint));
+            self.tree_note(ui, depth, |ui| {
+                ui.label(RichText::new("not connected").color(p.text_faint));
+            });
             return true;
         }
         false
@@ -2196,106 +2318,123 @@ impl DBreakApp {
     /// X12: a server source's body: one node per database. An opened one is
     /// its run-time source ([`Self::source_node`]: schemas → tables); the
     /// others are a closed row that opens it.
-    fn server_body(&self, ui: &mut egui::Ui, si: usize, filter: &str, acts: &mut Vec<ExplorerAct>) {
-        if self.connection_rows(ui, si, acts) {
+    fn server_body(
+        &self,
+        ui: &mut egui::Ui,
+        out: &mut TreeOut,
+        si: usize,
+        filter: &str,
+        depth: usize,
+    ) {
+        if self.connection_rows(ui, out, si, depth) {
             return;
         }
         let p = pal(ui);
         let s = &self.sources[si];
         let list = match &s.databases {
             None => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new("listing databases…").color(p.text_faint));
+                self.tree_note(ui, depth, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("listing databases…").color(p.text_faint));
+                    });
                 });
                 return;
             }
             Some(Err(e)) => {
-                ui.label(RichText::new(clip_error(e)).size(FS_SMALL).color(p.danger));
-                if ui.small_button("Retry").clicked() {
-                    acts.push(ExplorerAct::Reload(si));
-                }
+                self.tree_note(ui, depth, |ui| {
+                    ui.label(RichText::new(clip_error(e)).size(FS_SMALL).color(p.danger));
+                    if ui.small_button("Retry").clicked() {
+                        out.acts.push(ExplorerAct::Reload(si));
+                    }
+                });
                 return;
             }
             Some(Ok(list)) => list,
         };
         if list.is_empty() {
-            ui.label(RichText::new("no database you may connect to").color(p.text_faint));
+            self.tree_note(ui, depth, |ui| {
+                ui.label(RichText::new("no database you may connect to").color(p.text_faint));
+            });
         }
         for d in list {
             match self.src_index(&wsp::child_id(&s.ds.id, &d.name)) {
-                Some(ci) => self.source_node(ui, ci, filter, acts),
-                None => self.database_stub(ui, si, d, acts),
+                Some(ci) => self.source_node(ui, out, ci, filter, depth),
+                None => self.database_stub(ui, out, si, d, depth),
             }
         }
         // Opened databases the last list no longer has (dropped meanwhile).
         for ci in self.children_of(&s.ds.id) {
             let name = &self.sources[ci].ds.database;
             if !list.iter().any(|d| &d.name == name) {
-                self.source_node(ui, ci, filter, acts);
+                self.source_node(ui, out, ci, filter, depth);
             }
         }
     }
 
     /// X12: a database of a server source that is not open yet: opening the
-    /// row makes its source (the same collapsing id [`Self::source_node`]
-    /// uses, so it stays open and connects).
+    /// row makes its source (X13: the same [`NodeKey::Database`] key
+    /// [`Self::source_node`] uses, so it stays open and connects).
     fn database_stub(
         &self,
         ui: &mut egui::Ui,
+        out: &mut TreeOut,
         si: usize,
         d: &db::DatabaseInfo,
-        acts: &mut Vec<ExplorerAct>,
+        depth: usize,
     ) {
         let p = pal(ui);
-        let cid = wsp::child_id(&self.sources[si].ds.id, &d.name);
-        let id = database_node_id(&cid);
-        let state =
-            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
-        if state.is_open() {
-            acts.push(ExplorerAct::OpenDatabase(si, d.name.clone()));
+        let key = NodeKey::Database(self.sources[si].ds.id.clone(), d.name.clone());
+        let open = self.tree.is_open(&key, false);
+        if open {
+            out.acts.push(ExplorerAct::OpenDatabase(si, d.name.clone()));
         }
-        let (_, header, _) = state
-            .show_header(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = S1 + 2.0;
-                ui.label(RichText::new(icon::DATABASE).color(p.text_faint));
-                let mut tip = d.name.clone();
-                if let Some(o) = &d.owner {
-                    tip.push_str(&format!("\nowner {o}"));
-                }
-                if let Some(c) = d.comment.as_deref().filter(|c| !c.is_empty()) {
-                    tip.push_str(&format!("\n{c}"));
-                }
-                tip.push_str("\ndouble-click: open · right-click: more");
-                ui.add(
-                    egui::Label::new(RichText::new(&d.name).color(p.text_dim))
-                        .sense(Sense::click()),
-                )
-                .on_hover_text(tip)
-            })
-            .body(|ui| {
+        let r = self.tree_row(ui, out, &key, depth, Expand::Node(open), |ui| {
+            ui.label(RichText::new(icon::DATABASE).color(p.text_faint));
+            ui.label(RichText::new(&d.name).color(p.text_dim));
+        });
+        let mut tip = d.name.clone();
+        if let Some(o) = &d.owner {
+            tip.push_str(&format!("\nowner {o}"));
+        }
+        if let Some(c) = d.comment.as_deref().filter(|c| !c.is_empty()) {
+            tip.push_str(&format!("\n{c}"));
+        }
+        tip.push_str("\ndouble-click: open · right-click: more");
+        let r = r.on_hover_text(tip);
+        if r.double_clicked() {
+            out.acts.push(ExplorerAct::SetOpen(key.clone(), !open));
+        }
+        menus::menu_on(&r, false, |ui| {
+            self.database_menu(ui, si, &d.name, &key, &mut out.acts)
+        });
+        if open {
+            self.tree_note(ui, depth + 1, |ui| {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(RichText::new("opening…").color(p.text_faint));
                 });
             });
-        let r = header.inner;
-        if r.double_clicked() {
-            acts.push(ExplorerAct::Toggle(id));
         }
-        menus::menu_on(&r, false, |ui| {
-            self.database_menu(ui, si, &d.name, id, acts)
-        });
     }
 
-    fn source_body(&self, ui: &mut egui::Ui, si: usize, filter: &str, acts: &mut Vec<ExplorerAct>) {
-        if self.connection_rows(ui, si, acts) {
+    fn source_body(
+        &self,
+        ui: &mut egui::Ui,
+        out: &mut TreeOut,
+        si: usize,
+        filter: &str,
+        depth: usize,
+    ) {
+        if self.connection_rows(ui, out, si, depth) {
             return;
         }
         let p = pal(ui);
         let s = &self.sources[si];
         if s.tables.is_empty() {
-            ui.label(RichText::new("no tables yet").color(p.text_faint));
+            self.tree_note(ui, depth, |ui| {
+                ui.label(RichText::new("no tables yet").color(p.text_faint));
+            });
             return;
         }
         let mut by_schema: BTreeMap<&str, Vec<&TableInfo>> = BTreeMap::new();
@@ -2307,156 +2446,205 @@ impl DBreakApp {
         let sid = s.ds.id.as_str();
         let dim = |t: String| RichText::new(t).size(FS_SMALL).color(p.text_faint);
         for (schema, tables) in by_schema {
-            let schema_header = egui::CollapsingHeader::new(
-                RichText::new(format!("{}  {schema}", icon::FOLDER_SIMPLE))
-                    .family(crate::ui::tokens::semibold()),
-            )
-            .id_salt(("schema", sid, schema))
-            .default_open(schema == "public" || !filter.is_empty())
-            .show(ui, |ui| {
-                for t in tables {
-                    let key = (t.schema.clone(), t.name.clone());
-                    let fks = grid::fk_columns(t);
-                    let glyph = shell::table_icon(&t.kind);
-                    let demo_here =
-                        si == 0 && (t.schema.as_str(), t.name.as_str()) == menus::DEMO_TABLE;
-                    let demo = self.demo_menu().filter(|_| demo_here);
-                    let mut header = egui::CollapsingHeader::new(
-                        RichText::new(format!("{glyph}  {}", t.name)).color(p.text),
-                    )
-                    .id_salt((sid, &key));
-                    if demo == Some(menus::DemoMenu::Column) {
-                        header = header.open(Some(true));
-                    }
-                    let header = header.show(ui, |ui| {
-                        egui::CollapsingHeader::new(
-                            RichText::new(format!("columns  {}", t.columns.len()))
-                                .color(p.text_dim),
-                        )
-                        .id_salt((sid, &key, "cols"))
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            for c in &t.columns {
-                                let fk = fks.contains(&c.name);
-                                let r = ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = S1 + 2.0;
-                                    let (g, col) = if c.is_pk {
-                                        (icon::KEY, p.yolk_text)
-                                    } else if fk {
-                                        (icon::LINK, p.accent_text)
-                                    } else {
-                                        (icon::COLUMNS, p.text_faint)
-                                    };
-                                    ui.label(RichText::new(g).color(col));
-                                    ui.label(RichText::new(&c.name).color(p.text));
-                                    let null = if c.nullable { "" } else { " not null" };
-                                    ui.label(dim(format!("{}{null}", c.data_type)));
-                                });
-                                let mut tip = String::new();
-                                if let Some(d) = &c.default {
-                                    tip.push_str(&format!("default {d}\n"));
-                                }
-                                if let Some(cm) = &c.comment {
-                                    tip.push_str(cm);
-                                }
-                                let r = r.response.interact(Sense::click());
-                                let r = if tip.is_empty() {
-                                    r
-                                } else {
-                                    r.on_hover_text(tip)
-                                };
-                                let force = demo == Some(menus::DemoMenu::Column)
-                                    && c.name == menus::DEMO_COLUMN;
-                                menus::menu_on(&r, force, |ui| {
-                                    self.column_menu(ui, si, t, &c.name, acts)
-                                });
-                            }
-                        });
-                        if !t.constraints.is_empty() {
-                            egui::CollapsingHeader::new(
-                                RichText::new(format!("keys  {}", t.constraints.len()))
-                                    .color(p.text_dim),
-                            )
-                            .id_salt((sid, &key, "keys"))
-                            .show(ui, |ui| {
-                                for k in &t.constraints {
-                                    let g = match k.kind {
-                                        ConstraintKind::Primary => icon::KEY,
-                                        ConstraintKind::Foreign => icon::LINK,
-                                        ConstraintKind::Unique => icon::FINGERPRINT,
-                                        ConstraintKind::Check => icon::CHECK_SQUARE,
-                                        ConstraintKind::Exclusion => icon::PROHIBIT,
-                                        ConstraintKind::Other(_) => icon::CIRCLE_DASHED,
-                                    };
-                                    let kind = k.kind.badge();
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(g).color(p.text_dim));
-                                        ui.label(&k.name);
-                                        ui.label(dim(kind.to_owned()));
-                                    })
-                                    .response
-                                    .on_hover_text(&k.definition);
-                                }
-                            });
-                        }
-                        if !t.indexes.is_empty() {
-                            egui::CollapsingHeader::new(
-                                RichText::new(format!("indexes  {}", t.indexes.len()))
-                                    .color(p.text_dim),
-                            )
-                            .id_salt((sid, &key, "idx"))
-                            .show(ui, |ui| {
-                                for i in &t.indexes {
-                                    let kind = if i.primary {
-                                        "primary"
-                                    } else if i.unique {
-                                        "unique"
-                                    } else {
-                                        ""
-                                    };
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(icon::LIST_MAGNIFYING_GLASS)
-                                                .color(p.text_dim),
-                                        );
-                                        ui.label(&i.name);
-                                        ui.label(dim(kind.to_owned()));
-                                    })
-                                    .response
-                                    .on_hover_text(&i.definition);
-                                }
-                            });
-                        }
-                    });
-                    let hr = header.header_response;
-                    if hr.double_clicked() {
-                        let new_tab = ui.input(|i| i.modifiers.command);
-                        acts.push(ExplorerAct::OpenTable(
-                            si,
-                            key.0.clone(),
-                            key.1.clone(),
-                            new_tab,
-                        ));
-                    }
-                    // W4b: size and maintenance times, fetched on first hover.
-                    if hr.hovered() && !s.table_stats.contains_key(&key) {
-                        acts.push(ExplorerAct::TableStats(si, key.0.clone(), key.1.clone()));
-                    }
-                    let hr =
-                        hr.on_hover_text(RichText::new(navigate::table_tooltip(s, t)).monospace());
-                    let force = demo == Some(menus::DemoMenu::Table);
-                    menus::menu_on(&hr, force, |ui| self.table_menu(ui, si, t, acts));
-                }
-                // X6: routines, sequences and triggers of the schema.
-                self.object_groups(ui, si, schema, filter, acts);
+            let skey = NodeKey::Schema(sid.to_owned(), schema.to_owned());
+            let sopen = self
+                .tree
+                .is_open(&skey, schema == "public" || !filter.is_empty());
+            let r = self.tree_row(ui, out, &skey, depth, Expand::Node(sopen), |ui| {
+                ui.label(RichText::new(icon::FOLDER_SIMPLE).color(p.text_dim));
+                ui.label(RichText::new(schema).family(crate::ui::tokens::semibold()));
             });
+            if r.double_clicked() {
+                out.acts.push(ExplorerAct::SetOpen(skey.clone(), !sopen));
+            }
             let force = si == 0
                 && schema == menus::DEMO_TABLE.0
                 && self.demo_menu() == Some(menus::DemoMenu::Schema);
-            menus::menu_on(&schema_header.header_response, force, |ui| {
-                self.schema_menu(ui, si, schema, acts)
+            menus::menu_on(&r, force, |ui| {
+                self.schema_menu(ui, si, schema, &mut out.acts)
             });
+            if !sopen {
+                continue;
+            }
+            for t in tables {
+                self.table_node(ui, out, si, t, depth + 1, &dim);
+            }
+            // X6: routines, sequences and triggers of the schema.
+            self.object_groups(ui, out, si, schema, filter, depth + 1);
         }
+    }
+
+    /// A table or view: its row, then columns / keys / indexes when open.
+    fn table_node(
+        &self,
+        ui: &mut egui::Ui,
+        out: &mut TreeOut,
+        si: usize,
+        t: &TableInfo,
+        depth: usize,
+        dim: &dyn Fn(String) -> RichText,
+    ) {
+        let p = pal(ui);
+        let s = &self.sources[si];
+        let sid = s.ds.id.as_str();
+        let (schema, name) = (t.schema.as_str(), t.name.as_str());
+        let key = NodeKey::Table(sid.to_owned(), schema.to_owned(), name.to_owned());
+        let demo_here = si == 0 && (schema, name) == menus::DEMO_TABLE;
+        let demo = self.demo_menu().filter(|_| demo_here);
+        let open = demo == Some(menus::DemoMenu::Column) || self.tree.is_open(&key, false);
+        let glyph = shell::table_icon(&t.kind);
+        let r = self.tree_row(ui, out, &key, depth, Expand::Node(open), |ui| {
+            ui.label(RichText::new(glyph).color(p.text_dim));
+            ui.label(RichText::new(name).color(p.text));
+        });
+        if r.double_clicked() {
+            let new_tab = ui.input(|i| i.modifiers.command);
+            out.acts.push(ExplorerAct::OpenTable(
+                si,
+                schema.to_owned(),
+                name.to_owned(),
+                new_tab,
+            ));
+        }
+        // W4b: size and maintenance times, fetched on first hover.
+        let tkey = (schema.to_owned(), name.to_owned());
+        if r.hovered() && !s.table_stats.contains_key(&tkey) {
+            out.acts.push(ExplorerAct::TableStats(si, tkey.0, tkey.1));
+        }
+        let r = r.on_hover_text(RichText::new(navigate::table_tooltip(s, t)).monospace());
+        let force = demo == Some(menus::DemoMenu::Table);
+        menus::menu_on(&r, force, |ui| self.table_menu(ui, si, t, &mut out.acts));
+        if !open {
+            return;
+        }
+        let fks = grid::fk_columns(t);
+        let cols = NodeKey::folder(sid, schema, name, "columns");
+        if self.folder_row(
+            ui,
+            out,
+            &cols,
+            depth + 1,
+            true,
+            &format!("columns  {}", t.columns.len()),
+        ) {
+            for c in &t.columns {
+                let ckey = NodeKey::Column {
+                    source: sid.to_owned(),
+                    schema: schema.to_owned(),
+                    table: name.to_owned(),
+                    column: c.name.clone(),
+                };
+                let fk = fks.contains(&c.name);
+                let r = self.tree_row(ui, out, &ckey, depth + 2, Expand::Leaf, |ui| {
+                    let (g, col) = if c.is_pk {
+                        (icon::KEY, p.yolk_text)
+                    } else if fk {
+                        (icon::LINK, p.accent_text)
+                    } else {
+                        (icon::COLUMNS, p.text_faint)
+                    };
+                    ui.label(RichText::new(g).color(col));
+                    ui.label(RichText::new(&c.name).color(p.text));
+                    let null = if c.nullable { "" } else { " not null" };
+                    ui.label(dim(format!("{}{null}", c.data_type)));
+                });
+                let mut tip = String::new();
+                if let Some(d) = &c.default {
+                    tip.push_str(&format!("default {d}\n"));
+                }
+                if let Some(cm) = &c.comment {
+                    tip.push_str(cm);
+                }
+                let r = if tip.is_empty() {
+                    r
+                } else {
+                    r.on_hover_text(tip)
+                };
+                let force = demo == Some(menus::DemoMenu::Column) && c.name == menus::DEMO_COLUMN;
+                menus::menu_on(&r, force, |ui| {
+                    self.column_menu(ui, si, t, &c.name, &mut out.acts)
+                });
+            }
+        }
+        if !t.constraints.is_empty() {
+            let keys = NodeKey::folder(sid, schema, name, "keys");
+            if self.folder_row(
+                ui,
+                out,
+                &keys,
+                depth + 1,
+                false,
+                &format!("keys  {}", t.constraints.len()),
+            ) {
+                for k in &t.constraints {
+                    let g = match k.kind {
+                        ConstraintKind::Primary => icon::KEY,
+                        ConstraintKind::Foreign => icon::LINK,
+                        ConstraintKind::Unique => icon::FINGERPRINT,
+                        ConstraintKind::Check => icon::CHECK_SQUARE,
+                        ConstraintKind::Exclusion => icon::PROHIBIT,
+                        ConstraintKind::Other(_) => icon::CIRCLE_DASHED,
+                    };
+                    let item = item_key(sid, schema, name, "keys", &k.name);
+                    self.tree_row(ui, out, &item, depth + 2, Expand::Leaf, |ui| {
+                        ui.label(RichText::new(g).color(p.text_dim));
+                        ui.label(&k.name);
+                        ui.label(dim(k.kind.badge().to_owned()));
+                    })
+                    .on_hover_text(&k.definition);
+                }
+            }
+        }
+        if !t.indexes.is_empty() {
+            let idx = NodeKey::folder(sid, schema, name, "indexes");
+            if self.folder_row(
+                ui,
+                out,
+                &idx,
+                depth + 1,
+                false,
+                &format!("indexes  {}", t.indexes.len()),
+            ) {
+                for i in &t.indexes {
+                    let kind = if i.primary {
+                        "primary"
+                    } else if i.unique {
+                        "unique"
+                    } else {
+                        ""
+                    };
+                    let item = item_key(sid, schema, name, "indexes", &i.name);
+                    self.tree_row(ui, out, &item, depth + 2, Expand::Leaf, |ui| {
+                        ui.label(RichText::new(icon::LIST_MAGNIFYING_GLASS).color(p.text_dim));
+                        ui.label(&i.name);
+                        ui.label(dim(kind.to_owned()));
+                    })
+                    .on_hover_text(&i.definition);
+                }
+            }
+        }
+    }
+
+    /// A group row (`columns N`, `routines N`, …): toggles on a
+    /// double-click; true = open (draw its items).
+    fn folder_row(
+        &self,
+        ui: &mut egui::Ui,
+        out: &mut TreeOut,
+        key: &NodeKey,
+        depth: usize,
+        default_open: bool,
+        label: &str,
+    ) -> bool {
+        let p = pal(ui);
+        let open = self.tree.is_open(key, default_open);
+        let r = self.tree_row(ui, out, key, depth, Expand::Node(open), |ui| {
+            ui.label(RichText::new(label).color(p.text_dim));
+        });
+        if r.double_clicked() {
+            out.acts.push(ExplorerAct::SetOpen(key.clone(), !open));
+        }
+        open
     }
 
     /// Source dropdown (console header, top bar) `width` wide (150 in
@@ -2504,18 +2692,20 @@ impl DBreakApp {
         picked.filter(|id| id != current)
     }
 
-    /// X6: `functions N` / `sequences N` / `triggers N` under a schema; a
-    /// click opens the object's DDL.
+    /// X6: `routines N` / `sequences N` / `triggers N` under a schema;
+    /// X13: a double-click (was: a click) on an object opens its DDL.
     fn object_groups(
         &self,
         ui: &mut egui::Ui,
+        out: &mut TreeOut,
         si: usize,
         schema: &str,
         filter: &str,
-        acts: &mut Vec<ExplorerAct>,
+        depth: usize,
     ) {
         let p = pal(ui);
         let s = &self.sources[si];
+        let sid = s.ds.id.as_str();
         type InGroup = fn(&RoutineKind) -> bool;
         let groups: [(&str, InGroup, &str); 3] = [
             (
@@ -2548,45 +2738,85 @@ impl DBreakApp {
             if objs.is_empty() {
                 continue;
             }
-            egui::CollapsingHeader::new(
-                RichText::new(format!("{label}  {}", objs.len())).color(p.text_dim),
-            )
-            .id_salt(("objs", s.ds.id.as_str(), schema, label))
-            .show(ui, |ui| {
-                for r in objs {
-                    let r2 = ui
-                        .horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = S1 + 2.0;
-                            ui.label(RichText::new(glyph).color(p.text_faint));
-                            ui.label(RichText::new(&r.name).color(p.text));
-                            let detail = if r.kind == RoutineKind::Trigger {
-                                format!("on {}", r.table)
-                            } else if r.kind == RoutineKind::Sequence {
-                                String::new()
-                            } else {
-                                format!("({})", r.args)
-                            };
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(detail).size(FS_SMALL).color(p.text_faint),
-                                )
-                                .truncate(),
-                            );
-                        })
-                        .response
-                        .interact(Sense::click())
-                        .on_hover_text("click: Show DDL");
-                    if r2.clicked() {
-                        acts.push(ExplorerAct::ObjectDdl(
-                            si,
-                            r.schema.clone(),
-                            r.name.clone(),
-                            r.kind.clone(),
-                        ));
-                    }
+            let fkey = NodeKey::folder(sid, schema, "", label);
+            if !self.folder_row(
+                ui,
+                out,
+                &fkey,
+                depth,
+                false,
+                &format!("{label}  {}", objs.len()),
+            ) {
+                continue;
+            }
+            for r in objs {
+                let detail = if r.kind == RoutineKind::Trigger {
+                    format!("on {}", r.table)
+                } else if r.kind == RoutineKind::Sequence {
+                    String::new()
+                } else {
+                    format!("({})", r.args)
+                };
+                // Overloads share a name, triggers too (one per table).
+                let item = item_key(sid, schema, "", label, &format!("{} {detail}", r.name));
+                let r2 = self
+                    .tree_row(ui, out, &item, depth + 1, Expand::Leaf, |ui| {
+                        ui.label(RichText::new(glyph).color(p.text_faint));
+                        ui.label(RichText::new(&r.name).color(p.text));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&detail).size(FS_SMALL).color(p.text_faint),
+                            )
+                            .truncate(),
+                        );
+                    })
+                    .on_hover_text("double-click: Show DDL");
+                if r2.double_clicked() {
+                    out.acts.push(ExplorerAct::ObjectDdl(
+                        si,
+                        r.schema.clone(),
+                        r.name.clone(),
+                        r.kind.clone(),
+                    ));
                 }
-            });
+            }
         }
+    }
+}
+
+/// X13: what the tree collects while it is drawn: the acts to run once it
+/// is drawn.
+pub(super) struct TreeOut {
+    pub acts: Vec<ExplorerAct>,
+    /// The tree has the keyboard focus: the selection is drawn in the
+    /// active colour (else the inactive one).
+    focused: bool,
+}
+
+/// X13: how a tree row opens: a leaf has no chevron.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Expand {
+    Leaf,
+    /// A node, open or not.
+    Node(bool),
+}
+
+/// X13: width of the chevron column of a tree row.
+const CHEVRON_W: f32 = 14.0;
+
+/// X13: the explorer tree as one focusable widget (keyboard focus).
+fn tree_id() -> egui::Id {
+    egui::Id::unique("dbreak.explorer.tree")
+}
+
+/// X13: the key of a key / index / routine / sequence / trigger row.
+fn item_key(source: &str, schema: &str, table: &str, folder: &str, name: &str) -> NodeKey {
+    NodeKey::Item {
+        source: source.to_owned(),
+        schema: schema.to_owned(),
+        table: table.to_owned(),
+        folder: folder.to_owned(),
+        name: name.to_owned(),
     }
 }
 
@@ -2692,9 +2922,18 @@ mod tests {
     }
 
     #[test]
-    fn database_nodes_keep_one_id_before_and_after_opening() {
-        let id = wsp::child_id("ds-1", "shop");
-        assert_eq!(database_node_id(&id), database_node_id("ds-1/shop"));
-        assert_ne!(database_node_id(&id), database_node_id("ds-1/other"));
+    fn database_nodes_keep_one_key_before_and_after_opening() {
+        let ctx = egui::Context::default();
+        let parent = SourceState::new(server(), true, &ctx);
+        assert_eq!(parent.node_key(), NodeKey::Source("ds-1".into()));
+        // The row of a database not open yet uses this key; its run-time
+        // source, once opened, the same.
+        let stub = NodeKey::Database("ds-1".into(), "shop".into());
+        let child = SourceState::child_of(&parent, "shop", &ctx);
+        assert_eq!(child.node_key(), stub);
+        assert_ne!(
+            SourceState::child_of(&parent, "other", &ctx).node_key(),
+            stub
+        );
     }
 }

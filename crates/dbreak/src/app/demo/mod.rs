@@ -1112,13 +1112,9 @@ impl DBreakApp {
                 self.show_log = false;
                 let ci = self.open_database(si, "breakfast");
                 let id = self.sources[ci].ds.id.clone();
-                let mut st = egui::collapsing_header::CollapsingState::load_with_default_open(
-                    &self.ctx,
-                    sources::database_node_id(&id),
-                    true,
-                );
-                st.set_open(true);
-                st.store(&self.ctx);
+                let server = self.sources[si].ds.id.clone();
+                self.tree
+                    .set_open(sources::NodeKey::Database(server, "breakfast".into()), true);
                 self.bind_console(self.active, &id);
                 self.demo_state = DemoStep::Step(1);
             } else if self.demo_state == DemoStep::Step(1)

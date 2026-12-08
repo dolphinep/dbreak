@@ -180,6 +180,8 @@ impl DemoStep {
 
 pub struct DBreakApp {
     explorer_filter: String,
+    /// X13: the explorer's open nodes and selection.
+    tree: sources::ExplorerTree,
 
     consoles: Vec<Console>,
     active: usize,
@@ -616,6 +618,7 @@ impl DBreakApp {
         bench::phase("history");
         let mut app = Self {
             explorer_filter: String::new(),
+            tree: sources::ExplorerTree::default(),
             consoles,
             active: first_active,
             next_console: 2,

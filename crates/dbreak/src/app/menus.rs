@@ -10,7 +10,7 @@
 
 use egui::{Response, RichText};
 
-use super::sources::ExplorerAct;
+use super::sources::{ExplorerAct, NodeKey};
 use super::*;
 use crate::workspace::Kind;
 
@@ -154,11 +154,11 @@ impl DBreakApp {
         ui: &mut egui::Ui,
         si: usize,
         db: &str,
-        toggle: egui::Id,
+        key: &NodeKey,
         acts: &mut Vec<ExplorerAct>,
     ) {
         if item(ui, icon::TREE_VIEW, "Open") {
-            acts.push(ExplorerAct::Toggle(toggle));
+            acts.push(ExplorerAct::SetOpen(key.clone(), true));
         }
         if item(ui, icon::FILE_SQL, "New console") {
             acts.push(ExplorerAct::DatabaseConsole(si, db.to_owned()));
