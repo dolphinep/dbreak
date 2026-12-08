@@ -100,6 +100,29 @@ fn write_config(dir: &std::path::Path, file: &str, body: &str) {
     }
 }
 
+/// Review S14: what a keymap command does when picked in the command
+/// palette (its label and keys come from `km::DEFS`). `None`: not a palette
+/// command of its own (editor commands go in as `Action::Editor`).
+fn palette_action(c: km::Cmd) -> Option<Action> {
+    Some(match c {
+        km::Cmd::Run => Action::Run,
+        km::Cmd::Explain => Action::Explain(false),
+        km::Cmd::NewConsole => Action::NewConsole,
+        km::Cmd::FindInResult => Action::FindInResult,
+        km::Cmd::CloseResult => Action::CloseResult,
+        km::Cmd::ToggleHistory => Action::ToggleHistory,
+        km::Cmd::ToggleOutput => Action::ToggleOutput,
+        km::Cmd::ToggleSide => Action::ToggleSide,
+        km::Cmd::ToggleToolWindow => Action::ToggleToolWindow,
+        km::Cmd::Assistant => Action::Ask(Ask::WriteQuery),
+        km::Cmd::FindInFiles => Action::FindInFiles,
+        km::Cmd::Keymap => Action::Keymap,
+        km::Cmd::Settings => Action::OpenSettings,
+        km::Cmd::FocusTerminal => Action::FocusTerminal,
+        _ => return None,
+    })
+}
+
 /// Tabs of the bottom tool window in a fresh layout, in order.
 const TOOL_TABS: [Tab; 4] = [Tab::Results, Tab::Output, Tab::Problems, Tab::Terminal];
 /// Every tool-window tab, in order (W2c: `Find` is shown on demand).
@@ -1631,31 +1654,22 @@ impl DBreakApp {
                 a,
             )
         };
+        // Review S14: a keymap command's label and keys come from the
+        // registry (`km::DEFS`), its action from `palette_action`.
+        let keyed = |icon: &'static str, c: km::Cmd| {
+            let a = palette_action(c).unwrap_or(Action::Editor(c));
+            cmd(icon, km::palette_label(c), &km::label(&self.ctx, c), a)
+        };
         let mut v = vec![
-            cmd(
-                icon::PLAY,
-                "Run statement at caret",
-                &km::label(&self.ctx, km::Cmd::Run),
-                Action::Run,
-            ),
-            cmd(
-                icon::TREE_STRUCTURE,
-                "Explain plan",
-                &km::label(&self.ctx, km::Cmd::Explain),
-                Action::Explain(false),
-            ),
+            keyed(icon::PLAY, km::Cmd::Run),
+            keyed(icon::TREE_STRUCTURE, km::Cmd::Explain),
             cmd(
                 icon::LIGHTNING,
                 "Explain analyze",
                 "",
                 Action::Explain(true),
             ),
-            cmd(
-                icon::PLUS,
-                "New console",
-                &km::label(&self.ctx, km::Cmd::NewConsole),
-                Action::NewConsole,
-            ),
+            keyed(icon::PLUS, km::Cmd::NewConsole),
             cmd(
                 icon::ARROWS_LEFT_RIGHT,
                 "Toggle transpose: columns as rows (focused result)",
@@ -1674,12 +1688,7 @@ impl DBreakApp {
                 "",
                 Action::ToggleRecord,
             ),
-            cmd(
-                icon::MAGNIFYING_GLASS,
-                "Find in result page",
-                &km::label(&self.ctx, km::Cmd::FindInResult),
-                Action::FindInResult,
-            ),
+            keyed(icon::MAGNIFYING_GLASS, km::Cmd::FindInResult),
             cmd(icon::ROWS, "Toggle compact rows", "", Action::ToggleCompact),
             cmd(
                 icon::PUSH_PIN,
@@ -1687,30 +1696,10 @@ impl DBreakApp {
                 "",
                 Action::ToggleFreeze,
             ),
-            cmd(
-                icon::X,
-                "Close result tab",
-                &km::label(&self.ctx, km::Cmd::CloseResult),
-                Action::CloseResult,
-            ),
-            cmd(
-                icon::CLOCK_COUNTER_CLOCKWISE,
-                "Toggle history",
-                &km::label(&self.ctx, km::Cmd::ToggleHistory),
-                Action::ToggleHistory,
-            ),
-            cmd(
-                icon::TERMINAL_WINDOW,
-                "Toggle output",
-                &km::label(&self.ctx, km::Cmd::ToggleOutput),
-                Action::ToggleOutput,
-            ),
-            cmd(
-                icon::SIDEBAR_SIMPLE,
-                "Toggle side panel",
-                &km::label(&self.ctx, km::Cmd::ToggleSide),
-                Action::ToggleSide,
-            ),
+            keyed(icon::X, km::Cmd::CloseResult),
+            keyed(icon::CLOCK_COUNTER_CLOCKWISE, km::Cmd::ToggleHistory),
+            keyed(icon::TERMINAL_WINDOW, km::Cmd::ToggleOutput),
+            keyed(icon::SIDEBAR_SIMPLE, km::Cmd::ToggleSide),
             cmd(
                 icon::CIRCLE_HALF,
                 "Toggle dark / light theme",
@@ -1742,12 +1731,7 @@ impl DBreakApp {
                 "",
                 Action::ToggleTitleBar,
             ),
-            cmd(
-                icon::CARET_UP_DOWN,
-                "Collapse / expand the tool window",
-                &km::label(&self.ctx, km::Cmd::ToggleToolWindow),
-                Action::ToggleToolWindow,
-            ),
+            keyed(icon::CARET_UP_DOWN, km::Cmd::ToggleToolWindow),
             cmd(
                 icon::WARNING,
                 "Show problems (linter)",
@@ -1761,12 +1745,7 @@ impl DBreakApp {
                 Action::ReloadSchema,
             ),
             cmd(icon::GRAPH, "Show ERD", "", Action::ShowErd),
-            cmd(
-                icon::SPARKLE,
-                "Write query… (assistant)",
-                &km::label(&self.ctx, km::Cmd::Assistant),
-                Action::Ask(Ask::WriteQuery),
-            ),
+            keyed(icon::SPARKLE, km::Cmd::Assistant),
             cmd(
                 icon::SPARKLE,
                 "Explain the last error (assistant)",
@@ -2031,18 +2010,8 @@ impl DBreakApp {
                 Action::OpenQuery(f.clone()),
             ));
         }
-        v.push(cmd(
-            icon::MAGNIFYING_GLASS,
-            "Find in files…",
-            &km::label(&self.ctx, km::Cmd::FindInFiles),
-            Action::FindInFiles,
-        ));
-        v.push(cmd(
-            icon::KEYBOARD,
-            "Keymap",
-            &km::label(&self.ctx, km::Cmd::Keymap),
-            Action::Keymap,
-        ));
+        v.push(keyed(icon::MAGNIFYING_GLASS, km::Cmd::FindInFiles));
+        v.push(keyed(icon::KEYBOARD, km::Cmd::Keymap));
         // X2: every theme, plus a copy of the current one to edit by hand.
         for t in self.themes.all() {
             v.push((
@@ -2055,12 +2024,7 @@ impl DBreakApp {
                 Action::SelectTheme(t.meta.id.clone()),
             ));
         }
-        v.push(cmd(
-            icon::GEAR,
-            "Settings",
-            &km::label(&self.ctx, km::Cmd::Settings),
-            Action::OpenSettings,
-        ));
+        v.push(keyed(icon::GEAR, km::Cmd::Settings));
         v.push(cmd(
             icon::PALETTE,
             "Theme editor: edit a copy of the current theme",
@@ -2079,12 +2043,7 @@ impl DBreakApp {
             "",
             Action::SaveThemeCopy,
         ));
-        v.push(cmd(
-            icon::TERMINAL,
-            "Show terminal",
-            &km::label(&self.ctx, km::Cmd::FocusTerminal),
-            Action::FocusTerminal,
-        ));
+        v.push(keyed(icon::TERMINAL, km::Cmd::FocusTerminal));
         // W4a editor commands (keys from the keymap registry).
         for c in editor::EDITOR_KEYS {
             let d = crate::keymap::def(*c);
@@ -2857,5 +2816,40 @@ mod tests {
         // What `dbreak --mcp` reads from the same text.
         let base: dbreak_config::settings::Settings = serde_json::from_str(text).unwrap();
         assert_eq!(base, s.base);
+    }
+
+    /// Review S14: the palette's keymap-command labels come from `km::DEFS`
+    /// only; this is the text they had when they were written in the palette.
+    #[test]
+    fn palette_labels_of_keymap_commands_stay_the_same() {
+        let mut got: Vec<&str> = km::DEFS
+            .iter()
+            .filter(|d| palette_action(d.cmd).is_some())
+            .map(|d| km::palette_label(d.cmd))
+            .collect();
+        got.sort_unstable();
+        let mut want = vec![
+            "Run statement at caret",
+            "Explain plan",
+            "New console",
+            "Find in result page",
+            "Close result tab",
+            "Toggle history",
+            "Toggle output",
+            "Toggle side panel",
+            "Collapse / expand the tool window",
+            "Write query… (assistant)",
+            "Find in files…",
+            "Keymap",
+            "Settings",
+            "Show terminal",
+        ];
+        want.sort_unstable();
+        assert_eq!(got, want);
+        // The Keymap page keeps its own wording.
+        assert_eq!(
+            km::def(km::Cmd::ToggleHistory).label,
+            "Toggle query history"
+        );
     }
 }

@@ -167,6 +167,19 @@ pub struct Def {
     pub keys: &'static [&'static str],
     /// Handled by its widget; shown, not rebindable.
     pub fixed: bool,
+    /// Review S14: the command palette's text when it differs from
+    /// `label` (see [`palette_label`]).
+    pub palette: Option<&'static str>,
+}
+
+impl Def {
+    /// The same row with its own command-palette text.
+    const fn in_palette(self, text: &'static str) -> Self {
+        Self {
+            palette: Some(text),
+            ..self
+        }
+    }
 }
 
 const fn d(
@@ -183,6 +196,7 @@ const fn d(
         area,
         keys,
         fixed: false,
+        palette: None,
     }
 }
 
@@ -200,6 +214,7 @@ const fn fixed(
         area,
         keys,
         fixed: true,
+        palette: None,
     }
 }
 
@@ -640,7 +655,8 @@ pub static DEFS: &[Def] = &[
         "Find in files",
         A::Navigation,
         &["cmd+shift+F"],
-    ),
+    )
+    .in_palette("Find in files…"),
     d(
         Cmd::ToggleSide,
         "window.side",
@@ -668,7 +684,8 @@ pub static DEFS: &[Def] = &[
         "Toggle query history",
         A::Window,
         &["cmd+shift+H"],
-    ),
+    )
+    .in_palette("Toggle history"),
     d(
         Cmd::ToggleOutput,
         "window.output",
@@ -711,6 +728,13 @@ pub fn def(cmd: Cmd) -> &'static Def {
     DEFS.iter()
         .find(|d| d.cmd == cmd)
         .expect("every Cmd has a Def")
+}
+
+/// The command palette's text for `cmd` (its `label` unless the row sets
+/// its own with `in_palette`): the palette's labels are defined here only.
+pub fn palette_label(cmd: Cmd) -> &'static str {
+    let d = def(cmd);
+    d.palette.unwrap_or(d.label)
 }
 
 /// A key with modifiers. `cmd` = ⌘ on macOS, Ctrl elsewhere; `ctrl` = the
