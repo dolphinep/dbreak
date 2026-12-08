@@ -115,6 +115,40 @@ pub(super) fn src_color(ds: &DataSource) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+/// The header row of a dialog about one data source (confirmation, commit
+/// preview): the engine icon and the name in the source colour, then its
+/// label. Built from the source's index ([`DBreakApp::source_header`]).
+pub(super) struct SourceHeader {
+    icon: &'static str,
+    name: String,
+    label: String,
+    color: Color32,
+}
+
+impl SourceHeader {
+    pub(super) fn new(ds: &DataSource) -> Self {
+        Self {
+            icon: engine_icon(ds.kind),
+            name: ds.name.clone(),
+            label: ds.label(),
+            color: src_color(ds),
+        }
+    }
+
+    pub(super) fn show(&self, ui: &mut egui::Ui) {
+        let p = pal(ui);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(self.icon).color(self.color));
+            ui.label(RichText::new(&self.name).strong().color(self.color));
+            ui.label(
+                RichText::new(&self.label)
+                    .size(FS_SMALL)
+                    .color(p.text_faint),
+            );
+        });
+    }
+}
+
 /// "● name" with the dot in the source colour.
 pub(super) fn source_job(ds: &DataSource, text: Color32, size: f32) -> LayoutJob {
     let mut job = LayoutJob::default();
@@ -380,6 +414,12 @@ impl DBreakApp {
 
     pub(super) fn src_index(&self, id: &str) -> Option<usize> {
         self.sources.iter().position(|s| s.ds.id == id)
+    }
+
+    /// The dialog header of source `id` (None when it was deleted).
+    pub(super) fn source_header(&self, id: &str) -> Option<SourceHeader> {
+        self.src_index(id)
+            .map(|i| SourceHeader::new(&self.sources[i].ds))
     }
 
     /// Source index of console `ci`.

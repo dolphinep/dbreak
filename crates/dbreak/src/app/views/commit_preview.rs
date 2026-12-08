@@ -194,14 +194,15 @@ pub(super) fn preview_body(ui: &mut Ui, cp: &mut CommitPreview) -> Option<Previe
 
 impl DBreakApp {
     pub(super) fn commit_preview_window(&mut self, ctx: &egui::Context) {
-        let Some(cp) = &mut self.commit_preview else {
+        let Some(header) = self
+            .commit_preview
+            .as_ref()
+            .map(|cp| self.source_header(&cp.source_id))
+        else {
             return;
         };
-        let p = crate::ui::tokens::pal_ctx(ctx);
-        let src = self.sources.iter().find(|s| s.ds.id == cp.source_id);
-        let (name, label, src_col) = match src {
-            Some(s) => (s.ds.name.clone(), s.ds.label(), sources::src_color(&s.ds)),
-            None => (String::new(), String::new(), p.text_faint),
+        let Some(cp) = &mut self.commit_preview else {
+            return;
         };
         let mut answer = None;
         let shown = crate::ui::dialog::modal(
@@ -212,13 +213,10 @@ impl DBreakApp {
             crate::ui::dialog::W_L,
             false,
             |ui| {
-                ui.horizontal(|ui| {
-                    let col = src_col;
-                    ui.label(RichText::new(icon::DATABASE).color(col));
-                    ui.label(RichText::new(&name).strong().color(col));
-                    ui.label(RichText::new(&label).size(FS_SMALL).color(p.text_faint));
-                });
-                ui.add_space(S2);
+                if let Some(h) = &header {
+                    h.show(ui);
+                    ui.add_space(S2);
+                }
                 answer = preview_body(ui, cp);
             },
         );

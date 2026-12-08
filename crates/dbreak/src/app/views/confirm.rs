@@ -304,20 +304,16 @@ impl DBreakApp {
     }
 
     pub(super) fn confirm_window(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.confirm.as_ref().map(|c| c.source_id.clone()) else {
+            return;
+        };
+        let si = self.src_index(&id);
+        let header = self.source_header(&id);
+        let prod = si.is_some_and(|i| self.sources[i].ds.group == Group::Prod);
         let Some(c) = &mut self.confirm else {
             return;
         };
         let p = crate::ui::tokens::pal_ctx(ctx);
-        let src = self.sources.iter().find(|s| s.ds.id == c.source_id);
-        let (src_name, src_label, src_col, prod) = match src {
-            Some(s) => (
-                s.ds.name.clone(),
-                s.ds.label(),
-                sources::src_color(&s.ds),
-                s.ds.group == Group::Prod,
-            ),
-            None => (String::new(), String::new(), p.text_faint, false),
-        };
         let danger = !c.findings.is_empty() || prod;
         let mut answer: Option<bool> = None;
         let title = c.title.clone();
@@ -329,13 +325,10 @@ impl DBreakApp {
             crate::ui::dialog::W_M,
             true,
             |ui| {
-                ui.horizontal(|ui| {
-                    let col = src_col;
-                    ui.label(RichText::new(icon::DATABASE).color(col));
-                    ui.label(RichText::new(&src_name).strong().color(col));
-                    ui.label(RichText::new(&src_label).size(FS_SMALL).color(p.text_faint));
-                });
-                ui.add_space(S2);
+                if let Some(h) = &header {
+                    h.show(ui);
+                    ui.add_space(S2);
+                }
                 ui.label(&c.reason);
                 for f in &c.findings {
                     ui.add_space(S1);
