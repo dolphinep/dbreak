@@ -176,7 +176,10 @@ impl StepAcc {
         match kind {
             "message_start" => {
                 let mut u = Usage::default();
-                let _ = interpret(ev, &mut u);
+                // Only the usage is wanted here; the text steps come later.
+                if let Step::Error(e) = interpret(ev, &mut u) {
+                    tracing::debug!("message_start: {e}");
+                }
                 self.usage = u;
             }
             "content_block_start" => {

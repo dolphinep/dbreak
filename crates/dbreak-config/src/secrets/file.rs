@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::logging::LogErr;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use zeroize::{Zeroize, Zeroizing};
@@ -386,7 +387,7 @@ impl Vault {
             f.sync_all()?;
         }
         if let Err(e) = std::fs::rename(&tmp, &self.path) {
-            let _ = std::fs::remove_file(&tmp);
+            std::fs::remove_file(&tmp).log_warn("remove the temporary secrets file");
             return Err(e.into());
         }
         Ok(())

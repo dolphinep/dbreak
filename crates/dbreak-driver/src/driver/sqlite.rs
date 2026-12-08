@@ -66,6 +66,7 @@ fn open_cursor(
                 let args = params_from_iter(params.iter().map(|p| p.as_deref()));
                 if n == 0 {
                     let affected = stmt.execute(args)? as u64;
+                    // The caller stops waiting when its session ends; nothing to tell then.
                     let _ = head_tx.send(Ok(Head::Affected(affected)));
                     return Ok(());
                 }
@@ -131,6 +132,7 @@ fn open_cursor(
                 Ok(())
             };
             if let Err(e) = run() {
+                // The caller stops waiting when its session ends; nothing to tell then.
                 let _ = head_tx.send(Err(e));
             }
         })?;
@@ -139,13 +141,13 @@ fn open_cursor(
         .map_err(|_| err!("the SQLite cursor stopped"))??;
     match head {
         Head::Affected(n) => {
-            let _ = thread.join();
+            join_cursor(thread, "SQLite");
             Ok((RunOutcome::Affected(n), None))
         }
         Head::Rows(columns, rows, more) => {
             let page = cut_page(columns.clone(), rows, offset, page_size, more);
             if !more {
-                let _ = thread.join();
+                join_cursor(thread, "SQLite");
                 return Ok((RunOutcome::Rows(page), None));
             }
             let cursor = LiteCursor {
@@ -654,6 +656,7 @@ fn export_blocking(
         if !batch.is_empty() {
             file.write_all(w.chunk(batch).as_bytes())?;
             batch.clear();
+            // Progress is advisory: a gone receiver only means nobody watches.
             let _ = progress.send(w.rows());
         }
         Ok(())
@@ -754,7 +757,7 @@ impl Driver for SqliteDriver {
             if more {
                 self.cursor = Some(c);
             } else {
-                let _ = c.thread.join();
+                join_cursor(c.thread, "SQLite");
             }
             Ok(page)
         })
@@ -768,9 +771,7 @@ impl Driver for SqliteDriver {
             };
             drop(c.ask);
             let thread = c.thread;
-            tokio::task::spawn_blocking(move || thread.join())
-                .await?
-                .ok();
+            tokio::task::spawn_blocking(move || join_cursor(thread, "SQLite")).await?;
             Ok(CursorEnd::Closed)
         })
     }

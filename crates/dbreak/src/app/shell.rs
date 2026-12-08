@@ -412,7 +412,7 @@ fn insert_into(tree: &mut Tree<Tab>, node: NodeIndex, tab: Tab, focus: bool) {
         };
         leaf.insert_tab(at, tab);
         if focus {
-            let _ = leaf.set_active_tab(at);
+            leaf.set_active_tab(at).log_debug("select the dock tab");
         }
     }
 }
@@ -593,7 +593,7 @@ impl DBreakApp {
             && let Some((n, ti)) = tree.find_tab(&t)
         {
             if let Some(leaf) = tree[n].get_leaf_mut() {
-                let _ = leaf.set_active_tab(ti);
+                leaf.set_active_tab(ti).log_debug("select the dock tab");
             }
             tree.set_focused_node(n);
         }
@@ -714,7 +714,8 @@ impl DBreakApp {
         if let Some(t) = self.focus_tool.take()
             && let Some(at) = tree.find_tab(&t)
         {
-            let _ = tree.set_active_tab(at.0, at.1);
+            tree.set_active_tab(at.0, at.1)
+                .log_debug("select the dock tab");
             set_leaf_collapsed(tree, at.0, false);
         }
         // W2a terminal demos: give the tool window most of the height.
@@ -728,23 +729,27 @@ impl DBreakApp {
         if std::mem::take(&mut self.focus_assistant)
             && let Some(at) = tree.find_tab(&Tab::Assistant)
         {
-            let _ = tree.set_active_tab(at.0, at.1);
+            tree.set_active_tab(at.0, at.1)
+                .log_debug("select the dock tab");
         }
         if let Some(uid) = self.focus_compare.take()
             && let Some(at) = tree.find_tab(&Tab::Compare(uid))
         {
-            let _ = tree.set_active_tab(at.0, at.1);
+            tree.set_active_tab(at.0, at.1)
+                .log_debug("select the dock tab");
         }
         if let Some(uid) = self.focus_erd.take()
             && let Some(at) = tree.find_tab(&Tab::Erd(uid))
         {
-            let _ = tree.set_active_tab(at.0, at.1);
+            tree.set_active_tab(at.0, at.1)
+                .log_debug("select the dock tab");
         }
 
         if let Some(uid) = self.focus_console.take()
             && let Some(at) = tree.find_tab(&Tab::Console(uid))
         {
-            let _ = tree.set_active_tab(at.0, at.1);
+            tree.set_active_tab(at.0, at.1)
+                .log_debug("select the dock tab");
         }
 
         // Bring a console's newly active result to the front once: a table
@@ -779,7 +784,8 @@ impl DBreakApp {
                         None
                     };
                     if let Some(at) = target.and_then(|t| tree.find_tab(&t)) {
-                        let _ = tree.set_active_tab(at.0, at.1);
+                        tree.set_active_tab(at.0, at.1)
+                            .log_debug("select the dock tab");
                         if !editor {
                             set_leaf_collapsed(tree, at.0, false);
                         }
@@ -791,7 +797,8 @@ impl DBreakApp {
         if let Some(uid) = self.focus_table.take()
             && let Some(at) = tree.find_tab(&Tab::Table(uid))
         {
-            let _ = tree.set_active_tab(at.0, at.1);
+            tree.set_active_tab(at.0, at.1)
+                .log_debug("select the dock tab");
         }
         if collapse_empty_results
             && let Some(n) = tool_leaf(tree)

@@ -22,7 +22,7 @@ def mix(a, b, t):
     return rgb2h(tuple(round(a[i]+(b[i]-a[i])*t) for i in range(3)))
 
 UI = ["bg","surface","surface2","surface3","border","border_strong","text","text_dim","text_faint",
-      "accent","on_accent","accent_text","focus_ring","yolk","yolk_text","danger","success","info",
+      "accent","on_accent","accent_text","focus_ring","yolk","yolk_text","danger","on_danger","success","info",
       "stripe","row_selected","selection_inactive","text_selection","cell_modified","row_inserted",
       "row_deleted","danger_bg","info_bg","warning_bg","prod_tint","overlay",
       "chart_1","chart_2","chart_3","chart_4","chart_5","chart_6"]
@@ -50,6 +50,11 @@ def fix(t, notes):
     for k in ["accent_text","yolk_text","danger","success","info"]:
         ensure(ui, k, ext, [ui['bg']])
     ensure(ui, 'on_accent', '#000000' if lum(h2rgb(ui['accent'])) > 0.2 else '#FFFFFF', [ui['accent']])
+    # Text on a danger fill: white or the darker of bg / text, whichever reads
+    # better (the same rule as theme::on_fill for files without on_danger).
+    if 'on_danger' not in ui:
+        dark = ui['bg'] if lum(h2rgb(ui['bg'])) < lum(h2rgb(ui['text'])) else ui['text']
+        ui['on_danger'] = '#FFFFFF' if contrast('#FFFFFF', ui['danger']) >= contrast(dark, ui['danger']) else dark
     for k in SYN:
         ensure(syn, k, ext, [ui['bg']])
     for k in GRID:

@@ -275,6 +275,7 @@ impl DBreakApp {
                         (None, None) => String::new(),
                     })
                     .collect();
+                // A newer search replaces the receiver: this result is then stale.
                 let _ = tx.send(Ok(find::search(&texts, &re, &stop)));
                 ctx.request_repaint();
             });

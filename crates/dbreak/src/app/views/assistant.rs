@@ -837,7 +837,9 @@ impl DBreakApp {
     // ------------------------------------------------------------ the tab
 
     pub(super) fn assistant_tab(&mut self, ui: &mut egui::Ui) {
+        use crate::keymap::Cmd;
         let p = pal(ui);
+        let keys = crate::keymap::of(ui.ctx());
         let mut send: Option<String> = None;
         let mut insert: Option<(String, InsertMode)> = None;
         let mut run: Option<String> = None;
@@ -921,7 +923,11 @@ impl DBreakApp {
                                 icon::SPARKLE,
                                 "Ask about this database",
                                 "It sees the schema, the console and the last error — never your passwords. Nothing runs until you click.",
-                                &[("⌘⇧I", "write a query"), ("⌘I", "edit in console"), ("⌘↵", "send")],
+                                &[
+                                    (keys.label(Cmd::Assistant).as_str(), "write a query"),
+                                    (keys.label(Cmd::InlineAi).as_str(), "edit in console"),
+                                    (keys.label(Cmd::AssistantSend).as_str(), "send"),
+                                ],
                             );
                         }
                         for (i, m) in self.assistant.messages.iter().enumerate() {
@@ -970,7 +976,10 @@ impl DBreakApp {
                             egui::TextEdit::multiline(&mut self.assistant.input)
                                 .id(id)
                                 .frame(Frame::NONE)
-                                .hint_text("Ask, or describe a query (⌘↵ sends)")
+                                .hint_text(match keys.label(Cmd::AssistantSend) {
+                                    k if k.is_empty() => "Ask, or describe a query".to_owned(),
+                                    k => format!("Ask, or describe a query ({k} sends)"),
+                                })
                                 .desired_rows(3)
                                 .desired_width(f32::INFINITY),
                         )
@@ -987,11 +996,7 @@ impl DBreakApp {
                     }
                     self.assistant.focus_input = false;
                 }
-                let enter = r.has_focus()
-                    && ui.input_mut(|i| {
-                        i.consume_key(Modifiers::COMMAND, Key::Enter)
-                            || i.consume_key(Modifiers::CTRL, Key::Enter)
-                    });
+                let enter = r.has_focus() && crate::keymap::take(ui.ctx(), Cmd::AssistantSend);
                 ui.horizontal(|ui| {
                     // X11: the note is elided (full text on hover) so it
                     // never runs under the Send / Stop button.
@@ -1194,6 +1199,7 @@ impl DBreakApp {
                         let url = self.ai.ollama_url.clone();
                         let ctx = ui.ctx().clone();
                         crate::logging::spawn("ollama-models", move || {
+                            // Settings may be closed meanwhile (receiver gone): nothing to tell.
                             let _ = tx.send(ai::ollama::list_models_blocking(&url));
                             ctx.request_repaint();
                         });

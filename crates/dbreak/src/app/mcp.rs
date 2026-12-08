@@ -119,6 +119,7 @@ impl DBreakApp {
         let tx = self.mcp.log_tx.clone();
         let ctx = self.ctx.clone();
         let log: mcp::server::LogFn = Arc::new(move |l| {
+            // The app polls this log; after it quits there is no one to tell.
             let _ = tx.send(l);
             ctx.request_repaint();
         });

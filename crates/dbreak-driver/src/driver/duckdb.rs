@@ -457,7 +457,7 @@ fn open_cursor(
     let (columns, rows, more) = head;
     let page = cut_page(columns.clone(), rows, offset, page_size, more);
     if !more {
-        thread.join().ok();
+        join_cursor(thread, "DuckDB");
         return Ok((RunOutcome::Rows(page), None));
     }
     Ok((
@@ -733,7 +733,7 @@ impl Drop for DuckDriver {
     fn drop(&mut self) {
         if let Some(c) = self.cursor.take() {
             drop(c.ask);
-            c.thread.join().ok();
+            join_cursor(c.thread, "DuckDB");
         }
         release(&self.key);
     }
@@ -820,7 +820,7 @@ impl Driver for DuckDriver {
             if more {
                 self.cursor = Some(c);
             } else {
-                c.thread.join().ok();
+                join_cursor(c.thread, "DuckDB");
             }
             Ok(page)
         })
@@ -833,9 +833,7 @@ impl Driver for DuckDriver {
             };
             drop(c.ask);
             let thread = c.thread;
-            tokio::task::spawn_blocking(move || thread.join())
-                .await?
-                .ok();
+            tokio::task::spawn_blocking(move || join_cursor(thread, "DuckDB")).await?;
             Ok(CursorEnd::Closed)
         })
     }

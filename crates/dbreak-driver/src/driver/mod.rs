@@ -698,6 +698,7 @@ impl DbHandle {
     }
 
     pub fn send(&self, req: Request) {
+        // A worker that has stopped answers nothing; the UI sees the session end.
         let _ = self.tx.send(req);
     }
 
@@ -832,6 +833,7 @@ fn worker(
                 Ok(r) => r,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if let Some(end) = s.close_cursor(rt) {
+                        // The session handle may be dropped already (tab closed): nothing to tell.
                         let _ = tx.send(Response::CursorIdle { end, idle });
                         repaint();
                     }
@@ -864,6 +866,7 @@ fn worker(
                 && s.cursor.is_some()
                 && let Some(end) = s.close_cursor(rt)
             {
+                // The session handle may be dropped already (tab closed): nothing to tell.
                 let _ = tx.send(Response::CursorClosed(end));
             }
         }
@@ -997,6 +1000,7 @@ fn worker(
             } => match &mut session {
                 Some(s) => {
                     let progress = |rows: usize| {
+                        // Progress is advisory: a gone receiver only means nobody watches.
                         let _ = tx.send(Response::ExportProgress { id, rows });
                         repaint();
                     };
@@ -1017,14 +1021,16 @@ fn worker(
                         .block_on(s.driver.export(job, in_tx, &progress))
                         .and_then(|(rows, cancelled)| {
                             if cancelled {
-                                let _ = std::fs::remove_file(&partial);
+                                std::fs::remove_file(&partial)
+                                    .log_warn("remove the partial export after cancel");
                             } else {
                                 std::fs::rename(&partial, &path)?;
                             }
                             Ok((rows, cancelled))
                         });
-                    if result.is_err() {
-                        let _ = std::fs::remove_file(&partial);
+                    if result.is_err() && partial.exists() {
+                        std::fs::remove_file(&partial)
+                            .log_warn("remove the partial export after an error");
                     }
                     match result {
                         Ok((rows, cancelled)) => Response::Exported {
@@ -1062,6 +1068,7 @@ fn worker(
             Request::Import { id, job, cancel } => match &mut session {
                 Some(s) => {
                     let progress = |rows: usize, total: usize| {
+                        // Progress is advisory: a gone receiver only means nobody watches.
                         let _ = tx.send(Response::ImportProgress { id, rows, total });
                         repaint();
                     };
@@ -1217,6 +1224,7 @@ fn worker(
             break;
         }
         for r in extra {
+            // The session handle may be dropped already (tab closed): nothing to tell.
             let _ = tx.send(r);
         }
         repaint();
@@ -1490,6 +1498,15 @@ pub fn describe(e: &DriverError) -> String {
     #[cfg(feature = "duckdb")]
     let found = found.or_else(|| duckdb::describe(e));
     found.unwrap_or_else(|| e.to_string())
+}
+
+/// Waits for an in-process engine's cursor thread (SQLite, DuckDB) that has
+/// finished or was told to stop; a panic in it is logged, not dropped.
+#[cfg(any(feature = "sqlite", feature = "duckdb"))]
+pub(crate) fn join_cursor(thread: thread::JoinHandle<()>, engine: &str) {
+    if thread.join().is_err() {
+        tracing::warn!("the {engine} cursor thread panicked");
+    }
 }
 
 /// X7: the engine's cargo feature is off in this build.

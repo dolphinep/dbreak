@@ -199,9 +199,9 @@ impl DBreakApp {
         };
         let p = crate::ui::tokens::pal_ctx(ctx);
         let src = self.sources.iter().find(|s| s.ds.id == cp.source_id);
-        let (name, label, rgb) = match src {
-            Some(s) => (s.ds.name.clone(), s.ds.label(), s.ds.rgb()),
-            None => (String::new(), String::new(), [0x88; 3]),
+        let (name, label, src_col) = match src {
+            Some(s) => (s.ds.name.clone(), s.ds.label(), sources::src_color(&s.ds)),
+            None => (String::new(), String::new(), p.text_faint),
         };
         let mut answer = None;
         let shown = crate::ui::dialog::modal(
@@ -213,7 +213,7 @@ impl DBreakApp {
             false,
             |ui| {
                 ui.horizontal(|ui| {
-                    let col = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                    let col = src_col;
                     ui.label(RichText::new(icon::DATABASE).color(col));
                     ui.label(RichText::new(&name).strong().color(col));
                     ui.label(RichText::new(&label).size(FS_SMALL).color(p.text_faint));

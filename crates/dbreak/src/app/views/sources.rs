@@ -1580,14 +1580,9 @@ impl DBreakApp {
                         ui.end_row();
                         label(ui, "Colour");
                         ui.horizontal(|ui| {
-                            for (hex, c) in [
-                                ("", None),
-                                ("#5FD49A", Some(Color32::from_rgb(0x5F, 0xD4, 0x9A))),
-                                ("#6DA8F2", Some(Color32::from_rgb(0x6D, 0xA8, 0xF2))),
-                                ("#C792EA", Some(Color32::from_rgb(0xC7, 0x92, 0xEA))),
-                                ("#FFC800", Some(Color32::from_rgb(0xFF, 0xC8, 0x00))),
-                                ("#F5B97A", Some(Color32::from_rgb(0xF5, 0xB9, 0x7A))),
-                            ] {
+                            for hex in std::iter::once("").chain(wsp::SWATCHES) {
+                                let c = wsp::parse_hex(hex)
+                                    .map(|[r, g, b]| Color32::from_rgb(r, g, b));
                                 let on = e.draft.color.eq_ignore_ascii_case(hex);
                                 let (rect, r) =
                                     ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::click());

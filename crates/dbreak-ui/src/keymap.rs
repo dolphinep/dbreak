@@ -32,16 +32,19 @@ pub enum Area {
     Grid,
     Erd,
     Terminal,
+    /// The Assistant tab's message box.
+    Assistant,
     Navigation,
     Window,
 }
 
 impl Area {
-    pub const ALL: [Area; 6] = [
+    pub const ALL: [Area; 7] = [
         Area::Console,
         Area::Grid,
         Area::Erd,
         Area::Terminal,
+        Area::Assistant,
         Area::Navigation,
         Area::Window,
     ];
@@ -52,6 +55,7 @@ impl Area {
             Area::Grid => "Grid",
             Area::Erd => "ERD",
             Area::Terminal => "Terminal",
+            Area::Assistant => "Assistant",
             Area::Navigation => "Navigation",
             Area::Window => "Window",
         }
@@ -131,6 +135,9 @@ pub enum Cmd {
     TermCopy,
     TermPaste,
     TermKeys,
+    // Assistant
+    /// Send the message typed in the Assistant tab.
+    AssistantSend,
     // Navigation
     Palette,
     FindInFiles,
@@ -613,6 +620,13 @@ pub static DEFS: &[Def] = &[
         &[],
     ),
     d(
+        Cmd::AssistantSend,
+        "assistant.send",
+        "Send message",
+        A::Assistant,
+        &["cmd+Enter", "ctrl+Enter"],
+    ),
+    d(
         Cmd::Palette,
         "nav.palette",
         "Command palette / go to anything",
@@ -1091,6 +1105,17 @@ mod tests {
     #[test]
     fn defaults_have_no_conflicts() {
         assert_eq!(Keymap::default().conflicts(), vec![]);
+    }
+
+    #[test]
+    fn assistant_send_is_a_command_of_its_own_area() {
+        let km = Keymap::default();
+        let enter = Chord::parse("cmd+Enter").unwrap();
+        assert!(km.chords(Cmd::AssistantSend).contains(&enter));
+        assert_eq!(def(Cmd::AssistantSend).area, Area::Assistant);
+        // Same chord as Run, but in another area: no clash with the console.
+        assert!(!km.clashes(Cmd::AssistantSend, enter).contains(&Cmd::Run));
+        assert!(Area::ALL.contains(&Area::Assistant));
     }
 
     #[test]

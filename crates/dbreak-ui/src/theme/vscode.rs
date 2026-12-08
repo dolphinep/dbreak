@@ -413,6 +413,8 @@ fn map(src: Source, file_stem: &str) -> (Theme, Vec<String>) {
     {
         t.ui.surface = mix(t.ui.bg, t.ui.text, 0.03);
     }
+    // VS Code has no "text on an error fill" key: follow the mapped red.
+    t.ui.on_danger = super::on_fill(t.ui.danger, t.ui.bg, t.ui.text);
     if src.first(&["list.hoverBackground"]).is_none() {
         t.ui.surface3 = mix(t.ui.surface2, t.ui.text, 0.08);
     }

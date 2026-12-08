@@ -176,23 +176,21 @@ impl DBreakApp {
             .filter(|(_, s)| s.kind == StmtKind::Dml)
             .map(|(i, s)| (i, s.sql.clone()))
             .collect();
-        std::thread::Builder::new()
-            .name("dbreak-proposal-explain".into())
-            .spawn(move || {
-                for (i, sql) in jobs {
-                    let r = (|| {
-                        let d = db.dialect(&source)?;
-                        let q = d
-                            .explain(&sql, false)
-                            .ok_or_else(|| format!("{} has no EXPLAIN here", d.name()))?;
-                        let page = db.query(&source, &q, 500)?;
-                        Ok(plan::from_page(&page).and_then(|p| p.estimated_rows()))
-                    })();
-                    let _ = tx.send((id.clone(), i, r));
-                    ctx.request_repaint();
-                }
-            })
-            .log_warn("start the EXPLAIN thread");
+        crate::logging::spawn("dbreak-proposal-explain", move || {
+            for (i, sql) in jobs {
+                let r = (|| {
+                    let d = db.dialect(&source)?;
+                    let q = d
+                        .explain(&sql, false)
+                        .ok_or_else(|| format!("{} has no EXPLAIN here", d.name()))?;
+                    let page = db.query(&source, &q, 500)?;
+                    Ok(plan::from_page(&page).and_then(|p| p.estimated_rows()))
+                })();
+                // The window may be closed (receiver gone): nothing to tell.
+                let _ = tx.send((id.clone(), i, r));
+                ctx.request_repaint();
+            }
+        });
     }
 
     pub(super) fn proposals_window(&mut self, ctx: &egui::Context) {
@@ -500,7 +498,9 @@ impl DBreakApp {
         if let Err(e) = crate::mcp::proposals::classify(src.effective_access(), &statements) {
             let msg = format!("Refused: {e}");
             self.log(msg.clone(), true);
-            let _ = self.proposals.fail(id, msg);
+            self.proposals
+                .fail(id, msg)
+                .log_warn("record the refused proposal");
             self.proposals_ui.gen_seen = None;
             return;
         }

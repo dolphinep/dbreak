@@ -89,6 +89,9 @@ colors! {
         yolk_text = "yolk_text",
         /// Danger / errors / production.
         danger = "danger",
+        /// Text drawn on a danger fill (destructive buttons). Optional in
+        /// theme files: missing, it follows `danger` ([`on_fill`]).
+        on_danger = "on_danger",
         success = "success",
         info = "info",
         /// Row / cell tints (alpha).
@@ -409,6 +412,21 @@ pub fn contrast(fg: Color32, bg: Color32) -> f64 {
     (hi + 0.05) / (lo + 0.05)
 }
 
+/// Text colour for a `fill` (`on_danger` when a theme file has none): white
+/// or the darker of `bg` / `text`, whichever reads better on the fill.
+pub fn on_fill(fill: Color32, bg: Color32, text: Color32) -> Color32 {
+    let dark = if luminance(bg) < luminance(text) {
+        bg
+    } else {
+        text
+    };
+    if contrast(Color32::WHITE, fill) >= contrast(dark, fill) {
+        Color32::WHITE
+    } else {
+        dark
+    }
+}
+
 /// `top` composited over an opaque `below`.
 pub fn over(top: Color32, below: Color32) -> Color32 {
     if top.a() == 255 {
@@ -459,6 +477,7 @@ pub fn checks(t: &Theme) -> Vec<Check> {
         pairs.push(((Ui, fg), (Ui, "bg"), 4.5));
     }
     pairs.push(((Ui, "on_accent"), (Ui, "accent"), 4.5));
+    pairs.push(((Ui, "on_danger"), (Ui, "danger"), 4.5));
     for k in SyntaxColors::KEYS {
         pairs.push(((Syntax, k), (Ui, "bg"), 4.5));
     }
@@ -578,6 +597,11 @@ pub fn parse(
         }
     };
     put(Section::Ui, &raw.ui, &mut t);
+    // `on_danger` came after the first theme files: without it, derive it
+    // from this theme's `danger` (a base's value would follow the base's red).
+    if !raw.ui.contains_key("on_danger") {
+        t.ui.on_danger = on_fill(t.ui.danger, t.ui.bg, t.ui.text);
+    }
     put(Section::Syntax, &raw.syntax, &mut t);
     put(Section::Grid, &raw.grid, &mut t);
     put(Section::Terminal, &raw.terminal.rest, &mut t);
@@ -906,6 +930,28 @@ mod tests {
             assert_eq!(back.meta.name, t.meta.name);
             assert_eq!(back.meta.kind, t.meta.kind);
         }
+    }
+
+    #[test]
+    fn on_danger_follows_danger_when_a_file_has_none() {
+        // The generator writes the same rule into every preset.
+        for t in builtin() {
+            assert_eq!(
+                t.ui.on_danger,
+                on_fill(t.ui.danger, t.ui.bg, t.ui.text),
+                "{}",
+                t.meta.id
+            );
+        }
+        // A user theme that changes `danger` only gets a matching on_danger.
+        let found = |b: &str| builtin_by_id(b).cloned();
+        let text = "name = \"Deep Red\"\nbase = \"dbreak-dark\"\n[ui]\ndanger = \"#8B0000\"\n";
+        let (t, _) = parse("deep-red", text, &found).unwrap();
+        assert_eq!(t.ui.on_danger, Color32::WHITE);
+        // An explicit value wins.
+        let text = "base = \"dbreak-dark\"\n[ui]\non_danger = \"#101010\"\n";
+        let (t, _) = parse("own", text, &found).unwrap();
+        assert_eq!(t.ui.on_danger, Color32::from_rgb(0x10, 0x10, 0x10));
     }
 
     #[test]

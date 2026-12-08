@@ -96,6 +96,7 @@ ansi = ["#21252B", "#E06C75", "#98C379", "#E5C07B", "#61AFEF", "#C678DD", "#56B6
 | `focus_ring` | keyboard focus ring (≥ 3:1) |
 | `yolk` / `yolk_text` | secondary accent: staged edits, primary keys, warnings |
 | `danger` / `success` / `info` | status colours (text) |
+| `on_danger` | text on a `danger` fill (destructive buttons); optional — a file without it gets white or the darker of `bg` / `text`, whichever reads better on its `danger` |
 | `stripe` | zebra rows (alpha) |
 | `row_selected` / `selection_inactive` | grid selection, focused / not |
 | `text_selection` | selected text in editors and inputs |
@@ -127,7 +128,7 @@ shell at once.
 Shown as badges in the theme editor and as a verdict under the gallery:
 `text`, `text_dim`, `text_faint` on `bg` and `surface`; `text` on
 `surface2`; `accent_text`, `yolk_text`, `danger`, `success`, `info` on
-`bg`; `on_accent` on `accent`; every syntax and grid colour on `bg`;
+`bg`; `on_accent` on `accent`; `on_danger` on `danger`; every syntax and grid colour on `bg`;
 terminal `fg` on terminal `bg` — all 4.5:1. `border_strong` and
 `focus_ring` on `bg` — 3:1. Alpha colours are composited over their
 background first.
@@ -166,6 +167,7 @@ lifted for contrast — goes to **Output**.
 | `text_selection` | `editor.selectionBackground` |
 | `row_inserted` / `row_deleted` | `diffEditor.insertedTextBackground` / `diffEditor.removedTextBackground` |
 | `danger_bg` | `inputValidation.errorBackground` |
+| `on_danger` | none in VS Code: derived from the mapped `danger` (as for a file without it) |
 | `overlay` | `widget.shadow` |
 | `[terminal]` | `terminal.ansiBlack` … `terminal.ansiBrightWhite`, `terminal.foreground`, `terminal.background`, `terminalCursor.foreground`, `terminal.selectionBackground` |
 

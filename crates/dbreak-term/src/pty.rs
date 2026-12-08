@@ -246,8 +246,13 @@ impl Terminal {
     }
 
     pub fn kill(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.try_wait();
+        // An already exited shell fails both calls; that is the normal case.
+        if let Err(e) = self.child.kill() {
+            tracing::debug!("kill the terminal shell: {e}");
+        }
+        if let Err(e) = self.child.try_wait() {
+            tracing::debug!("reap the terminal shell: {e}");
+        }
     }
 }
 

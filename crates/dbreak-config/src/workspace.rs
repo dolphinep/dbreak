@@ -626,7 +626,14 @@ fn url_escape(s: &str) -> String {
     out
 }
 
-fn parse_hex(s: &str) -> Option<[u8; 3]> {
+/// The colours the connection editor offers for a source (saved as the hex
+/// text in `workspace.toml`'s `color`; "" = the group's colour). They are
+/// data, like the group colours in [`DataSource::rgb`], not theme roles: a
+/// source keeps its colour whatever theme is active.
+pub const SWATCHES: [&str; 5] = ["#5FD49A", "#6DA8F2", "#C792EA", "#FFC800", "#F5B97A"];
+
+/// `#RRGGBB` → RGB.
+pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
     let h = s.strip_prefix('#')?;
     if h.len() != 6 {
         return None;
@@ -972,6 +979,18 @@ pub fn default_snippets() -> Vec<Snippet> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swatches_are_hex_colours_and_win_over_the_group() {
+        for hex in SWATCHES {
+            let rgb = parse_hex(hex).unwrap();
+            let ds = DataSource {
+                color: hex.to_owned(),
+                ..Default::default()
+            };
+            assert_eq!(ds.rgb(), rgb, "{hex}");
+        }
+    }
 
     #[test]
     fn url_full() {

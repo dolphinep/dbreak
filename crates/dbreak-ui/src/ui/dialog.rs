@@ -133,7 +133,7 @@ pub fn footer<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 pub fn primary(ui: &mut Ui, label: &str, enabled: bool, danger: bool) -> Response {
     let p = pal_ctx(ui.ctx());
     let (fill, fg) = if danger {
-        (p.danger, Color32::WHITE)
+        (p.danger, p.on_danger)
     } else {
         (p.accent, p.on_accent)
     };

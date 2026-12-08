@@ -8,7 +8,7 @@
 //! (`no_confirm`), never offered for prod, and never silences an UPDATE /
 //! DELETE without WHERE.
 
-use egui::{Color32, RichText};
+use egui::RichText;
 
 use super::*;
 use crate::lint::{self, Finding};
@@ -309,14 +309,14 @@ impl DBreakApp {
         };
         let p = crate::ui::tokens::pal_ctx(ctx);
         let src = self.sources.iter().find(|s| s.ds.id == c.source_id);
-        let (src_name, src_label, src_rgb, prod) = match src {
+        let (src_name, src_label, src_col, prod) = match src {
             Some(s) => (
                 s.ds.name.clone(),
                 s.ds.label(),
-                s.ds.rgb(),
+                sources::src_color(&s.ds),
                 s.ds.group == Group::Prod,
             ),
-            None => (String::new(), String::new(), [0x88; 3], false),
+            None => (String::new(), String::new(), p.text_faint, false),
         };
         let danger = !c.findings.is_empty() || prod;
         let mut answer: Option<bool> = None;
@@ -330,7 +330,7 @@ impl DBreakApp {
             true,
             |ui| {
                 ui.horizontal(|ui| {
-                    let col = Color32::from_rgb(src_rgb[0], src_rgb[1], src_rgb[2]);
+                    let col = src_col;
                     ui.label(RichText::new(icon::DATABASE).color(col));
                     ui.label(RichText::new(&src_name).strong().color(col));
                     ui.label(RichText::new(&src_label).size(FS_SMALL).color(p.text_faint));

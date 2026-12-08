@@ -479,6 +479,7 @@ impl DBreakApp {
                         std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
                         Ok(path)
                     });
+                // The ERD tab may be closed meanwhile (receiver gone): nothing to tell.
                 let _ = tx.send(r);
                 ctx.request_repaint();
             });
