@@ -27,8 +27,9 @@ lazily). Read `README.md`, `CHANGELOG.md` (what each phase added), `ARCHITECTURE
   comments and test names.
 - **Moves** use `git mv` in a commit of their own (no content edits), so `git log --follow` works.
 - **Workspace layers (X7).** `crates/dbreak-core` (pure, no egui / tokio / network) · `dbreak-config` (env, keychain,
-  workspace / history files) · `dbreak-driver` (sessions, features `postgres` `mysql` `sqlite` `ssh`, one shared tokio
-  runtime `dbreak_driver::runtime()`) · `dbreak-erd` (ERD without UI, emath / ecolor only) · `dbreak-ai` · `dbreak-mcp` ·
+  workspace / history files) · `dbreak-driver` (sessions, features `postgres` `mysql` `sqlite` `ssh`; the process's one tokio
+  runtime `dbreak_driver::runtime()`, also driving `dbreak-ai` (a `Handle` passed in) and `dbreak-mcp` — never block inside
+  a task: own thread + `block_on`, or `spawn_blocking`) · `dbreak-erd` (ERD without UI, emath / ecolor only) · `dbreak-ai` · `dbreak-mcp` ·
   `dbreak-term` · `dbreak-ui` (the only library on egui: design system, theme engine, keymap, highlight, ERD canvas) ·
   `dbreak` (binary: `app/` = `mod.rs` + `state/` + `action.rs` / `commands.rs` / `responses.rs` + `views/` + `demo/`).
   `cargo xtask crate-graph` checks the rules (part of `cargo xtask check`); see `ARCHITECTURE.md`. Library crates

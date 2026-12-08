@@ -24,15 +24,21 @@ pub mod tunnel;
 pub use driver::*;
 pub use error::{DbResult, DriverError};
 
-/// The one tokio runtime of every database session (X7): each session's
+/// The process's one tokio runtime (X7; review P1). Each database session's
 /// worker thread drives its requests with `block_on`, connection tasks run
-/// on the shared workers, and cancel / Test connection use it too instead
-/// of building a runtime each time. (The MCP server keeps its own runtime:
-/// its handlers block on sessions and must not starve these workers.)
+/// on the shared workers, and cancel / Test connection use it too. The
+/// assistant (`dbreak-ai`, which gets this runtime's `Handle` from its
+/// caller) drives each request with `block_on` on its own job thread, and
+/// the MCP server (`dbreak-mcp`: stdio, the in-app HTTP listener and each
+/// agent-CLI run) runs its tasks here with every tool call on the blocking
+/// pool. Rule: never block inside a task on this runtime; block on your
+/// own thread (`block_on`) or in `spawn_blocking`.
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     static RT: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            // Database connections, HTTP to AI providers and the MCP
+            // listener are all I/O; four workers leave headroom.
+            .worker_threads(4)
             .thread_name("dbreak-db")
             .enable_all()
             .build()

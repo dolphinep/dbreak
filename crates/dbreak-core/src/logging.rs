@@ -73,15 +73,17 @@ impl<T, E: std::fmt::Display> LogErr<T> for Result<T, E> {
 }
 
 /// Starts a named background thread (names show up in debuggers and panic
-/// messages); a failed spawn is logged instead of panicking.
-pub fn spawn<F>(name: &str, f: F)
+/// messages); a failed spawn is logged instead of panicking. True when the
+/// thread started (a caller waiting for an answer can report it otherwise).
+pub fn spawn<F>(name: &str, f: F) -> bool
 where
     F: FnOnce() + Send + 'static,
 {
     std::thread::Builder::new()
         .name(name.to_owned())
         .spawn(f)
-        .log_warn(&format!("start the {name} thread"));
+        .log_warn(&format!("start the {name} thread"))
+        .is_some()
 }
 
 #[cfg(test)]

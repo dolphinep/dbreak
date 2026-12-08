@@ -210,6 +210,7 @@ impl DBreakApp {
                             text: user,
                         }],
                     },
+                    crate::driver::runtime().handle().clone(),
                     move || ctx.request_repaint(),
                 ));
             }

@@ -19,20 +19,27 @@ network.
         Request ────┘   └──── Response (try_recv each frame)
                     ▼   │
              DbHandle worker thread (one per session)
-                    │   tokio runtime + one connection
+                    │   block_on the shared tokio runtime + one connection
                     ▼
              Driver (postgres.rs | mysql.rs | sqlite.rs)
 ```
 
-* A **session** is a `driver::DbHandle`: one OS thread, one tokio runtime,
-  one connection. Requests (`driver::Request`: connect, run, page, submit,
+* A **session** is a `driver::DbHandle`: one OS thread that drives its
+  requests on the process's one tokio runtime, one connection. Requests (`driver::Request`: connect, run, page, submit,
   export, import, cancel, …) are queued on it and answered in order as
   `driver::Response`s. The worker calls a repaint closure so egui wakes up.
 * Each console owns its session; each data source has one more for
   introspection. One-off requests (related-row counts, enum labels) ride
   an existing session instead of opening a new connection.
-* Other background work uses named threads and an `mpsc` channel the UI
-  polls: the assistant (`ai/`), find in files, PNG export, connection tests.
+* Other background work uses named threads (`logging::spawn`) and an
+  `mpsc` channel the UI polls: the assistant (`ai/`), find in files, PNG
+  export, connection tests.
+* **One tokio runtime** (`dbreak_driver::runtime()`, 4 workers) for the
+  whole process: sessions, the assistant (`dbreak-ai` gets its `Handle`
+  from the caller, since it may not depend on the driver) and the MCP
+  server (stdio, the in-app HTTP listener, each agent-CLI run). Blocking
+  work never runs inside a task on it: a session or assistant job blocks on
+  its own thread with `block_on`, MCP tool calls go to `spawn_blocking`.
 
 ## Code map
 

@@ -1,7 +1,9 @@
 //! V6 assistant: chat providers behind one trait, the context sent with each
 //! turn, and SQL extraction from replies.
 //!
-//! A request runs on its own thread (with a small tokio runtime) and streams
+//! A request runs on its own thread, which drives the provider on the
+//! process's one tokio runtime (a `Handle` passed in by the caller: the
+//! binary and `dbreak-mcp` hand in `dbreak_driver::runtime()`), and streams
 //! [`AiEvent`]s back over a channel, so the UI never blocks. Providers never
 //! see connection details: only the dialect, the schema summary and the text
 //! the user chose to share ([`context`]). API keys are never logged and never
@@ -360,43 +362,57 @@ impl AiJob {
     }
 }
 
-/// Run `req` on `provider` on a background thread.
-pub fn spawn(
-    provider: Box<dyn AiProvider>,
-    req: ChatRequest,
+/// The job-thread skeleton shared by [`spawn`] and [`agent::spawn`] (review
+/// S16): a named thread (`logging::spawn`) runs `body` with the event sink
+/// and the cancel flag, then sends `Done` (with the elapsed time) or
+/// `Error`. `body` drives its future with `rt.block_on` on that thread, so
+/// a provider that blocks (an agent CLI, a tool call) holds only its own
+/// thread, never the shared runtime's workers.
+pub(crate) fn job(
+    name: &str,
     repaint: impl Fn() + Send + Sync + 'static,
+    body: impl FnOnce(&(dyn Fn(AiEvent) + Send + Sync), &AtomicBool) -> Result<Usage, String>
+    + Send
+    + 'static,
 ) -> AiJob {
     let (tx, rx) = mpsc::channel::<AiEvent>();
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = cancel.clone();
-    std::thread::Builder::new()
-        .name("dbreak-ai".into())
-        .spawn(move || {
-            let started = Instant::now();
-            let send = |e: AiEvent| {
-                let _ = tx.send(e);
-                repaint();
-            };
-            let rt = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(rt) => rt,
-                Err(e) => {
-                    send(AiEvent::Error(format!("runtime: {e}")));
-                    return;
-                }
-            };
-            match rt.block_on(provider.stream(&req, &send, &stop)) {
-                Ok(usage) => send(AiEvent::Done {
-                    usage,
-                    ms: started.elapsed().as_millis(),
-                }),
-                Err(e) => send(AiEvent::Error(e)),
-            }
-        })
-        .expect("spawn ai thread");
+    let repaint = Arc::new(repaint);
+    let (failed_tx, failed_repaint) = (tx.clone(), repaint.clone());
+    let started = dbreak_core::logging::spawn(name, move || {
+        let started = Instant::now();
+        let send = |e: AiEvent| {
+            // The UI drops the receiver when the chat is cleared: nothing to tell.
+            let _ = tx.send(e);
+            repaint();
+        };
+        match body(&send, &stop) {
+            Ok(usage) => send(AiEvent::Done {
+                usage,
+                ms: started.elapsed().as_millis(),
+            }),
+            Err(e) => send(AiEvent::Error(e)),
+        }
+    });
+    if !started {
+        // Same as above: a cleared chat has no receiver.
+        let _ = failed_tx.send(AiEvent::Error(format!("could not start the {name} thread")));
+        failed_repaint();
+    }
     AiJob { rx, cancel }
+}
+
+/// Run `req` on `provider` on a background thread, on the runtime `rt`.
+pub fn spawn(
+    provider: Box<dyn AiProvider>,
+    req: ChatRequest,
+    rt: tokio::runtime::Handle,
+    repaint: impl Fn() + Send + Sync + 'static,
+) -> AiJob {
+    job("dbreak-ai", repaint, move |send, stop| {
+        rt.block_on(provider.stream(&req, send, stop))
+    })
 }
 
 /// HTTP client shared by the providers: no proxy surprises, bounded connect.
@@ -506,6 +522,40 @@ pub fn segments(text: &str) -> Vec<Segment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The job skeleton streams on the runtime it is handed and ends with
+    /// `Done` (P1: no runtime of its own).
+    #[test]
+    fn spawn_streams_then_done_on_the_given_runtime() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let job = spawn(
+            Box::new(fake::FakeProvider::scripted(Vec::new())),
+            ChatRequest {
+                system: "s".into(),
+                turns: vec![Turn {
+                    role: Role::User,
+                    text: "q".into(),
+                }],
+            },
+            rt.handle().clone(),
+            || {},
+        );
+        let mut text = String::new();
+        loop {
+            match job.rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                Ok(AiEvent::Delta(t)) => text.push_str(&t),
+                Ok(AiEvent::Done { .. }) => break,
+                Ok(AiEvent::Error(e)) => panic!("{e}"),
+                Ok(_) => {}
+                Err(e) => panic!("no Done: {e}"),
+            }
+        }
+        assert_eq!(text, "plain chat reply");
+    }
 
     #[test]
     fn extracts_sql_blocks_only() {

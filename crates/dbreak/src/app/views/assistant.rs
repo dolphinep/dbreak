@@ -471,9 +471,21 @@ impl DBreakApp {
                             max_rounds: self.ai.max_rounds.clamp(1, 20),
                             token_budget: self.ai.token_budget.max(1000),
                         };
-                        ai::agent::spawn(p, req, exec, limits, repaint)
+                        ai::agent::spawn(
+                            p,
+                            req,
+                            exec,
+                            limits,
+                            crate::driver::runtime().handle().clone(),
+                            repaint,
+                        )
                     }
-                    Err(_) => ai::spawn(p, ai::ChatRequest { system, turns }, repaint),
+                    Err(_) => ai::spawn(
+                        p,
+                        ai::ChatRequest { system, turns },
+                        crate::driver::runtime().handle().clone(),
+                        repaint,
+                    ),
                 });
                 self.log(format!("assistant: asked {} ({chip})", reply.model), false);
             }
@@ -1200,7 +1212,10 @@ impl DBreakApp {
                         let ctx = ui.ctx().clone();
                         crate::logging::spawn("ollama-models", move || {
                             // Settings may be closed meanwhile (receiver gone): nothing to tell.
-                            let _ = tx.send(ai::ollama::list_models_blocking(&url));
+                            let _ = tx.send(ai::ollama::list_models_blocking(
+                                crate::driver::runtime().handle(),
+                                &url,
+                            ));
                             ctx.request_repaint();
                         });
                         self.assistant.models_rx = Some(rx);

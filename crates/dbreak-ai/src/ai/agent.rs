@@ -10,7 +10,6 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use std::time::Instant;
 
 use serde_json::Value;
@@ -288,64 +287,37 @@ pub async fn run(
     }
 }
 
-/// Run the loop on a background thread; events (text, tool cards, notes,
-/// then `Done` or `Error`) arrive on the job's channel.
+/// Run the loop on a background thread (on the runtime `rt`); events
+/// (text, tool cards, notes, then `Done` or `Error`) arrive on the job's
+/// channel.
 pub fn spawn(
     provider: Box<dyn AiProvider>,
     req: StepRequest,
     exec: Arc<dyn ToolExec>,
     limits: Limits,
+    rt: tokio::runtime::Handle,
     repaint: impl Fn() + Send + Sync + 'static,
 ) -> AiJob {
-    let (tx, rx) = mpsc::channel::<AiEvent>();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let stop = cancel.clone();
-    std::thread::Builder::new()
-        .name("dbreak-ai-agent".into())
-        .spawn(move || {
-            let started = Instant::now();
-            let send = |e: AiEvent| {
-                let _ = tx.send(e);
-                repaint();
-            };
-            let rt = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(rt) => rt,
-                Err(e) => {
-                    send(AiEvent::Error(format!("runtime: {e}")));
-                    return;
-                }
-            };
-            match rt.block_on(run(
-                provider.as_ref(),
-                req,
-                exec.as_ref(),
-                limits,
-                &send,
-                &stop,
-            )) {
-                Ok(o) => {
-                    if o.tool_calls > 0 {
-                        send(AiEvent::Note(format!(
-                            "{} tool call{} in {} round{}",
-                            o.tool_calls,
-                            if o.tool_calls == 1 { "" } else { "s" },
-                            o.rounds,
-                            if o.rounds == 1 { "" } else { "s" }
-                        )));
-                    }
-                    send(AiEvent::Done {
-                        usage: o.usage,
-                        ms: started.elapsed().as_millis(),
-                    });
-                }
-                Err(e) => send(AiEvent::Error(e)),
-            }
-        })
-        .expect("spawn ai agent thread");
-    AiJob { rx, cancel }
+    super::job("dbreak-ai-agent", repaint, move |send, stop| {
+        let o = rt.block_on(run(
+            provider.as_ref(),
+            req,
+            exec.as_ref(),
+            limits,
+            send,
+            stop,
+        ))?;
+        if o.tool_calls > 0 {
+            send(AiEvent::Note(format!(
+                "{} tool call{} in {} round{}",
+                o.tool_calls,
+                if o.tool_calls == 1 { "" } else { "s" },
+                o.rounds,
+                if o.rounds == 1 { "" } else { "s" }
+            )));
+        }
+        Ok(o.usage)
+    })
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
+use tokio_util::sync::CancellationToken;
 
 use super::tools::{self, Db};
 
@@ -266,14 +267,12 @@ impl ServerHandler for Server {
     }
 }
 
-/// `dbreak --mcp`: serve on stdin / stdout until the client hangs up.
+/// `dbreak --mcp`: serve on stdin / stdout until the client hangs up, on
+/// the process's one tokio runtime (`dbreak_driver::runtime()`). Tool calls
+/// run on its blocking pool (`spawn_blocking`), so a slow query never holds
+/// a worker that database sessions need.
 pub fn run_stdio(db: Arc<dyn Db>, log: LogFn) -> Result<(), String> {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
-    rt.block_on(async {
+    crate::driver::runtime().block_on(async {
         let running = Server::new(db, log)
             .serve(rmcp::transport::stdio())
             .await
@@ -286,8 +285,10 @@ pub fn run_stdio(db: Arc<dyn Db>, log: LogFn) -> Result<(), String> {
 /// The Streamable HTTP listener; dropping it (or [`HttpServer::stop`]) shuts it down.
 pub struct HttpServer {
     pub port: u16,
-    stop: Option<tokio::sync::oneshot::Sender<()>>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    /// Ends the accept loop, every open connection and rmcp's sessions.
+    stop: CancellationToken,
+    /// Closed (sender dropped) once the accept loop and its connections are gone.
+    done: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 impl HttpServer {
@@ -319,6 +320,12 @@ impl HttpServer {
         Ok((Self::serve(server, 0, Some(bearer.clone()))?, bearer))
     }
 
+    /// P1: the server runs as tasks on the shared runtime (no runtime of its
+    /// own). What a runtime of its own gave is kept: handlers never block a
+    /// worker (tool calls go to `spawn_blocking`), and stopping ends
+    /// everything the server started — the accept loop, each connection
+    /// (a `JoinSet`, aborted on stop) and rmcp's sessions (the config's
+    /// cancellation token).
     fn serve(server: Server, port: u16, bearer: Option<String>) -> Result<Self, String> {
         use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
         use rmcp::transport::streamable_http_server::{
@@ -329,74 +336,78 @@ impl HttpServer {
             .map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let stop = CancellationToken::new();
+        let (done_tx, done) = std::sync::mpsc::channel::<()>();
         let bearer = bearer.map(Arc::new);
-        let thread = std::thread::Builder::new()
-            .name("dbreak-mcp".into())
-            .spawn(move || {
-                let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .enable_all()
-                    .build()
-                else {
+        let config = StreamableHttpServerConfig::default()
+            .enforce_origin_validation()
+            .with_cancellation_token(stop.child_token());
+        let cancelled = stop.clone();
+        crate::driver::runtime().spawn(async move {
+            // Dropped when this task ends: `stop` waits for that.
+            let _done = done_tx;
+            let listener = match tokio::net::TcpListener::from_std(listener) {
+                Ok(l) => l,
+                Err(e) => {
+                    tracing::warn!("MCP HTTP listener: {e}");
                     return;
-                };
-                rt.block_on(async move {
-                    let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
-                        return;
-                    };
-                    let service = StreamableHttpService::new(
-                        move || Ok(server.clone()),
-                        Arc::new(LocalSessionManager::default()),
-                        StreamableHttpServerConfig::default().enforce_origin_validation(),
-                    );
-                    loop {
-                        tokio::select! {
-                            _ = &mut stop_rx => break,
-                            r = listener.accept() => {
-                                let Ok((stream, _)) = r else { continue };
-                                let (service, bearer) = (service.clone(), bearer.clone());
-                                let svc = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
-                                    let (service, bearer) = (service.clone(), bearer.clone());
-                                    async move {
-                                        if let Some(b) = bearer.as_deref()
-                                            && !authorized(req.headers(), b)
-                                        {
-                                            return Ok::<_, Infallible>(unauthorized());
-                                        }
-                                        Ok(service.handle(req).await)
-                                    }
-                                });
-                                tokio::spawn(async move {
-                                    if let Err(e) = hyper::server::conn::http1::Builder::new()
-                                        .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
-                                        .with_upgrades()
-                                        .await
-                                    {
-                                        tracing::debug!("MCP HTTP connection ended: {e}");
-                                    }
-                                });
+                }
+            };
+            let service = StreamableHttpService::new(
+                move || Ok(server.clone()),
+                Arc::new(LocalSessionManager::default()),
+                config,
+            );
+            let mut conns = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    _ = cancelled.cancelled() => break,
+                    // Reap finished connections so the set stays small.
+                    Some(_) = conns.join_next(), if !conns.is_empty() => {}
+                    r = listener.accept() => {
+                        let Ok((stream, _)) = r else { continue };
+                        let (service, bearer) = (service.clone(), bearer.clone());
+                        let svc = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
+                            let (service, bearer) = (service.clone(), bearer.clone());
+                            async move {
+                                if let Some(b) = bearer.as_deref()
+                                    && !authorized(req.headers(), b)
+                                {
+                                    return Ok::<_, Infallible>(unauthorized());
+                                }
+                                Ok(service.handle(req).await)
                             }
-                        }
+                        });
+                        conns.spawn(async move {
+                            if let Err(e) = hyper::server::conn::http1::Builder::new()
+                                .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
+                                .with_upgrades()
+                                .await
+                            {
+                                tracing::debug!("MCP HTTP connection ended: {e}");
+                            }
+                        });
                     }
-                });
-                // Dropping the runtime ends the open sessions.
-                rt.shutdown_background();
-            })
-            .map_err(|e| e.to_string())?;
+                }
+            }
+            // Aborts the open connections and waits until they are gone.
+            conns.shutdown().await;
+        });
         Ok(Self {
             port,
-            stop: Some(stop_tx),
-            thread: Some(thread),
+            stop,
+            done: Some(done),
         })
     }
 
     pub fn stop(&mut self) {
-        if let Some(s) = self.stop.take() {
-            let _ = s.send(());
-        }
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        self.stop.cancel();
+        if let Some(done) = self.done.take() {
+            // The task drops its sender when it ends; a disconnect is the
+            // normal answer. Bounded, so a stuck connection cannot hang the UI.
+            if done.recv_timeout(STOP_WAIT) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                tracing::warn!("MCP HTTP server: still stopping after {STOP_WAIT:?}");
+            }
         }
     }
 
@@ -404,6 +415,9 @@ impl HttpServer {
         format!("http://127.0.0.1:{}/mcp", self.port)
     }
 }
+
+/// How long [`HttpServer::stop`] waits for the listener and connections.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// 32 random bytes as hex.
 fn new_bearer() -> Result<String, String> {

@@ -141,12 +141,9 @@ pub fn parse_tags(body: &str) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// The installed models (blocking; call it off the UI thread).
-pub fn list_models_blocking(url: &str) -> Result<Vec<String>, String> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
+/// The installed models (blocking; call it off the UI thread and outside
+/// the runtime `rt`, which drives the request).
+pub fn list_models_blocking(rt: &tokio::runtime::Handle, url: &str) -> Result<Vec<String>, String> {
     rt.block_on(async {
         let client = super::http_client()?;
         let resp = client

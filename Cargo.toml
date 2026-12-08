@@ -33,6 +33,8 @@ egui-phosphor = "0.15"
 egui_plot = "0.39"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
 tokio-postgres = "0.7"
+# The MCP HTTP server's stop signal (rmcp ends its sessions on it).
+tokio-util = { version = "0.7", default-features = false }
 anyhow = "1"
 thiserror = "2"
 # UI tests through AccessKit (no image snapshots: no `snapshot` / `wgpu`).
