@@ -652,7 +652,9 @@ fn info_from(url: &str, engine: Engine) -> ConnectionInfo {
     }
 }
 
-/// 10,000 rows from digits, on every engine without a series function.
+/// 10,000 rows from digits, on every engine without a series function
+/// (only the MySQL spec uses it; the others have a series function).
+#[cfg(feature = "mysql")]
 const DIGITS_10K: &str = "select a.n + 10 * b.n + 100 * c.n + 1000 * e.n as n from \
      (select 0 as n union all select 1 union all select 2 union all select 3 union all select 4 \
       union all select 5 union all select 6 union all select 7 union all select 8 union all select 9) a, \
