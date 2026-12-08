@@ -105,7 +105,8 @@ impl DBreakApp {
             // X6b: memory only — the server may start with the app, and the
             // keychain is never read at start. Sources connected later make
             // it restart with their password (`mcp_source_connected`).
-            let password = self.secrets.peek(&s.ds.id);
+            // X12: a database of a server source uses the server's password.
+            let password = self.secrets.peek(s.secret_id());
             if password.is_none() && s.ds.kind.networked() {
                 self.mcp.missing_pw.insert(s.ds.id.clone());
             }
@@ -145,9 +146,13 @@ impl DBreakApp {
     /// X6b: a source connected; if the running server lacked its password,
     /// restart it so it can use it.
     pub(super) fn mcp_source_connected(&mut self, id: &str) {
+        let owner = self
+            .src_index(id)
+            .map(|i| self.sources[i].secret_id().to_owned())
+            .unwrap_or_else(|| id.to_owned());
         if self.mcp.http.is_some()
             && self.mcp.missing_pw.contains(id)
-            && self.secrets.peek(id).is_some()
+            && self.secrets.peek(&owner).is_some()
         {
             self.restart_mcp();
         }

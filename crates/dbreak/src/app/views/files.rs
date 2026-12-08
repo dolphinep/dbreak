@@ -92,7 +92,9 @@ impl DBreakApp {
 
     /// What `workspace.toml` should say now.
     pub(super) fn workspace_file(&self) -> WorkspaceFile {
-        let saved = |id: &str| self.sources.iter().any(|s| s.saved && s.ds.id == id);
+        // X12: a binding to a database of a saved server source is kept too
+        // (that source is made again at start).
+        let saved = |id: &str| self.keeps_binding(id);
         WorkspaceFile {
             active_source: if saved(&self.active_source) {
                 self.active_source.clone()

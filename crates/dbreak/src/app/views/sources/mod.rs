@@ -57,6 +57,13 @@ pub(super) struct SourceState {
     /// `cafe.dish_kind`), for the enum cell editor; loaded after the schema.
     pub enums: HashMap<String, Vec<String>>,
     pub enum_req: Option<u64>,
+    /// X12: a database of a server source: the parent's id. Such a source
+    /// lives only while the app runs (`saved` false), takes every setting
+    /// from its parent ([`DataSource::child`]) and goes with it.
+    pub parent: Option<String>,
+    /// X12: a server source: its databases once listed (the error text
+    /// when listing failed); `None` = not asked yet.
+    pub databases: Option<Result<Vec<db::DatabaseInfo>, String>>,
 }
 
 impl SourceState {
@@ -78,6 +85,37 @@ impl SourceState {
             stat_reqs: HashMap::new(),
             enums: HashMap::new(),
             enum_req: None,
+            parent: None,
+            databases: None,
+        }
+    }
+
+    /// X12: the run-time source of database `db` of server source `parent`.
+    pub fn child_of(parent: &SourceState, db: &str, ctx: &egui::Context) -> Self {
+        let mut s = Self::new(parent.ds.child(db), false, ctx);
+        s.parent = Some(parent.ds.id.clone());
+        s
+    }
+
+    /// X12: a server source (PostgreSQL / MySQL without a database): the
+    /// explorer lists its databases; its session only lists them.
+    pub fn is_server(&self) -> bool {
+        self.parent.is_none() && self.ds.server_level()
+    }
+
+    /// X12: whose password this source uses: a database of a server source
+    /// uses its parent's (one password per server).
+    pub fn secret_id(&self) -> &str {
+        self.parent.as_deref().unwrap_or(&self.ds.id)
+    }
+
+    /// The name in the explorer: a database of a server source shows only
+    /// the database (it sits under its parent).
+    pub fn tree_name(&self) -> &str {
+        if self.parent.is_some() {
+            &self.ds.database
+        } else {
+            &self.ds.name
         }
     }
 
@@ -158,6 +196,12 @@ impl SourceHeader {
             );
         });
     }
+}
+
+/// X12: the collapsing id of a database node of a server source, before
+/// and after its source exists (one id, so an opened row stays open).
+pub(super) fn database_node_id(child_id: &str) -> egui::Id {
+    egui::Id::unique(("database_node", child_id))
 }
 
 /// "● name" with the dot in the source colour.
@@ -418,6 +462,12 @@ pub(super) enum ExplorerAct {
     Generate(usize, String, String),
     /// X9 (4): Describe for AI… (semantics.toml).
     Describe(usize, String, String),
+    /// X12: open database `.1` of server source `.0` (its run-time source).
+    OpenDatabase(usize, String),
+    /// X12: a new console on database `.1` of server source `.0`.
+    DatabaseConsole(usize, String),
+    /// X12: close an opened database of a server source.
+    CloseDatabase(usize),
 }
 
 impl DBreakApp {
@@ -425,6 +475,78 @@ impl DBreakApp {
 
     pub(super) fn src_index(&self, id: &str) -> Option<usize> {
         self.sources.iter().position(|s| s.ds.id == id)
+    }
+
+    /// X12: index of the server source a database source `si` belongs to.
+    pub(super) fn parent_index(&self, si: usize) -> Option<usize> {
+        let p = self.sources[si].parent.as_deref()?;
+        self.src_index(p)
+    }
+
+    /// X12: the source of database `db` of server source `psi`, made (not
+    /// connected) when it does not exist yet; returns its index.
+    pub(super) fn open_database(&mut self, psi: usize, db: &str) -> usize {
+        let id = wsp::child_id(&self.sources[psi].ds.id, db);
+        if let Some(i) = self.src_index(&id) {
+            return i;
+        }
+        let child = SourceState::child_of(&self.sources[psi], db, &self.ctx);
+        self.sources.push(child);
+        self.sources.len() - 1
+    }
+
+    /// X12: the database sources of server source `parent` (indices).
+    fn children_of(&self, parent: &str) -> Vec<usize> {
+        (0..self.sources.len())
+            .filter(|&i| self.sources[i].parent.as_deref() == Some(parent))
+            .collect()
+    }
+
+    /// X12: drop the database sources of server source `parent` (it was
+    /// deleted, or edited so that they no longer fit). Their consoles bind
+    /// to the parent when it is still there.
+    pub(super) fn remove_children(&mut self, parent: &str) {
+        let keep_parent = self.src_index(parent).is_some();
+        for ci in self.children_of(parent).into_iter().rev() {
+            let s = self.sources.remove(ci);
+            s.db.send(Request::Disconnect);
+            if self.active_source == s.ds.id {
+                self.active_source = parent.to_owned();
+            }
+            for k in 0..self.consoles.len() {
+                if self.consoles[k].source != s.ds.id {
+                    continue;
+                }
+                if keep_parent {
+                    self.bind_console(k, parent);
+                } else {
+                    self.consoles[k].source.clear();
+                    self.consoles[k].db.send(Request::Disconnect);
+                    self.consoles[k].connected = false;
+                    self.consoles[k].connecting = false;
+                }
+            }
+        }
+    }
+
+    /// X12: give the database sources of server source `psi` its current
+    /// settings again (name, group, access, privacy, password mode …).
+    fn sync_children(&mut self, psi: usize) {
+        let parent = self.sources[psi].ds.clone();
+        for ci in self.children_of(&parent.id) {
+            let db = self.sources[ci].ds.database.clone();
+            self.sources[ci].ds = parent.child(&db);
+        }
+    }
+
+    /// X12: a console bound to `id` is written to workspace.toml with that
+    /// binding: a saved source, or a database of a saved server source
+    /// (made again at start from the id).
+    pub(super) fn keeps_binding(&self, id: &str) -> bool {
+        self.src_index(id).is_some_and(|i| {
+            let s = &self.sources[i];
+            s.saved || self.parent_index(i).is_some_and(|p| self.sources[p].saved)
+        })
     }
 
     /// The dialog header of source `id` (None when it was deleted).
@@ -497,7 +619,8 @@ impl DBreakApp {
     /// session. `None` = it has to be asked for ([`Self::password_prompt`]).
     pub(super) fn known_password(&mut self, si: usize) -> Option<String> {
         let ds = &self.sources[si].ds;
-        let id = ds.id.clone();
+        // X12: a database of a server source uses the server's password.
+        let id = self.sources[si].secret_id().to_owned();
         match crate::secrets::lookup(
             &ds.password_mode,
             ds.kind.networked(),
@@ -644,12 +767,13 @@ impl DBreakApp {
             self.log(format!("connect to {} cancelled", ds.name), false);
             return;
         }
+        let owner = self.sources[si].secret_id().to_owned();
         if pr.remember {
             self.secrets
-                .remember(&pr.source_id, std::mem::take(&mut pr.password));
+                .remember(&owner, std::mem::take(&mut pr.password));
         } else {
             self.secrets
-                .remember_transient(&pr.source_id, std::mem::take(&mut pr.password));
+                .remember_transient(&owner, std::mem::take(&mut pr.password));
         }
         self.connect_source(si);
     }
@@ -854,8 +978,15 @@ impl DBreakApp {
         let id = self.sources[si].ds.id.clone();
         self.sources[si].db.send(Request::Disconnect);
         self.sources[si].connecting = false;
-        // X6b: a password typed without "remember for this session".
-        self.secrets.forget_transient(&id);
+        // X12: a server source takes its databases with it.
+        for ci in self.children_of(&id) {
+            self.disconnect_source(ci);
+        }
+        // X6b: a password typed without "remember for this session" (a
+        // database of a server source shares it, so only the server forgets).
+        if self.sources[si].parent.is_none() {
+            self.secrets.forget_transient(&id);
+        }
         for c in self.consoles.iter_mut().filter(|c| c.source == id) {
             c.db.send(Request::Disconnect);
             c.connecting = false;
@@ -864,7 +995,13 @@ impl DBreakApp {
 
     pub(super) fn reload_schema(&mut self, si: usize) {
         if self.sources[si].connected.is_some() {
-            self.sources[si].db.send(Request::LoadSchema);
+            // X12: a server source reloads its list of databases.
+            let req = if self.sources[si].is_server() {
+                Request::ListDatabases
+            } else {
+                Request::LoadSchema
+            };
+            self.sources[si].db.send(req);
         } else {
             self.connect_source(si);
         }
@@ -953,7 +1090,12 @@ impl DBreakApp {
                         s.connecting = false;
                         s.failed = None;
                         s.connected = Some(label.clone());
-                        s.db.send(Request::LoadSchema);
+                        // X12: a server source lists databases, no schema.
+                        s.db.send(if s.is_server() {
+                            Request::ListDatabases
+                        } else {
+                            Request::LoadSchema
+                        });
                         let id = s.ds.id.clone();
                         self.log(format!("{name}: connected to {label}"), false);
                         self.mcp_source_connected(&id);
@@ -968,7 +1110,7 @@ impl DBreakApp {
                         if !s.ds.password_mode.is_keychain()
                             && (lower.contains("password") || lower.contains("authentication"))
                         {
-                            let id = s.ds.id.clone();
+                            let id = s.secret_id().to_owned();
                             self.secrets.forget(&id);
                         }
                         self.log(format!("{name}: connect failed: {e}"), true);
@@ -979,6 +1121,7 @@ impl DBreakApp {
                         s.tables.clear();
                         s.columns.clear();
                         s.routines.clear();
+                        s.databases = None;
                         s.schema_gen += 1;
                         self.log(format!("{name}: disconnected"), false);
                     }
@@ -1019,6 +1162,20 @@ impl DBreakApp {
                         s.db.send(Request::LoadRoutines);
                     }
                     Response::Routines(r) => self.sources[si].routines = r,
+                    Response::Databases(r) => {
+                        match &r {
+                            Ok(d) => self.log(
+                                format!(
+                                    "{name}: {} database{} on the server",
+                                    d.len(),
+                                    if d.len() == 1 { "" } else { "s" }
+                                ),
+                                false,
+                            ),
+                            Err(e) => self.log(format!("{name}: databases not listed: {e}"), true),
+                        }
+                        self.sources[si].databases = Some(r);
+                    }
                     Response::Error { message, .. } => self.log(format!("{name}: {message}"), true),
                     _ => {}
                 }
@@ -1133,6 +1290,21 @@ impl DBreakApp {
     /// X9: change source `si`'s access mode (Settings → Data sources) and
     /// tell its open sessions whether they are read-only on the server now.
     pub(super) fn set_source_access(&mut self, si: usize, mode: wsp::AccessMode) {
+        // X12: a database of a server source has no mode of its own.
+        if let Some(p) = self.parent_index(si) {
+            self.set_source_access(p, mode);
+            return;
+        }
+        for ci in self.children_of(&self.sources[si].ds.id.clone()) {
+            self.set_child_access(ci, mode);
+        }
+        self.set_child_access(si, mode);
+        let name = self.sources[si].ds.name.clone();
+        self.log(format!("{name}: access mode {}", mode.label()), false);
+    }
+
+    /// The access mode of one source and its sessions (no log line).
+    fn set_child_access(&mut self, si: usize, mode: wsp::AccessMode) {
         let was = self.sources[si].ds.guarded();
         self.sources[si].ds.set_access(mode);
         self.sources[si].writes_until = None;
@@ -1150,8 +1322,6 @@ impl DBreakApp {
                 self.sources[si].db.send(Request::SetReadOnly(now));
             }
         }
-        let name = self.sources[si].ds.name.clone();
-        self.log(format!("{name}: access mode {}", mode.label()), false);
     }
 
     pub(super) fn close_writes(&mut self, si: usize) {
@@ -1349,12 +1519,15 @@ impl DBreakApp {
     }
 
     pub(super) fn open_editor(&mut self, si: usize) {
+        // X12: a database of a server source is edited on the server.
+        let si = self.parent_index(si).unwrap_or(si);
         let ds = self.sources[si].ds.clone();
         let id = ds.id.clone();
         self.dialogs.source_editor = Some(SourceEditor::new(ds, Some(id)));
     }
 
     pub(super) fn duplicate_source(&mut self, si: usize) {
+        let si = self.parent_index(si).unwrap_or(si);
         let d = self.sources[si].ds.duplicate(wsp::new_id());
         let pw = self.known_password(si);
         let mut e = SourceEditor::new(d, None);
@@ -1366,6 +1539,27 @@ impl DBreakApp {
     }
 
     pub(super) fn delete_source(&mut self, si: usize) {
+        // X12: a database of a server source is not in workspace.toml:
+        // "delete" closes it (its consoles move to the server).
+        if let Some(parent) = self.sources[si].parent.clone() {
+            let id = self.sources[si].ds.id.clone();
+            let s = self.sources.remove(si);
+            s.db.send(Request::Disconnect);
+            for ci in 0..self.consoles.len() {
+                if self.consoles[ci].source == id {
+                    self.bind_console(ci, &parent);
+                }
+            }
+            if self.active_source == id {
+                self.active_source = parent;
+            }
+            return;
+        }
+        let id = self.sources[si].ds.id.clone();
+        self.remove_children(&id);
+        let Some(si) = self.src_index(&id) else {
+            return;
+        };
         let s = self.sources.remove(si);
         s.db.send(Request::Disconnect);
         // X6b: only keychain sources have an entry to delete.
@@ -1458,8 +1652,23 @@ impl DBreakApp {
                         || o.password_mode != ds.password_mode
                         || o.guarded() != ds.guarded()
                 } || password_changed;
+                let new_id = ds.id.clone();
                 self.sources[si].ds = ds;
                 self.sources[si].saved = true;
+                // X12: its databases follow the server: gone when the
+                // connection changed (or the source got a new id), else
+                // they take the new settings.
+                if changed || new_id != old_id {
+                    self.remove_children(&old_id);
+                } else {
+                    self.sync_children(si);
+                }
+                let Some(si) = self.src_index(&new_id) else {
+                    return Err("the data source went away".into());
+                };
+                if !self.sources[si].is_server() {
+                    self.sources[si].databases = None;
+                }
                 let live = self.sources[si].connected.is_some() || self.sources[si].connecting;
                 if changed && live {
                     // Reconnect everything bound to it with the new settings.
@@ -1630,7 +1839,10 @@ impl DBreakApp {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for si in 0..self.sources.len() {
-                        self.source_node(ui, si, &filter, &mut acts);
+                        // X12: databases of a server source sit under it.
+                        if self.sources[si].parent.is_none() {
+                            self.source_node(ui, si, &filter, &mut acts);
+                        }
                     }
                 });
         }
@@ -1696,6 +1908,15 @@ impl DBreakApp {
                     let id = self.sources[si].ds.id.clone();
                     self.open_erd(&id, scope, crate::ui::canvas::Mode::Diagram, select);
                 }
+                ExplorerAct::OpenDatabase(si, db) => {
+                    self.open_database(si, &db);
+                }
+                ExplorerAct::DatabaseConsole(si, db) => {
+                    let ci = self.open_database(si, &db);
+                    let id = self.sources[ci].ds.id.clone();
+                    self.new_console_bound(&id);
+                }
+                ExplorerAct::CloseDatabase(si) => self.delete_source(si),
                 ExplorerAct::Toggle(id) => {
                     let mut st = egui::collapsing_header::CollapsingState::load_with_default_open(
                         ui.ctx(),
@@ -1713,13 +1934,17 @@ impl DBreakApp {
     fn source_node(&self, ui: &mut egui::Ui, si: usize, filter: &str, acts: &mut Vec<ExplorerAct>) {
         let p = pal(ui);
         let s = &self.sources[si];
-        let id = ui.make_persistent_id(("source", &s.ds.id));
-        // Unsaved (env / demo) sources start open; saved ones connect when
-        // you open them.
+        let id = if s.parent.is_some() {
+            database_node_id(&s.ds.id)
+        } else {
+            ui.make_persistent_id(("source", &s.ds.id))
+        };
+        // Unsaved (env / demo) sources start open; saved ones (and X12 the
+        // databases of a server source) connect when you open them.
         let state = egui::collapsing_header::CollapsingState::load_with_default_open(
             ui.ctx(),
             id,
-            !s.saved,
+            !s.saved && s.parent.is_none(),
         );
         if state.is_open() && s.connected.is_none() && !s.connecting && s.failed.is_none() {
             acts.push(ExplorerAct::Connect(si));
@@ -1736,7 +1961,7 @@ impl DBreakApp {
                 let col = src_color(&s.ds);
                 ui.label(RichText::new(glyph).color(col))
                     .on_hover_text(s.ds.kind.label());
-                let name = RichText::new(&s.ds.name)
+                let name = RichText::new(s.tree_name())
                     .family(crate::ui::tokens::semibold())
                     .color(if active { p.text } else { p.text_dim });
                 let r = ui
@@ -1749,12 +1974,24 @@ impl DBreakApp {
                             None => String::new(),
                         }
                     ));
-                w::badge(ui, s.ds.kind.short(), p.text_faint, p.surface2)
-                    .on_hover_text(s.ds.kind.label());
-                if s.ds.group != Group::None {
+                // X12: a database of a server source shows its state only
+                // (engine, group and access are its server's).
+                let child = s.parent.is_some();
+                if !child {
+                    w::badge(ui, s.ds.kind.short(), p.text_faint, p.surface2)
+                        .on_hover_text(s.ds.kind.label());
+                }
+                if !child && s.ds.group != Group::None {
                     w::badge(ui, s.ds.group.label(), col, p.surface2);
                 }
-                if !s.saved && !s.ds.data_files.is_empty() {
+                if let Some(Ok(dbs)) = &s.databases {
+                    w::badge(ui, &dbs.len().to_string(), p.text_dim, p.surface2).on_hover_text(
+                        "databases on this server (the source has no database of its own); \
+                         right-click → Refresh to list them again",
+                    );
+                }
+                if child {
+                } else if !s.saved && !s.ds.data_files.is_empty() {
                     w::badge(ui, "files", p.text_faint, p.surface2).on_hover_text(format!(
                         "data files opened as views (this session only):\n{}",
                         s.ds.data_files.join("\n")
@@ -1763,8 +2000,13 @@ impl DBreakApp {
                     w::badge(ui, "env", p.text_faint, p.surface2)
                         .on_hover_text("from environment variables; Edit → Save to keep it");
                 }
-                // X9: the access mode (full, the old default, shows nothing).
-                match s.effective_access() {
+                // X9: the access mode (full, the old default, shows nothing;
+                // X12: a database of a server source shows its server's).
+                match if child {
+                    wsp::AccessMode::Full
+                } else {
+                    s.effective_access()
+                } {
                     wsp::AccessMode::ReadOnly => {
                         w::badge(ui, "RO", p.danger, p.danger_bg).on_hover_text(format!(
                             "read-only: {}",
@@ -1800,7 +2042,13 @@ impl DBreakApp {
                 }
                 r
             })
-            .body(|ui| self.source_body(ui, si, filter, acts));
+            .body(|ui| {
+                if s.is_server() {
+                    self.server_body(ui, si, filter, acts);
+                } else {
+                    self.source_body(ui, si, filter, acts);
+                }
+            });
         let r = header.inner;
         if r.double_clicked() {
             acts.push(ExplorerAct::Toggle(id));
@@ -1809,7 +2057,9 @@ impl DBreakApp {
         menus::menu_on(&r, force, |ui| self.source_menu(ui, si, acts));
     }
 
-    fn source_body(&self, ui: &mut egui::Ui, si: usize, filter: &str, acts: &mut Vec<ExplorerAct>) {
+    /// Connecting / failed / not connected: the line that says so (true =
+    /// drawn, nothing else to show).
+    fn connection_rows(&self, ui: &mut egui::Ui, si: usize, acts: &mut Vec<ExplorerAct>) -> bool {
         let p = pal(ui);
         let s = &self.sources[si];
         if s.connecting {
@@ -1817,7 +2067,7 @@ impl DBreakApp {
                 ui.spinner();
                 ui.label(RichText::new("connecting…").color(p.text_faint));
             });
-            return;
+            return true;
         }
         if let Some(e) = &s.failed {
             ui.label(RichText::new(clip_error(e)).size(FS_SMALL).color(p.danger));
@@ -1829,12 +2079,116 @@ impl DBreakApp {
                     acts.push(ExplorerAct::Edit(si));
                 }
             });
-            return;
+            return true;
         }
         if s.connected.is_none() {
             ui.label(RichText::new("not connected").color(p.text_faint));
+            return true;
+        }
+        false
+    }
+
+    /// X12: a server source's body: one node per database. An opened one is
+    /// its run-time source ([`Self::source_node`]: schemas → tables); the
+    /// others are a closed row that opens it.
+    fn server_body(&self, ui: &mut egui::Ui, si: usize, filter: &str, acts: &mut Vec<ExplorerAct>) {
+        if self.connection_rows(ui, si, acts) {
             return;
         }
+        let p = pal(ui);
+        let s = &self.sources[si];
+        let list = match &s.databases {
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("listing databases…").color(p.text_faint));
+                });
+                return;
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(clip_error(e)).size(FS_SMALL).color(p.danger));
+                if ui.small_button("Retry").clicked() {
+                    acts.push(ExplorerAct::Reload(si));
+                }
+                return;
+            }
+            Some(Ok(list)) => list,
+        };
+        if list.is_empty() {
+            ui.label(RichText::new("no database you may connect to").color(p.text_faint));
+        }
+        for d in list {
+            match self.src_index(&wsp::child_id(&s.ds.id, &d.name)) {
+                Some(ci) => self.source_node(ui, ci, filter, acts),
+                None => self.database_stub(ui, si, d, acts),
+            }
+        }
+        // Opened databases the last list no longer has (dropped meanwhile).
+        for ci in self.children_of(&s.ds.id) {
+            let name = &self.sources[ci].ds.database;
+            if !list.iter().any(|d| &d.name == name) {
+                self.source_node(ui, ci, filter, acts);
+            }
+        }
+    }
+
+    /// X12: a database of a server source that is not open yet: opening the
+    /// row makes its source (the same collapsing id [`Self::source_node`]
+    /// uses, so it stays open and connects).
+    fn database_stub(
+        &self,
+        ui: &mut egui::Ui,
+        si: usize,
+        d: &db::DatabaseInfo,
+        acts: &mut Vec<ExplorerAct>,
+    ) {
+        let p = pal(ui);
+        let cid = wsp::child_id(&self.sources[si].ds.id, &d.name);
+        let id = database_node_id(&cid);
+        let state =
+            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+        if state.is_open() {
+            acts.push(ExplorerAct::OpenDatabase(si, d.name.clone()));
+        }
+        let (_, header, _) = state
+            .show_header(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = S1 + 2.0;
+                ui.label(RichText::new(icon::DATABASE).color(p.text_faint));
+                let mut tip = d.name.clone();
+                if let Some(o) = &d.owner {
+                    tip.push_str(&format!("\nowner {o}"));
+                }
+                if let Some(c) = d.comment.as_deref().filter(|c| !c.is_empty()) {
+                    tip.push_str(&format!("\n{c}"));
+                }
+                tip.push_str("\ndouble-click: open · right-click: more");
+                ui.add(
+                    egui::Label::new(RichText::new(&d.name).color(p.text_dim))
+                        .sense(Sense::click()),
+                )
+                .on_hover_text(tip)
+            })
+            .body(|ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("opening…").color(p.text_faint));
+                });
+            });
+        let r = header.inner;
+        if r.double_clicked() {
+            acts.push(ExplorerAct::Toggle(id));
+        }
+        menus::menu_on(&r, false, |ui| {
+            self.database_menu(ui, si, &d.name, id, acts)
+        });
+    }
+
+    fn source_body(&self, ui: &mut egui::Ui, si: usize, filter: &str, acts: &mut Vec<ExplorerAct>) {
+        if self.connection_rows(ui, si, acts) {
+            return;
+        }
+        let p = pal(ui);
+        let s = &self.sources[si];
         if s.tables.is_empty() {
             ui.label(RichText::new("no tables yet").color(p.text_faint));
             return;
@@ -2128,5 +2482,63 @@ impl DBreakApp {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server() -> DataSource {
+        DataSource {
+            id: "ds-1".into(),
+            name: "pg16".into(),
+            database: String::new(),
+            group: Group::Prod,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_server_source_and_its_databases() {
+        let ctx = egui::Context::default();
+        let parent = SourceState::new(server(), true, &ctx);
+        assert!(parent.is_server());
+        assert_eq!(parent.secret_id(), "ds-1");
+        assert_eq!(parent.tree_name(), "pg16");
+        let child = SourceState::child_of(&parent, "shop", &ctx);
+        assert_eq!(child.ds.id, "ds-1/shop");
+        assert_eq!(child.parent.as_deref(), Some("ds-1"));
+        // Not saved, not a server, the server's password, the db as its name.
+        assert!(!child.saved);
+        assert!(!child.is_server());
+        assert_eq!(child.secret_id(), "ds-1");
+        assert_eq!(child.tree_name(), "shop");
+        assert_eq!(child.ds.name, "pg16 / shop");
+        // The guard is the server's.
+        assert!(child.ds.guarded());
+        assert!(!child.writes_open());
+    }
+
+    #[test]
+    fn a_source_with_a_database_is_no_server() {
+        let ctx = egui::Context::default();
+        let s = SourceState::new(
+            DataSource {
+                database: "shop".into(),
+                ..server()
+            },
+            true,
+            &ctx,
+        );
+        assert!(!s.is_server());
+        assert_eq!(s.secret_id(), "ds-1");
+    }
+
+    #[test]
+    fn database_nodes_keep_one_id_before_and_after_opening() {
+        let id = wsp::child_id("ds-1", "shop");
+        assert_eq!(database_node_id(&id), database_node_id("ds-1/shop"));
+        assert_ne!(database_node_id(&id), database_node_id("ds-1/other"));
     }
 }

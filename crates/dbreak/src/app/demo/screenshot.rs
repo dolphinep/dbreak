@@ -38,6 +38,7 @@ impl DBreakApp {
                         "editor",
                         "source-new",
                         "source-errors",
+                        "server-source",
                         "password-prompt",
                         "source-command",
                         "source-ssh",

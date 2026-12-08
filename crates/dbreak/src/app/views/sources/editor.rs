@@ -414,9 +414,17 @@ fn database_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, errs: &[F
             &mut e.inline,
             errs,
             Field::Database,
-            egui::TextEdit::singleline(&mut e.draft.database).desired_width(300.0),
+            egui::TextEdit::singleline(&mut e.draft.database)
+                .hint_text("all databases")
+                .desired_width(300.0),
         );
         errors_under(ui, p, &e.inline, errs, &[Field::Database]);
+        // X12: an empty database = a server source.
+        ui.label(
+            RichText::new("leave empty to browse every database on the server")
+                .size(FS_SMALL)
+                .color(p.text_faint),
+        );
     });
     ui.end_row();
     label(ui, p, "SSL");

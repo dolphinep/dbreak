@@ -331,17 +331,19 @@ impl DBreakApp {
         {
             return db.clone();
         }
+        // X12: a database of a server source uses the server's password.
+        let owner = s.secret_id().to_owned();
         // Memory only: the source is connected, so its password (if any) is
         // known; the keychain is never read here.
         let password = match crate::secrets::lookup(
             &s.ds.password_mode,
             s.ds.kind.networked(),
-            self.secrets.peek(&id).as_deref(),
+            self.secrets.peek(&owner).as_deref(),
         ) {
             crate::secrets::Lookup::Use(p) => p,
             crate::secrets::Lookup::Command => String::new(),
             crate::secrets::Lookup::Keychain | crate::secrets::Lookup::Prompt => {
-                self.secrets.peek(&id).unwrap_or_default()
+                self.secrets.peek(&owner).unwrap_or_default()
             }
         };
         let db: Arc<dyn crate::mcp::tools::Db> = Arc::new(

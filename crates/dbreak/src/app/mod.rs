@@ -501,8 +501,26 @@ impl DBreakApp {
                     ds.name = format!("{database}-prod");
                     ds.group = Group::Prod;
                 }
+                // X12 demo: the env source as a server source (no database).
+                if demo.as_deref() == Some("server-source") {
+                    ds.name = "demo-server".into();
+                    ds.database.clear();
+                }
                 sources.insert(unsaved, SourceState::new(ds, false, &ctx));
                 unsaved += 1;
+            }
+        }
+        // X12: consoles bound to a database of a server source get that
+        // run-time source back (such sources are never saved themselves).
+        for e in &ws_file.consoles {
+            if sources.iter().any(|s| s.ds.id == e.source) {
+                continue;
+            }
+            if let Some((pid, db)) = wsp::split_child_id(&e.source)
+                && let Some(p) = sources.iter().find(|s| s.ds.id == pid && s.is_server())
+            {
+                let child = SourceState::child_of(p, db, &ctx);
+                sources.push(child);
             }
         }
         let show_welcome = sources.is_empty() && matches!(demo.as_deref(), None | Some("welcome"));
@@ -730,9 +748,11 @@ impl DBreakApp {
         // Sources from the environment (PG*, DBREAK_SQLITE / _MYSQL)
         // connect at once (demos); saved sources connect when opened in the
         // explorer or used by a console.
-        if app.sources.iter().any(|s| !s.saved) {
+        // (X12: databases of a server source are unsaved too, but not env.)
+        let env_source = |s: &SourceState| !s.saved && s.parent.is_none();
+        if app.sources.iter().any(env_source) {
             for si in 0..app.sources.len() {
-                if !app.sources[si].saved {
+                if env_source(&app.sources[si]) {
                     app.connect_source(si);
                 }
             }

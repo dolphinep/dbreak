@@ -148,8 +148,31 @@ impl DBreakApp {
 
     // ------------------------------------------------------------ menus
 
+    /// X12: the menu of a database of a server source that is not open yet.
+    pub(super) fn database_menu(
+        &self,
+        ui: &mut egui::Ui,
+        si: usize,
+        db: &str,
+        toggle: egui::Id,
+        acts: &mut Vec<ExplorerAct>,
+    ) {
+        if item(ui, icon::TREE_VIEW, "Open") {
+            acts.push(ExplorerAct::Toggle(toggle));
+        }
+        if item(ui, icon::FILE_SQL, "New console") {
+            acts.push(ExplorerAct::DatabaseConsole(si, db.to_owned()));
+        }
+        if item(ui, icon::COPY_SIMPLE, "Copy name") {
+            acts.push(ExplorerAct::Copy(db.to_owned(), "database name"));
+        }
+    }
+
     pub(super) fn source_menu(&self, ui: &mut egui::Ui, si: usize, acts: &mut Vec<ExplorerAct>) {
         let s = &self.sources[si];
+        // X12: a database of a server source is edited, kept and deleted
+        // with its server; here it can only be closed.
+        let child = s.parent.is_some();
         if s.connected.is_some() || s.connecting {
             if item(ui, icon::PLUGS, "Disconnect") {
                 acts.push(ExplorerAct::Disconnect(si));
@@ -164,10 +187,14 @@ impl DBreakApp {
             acts.push(ExplorerAct::Reload(si));
         }
         ui.separator();
-        if item(ui, icon::PENCIL_SIMPLE, "Edit…") {
+        if item(
+            ui,
+            icon::PENCIL_SIMPLE,
+            if child { "Edit server…" } else { "Edit…" },
+        ) {
             acts.push(ExplorerAct::Edit(si));
         }
-        if item(ui, icon::COPY_SIMPLE, "Duplicate…") {
+        if !child && item(ui, icon::COPY_SIMPLE, "Duplicate…") {
             acts.push(ExplorerAct::Duplicate(si));
         }
         if item(ui, icon::LINK_SIMPLE, "Copy URL") {
@@ -187,7 +214,11 @@ impl DBreakApp {
             acts.push(ExplorerAct::Compare(si, None));
         }
         ui.separator();
-        if danger_item(ui, icon::TRASH, "Delete…") {
+        if child {
+            if item(ui, icon::X, "Close database") {
+                acts.push(ExplorerAct::CloseDatabase(si));
+            }
+        } else if danger_item(ui, icon::TRASH, "Delete…") {
             acts.push(ExplorerAct::Delete(si));
         }
     }
@@ -637,7 +668,14 @@ impl DBreakApp {
             rows.push(("Host", ds.host.clone()));
             rows.push(("Port", ds.port.to_string()));
             rows.push(("User", ds.user.clone()));
-            rows.push(("Database", ds.database.clone()));
+            rows.push((
+                "Database",
+                if ds.server_level() {
+                    "(none: the whole server; databases listed under it)".into()
+                } else {
+                    ds.database.clone()
+                },
+            ));
             rows.push(("TLS", ds.ssl.label().to_owned()));
             rows.push((
                 "SSH tunnel",
@@ -667,6 +705,11 @@ impl DBreakApp {
             "Saved",
             if s.saved {
                 "workspace.toml".into()
+            } else if let Some(p) = self.parent_index(si) {
+                format!(
+                    "no (a database of {}; its settings are the server's)",
+                    self.sources[p].ds.name
+                )
             } else {
                 "no (environment / demo)".into()
             },

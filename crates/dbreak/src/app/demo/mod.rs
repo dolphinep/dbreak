@@ -84,6 +84,7 @@ pub(super) const MODES: &[&str] = &[
     "readonly-allow",
     "record",
     "related",
+    "server-source",
     "settings",
     "settings-ai",
     "settings-ai-cli",
@@ -1095,6 +1096,39 @@ impl DBreakApp {
                     e.draft.user = "app".into();
                     e.draft.database = "shop".into();
                 }
+                self.demo_state = DemoStep::Ready;
+            }
+            return;
+        }
+        // X12 "server-source": the PG* source saved without a database lists
+        // the server's databases; `breakfast` is opened (schemas → tables)
+        // and a console bound to it runs its query. Read-only.
+        if mode == "server-source" {
+            if self.demo_state == DemoStep::Start
+                && let Some(si) = self.sources.iter().position(|s| s.is_server())
+                && matches!(self.sources[si].databases, Some(Ok(_)))
+            {
+                self.show_log = false;
+                let ci = self.open_database(si, "breakfast");
+                let id = self.sources[ci].ds.id.clone();
+                let mut st = egui::collapsing_header::CollapsingState::load_with_default_open(
+                    &self.ctx,
+                    sources::database_node_id(&id),
+                    true,
+                );
+                st.set_open(true);
+                st.store(&self.ctx);
+                self.bind_console(self.active, &id);
+                self.demo_state = DemoStep::Step(1);
+            } else if self.demo_state == DemoStep::Step(1)
+                && self.consoles[self.active].connected
+                && self
+                    .console_source(self.active)
+                    .is_some_and(|i| !self.sources[i].tables.is_empty())
+            {
+                self.execute_at_caret();
+                self.demo_state = DemoStep::Step(2);
+            } else if self.demo_state == DemoStep::Step(2) && self.demo_ready_tab().is_some() {
                 self.demo_state = DemoStep::Ready;
             }
             return;

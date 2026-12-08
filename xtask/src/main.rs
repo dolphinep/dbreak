@@ -282,6 +282,9 @@ const SHOTS: &[Shot] = &[
     s("duckdb-file", "x9-duckdb-file", "demo/data (in the repo)"),
     // X12: inline errors in the source editor after Save (nothing saved)
     s("source-errors", "x12-source-errors", PG),
+    // X12: a server source (no database) with its databases, one opened
+    // and a console bound to it (read-only)
+    s("server-source", "x12-server-source", PG),
     // X11: toolbars of a narrow leaf beside the docked Assistant (console
     // with its result under the editor; an explorer table at the minimum
     // window width); read-only, Fake provider

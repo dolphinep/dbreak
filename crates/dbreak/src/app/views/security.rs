@@ -218,7 +218,11 @@ impl DBreakApp {
             .striped(true)
             .spacing([S4, S2])
             .show(ui, |ui| {
+                // X12: databases of a server source follow their server.
                 for (si, s) in self.sources.iter().enumerate() {
+                    if s.parent.is_some() {
+                        continue;
+                    }
                     ui.label(egui::WidgetText::from(sources::source_job(
                         &s.ds,
                         p.text,
