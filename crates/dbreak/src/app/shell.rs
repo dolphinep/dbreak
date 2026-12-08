@@ -962,7 +962,7 @@ impl DBreakApp {
     /// console's source, connect, add / edit sources.
     fn source_chip(&mut self, ui: &mut egui::Ui) {
         let p = pal(ui);
-        let si = self.csrc(self.active);
+        let si = self.console_source(self.active);
         let (dot, label, sub) = match si {
             Some(i) => {
                 let st = &self.sources[i];
@@ -1090,7 +1090,7 @@ impl DBreakApp {
     /// [`RunBar`]); the top bar always draws [`RunBar::FULL`].
     pub(super) fn run_controls(&mut self, ui: &mut egui::Ui, bar: RunBar) {
         let p = pal(ui);
-        let can = self.csrc(self.active).is_some();
+        let can = self.console_source(self.active).is_some();
         if w::primary_button(ui, can, icon::PLAY, "Run")
             .on_hover_text(km::hint(
                 ui.ctx(),
@@ -1373,7 +1373,7 @@ impl DBreakApp {
         let small = |t: String, c: Color32| RichText::new(t).size(FS_SMALL + 0.5).color(c);
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = S2;
-            match self.csrc(self.active) {
+            match self.console_source(self.active) {
                 Some(si) => {
                     let st = &self.sources[si];
                     ui.label(small("●".into(), sources::src_color(&st.ds)));
@@ -1803,7 +1803,7 @@ impl DBreakApp {
                 Action::Tx(TxMode::Manual),
             ),
         ];
-        let si = self.csrc(self.active);
+        let si = self.console_source(self.active);
         if si.is_some_and(|i| self.sources[i].connected.is_some()) {
             v.push(cmd(icon::PLUGS, "Disconnect", "", Action::Disconnect));
         } else if si.is_some() {
@@ -2132,12 +2132,12 @@ impl DBreakApp {
                 self.term_focus_req = true;
             }
             Action::ReloadSchema => {
-                if let Some(si) = self.csrc(self.active) {
+                if let Some(si) = self.console_source(self.active) {
                     self.reload_schema(si);
                 }
             }
             Action::Tx(m) => self.tx_mode = m,
-            Action::Connect => match self.csrc(self.active) {
+            Action::Connect => match self.console_source(self.active) {
                 Some(si) => {
                     self.sources[si].failed = None;
                     self.connect_source(si);
@@ -2145,24 +2145,24 @@ impl DBreakApp {
                 None => self.open_editor_new(),
             },
             Action::Disconnect => {
-                if let Some(si) = self.csrc(self.active) {
+                if let Some(si) = self.console_source(self.active) {
                     self.disconnect_source(si);
                 }
             }
             Action::NewSource => self.open_editor_new(),
             Action::EditSource => {
-                if let Some(si) = self.csrc(self.active) {
+                if let Some(si) = self.console_source(self.active) {
                     self.open_editor(si);
                 }
             }
             Action::UseSource(id) => self.bind_console(self.active, &id),
             Action::AllowWrites => {
-                if let Some(si) = self.csrc(self.active) {
+                if let Some(si) = self.console_source(self.active) {
                     self.guard_confirm = Some((si, None));
                 }
             }
             Action::CloseWrites => {
-                if let Some(si) = self.csrc(self.active) {
+                if let Some(si) = self.console_source(self.active) {
                     self.close_writes(si);
                 }
             }
@@ -2210,12 +2210,12 @@ impl DBreakApp {
             Action::CopyConnCommand => self.copy_connection_command(ctx),
             Action::About => self.about_open = true,
             Action::GotoColumn(s, t, c) => {
-                if let Some(si) = self.csrc(self.active) {
+                if let Some(si) = self.console_source(self.active) {
                     self.goto_column(si, &s, &t, &c);
                 }
             }
             Action::OpenRoutine(s, n) => {
-                if let Some(si) = self.csrc(self.active) {
+                if let Some(si) = self.console_source(self.active) {
                     self.open_routine_ddl(si, &s, &n);
                 }
             }
@@ -2226,7 +2226,7 @@ impl DBreakApp {
             Action::Editor(cmd) => self.editor_command(ctx, cmd),
             Action::OpenDataFile => self.pick_data_files(),
             Action::ImportCsv => {
-                if let Some(si) = self.csrc(self.active) {
+                if let Some(si) = self.console_source(self.active) {
                     let schema = self.default_schema(si);
                     self.open_import(si, import_dialog::ImportInto::NewIn(schema), None);
                 }
@@ -2456,7 +2456,7 @@ impl TabViewer for Viewer<'_> {
                     let text = format!("{glyph}  {}{tx}", c.name);
                     // With several data sources, a dot in the source colour.
                     if app.sources.len() > 1
-                        && let Some(si) = app.csrc(ci)
+                        && let Some(si) = app.console_source(ci)
                     {
                         let mut job = egui::text::LayoutJob::default();
                         let font = egui::FontId::proportional(13.0);

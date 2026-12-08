@@ -388,7 +388,7 @@ impl DBreakApp {
                 .color(p.text_faint),
             );
             ui.add_space(S2);
-            let can = self.csrc(self.active).is_some();
+            let can = self.console_source(self.active).is_some();
             ui.horizontal(|ui| {
                 ui.add_space((ui.available_width() - 520.0).max(0.0) / 2.0);
                 if w::icon_label_button(
@@ -521,7 +521,7 @@ impl DBreakApp {
                     if self.tables().is_empty() {
                         return;
                     }
-                    let Some(si) = self.csrc(self.active) else {
+                    let Some(si) = self.console_source(self.active) else {
                         return;
                     };
                     let ds = self.sources[si].ds.clone();

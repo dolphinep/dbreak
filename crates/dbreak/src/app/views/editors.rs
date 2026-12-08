@@ -88,7 +88,7 @@ impl DBreakApp {
         };
         let empty = HashMap::new();
         let enums = self
-            .csrc(self.active)
+            .console_source(self.active)
             .map(|si| &self.sources[si].enums)
             .unwrap_or(&empty);
         let info = t.table().and_then(|(schema, name, _)| {

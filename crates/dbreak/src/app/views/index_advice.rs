@@ -165,7 +165,7 @@ impl DBreakApp {
         let Some(plan) = &t.plan else {
             return;
         };
-        let Some(si) = self.csrc(ci) else {
+        let Some(si) = self.console_source(ci) else {
             self.notify(ToastKind::Info, "index advice needs a data source");
             return;
         };

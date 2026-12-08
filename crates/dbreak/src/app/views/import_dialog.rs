@@ -338,7 +338,7 @@ impl DBreakApp {
     /// A `.csv` dropped on the explorer: a new table in the active source.
     pub(super) fn import_dropped(&mut self, path: PathBuf) {
         let si = self
-            .csrc(self.active)
+            .console_source(self.active)
             .filter(|&i| self.sources[i].connected.is_some())
             .or_else(|| self.sources.iter().position(|s| s.connected.is_some()));
         let Some(si) = si else {

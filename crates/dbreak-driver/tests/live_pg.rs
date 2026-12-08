@@ -236,7 +236,11 @@ fn ssh_tunnel_live() {
         key_path: dbreak_config::env::var("TEST_SSH_KEY").unwrap_or_default(),
         ..Default::default()
     });
-    let (version, connect_ms, _) = test_connection(&info).expect("tunnel");
+    let ConnTest {
+        version,
+        connect_ms,
+        ..
+    } = test_connection(&info).expect("tunnel");
     assert!(version.starts_with("PostgreSQL"), "{version}");
     eprintln!("through the tunnel: {version} in {connect_ms} ms");
 }
@@ -269,7 +273,11 @@ fn ssh_system_tunnel_live() {
         key_path: dbreak_config::env::var("TEST_SSH_KEY").unwrap_or_default(),
         mode: SshMode::System,
     });
-    let (version, connect_ms, _) = test_connection(&info).expect("system ssh tunnel");
+    let ConnTest {
+        version,
+        connect_ms,
+        ..
+    } = test_connection(&info).expect("system ssh tunnel");
     assert!(version.starts_with("PostgreSQL"), "{version}");
     // The throw-away session dropped its tunnel: no ssh child is left.
     assert_eq!(ssh_system::running(), 0);

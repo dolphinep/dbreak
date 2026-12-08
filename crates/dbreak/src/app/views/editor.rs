@@ -83,7 +83,7 @@ pub(super) struct RenameState {
 
 impl DBreakApp {
     pub(super) fn flavor(&self, ci: usize) -> Flavor {
-        match self.csrc(ci).map(|si| self.sources[si].ds.kind) {
+        match self.console_source(ci).map(|si| self.sources[si].ds.kind) {
             Some(wsp::Kind::Mysql) => Flavor::Mysql,
             Some(wsp::Kind::Sqlite) => Flavor::Sqlite,
             _ => Flavor::Postgres,
@@ -434,7 +434,7 @@ impl DBreakApp {
     /// Red (or yolk while writes are open) for a console bound to a
     /// guarded source; None otherwise.
     pub(super) fn readonly_tint(&self, ci: usize) -> Option<Color32> {
-        let si = self.csrc(ci)?;
+        let si = self.console_source(ci)?;
         let s = &self.sources[si];
         if !s.ds.guarded() {
             return None;

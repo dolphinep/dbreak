@@ -16,7 +16,7 @@ impl DBreakApp {
             return s;
         }
         let tables = self
-            .csrc(ci)
+            .console_source(ci)
             .map(|i| self.sources[i].tables.as_slice())
             .unwrap_or(&[]);
         let candidates: Vec<&TableInfo> = tables.iter().filter(|t| t.name == name).collect();
@@ -29,7 +29,7 @@ impl DBreakApp {
     }
 
     pub(super) fn run_statements(&mut self, statements: Vec<sql::Statement>) {
-        if self.csrc(self.active).is_none() {
+        if self.console_source(self.active).is_none() {
             self.log("no data source — add one in the explorer first", true);
             if self.sources.is_empty() {
                 self.open_editor_new();
@@ -284,7 +284,7 @@ impl DBreakApp {
     /// A new table tab with filter chips (W4b: a followed foreign key glows
     /// its row once the page is in).
     pub(super) fn open_table_with(&mut self, schema: String, name: String, chips: Vec<view::Chip>) {
-        if self.csrc(self.active).is_none() {
+        if self.console_source(self.active).is_none() {
             return;
         }
         self.ensure_console(self.active);
@@ -521,7 +521,7 @@ impl DBreakApp {
             return;
         }
         if t.locked {
-            if let Some(si) = self.csrc(self.active)
+            if let Some(si) = self.console_source(self.active)
                 && !self.sources[si].writes_open()
             {
                 self.guard_confirm = Some((si, None));
@@ -538,11 +538,11 @@ impl DBreakApp {
                 let commit = self.tx_mode == TxMode::Auto;
                 if !confirmed {
                     let skip = self
-                        .csrc(self.active)
+                        .console_source(self.active)
                         .is_some_and(|si| self.sources[si].ds.skips_commit_preview());
                     if !skip {
                         let source_id = self
-                            .csrc(self.active)
+                            .console_source(self.active)
                             .map(|si| self.sources[si].ds.id.clone())
                             .unwrap_or_default();
                         self.commit_preview =
@@ -640,7 +640,7 @@ impl DBreakApp {
         }
         self.chart_export(active);
         if o.add_row {
-            let si = self.csrc(self.active);
+            let si = self.console_source(self.active);
             let t = &mut self.consoles[self.active].tabs[active];
             if t.editable() {
                 t.record_view = false;
@@ -648,7 +648,7 @@ impl DBreakApp {
             }
         }
         if let Some(text) = o.paste_rows.take() {
-            let si = self.csrc(self.active);
+            let si = self.console_source(self.active);
             let t = &mut self.consoles[self.active].tabs[active];
             if t.editable() {
                 t.record_view = false;

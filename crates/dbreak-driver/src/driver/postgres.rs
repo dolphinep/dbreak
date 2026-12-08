@@ -429,7 +429,7 @@ where
 }
 
 /// "Test connection" for PostgreSQL (see [`super::test_connection`]).
-pub fn test_connection(info: &ConnectionInfo) -> DbResult<(String, u128, u128)> {
+pub fn test_connection(info: &ConnectionInfo) -> DbResult<ConnTest> {
     crate::runtime().block_on(async {
         let started = Instant::now();
         let (client, _tunnel, _) = connect(info).await?;
@@ -441,7 +441,11 @@ pub fn test_connection(info: &ConnectionInfo) -> DbResult<(String, u128, u128)> 
         // "PostgreSQL 17.2 (Debian …) on x86_64…" → "PostgreSQL 17.2"
         let short = v.split(" on ").next().unwrap_or(&v);
         let short = short.split(" (").next().unwrap_or(short).to_owned();
-        Ok((short, connect_ms, ping_ms))
+        Ok(ConnTest {
+            version: short,
+            connect_ms,
+            ping_ms,
+        })
     })
 }
 

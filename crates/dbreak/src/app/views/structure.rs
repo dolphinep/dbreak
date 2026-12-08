@@ -141,7 +141,7 @@ impl DBreakApp {
         if from_console {
             return None;
         }
-        let si = self.csrc(ci)?;
+        let si = self.console_source(ci)?;
         self.sources[si]
             .tables
             .iter()
@@ -379,7 +379,7 @@ impl DBreakApp {
         let Some((ci, ti)) = self.find_result(uid) else {
             return;
         };
-        let Some(si) = self.csrc(ci) else {
+        let Some(si) = self.console_source(ci) else {
             return;
         };
         let src = &self.sources[si];

@@ -509,7 +509,7 @@ impl DBreakApp {
         // switched on (window only: nothing is applied).
         if mode == "generator" {
             if self.demo_state == DemoStep::Start
-                && let Some(si) = self.csrc(self.active)
+                && let Some(si) = self.console_source(self.active)
                 && self.sources[si]
                     .tables
                     .iter()
@@ -775,7 +775,7 @@ impl DBreakApp {
                     .iter()
                     .position(|t| t.page.is_some() && !t.running)
             {
-                let si = self.csrc(ci);
+                let si = self.console_source(ci);
                 let t = &mut self.consoles[ci].tabs[ti];
                 let col = |t: &ResultTab, name: &str| {
                     t.page
@@ -874,7 +874,7 @@ impl DBreakApp {
                 && (self.value_cache.contains_key(&key(self)) || now - self.demo_t0 > 3.0)
             {
                 let ci = self.active;
-                let si = self.csrc(ci);
+                let si = self.console_source(ci);
                 let flavor = self.flavor(ci);
                 let cache = &self.value_cache;
                 let source = self.consoles[ci].source.clone();
@@ -942,7 +942,7 @@ impl DBreakApp {
         }
         // V5: a SQLite source, `select * from orders` run, its ERD beside it.
         if mode == "sqlite" {
-            let Some(si) = self.csrc(self.active) else {
+            let Some(si) = self.console_source(self.active) else {
                 return;
             };
             if self.demo_state == DemoStep::Start
@@ -969,7 +969,7 @@ impl DBreakApp {
         }
         // V5: a MySQL source, a table open, then the EXPLAIN plan of a join.
         if mode == "mysql" {
-            let Some(si) = self.csrc(self.active) else {
+            let Some(si) = self.console_source(self.active) else {
                 return;
             };
             if self.demo_state == DemoStep::Start
@@ -1044,7 +1044,7 @@ impl DBreakApp {
             } else if self.demo_state == DemoStep::Step(1)
                 && self.consoles[self.active].guard_block.is_some()
             {
-                if let Some(si) = self.csrc(self.active) {
+                if let Some(si) = self.console_source(self.active) {
                     self.guard_confirm = Some((si, Some(self.consoles[self.active].uid)));
                 }
                 self.demo_state = DemoStep::Step(2);
@@ -1133,7 +1133,7 @@ impl DBreakApp {
                     self.demo_state = DemoStep::Step(1);
                 }
                 DemoStep::Step(1) => {
-                    let Some(si) = self.csrc(self.active) else {
+                    let Some(si) = self.console_source(self.active) else {
                         return;
                     };
                     if self.sources[si].tables.len() >= 2 && self.consoles[self.active].connected {
@@ -1346,7 +1346,7 @@ impl DBreakApp {
         {
             return;
         }
-        let si = self.csrc(self.active);
+        let si = self.console_source(self.active);
         let t = &mut self.consoles[self.active].tabs[tab];
         let page = t.page.as_ref().expect("page");
         if page.rows.len() < 3 {
@@ -1478,7 +1478,7 @@ impl DBreakApp {
                 self.demo_state = DemoStep::Ready
             }
             ("proposal-preview", DemoStep::Start) if !self.tables().is_empty() => {
-                let Some(si) = self.csrc(self.active) else {
+                let Some(si) = self.console_source(self.active) else {
                     return;
                 };
                 let src = &self.sources[si];
@@ -1642,7 +1642,7 @@ impl DBreakApp {
             return;
         };
         let ci = self.active;
-        let si = self.csrc(ci);
+        let si = self.console_source(ci);
         if self.demo_state == DemoStep::Step(1) {
             let tags = self.demo_col(tab, "tags");
             let name = self.demo_col(tab, "name");

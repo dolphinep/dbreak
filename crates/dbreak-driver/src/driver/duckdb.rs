@@ -886,7 +886,7 @@ impl Driver for DuckDriver {
 }
 
 /// "Test connection": open (or reuse) the instance, read the version.
-pub fn test_connection(info: &ConnectionInfo) -> DbResult<(String, u128, u128)> {
+pub fn test_connection(info: &ConnectionInfo) -> DbResult<ConnTest> {
     let started = Instant::now();
     let (key, c) = session_conn(info)?;
     let connect_ms = started.elapsed().as_millis();
@@ -896,7 +896,11 @@ pub fn test_connection(info: &ConnectionInfo) -> DbResult<(String, u128, u128)> 
     drop(c);
     release(&key);
     let v = v?;
-    Ok((format!("DuckDB {v}"), connect_ms, ms))
+    Ok(ConnTest {
+        version: format!("DuckDB {v}"),
+        connect_ms,
+        ping_ms: ms,
+    })
 }
 
 /// DuckDB's message (it already names the error class and position).

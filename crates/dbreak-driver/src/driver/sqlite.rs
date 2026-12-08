@@ -866,13 +866,17 @@ impl Driver for SqliteDriver {
 }
 
 /// "Test connection": open, read the library version, close.
-pub fn test_connection(info: &ConnectionInfo) -> DbResult<(String, u128, u128)> {
+pub fn test_connection(info: &ConnectionInfo) -> DbResult<ConnTest> {
     let started = Instant::now();
     let c = open(&target_of(info), info.read_only)?;
     let connect_ms = started.elapsed().as_millis();
     let t = Instant::now();
     let v: String = c.query_row("select sqlite_version()", [], |r| r.get(0))?;
-    Ok((format!("SQLite {v}"), connect_ms, t.elapsed().as_millis()))
+    Ok(ConnTest {
+        version: format!("SQLite {v}"),
+        connect_ms,
+        ping_ms: t.elapsed().as_millis(),
+    })
 }
 
 /// SQLite's message plus its extended result code name.

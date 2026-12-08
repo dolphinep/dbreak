@@ -213,7 +213,7 @@ impl DBreakApp {
         self.active = self.consoles.len() - 1;
         self.focus_console = Some(self.consoles[self.active].uid);
         let ci = self.active;
-        if let Some(si) = self.csrc(ci)
+        if let Some(si) = self.console_source(ci)
             && (self.sources[si].connected.is_some() || self.sources[si].connecting)
         {
             self.ensure_console(ci);
@@ -396,7 +396,7 @@ impl DBreakApp {
                                 p.text_dim
                             }));
                             if let Some(ci) = console {
-                                if let Some(si) = self.csrc(ci) {
+                                if let Some(si) = self.console_source(ci) {
                                     ui.label(
                                         RichText::new("●")
                                             .size(FS_SMALL)

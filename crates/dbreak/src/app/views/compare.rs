@@ -113,7 +113,7 @@ impl DBreakApp {
         let left_si = left
             .as_ref()
             .map(|(si, _)| *si)
-            .or_else(|| self.csrc(self.active))
+            .or_else(|| self.console_source(self.active))
             .or(if self.sources.is_empty() {
                 None
             } else {

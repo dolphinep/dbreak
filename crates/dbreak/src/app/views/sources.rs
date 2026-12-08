@@ -424,8 +424,9 @@ impl DBreakApp {
             .map(|i| SourceHeader::new(&self.sources[i].ds))
     }
 
-    /// Source index of console `ci`.
-    pub(super) fn csrc(&self, ci: usize) -> Option<usize> {
+    /// Index in `sources` of the data source console `ci` is bound to
+    /// (`None`: no console `ci`, or its source is gone). Was `csrc`.
+    pub(super) fn console_source(&self, ci: usize) -> Option<usize> {
         self.consoles
             .get(ci)
             .and_then(|c| self.src_index(&c.source))
@@ -433,13 +434,13 @@ impl DBreakApp {
 
     /// Schema model of the active console's source.
     pub(super) fn tables(&self) -> &[TableInfo] {
-        self.csrc(self.active)
+        self.console_source(self.active)
             .map(|i| self.sources[i].tables.as_slice())
             .unwrap_or(&[])
     }
 
     pub(super) fn columns(&self) -> &HashMap<(String, String), Vec<ColumnInfo>> {
-        cols_in(&self.sources, self.csrc(self.active))
+        cols_in(&self.sources, self.console_source(self.active))
     }
 
     /// `schema.name` is not a view in the active source's model (views have
@@ -454,7 +455,7 @@ impl DBreakApp {
     /// SQL dialect of console `ci`'s source (PostgreSQL when unbound).
     pub(super) fn dialect_of(&self, ci: usize) -> &'static dyn db::Dialect {
         db::dialect(
-            self.csrc(ci)
+            self.console_source(ci)
                 .map(|i| self.sources[i].ds.kind)
                 .unwrap_or_default(),
         )
@@ -467,7 +468,7 @@ impl DBreakApp {
 
     /// Name of console `ci`'s source, for tabs and history.
     pub(super) fn source_name(&self, ci: usize) -> String {
-        self.csrc(ci)
+        self.console_source(ci)
             .map(|i| self.sources[i].ds.name.clone())
             .unwrap_or_default()
     }
@@ -866,7 +867,7 @@ impl DBreakApp {
         if c.connected || c.connecting {
             return;
         }
-        if let Some(si) = self.csrc(ci) {
+        if let Some(si) = self.console_source(ci) {
             self.connect_source(si);
         }
     }
@@ -1046,7 +1047,7 @@ impl DBreakApp {
         }
         for ci in 0..self.consoles.len() {
             let open = self
-                .csrc(ci)
+                .console_source(ci)
                 .is_none_or(|si| self.sources[si].writes_open());
             let c = &mut self.consoles[ci];
             for t in &mut c.tabs {
@@ -1060,7 +1061,7 @@ impl DBreakApp {
     /// Statements of `statements` that write, when console `ci`'s source is
     /// guarded and closed; `None` when they may run.
     pub(super) fn guard_check(&self, ci: usize, statements: &[sql::Statement]) -> Option<String> {
-        let si = self.csrc(ci)?;
+        let si = self.console_source(ci)?;
         let s = &self.sources[si];
         let mode = s.effective_access();
         if mode == wsp::AccessMode::Full {
@@ -1250,7 +1251,7 @@ impl DBreakApp {
                     });
                 });
             });
-        if allow && let Some(si) = self.csrc(ci) {
+        if allow && let Some(si) = self.console_source(ci) {
             self.guard_confirm = Some((si, Some(self.consoles[ci].uid)));
         }
         if dismiss {

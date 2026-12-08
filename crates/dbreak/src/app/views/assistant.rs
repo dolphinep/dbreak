@@ -212,7 +212,7 @@ impl DBreakApp {
 
     /// X9 (4): the AI privacy of the active console's source.
     pub(super) fn ai_privacy(&self) -> wsp::AiPrivacy {
-        self.csrc(self.active)
+        self.console_source(self.active)
             .map_or(wsp::AiPrivacy::SchemaAndSamples, |si| {
                 self.sources[si].ds.ai_privacy()
             })
@@ -308,7 +308,7 @@ impl DBreakApp {
             return Err("tools off in Settings → Assistant".into());
         }
         let si = self
-            .csrc(self.active)
+            .console_source(self.active)
             .ok_or("no data source for this console")?;
         let s = &self.sources[si];
         if s.connected.is_none() {
@@ -655,7 +655,7 @@ impl DBreakApp {
 
     /// Why Run is not allowed for `sql` here (writes on a guarded source).
     fn ai_run_blocked(&self, sql: &str) -> Option<String> {
-        let si = self.csrc(self.active)?;
+        let si = self.console_source(self.active)?;
         let s = &self.sources[si];
         run_blocked(&s.ds, s.writes_open(), sql)
     }
@@ -829,7 +829,7 @@ impl DBreakApp {
             }
             ("settings-privacy", DemoStep::Start) => {
                 // In memory only: demo runs never save the workspace.
-                if let Some(si) = self.csrc(self.active) {
+                if let Some(si) = self.console_source(self.active) {
                     self.sources[si].ds.ai.privacy = Some(wsp::AiPrivacy::SchemaOnly);
                 }
                 self.open_settings(Some(settings_page::Page::Ai));

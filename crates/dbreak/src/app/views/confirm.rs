@@ -91,7 +91,7 @@ impl DBreakApp {
     /// estimates from that console's source.
     pub(super) fn lint_statements(&self, ci: usize, statements: &[sql::Statement]) -> Vec<Finding> {
         let tables: &[TableInfo] = self
-            .csrc(ci)
+            .console_source(ci)
             .map(|i| self.sources[i].tables.as_slice())
             .unwrap_or(&[]);
         let estimate = |schema: Option<&str>, name: &str| {
@@ -117,7 +117,7 @@ impl DBreakApp {
         if check == Check::Confirmed {
             return None;
         }
-        let si = self.csrc(ci)?;
+        let si = self.console_source(ci)?;
         let ds = &self.sources[si].ds;
         let findings = self.lint_statements(ci, statements);
         let d = db::dialect(ds.kind);
@@ -183,7 +183,7 @@ impl DBreakApp {
 
     /// Grid submit: ask when it deletes rows or updates more than one.
     pub(super) fn confirm_for_submit(&self, ci: usize, ti: usize, dml: &[Dml]) -> Option<Confirm> {
-        let si = self.csrc(ci)?;
+        let si = self.console_source(ci)?;
         let ds = &self.sources[si].ds;
         let t = &self.consoles[ci].tabs[ti];
         let deletes = t.pending.deleted.len();
@@ -239,7 +239,7 @@ impl DBreakApp {
         let ci = self.active;
         let c = &self.consoles[ci];
         let ask = !c.tx_writes.is_empty()
-            && self.csrc(ci).is_some_and(|si| {
+            && self.console_source(ci).is_some_and(|si| {
                 let ds = &self.sources[si].ds;
                 !(ds.no_confirm && ds.group != Group::Prod)
             });
@@ -248,7 +248,7 @@ impl DBreakApp {
             self.consoles[ci].db.send(Request::Commit);
             return;
         }
-        let Some(si) = self.csrc(ci) else {
+        let Some(si) = self.console_source(ci) else {
             return;
         };
         let ds = &self.sources[si].ds;

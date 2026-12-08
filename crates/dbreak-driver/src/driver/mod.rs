@@ -214,9 +214,20 @@ async fn connect(info: &ConnectionInfo) -> DbResult<Box<dyn Driver>> {
     }
 }
 
+/// What "Test connection" found (review S23: a named struct, not a tuple).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnTest {
+    /// Short server version (`PostgreSQL 17.2`, `SQLite 3.46.0`, …).
+    pub version: String,
+    /// Time to open the session (tunnel, TLS and login included).
+    pub connect_ms: u128,
+    /// Round trip of the one version query.
+    pub ping_ms: u128,
+}
+
 /// "Test connection": a throw-away session that reports the server version
 /// and the round trip of one query. Blocking; call it off the UI thread.
-pub fn test_connection(info: &ConnectionInfo) -> DbResult<(String, u128, u128)> {
+pub fn test_connection(info: &ConnectionInfo) -> DbResult<ConnTest> {
     let mut resolved = info.clone();
     resolved.resolve_password()?;
     let info = &resolved;
@@ -328,9 +339,11 @@ pub fn test_connection_stages(info: &ConnectionInfo) -> TestReport {
     let mut auth = info.clone();
     auth.password_command = None;
     let r = match test_connection(&auth) {
-        Ok((version, _, ping)) => {
+        Ok(ConnTest {
+            version, ping_ms, ..
+        }) => {
             report.version = Some(version.clone());
-            Ok(format!("{version} · round trip {ping} ms"))
+            Ok(format!("{version} · round trip {ping_ms} ms"))
         }
         Err(e) => Err(describe(&e)),
     };

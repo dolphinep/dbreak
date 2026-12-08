@@ -283,7 +283,7 @@ impl DBreakApp {
         let mut show_record = self.show_record;
         let page_size = self.page_size;
         let mut o = ResultOut::default();
-        let csrc = self.csrc(self.active);
+        let csrc = self.console_source(self.active);
         let flavor = self.flavor(self.active);
         // X6: the catalog row estimate of an explorer table (pager).
         let estimate = self.consoles[self.active].tabs[active]

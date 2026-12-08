@@ -415,7 +415,7 @@ impl DBreakApp {
 
     /// ERD of the active console's data source.
     pub(super) fn open_erd_here(&mut self, scope: Scope, mode: Mode) {
-        let id = match self.csrc(self.active) {
+        let id = match self.console_source(self.active) {
             Some(si) => self.sources[si].ds.id.clone(),
             None => match self.sources.first() {
                 Some(s) => s.ds.id.clone(),

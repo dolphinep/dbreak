@@ -287,7 +287,7 @@ impl DBreakApp {
     /// W2a "Open terminal here": an in-app terminal tab with the console's
     /// data source environment; its pre-connect command is typed in first.
     pub(super) fn open_terminal(&mut self) {
-        let Some(si) = self.csrc(self.active) else {
+        let Some(si) = self.console_source(self.active) else {
             self.notify(ToastKind::Error, "no data source for this console");
             return;
         };
@@ -317,7 +317,7 @@ impl DBreakApp {
 
     /// V6: the OS terminal app with the same environment.
     pub(super) fn open_external_terminal(&mut self) {
-        let Some(si) = self.csrc(self.active) else {
+        let Some(si) = self.console_source(self.active) else {
             self.notify(ToastKind::Error, "no data source for this console");
             return;
         };
@@ -346,7 +346,7 @@ impl DBreakApp {
     }
 
     pub(super) fn copy_connection_command(&mut self, ctx: &egui::Context) {
-        let Some(si) = self.csrc(self.active) else {
+        let Some(si) = self.console_source(self.active) else {
             self.notify(ToastKind::Error, "no data source for this console");
             return;
         };
@@ -361,7 +361,7 @@ impl DBreakApp {
             return;
         };
         let p = tokens::pal_ctx(ctx);
-        let si = self.csrc(self.active);
+        let si = self.console_source(self.active);
         let mut act: Option<u8> = None;
         let area = egui::Area::new(egui::Id::unique("terminal_popup"))
             .order(egui::Order::Foreground)

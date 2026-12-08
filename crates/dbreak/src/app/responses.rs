@@ -33,7 +33,7 @@ impl DBreakApp {
                 self.consoles[ci].connecting = false;
                 // A guarded source with its write window open: this new
                 // session starts read-only, open it too.
-                if let Some(si) = self.csrc(ci)
+                if let Some(si) = self.console_source(ci)
                     && self.sources[si].ds.guarded()
                     && self.sources[si].writes_open()
                 {
@@ -50,7 +50,7 @@ impl DBreakApp {
                 self.consoles[ci].connecting = false;
                 // The source's own session reports the same error once.
                 let source_failed = self
-                    .csrc(ci)
+                    .console_source(ci)
                     .is_some_and(|si| self.sources[si].failed.is_some());
                 self.log(format!("{name}: connect failed: {e}"), !source_failed);
             }

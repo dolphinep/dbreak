@@ -171,7 +171,7 @@ impl DBreakApp {
                 // The source is named by its index (the combo has a fixed
                 // width per level, so the name's text never changes the row).
                 let c = &self.consoles[self.active];
-                let si = self.csrc(self.active);
+                let si = self.console_source(self.active);
                 let sig = egui::Id::unique((
                     slim,
                     c.in_tx,
@@ -253,7 +253,7 @@ impl DBreakApp {
                                 .on_hover_text(format!(
                                     "{text}: each console has its own connection; switching the data source reconnects it"
                                 ));
-                                if let Some(si) = self.csrc(self.active) {
+                                if let Some(si) = self.console_source(self.active) {
                                     self.guard_chip(ui, si, bar.chip_text);
                                 }
                                 if in_tx && !slim {
@@ -656,7 +656,7 @@ impl DBreakApp {
             let completion = if in_word || forced || after_space {
                 let empty = HashMap::new();
                 let enums = self
-                    .csrc(self.active)
+                    .console_source(self.active)
                     .map(|si| &self.sources[si].enums)
                     .unwrap_or(&empty);
                 let source = &self.consoles[self.active].source;
@@ -753,7 +753,7 @@ impl DBreakApp {
         let km = crate::keymap::of(ui.ctx());
         ui.menu_button(w::icon_text(icon::DOTS_THREE), |ui| {
             if slim && !bar.run.explain_in_row {
-                let can = self.csrc(self.active).is_some();
+                let can = self.console_source(self.active).is_some();
                 if ui
                     .add_enabled(
                         can,
@@ -767,7 +767,7 @@ impl DBreakApp {
                 }
             }
             if slim && !bar.run.analyze_in_row {
-                let can = self.csrc(self.active).is_some();
+                let can = self.console_source(self.active).is_some();
                 if ui
                     .add_enabled(
                         can,

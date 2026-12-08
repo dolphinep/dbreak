@@ -957,7 +957,7 @@ impl Driver for MysqlDriver {
 }
 
 /// "Test connection" for MySQL / MariaDB (see [`super::test_connection`]).
-pub fn test_connection(info: &ConnectionInfo) -> DbResult<(String, u128, u128)> {
+pub fn test_connection(info: &ConnectionInfo) -> DbResult<ConnTest> {
     crate::runtime().block_on(async {
         let started = Instant::now();
         let (mut conn, _tunnel, _) = connect(info).await?;
@@ -968,7 +968,11 @@ pub fn test_connection(info: &ConnectionInfo) -> DbResult<(String, u128, u128)> 
         conn.disconnect()
             .await
             .log_debug("disconnect after the connection test");
-        Ok((version_label(&v.unwrap_or_default()), connect_ms, ping_ms))
+        Ok(ConnTest {
+            version: version_label(&v.unwrap_or_default()),
+            connect_ms,
+            ping_ms,
+        })
     })
 }
 
