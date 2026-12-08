@@ -290,6 +290,13 @@ fn pg_live_server_source_lists_databases() {
         .expect("auth");
     let text = auth.result.as_ref().expect("auth ok");
     assert!(text.contains("(via postgres)"), "{text}");
+    // X12 C: the editor's Browse… lists the same, whatever database the
+    // form holds (it is ignored).
+    let mut form = info.clone();
+    form.database = "no_such_db_x12".into();
+    let browsed = list_server_databases(&form).expect("browse");
+    let browsed: Vec<&str> = browsed.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(browsed, names);
     eprintln!("pg server source: {names:?} · {text}");
 }
 

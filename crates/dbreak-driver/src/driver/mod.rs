@@ -402,6 +402,22 @@ pub fn test_connection_stages(info: &ConnectionInfo) -> TestReport {
     report
 }
 
+/// X12 C: the databases of the server `info` points at, for the
+/// connection editor's Browse… button: a throw-away session as a server
+/// source (the database is ignored: PostgreSQL logs in to its maintenance
+/// database), the password command run first, the SSH tunnel opened when
+/// there is one. Blocks: call it from its own thread.
+pub fn list_server_databases(info: &ConnectionInfo) -> DbResult<Vec<DatabaseInfo>> {
+    let mut info = info.clone();
+    info.database.clear();
+    info.read_only = true;
+    info.resolve_password()?;
+    crate::runtime().block_on(async {
+        let mut d = connect(&info).await?;
+        d.list_databases().await
+    })
+}
+
 /// X12: what "Test connection" adds for a server source:
 /// ` · 5 databases (via postgres)`.
 pub fn server_note(s: &ServerTest) -> String {

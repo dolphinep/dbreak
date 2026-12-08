@@ -298,5 +298,12 @@ fn mysql_live_server_source_lists_databases() {
     let server = t.server.expect("server test");
     assert_eq!(server.databases, dbs.len());
     assert_eq!(server.via, None);
+    // X12 C: the editor's Browse… lists the same, whatever database the
+    // form holds (it is ignored).
+    let mut form = info.clone();
+    form.database = "no_such_db_x12".into();
+    let browsed = list_server_databases(&form).expect("browse");
+    let browsed: Vec<&str> = browsed.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(browsed, names);
     eprintln!("mysql server source: {names:?}");
 }
