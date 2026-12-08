@@ -125,13 +125,6 @@ fn forward_spec(local_port: u16, db_host: &str, db_port: u16) -> String {
     format!("127.0.0.1:{local_port}:{host}:{db_port}")
 }
 
-fn expand_home(path: &str) -> PathBuf {
-    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
-        _ => PathBuf::from(path),
-    }
-}
-
 /// The checked `-L` spec for a tunnel.
 fn checked_spec(local_port: u16, db_host: &str, db_port: u16) -> DbResult<String> {
     let db_host = db_host.trim();
@@ -212,7 +205,7 @@ fn target_args(ssh: &SshTunnel) -> DbResult<Vec<String>> {
     let key = ssh.key_path.trim();
     if !key.is_empty() {
         a.push("-i".into());
-        a.push(expand_home(key).to_string_lossy().into_owned());
+        a.push(crate::env::expand_home(key).to_string_lossy().into_owned());
     }
     a.push("--".into());
     a.push(dest);

@@ -14,7 +14,6 @@
 //! that are not reads ([`Dialect::class_of`]) are refused before they run.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use ::duckdb::core::{LogicalTypeHandle, LogicalTypeId};
@@ -34,15 +33,6 @@ struct SharedDb<C = Connection> {
 
 static DBS: LazyLock<Mutex<HashMap<String, SharedDb>>> = LazyLock::new(Default::default);
 
-fn expand_home(path: &str) -> PathBuf {
-    match path.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME")
-            .map(|h| PathBuf::from(h).join(rest))
-            .unwrap_or_else(|| PathBuf::from(path)),
-        None => PathBuf::from(path),
-    }
-}
-
 fn is_memory(info: &ConnectionInfo) -> bool {
     let p = info.path.trim();
     p.is_empty() || p == ":memory:"
@@ -53,7 +43,7 @@ fn db_key(info: &ConnectionInfo) -> String {
     if is_memory(info) {
         format!("memory:{}", info.key)
     } else {
-        let p = expand_home(info.path.trim());
+        let p = crate::env::expand_home(info.path.trim());
         let p = p.canonicalize().unwrap_or(p);
         format!("file:{}", p.display())
     }
@@ -69,7 +59,7 @@ fn open_base(info: &ConnectionInfo) -> DbResult<Connection> {
     let conn = if is_memory(info) {
         Connection::open_in_memory_with_flags(config()?)?
     } else {
-        let p = expand_home(info.path.trim());
+        let p = crate::env::expand_home(info.path.trim());
         if let Some(dir) = p.parent()
             && !dir.as_os_str().is_empty()
             && !dir.exists()

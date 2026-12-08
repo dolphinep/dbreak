@@ -169,15 +169,6 @@ enum Target {
     Memory(String),
 }
 
-fn expand_home(path: &str) -> PathBuf {
-    match path.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME")
-            .map(|h| PathBuf::from(h).join(rest))
-            .unwrap_or_else(|| PathBuf::from(path)),
-        None => PathBuf::from(path),
-    }
-}
-
 fn target_of(info: &ConnectionInfo) -> Target {
     let p = info.path.trim();
     if p.is_empty() || p == ":memory:" {
@@ -188,7 +179,7 @@ fn target_of(info: &ConnectionInfo) -> Target {
             .collect();
         Target::Memory(format!("file:dbreak-{key}?mode=memory&cache=shared"))
     } else {
-        Target::File(expand_home(p))
+        Target::File(crate::env::expand_home(p))
     }
 }
 
@@ -231,7 +222,7 @@ fn open(target: &Target, read_only: bool) -> DbResult<Connection> {
 
 /// Create an empty database file (the editor's "Create new").
 pub fn create_file(path: &str) -> DbResult<()> {
-    let p = expand_home(path);
+    let p = crate::env::expand_home(path);
     if p.exists() {
         bail!("{} already exists", p.display());
     }

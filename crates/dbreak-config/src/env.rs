@@ -6,7 +6,7 @@
 //! to `~/.config/dbreak`.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Prefix of every switch since the DBreak rename.
@@ -133,12 +133,12 @@ pub fn migrate_config_dir() {
 
 /// Folder for saved exports: `$DBREAK_EXPORT_DIR`, else `~/Downloads`
 /// (X7: moved here from `export.rs`, which stays free of environment reads).
-pub fn export_dir() -> std::path::PathBuf {
+pub fn export_dir() -> PathBuf {
     if let Some(d) = var_os("EXPORT_DIR") {
         return d.into();
     }
     std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
+        .map(PathBuf::from)
         .unwrap_or_default()
         .join("Downloads")
 }
@@ -148,9 +148,46 @@ pub fn export_dir_label() -> String {
     crate::export::home_label(&export_dir())
 }
 
+/// `~/rest` → `$HOME/rest` (review S18: one copy for ssh keys and database
+/// files). Only a leading `~/` is expanded; no `~user`, no `$VAR`. Without
+/// `HOME` the path is returned as it is.
+pub fn expand_home(path: &str) -> PathBuf {
+    expand_home_in(path, std::env::var_os("HOME"))
+}
+
+fn expand_home_in(path: &str, home: Option<OsString>) -> PathBuf {
+    match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => PathBuf::from(path),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expand_home_only_expands_a_leading_tilde_slash() {
+        let home = Some(OsString::from("/home/cook"));
+        assert_eq!(
+            expand_home_in("~/.ssh/id_ed25519", home.clone()),
+            PathBuf::from("/home/cook/.ssh/id_ed25519")
+        );
+        assert_eq!(expand_home_in("~", home.clone()), PathBuf::from("~"));
+        assert_eq!(
+            expand_home_in("~other/x", home.clone()),
+            PathBuf::from("~other/x")
+        );
+        assert_eq!(
+            expand_home_in("$HOME/x", home.clone()),
+            PathBuf::from("$HOME/x")
+        );
+        assert_eq!(
+            expand_home_in("/abs/db.sqlite", home),
+            PathBuf::from("/abs/db.sqlite")
+        );
+        assert_eq!(expand_home_in("~/x", None), PathBuf::from("~/x"));
+    }
 
     fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
         let pairs: Vec<(String, String)> = pairs

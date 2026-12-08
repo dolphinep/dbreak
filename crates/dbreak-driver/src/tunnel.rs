@@ -74,13 +74,6 @@ impl client::Handler for Checker {
     }
 }
 
-fn expand_home(path: &str) -> std::path::PathBuf {
-    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => std::path::PathBuf::from(home).join(rest),
-        _ => std::path::PathBuf::from(path),
-    }
-}
-
 /// Log in and start forwarding a local port to `db_host:db_port`, with the
 /// client the source chose ([`SshMode`]).
 pub async fn open(ssh: &SshTunnel, db_host: &str, db_port: u16) -> DbResult<Tunnel> {
@@ -119,7 +112,7 @@ async fn open_builtin(ssh: &SshTunnel, db_host: &str, db_port: u16) -> DbResult<
     let ok = if ssh.key_path.trim().is_empty() {
         auth_agent(&mut handle, &ssh.user).await?
     } else {
-        let path = expand_home(ssh.key_path.trim());
+        let path = crate::env::expand_home(ssh.key_path.trim());
         let key = russh::keys::load_secret_key(&path, None).map_err(|e| {
             err!(
                 "cannot load SSH key {} (passphrase keys: use the agent): {e}",
