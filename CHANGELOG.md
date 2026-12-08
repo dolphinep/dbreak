@@ -56,6 +56,26 @@ Fixes for rows of `docs/REVIEW-FULL.md` (status column there).
   `ConfigError`, `DriverError`, `ErdError`, `AiError`, `McpError`,
   `UiError`); messages are unchanged. Test connection keeps the
   `DriverError`.
+- **S3** Toolbar row signatures are values only: the console row names its
+  source by index, the Assistant header by the model label's length, and
+  its levels are a named constant. `fit::digits` is shared by every row.
+- **S4** The last hand-collapsed toolbar rows go through `fit::row`: the
+  ERD toolbar in both modes (`ErdBar`: count and file-button labels, then
+  Columns / N:M / Re-layout, labels, zoom and undo, the view switch, and
+  at last the source picker and Export move into ⋯; the fixed 1180 px
+  threshold is gone), the migration timeline bar (`TimelineBar`: summary,
+  short `k/n` label, First / HEAD into ⋯), Find in result, and the
+  `Data | Structure` rows. At a ~350 px ERD leaf the row stays on one line
+  (new demo `narrow-erd` → `x11-narrow-erd.png`).
+- **S17** The confirmation dialog and the commit preview share one source
+  header (`SourceHeader`: engine icon, name in the source colour, label);
+  a source deleted meanwhile shows no header.
+- **S19** No `too_many_arguments` exceptions left: the ERD canvas painters,
+  grid parts and header cells, JSON tree, terminal grid, ERD layout,
+  schema compare and `dialog::popover` take small context structs.
+- **S22** `Design::table_named` / `table_named_mut` replace the repeated
+  name lookups; `new_design` returns the new design, so the Design demos
+  no longer reach back through the view.
 
 ### Whole-project review (7 Dec 2026)
 
