@@ -252,7 +252,11 @@ impl DBreakApp {
             .map(|si| self.sources[si].tables.clone())
             .unwrap_or_default();
         let adv = self.index_advice.as_mut().expect("checked");
-        adv.result = Some(advice::parse(&adv.reply).map(|s| advice::precheck(s, &tables)));
+        adv.result = Some(
+            advice::parse(&adv.reply)
+                .map_err(|e| e.to_string())
+                .map(|s| advice::precheck(s, &tables)),
+        );
         if let Some(Ok((kept, dropped))) = &adv.result {
             adv.added = vec![false; kept.len()];
             let msg = format!(
@@ -312,7 +316,7 @@ impl DBreakApp {
                             "added to Proposed changes: review and apply from the status bar",
                         );
                     }
-                    Err(e) => self.notify(ToastKind::Error, e),
+                    Err(e) => self.notify(ToastKind::Error, e.to_string()),
                 }
             }
         }

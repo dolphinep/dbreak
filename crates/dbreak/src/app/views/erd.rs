@@ -472,6 +472,7 @@ impl DBreakApp {
             let ctx = self.ctx.clone();
             crate::logging::spawn("erd-png", move || {
                 let r = crate::erd::png::from_svg(&svg, 2.0, &crate::ui::fonts::FONT_FILES)
+                    .map_err(|e| e.to_string())
                     .and_then(|bytes| {
                         if let Some(d) = path.parent() {
                             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;

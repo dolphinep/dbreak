@@ -12,6 +12,7 @@
 //! columns.status = "new → paid → shipped; cancelled when never paid"
 //! ```
 
+use crate::workspace::ConfigResult;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -62,20 +63,20 @@ impl SemanticsFile {
 
     /// The workspace's file; missing = empty. A broken file is an error
     /// (shown, and never overwritten by a save from this session).
-    pub fn load(ws_dir: &Path) -> Result<Self, String> {
+    pub fn load(ws_dir: &Path) -> ConfigResult<Self> {
         match std::fs::read_to_string(Self::path(ws_dir)) {
-            Ok(t) => Self::from_toml(&t).map_err(|e| format!("{FILE}: {e}")),
+            Ok(t) => Self::from_toml(&t).map_err(|e| format!("{FILE}: {e}").into()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(format!("{FILE}: {e}")),
+            Err(e) => Err(format!("{FILE}: {e}").into()),
         }
     }
 
     /// Write through a `.partial` file and a rename.
-    pub fn save(&self, ws_dir: &Path) -> Result<(), String> {
+    pub fn save(&self, ws_dir: &Path) -> ConfigResult<()> {
         let path = Self::path(ws_dir);
         let tmp = ws_dir.join(format!(".{FILE}.partial"));
-        std::fs::write(&tmp, self.to_toml()).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+        std::fs::write(&tmp, self.to_toml())?;
+        Ok(std::fs::rename(&tmp, &path)?)
     }
 
     /// Set one table's descriptions (blank values are removed).

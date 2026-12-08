@@ -18,10 +18,13 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+pub use error::{AiError, AiResult};
+
 pub mod agent;
 pub mod agent_cli;
 pub mod claude;
 pub mod context;
+pub mod error;
 pub mod fake;
 pub mod index_advice;
 pub mod inline;
@@ -185,7 +188,7 @@ pub enum AiEvent {
     Error(String),
 }
 
-pub type ChatFuture<'a> = Pin<Box<dyn Future<Output = Result<Usage, String>> + Send + 'a>>;
+pub type ChatFuture<'a> = Pin<Box<dyn Future<Output = AiResult<Usage>> + Send + 'a>>;
 
 /// X9 (4): one content block of a tool-using conversation. Thinking blocks
 /// are kept only to be sent back unchanged (the API wants them before the
@@ -305,15 +308,24 @@ pub struct StepOut {
 
 /// A failed model call. `NoTools`: the backend or model has no tool
 /// calling (the loop falls back to a plain chat and says so).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, thiserror::Error)]
 pub enum StepError {
+    /// The backend cannot call tools; the agent falls back to plain chat.
+    #[error("{0}")]
     NoTools(String),
+    #[error("{0}")]
     Failed(String),
 }
 
 impl From<String> for StepError {
     fn from(s: String) -> Self {
         StepError::Failed(s)
+    }
+}
+
+impl From<AiError> for StepError {
+    fn from(e: AiError) -> Self {
+        StepError::Failed(e.to_string())
     }
 }
 
@@ -371,9 +383,7 @@ impl AiJob {
 pub(crate) fn job(
     name: &str,
     repaint: impl Fn() + Send + Sync + 'static,
-    body: impl FnOnce(&(dyn Fn(AiEvent) + Send + Sync), &AtomicBool) -> Result<Usage, String>
-    + Send
-    + 'static,
+    body: impl FnOnce(&(dyn Fn(AiEvent) + Send + Sync), &AtomicBool) -> AiResult<Usage> + Send + 'static,
 ) -> AiJob {
     let (tx, rx) = mpsc::channel::<AiEvent>();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -392,7 +402,7 @@ pub(crate) fn job(
                 usage,
                 ms: started.elapsed().as_millis(),
             }),
-            Err(e) => send(AiEvent::Error(e)),
+            Err(e) => send(AiEvent::Error(e.to_string())),
         }
     });
     if !started {
@@ -416,11 +426,11 @@ pub fn spawn(
 }
 
 /// HTTP client shared by the providers: no proxy surprises, bounded connect.
-pub(crate) fn http_client() -> Result<reqwest::Client, String> {
+pub(crate) fn http_client() -> AiResult<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
         .build()
-        .map_err(|e| format!("http client: {e}"))
+        .map_err(|e| format!("http client: {e}").into())
 }
 
 /// Splits a byte stream into complete lines (UTF-8 safe across chunks).

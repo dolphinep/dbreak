@@ -18,6 +18,7 @@
 //! Versions sort as numbers (Flyway part by part, so `1.10` follows `1.9`);
 //! two migrations with one version are an error.
 
+use crate::erd::ErdResult;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -319,7 +320,7 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 /// The migrations of `files` as `tool` runs them.
-pub fn collect(tool: Tool, files: &[SourceFile]) -> Result<Vec<Migration>, String> {
+pub fn collect(tool: Tool, files: &[SourceFile]) -> ErdResult<Vec<Migration>> {
     let sql: Vec<&SourceFile> = files
         .iter()
         .filter(|f| f.name().ends_with(".sql"))
@@ -523,14 +524,15 @@ pub fn collect(tool: Tool, files: &[SourceFile]) -> Result<Vec<Migration>, Strin
 }
 
 /// Sort by version; two migrations with one version are an error.
-fn check_dupes(out: &mut [Migration]) -> Result<(), String> {
+fn check_dupes(out: &mut [Migration]) -> ErdResult<()> {
     out.sort_by(|a, b| a.key.cmp(&b.key).then_with(|| a.file.cmp(&b.file)));
     for w in out.windows(2) {
         if w[0].key == w[1].key {
             return Err(format!(
                 "two migrations with version {}: {} and {}",
                 w[1].version, w[0].file, w[1].file
-            ));
+            )
+            .into());
         }
     }
     Ok(())
@@ -626,7 +628,7 @@ pub fn guess_engine(files: &[SourceFile]) -> Option<Engine> {
 
 /// Detect and collect: the folder as migrations (`tool` overrides the
 /// detected one).
-pub fn load(files: &[SourceFile], tool: Option<Tool>) -> Result<Folder, String> {
+pub fn load(files: &[SourceFile], tool: Option<Tool>) -> ErdResult<Folder> {
     let tool = tool.unwrap_or_else(|| detect(files));
     let migrations = collect(tool, files)?;
     Ok(Folder {
@@ -735,7 +737,7 @@ mod tests {
         assert_eq!(m[1].down_file.as_deref(), Some("000002_orders.down.sql"));
         assert!(m[2].down.is_none());
         let dup = [f("1_a.up.sql", ""), f("01_b.up.sql", "")];
-        let e = collect(Tool::GolangMigrate, &dup).unwrap_err();
+        let e = collect(Tool::GolangMigrate, &dup).unwrap_err().to_string();
         assert!(e.starts_with("two migrations with version"), "{e}");
     }
 

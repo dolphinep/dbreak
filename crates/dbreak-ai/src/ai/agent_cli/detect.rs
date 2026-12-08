@@ -9,6 +9,7 @@
 //! - Copilot CLI, Gemini CLI: no status command; the first run's auth
 //!   error says "not logged in".
 
+use crate::ai::AiResult;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -142,7 +143,7 @@ pub fn parse_claude_auth(json: &str) -> Login {
 
 /// Run `program args…` briefly in a scratch folder with the minimal
 /// environment; stdout (capped) and the exit status.
-fn quick(program: &Path, args: &[&str], secs: u64) -> Result<(bool, String), String> {
+fn quick(program: &Path, args: &[&str], secs: u64) -> AiResult<(bool, String)> {
     let cwd = std::env::temp_dir();
     let extra: Vec<PathBuf> = program
         .parent()
@@ -170,7 +171,7 @@ fn quick(program: &Path, args: &[&str], secs: u64) -> Result<(bool, String), Str
     )?;
     match exit {
         Exit::Done { success, .. } => Ok((success, out)),
-        Exit::TimedOut => Err(format!("timed out after {secs} s")),
+        Exit::TimedOut => Err(format!("timed out after {secs} s").into()),
         Exit::Cancelled => Err("stopped".into()),
     }
 }
@@ -211,12 +212,12 @@ pub fn check_program(kind: CliKind, program: PathBuf) -> Status {
         CliKind::ClaudeCode => match quick(&program, &["auth", "status", "--json"], 15) {
             // `claude auth status` exits 1 when logged out; the JSON says so.
             Ok((_, out)) => parse_claude_auth(&out),
-            Err(e) => Login::Unknown(e),
+            Err(e) => Login::Unknown(e.to_string()),
         },
         CliKind::Codex => match quick(&program, &["login", "status"], 15) {
             Ok((true, _)) => Login::LoggedIn(None),
             Ok((false, _)) => Login::NotLoggedIn,
-            Err(e) => Login::Unknown(e),
+            Err(e) => Login::Unknown(e.to_string()),
         },
         CliKind::Copilot | CliKind::Gemini => {
             Login::Unknown("no status command; the first question tells".into())

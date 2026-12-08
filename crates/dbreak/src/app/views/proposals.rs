@@ -179,11 +179,11 @@ impl DBreakApp {
         crate::logging::spawn("dbreak-proposal-explain", move || {
             for (i, sql) in jobs {
                 let r = (|| {
-                    let d = db.dialect(&source)?;
+                    let d = db.dialect(&source).map_err(|e| e.to_string())?;
                     let q = d
                         .explain(&sql, false)
                         .ok_or_else(|| format!("{} has no EXPLAIN here", d.name()))?;
-                    let page = db.query(&source, &q, 500)?;
+                    let page = db.query(&source, &q, 500).map_err(|e| e.to_string())?;
                     Ok(plan::from_page(&page).and_then(|p| p.estimated_rows()))
                 })();
                 // The window may be closed (receiver gone): nothing to tell.

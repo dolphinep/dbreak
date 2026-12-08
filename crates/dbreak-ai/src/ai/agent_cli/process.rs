@@ -5,6 +5,7 @@
 //! (capped) but only ever shown through [`stderr_tail`], which hides lines
 //! that look like a secret, like the password-command runner does.
 
+use crate::ai::AiResult;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -279,7 +280,7 @@ pub fn run(
     timeout: Duration,
     cancel: &AtomicBool,
     mut on_line: impl FnMut(&str),
-) -> Result<Exit, String> {
+) -> AiResult<Exit> {
     let mut child = command(s)
         .spawn()
         .map_err(|e| format!("could not start {}: {e}", s.program.display()))?;
@@ -387,7 +388,7 @@ pub fn run(
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            Err(e) => return Err(format!("agent CLI: {e}")),
+            Err(e) => return Err(format!("agent CLI: {e}").into()),
         }
     };
     // Whatever the CLI left running in its group goes too.

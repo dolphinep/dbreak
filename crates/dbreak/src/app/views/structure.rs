@@ -702,7 +702,7 @@ fn indexes_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView) {
                     v.new_index = Default::default();
                     v.error = None;
                 }
-                Err(e) => v.error = Some(e),
+                Err(e) => v.error = Some(e.to_string()),
             }
         }
     });
@@ -777,7 +777,7 @@ fn fks_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView, others: &[Str
                     v.new_fk.clear();
                     v.error = None;
                 }
-                Err(e) => v.error = Some(e),
+                Err(e) => v.error = Some(e.to_string()),
             }
         }
     });

@@ -1972,7 +1972,7 @@ pub(super) fn apply_row_filters(t: &mut ResultTab, regex_ok: bool) -> bool {
         match view::parse_cell(&col, &text, regex_ok) {
             Ok(chips) => t.set_row_filter(&col, text, chips),
             Err(e) => {
-                t.row_errs.insert(col.clone(), e);
+                t.row_errs.insert(col.clone(), e.to_string());
                 t.set_row_filter(&col, text, Vec::new());
             }
         }

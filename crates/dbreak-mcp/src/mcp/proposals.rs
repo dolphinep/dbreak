@@ -8,6 +8,7 @@
 //! (`<workspace>/proposals/`), one JSON file per proposal, so the headless
 //! `dbreak --mcp` server and a running app see the same inbox.
 
+use super::McpResult;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -101,10 +102,7 @@ impl Proposal {
 
 /// Check and classify `statements` for a source in `access` mode. Nothing
 /// is ever executed here. Errors are what the caller sees.
-pub fn classify(
-    access: AccessMode,
-    statements: &[String],
-) -> Result<Vec<ProposedStatement>, String> {
+pub fn classify(access: AccessMode, statements: &[String]) -> McpResult<Vec<ProposedStatement>> {
     if access == AccessMode::ReadOnly {
         return Err(
             "refused: this data source is read-only in DBreak; proposals need read-write or full access (the user changes that in the source settings)"
@@ -123,7 +121,8 @@ pub fn classify(
                     return Err(format!(
                         "refused: `{}` does not change anything; use run_query for reads",
                         clip(&st.text)
-                    ));
+                    )
+                    .into());
                 }
                 Effect::Dml => StmtKind::Dml,
                 Effect::Ddl => StmtKind::Ddl,
@@ -133,7 +132,8 @@ pub fn classify(
                     "refused: `{}` is DDL and this data source is {} (DDL needs full access)",
                     clip(&st.text),
                     access.label()
-                ));
+                )
+                .into());
             }
             out.push(ProposedStatement {
                 sql: st.text.trim().to_owned(),
@@ -147,7 +147,7 @@ pub fn classify(
         return Err("no statements to propose".into());
     }
     if out.len() > MAX_STATEMENTS {
-        return Err(format!("at most {MAX_STATEMENTS} statements per proposal"));
+        return Err(format!("at most {MAX_STATEMENTS} statements per proposal").into());
     }
     Ok(out)
 }
@@ -245,7 +245,7 @@ impl ProposalStore {
         true
     }
 
-    fn write(&self, p: &Proposal) -> Result<(), String> {
+    fn write(&self, p: &Proposal) -> McpResult<()> {
         let Some(dir) = &self.dir else {
             return Ok(());
         };
@@ -255,7 +255,7 @@ impl ProposalStore {
         let tmp = dir.join(format!(".{}.json.partial", p.id));
         std::fs::write(&tmp, text).map_err(|e| format!("proposal file: {e}"))?;
         std::fs::rename(&tmp, dir.join(format!("{}.json", p.id)))
-            .map_err(|e| format!("proposal file: {e}"))
+            .map_err(|e| format!("proposal file: {e}").into())
     }
 
     /// Add a pending proposal; returns it (with its id).
@@ -265,7 +265,7 @@ impl ProposalStore {
         statements: Vec<ProposedStatement>,
         reason: &str,
         from: &str,
-    ) -> Result<Proposal, String> {
+    ) -> McpResult<Proposal> {
         let n = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let created = now();
         let p = Proposal {
@@ -305,7 +305,7 @@ impl ProposalStore {
     }
 
     /// Change a proposal (app only: Apply / Discard outcomes).
-    pub fn update(&self, id: &str, f: impl FnOnce(&mut Proposal)) -> Result<Proposal, String> {
+    pub fn update(&self, id: &str, f: impl FnOnce(&mut Proposal)) -> McpResult<Proposal> {
         let p = {
             let mut items = self.items.lock().map_err(|_| "proposal store poisoned")?;
             let p = items
@@ -321,7 +321,7 @@ impl ProposalStore {
     }
 
     /// Statements `applied` (indices) were applied; the rest were not.
-    pub fn mark_applied(&self, id: &str, applied: &[usize]) -> Result<Proposal, String> {
+    pub fn mark_applied(&self, id: &str, applied: &[usize]) -> McpResult<Proposal> {
         self.update(id, |p| {
             for &i in applied {
                 if let Some(s) = p.statements.get_mut(i) {
@@ -340,7 +340,7 @@ impl ProposalStore {
         })
     }
 
-    pub fn discard(&self, id: &str) -> Result<Proposal, String> {
+    pub fn discard(&self, id: &str) -> McpResult<Proposal> {
         self.update(id, |p| {
             if p.status == Status::Pending {
                 p.status = Status::Discarded;
@@ -348,7 +348,7 @@ impl ProposalStore {
         })
     }
 
-    pub fn fail(&self, id: &str, error: String) -> Result<Proposal, String> {
+    pub fn fail(&self, id: &str, error: String) -> McpResult<Proposal> {
         self.update(id, |p| p.error = Some(error))
     }
 }
@@ -367,7 +367,8 @@ mod tests {
             AccessMode::ReadOnly,
             &stmts(&["update t set a = 1 where id = 2"]),
         )
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
         assert!(e.contains("read-only"), "{e}");
     }
 
@@ -390,13 +391,16 @@ mod tests {
         assert!(
             classify(AccessMode::Full, &stmts(&["select 1"]))
                 .unwrap_err()
+                .to_string()
                 .contains("run_query")
         );
         assert!(classify(AccessMode::Full, &stmts(&["select * from t for update"])).is_err());
         assert!(classify(AccessMode::Full, &stmts(&["  ;  "])).is_err());
         // Read-write takes DML, refuses DDL.
         assert!(classify(AccessMode::ReadWrite, &stmts(&["insert into t values (1)"])).is_ok());
-        let e = classify(AccessMode::ReadWrite, &stmts(&["drop table t"])).unwrap_err();
+        let e = classify(AccessMode::ReadWrite, &stmts(&["drop table t"]))
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("DDL"), "{e}");
         let many: Vec<String> = (0..=MAX_STATEMENTS)
             .map(|i| format!("delete from t where id = {i}"))

@@ -7,6 +7,7 @@
 //! Contrast by the theme's `type`); UI text roles that would miss 4.5:1 are
 //! nudged toward the text colour and reported in the notes.
 
+use crate::UiResult;
 use std::collections::BTreeMap;
 
 use egui::Color32;
@@ -164,7 +165,7 @@ fn last_scope(s: &str) -> String {
     s.split_whitespace().last().unwrap_or("").to_owned()
 }
 
-fn from_json(text: &str) -> Result<Source, String> {
+fn from_json(text: &str) -> UiResult<Source> {
     let v: serde_json::Value = serde_json::from_str(&strip_jsonc(text))
         .map_err(|e| format!("not a VS Code theme: {e}"))?;
     let mut s = Source {
@@ -210,7 +211,7 @@ fn from_json(text: &str) -> Result<Source, String> {
     Ok(s)
 }
 
-fn from_tmtheme(text: &str) -> Result<Source, String> {
+fn from_tmtheme(text: &str) -> UiResult<Source> {
     use super::plist::Value;
     let root = super::plist::parse(text)?;
     let mut s = Source {
@@ -264,7 +265,7 @@ fn from_tmtheme(text: &str) -> Result<Source, String> {
 
 /// A file's content as a theme: `.tmTheme` when it looks like XML, else
 /// VS Code JSON. `file_stem` names it when the file has no `name`.
-pub fn import(text: &str, file_stem: &str) -> Result<(Theme, Vec<String>), String> {
+pub fn import(text: &str, file_stem: &str) -> UiResult<(Theme, Vec<String>)> {
     let src = if text.trim_start().starts_with('<') {
         from_tmtheme(text)?
     } else {

@@ -957,16 +957,13 @@ impl Driver for MysqlDriver {
 }
 
 /// "Test connection" for MySQL / MariaDB (see [`super::test_connection`]).
-pub fn test_connection(info: &ConnectionInfo) -> Result<(String, u128, u128), String> {
+pub fn test_connection(info: &ConnectionInfo) -> DbResult<(String, u128, u128)> {
     crate::runtime().block_on(async {
         let started = Instant::now();
-        let (mut conn, _tunnel, _) = connect(info).await.map_err(|e| super::describe(&e))?;
+        let (mut conn, _tunnel, _) = connect(info).await?;
         let connect_ms = started.elapsed().as_millis();
         let t = Instant::now();
-        let v: Option<String> = conn
-            .query_first("select version()")
-            .await
-            .map_err(|e| super::describe(&e.into()))?;
+        let v: Option<String> = conn.query_first("select version()").await?;
         let ping_ms = t.elapsed().as_millis();
         conn.disconnect()
             .await

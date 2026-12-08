@@ -5,8 +5,11 @@
 mod ui;
 pub use ui::*;
 
+pub mod error;
 pub mod keymap;
 pub mod theme;
+
+pub use error::{UiError, UiResult};
 
 use dbreak_core::suggest;
 use dbreak_erd::erd;

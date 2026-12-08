@@ -6,6 +6,7 @@
 //! the allowlist below, the dialect's read classifier, and on top of that
 //! the sessions themselves are opened read-only.
 
+use super::McpResult;
 use serde_json::{Map, Value, json};
 
 use crate::driver::{Dialect, Page, TableInfo};
@@ -35,10 +36,10 @@ pub struct SourceInfo {
 /// What the tools need from the databases.
 pub trait Db: Send + Sync {
     fn sources(&self) -> Vec<SourceInfo>;
-    fn dialect(&self, source: &str) -> Result<&'static dyn Dialect, String>;
-    fn tables(&self, source: &str) -> Result<Vec<TableInfo>, String>;
+    fn dialect(&self, source: &str) -> McpResult<&'static dyn Dialect>;
+    fn tables(&self, source: &str) -> McpResult<Vec<TableInfo>>;
     /// Run one statement already checked by [`check_read_only`].
-    fn query(&self, source: &str, sql: &str, limit: usize) -> Result<Page, String>;
+    fn query(&self, source: &str, sql: &str, limit: usize) -> McpResult<Page>;
     /// X9 (4): the proposal inbox (`propose_change`), when there is one.
     fn proposals(&self) -> Option<&super::proposals::ProposalStore> {
         None
@@ -249,7 +250,7 @@ fn duckdb_file_scan(lower: &str) -> bool {
 }
 
 /// The statement to run when `sql` is exactly one read-only statement.
-pub fn check_read_only(d: &dyn Dialect, sql: &str) -> Result<String, String> {
+pub fn check_read_only(d: &dyn Dialect, sql: &str) -> McpResult<String> {
     let statements = crate::sql::split(sql);
     let statements: Vec<_> = statements
         .iter()
@@ -265,12 +266,13 @@ pub fn check_read_only(d: &dyn Dialect, sql: &str) -> Result<String, String> {
     if !READ_STARTS.contains(&first) {
         return Err(format!(
             "refused: `{first}` is not a read-only statement (DBreak MCP runs SELECT / WITH / VALUES / SHOW / EXPLAIN only)"
-        ));
+        ).into());
     }
     if let Some(w) = words.iter().find(|w| FORBIDDEN.contains(&w.as_str())) {
         return Err(format!(
             "refused: `{w}` may write or change the session; DBreak MCP is read-only"
-        ));
+        )
+        .into());
     }
     // Review #3: `set_config()` changes the session (e.g. turns the
     // read-only default off) from inside a SELECT, and MySQL runs the text
@@ -285,7 +287,8 @@ pub fn check_read_only(d: &dyn Dialect, sql: &str) -> Result<String, String> {
         return Err(format!(
             "refused: `{}` reads files; DBreak MCP only reads tables",
             f.trim_end_matches('(')
-        ));
+        )
+        .into());
     }
     if d.name() == "DuckDB" && duckdb_file_scan(&lower) {
         return Err(
@@ -304,11 +307,11 @@ pub fn check_read_only(d: &dyn Dialect, sql: &str) -> Result<String, String> {
     Ok(st)
 }
 
-fn arg<'a>(args: &'a Map<String, Value>, k: &str) -> Result<&'a str, String> {
+fn arg<'a>(args: &'a Map<String, Value>, k: &str) -> McpResult<&'a str> {
     args.get(k)
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| format!("missing argument `{k}`"))
+        .ok_or_else(|| format!("missing argument `{k}`").into())
 }
 
 fn clip(s: &str) -> String {
@@ -483,13 +486,13 @@ fn plural(n: usize, one: &str) -> String {
 }
 
 /// Run tool `name`. `Ok` is the text result, `Err` a tool error the client sees.
-pub fn call(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<String, String> {
+pub fn call(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<String> {
     call_full(db, name, args).map(|o| o.text)
 }
 
 /// X9 (4): the privacy gate at the tool boundary. `nothing` refuses every
 /// tool on the source.
-pub fn privacy_gate(privacy: Option<AiPrivacy>) -> Result<(), String> {
+pub fn privacy_gate(privacy: Option<AiPrivacy>) -> McpResult<()> {
     match privacy {
         Some(AiPrivacy::Nothing) => Err(
             "refused: this data source's AI privacy is \"nothing\" in DBreak: no schema or rows are shared with AI (the user changes this in the source settings)"
@@ -578,7 +581,7 @@ fn source_privacy(list: &[SourceInfo], name: &str) -> Option<AiPrivacy> {
 
 /// The `schema://<source>` resource text, behind the same privacy gate as
 /// the tools (review #4: resources skipped it).
-pub fn schema_resource(db: &dyn Db, source: &str) -> Result<String, String> {
+pub fn schema_resource(db: &dyn Db, source: &str) -> McpResult<String> {
     privacy_gate(source_privacy(&db.sources(), source))?;
     let tables = db.tables(source)?;
     Ok(schema_text(source, &tables))
@@ -586,7 +589,7 @@ pub fn schema_resource(db: &dyn Db, source: &str) -> Result<String, String> {
 
 /// [`call`] with the summary and rows for a tool card. The source's AI
 /// privacy is applied here, so every caller (MCP server, Assistant) gets it.
-pub fn call_full(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<ToolOut, String> {
+pub fn call_full(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<ToolOut> {
     let privacy = args
         .get("source")
         .and_then(Value::as_str)
@@ -599,14 +602,14 @@ pub fn call_full(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<T
         // "<value>"`); without rows allowed, the quoted values are hidden.
         .map_err(|e| {
             if privacy.is_some_and(|p| !p.rows()) {
-                crate::sql::redact_values(&e)
+                crate::sql::redact_values(&e.to_string()).into()
             } else {
                 e
             }
         })
 }
 
-fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<ToolOut, String> {
+fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<ToolOut> {
     let pretty = |v: Value| serde_json::to_string_pretty(&v).unwrap_or_default();
     match name {
         "list_sources" => {
@@ -793,7 +796,7 @@ fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> Result<Tool
                 format!("proposal {}: {}", p.id, p.status.label()),
             ))
         }
-        other => Err(format!("unknown tool `{other}`")),
+        other => Err(format!("unknown tool `{other}`").into()),
     }
 }
 
@@ -896,7 +899,7 @@ mod tests {
         fn proposals(&self) -> Option<&crate::mcp::proposals::ProposalStore> {
             Some(&self.store)
         }
-        fn dialect(&self, source: &str) -> Result<&'static dyn Dialect, String> {
+        fn dialect(&self, source: &str) -> McpResult<&'static dyn Dialect> {
             // Like the backend: names match ignoring ASCII case.
             if matches!(
                 source.to_ascii_lowercase().as_str(),
@@ -904,13 +907,13 @@ mod tests {
             ) {
                 Ok(crate::driver::dialect(crate::workspace::Kind::Postgres))
             } else {
-                Err(format!("no data source `{source}`"))
+                Err(format!("no data source `{source}`").into())
             }
         }
-        fn tables(&self, _source: &str) -> Result<Vec<TableInfo>, String> {
+        fn tables(&self, _source: &str) -> McpResult<Vec<TableInfo>> {
             Ok(menu())
         }
-        fn query(&self, _source: &str, sql: &str, limit: usize) -> Result<Page, String> {
+        fn query(&self, _source: &str, sql: &str, limit: usize) -> McpResult<Page> {
             self.ran.lock().unwrap().push(sql.to_owned());
             if sql.contains("cast(") {
                 return Err("invalid input syntax for type integer: \"123-45-6789\"".into());
@@ -994,7 +997,7 @@ mod tests {
             ("explain", json!({"source": "secret", "sql": "select 1"})),
             ("get_erd", json!({"source": "secret"})),
         ] {
-            let e = call(&db, tool, &args(a)).unwrap_err();
+            let e = call(&db, tool, &args(a)).unwrap_err().to_string();
             assert!(e.contains("privacy"), "{tool}: {e}");
         }
         assert_eq!(db.ran.lock().unwrap().len(), ran);
@@ -1006,7 +1009,8 @@ mod tests {
                 "run_query",
                 &args(json!({"source": spelling, "sql": "select 1"})),
             )
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
             assert!(e.contains("privacy"), "{spelling}: {e}");
         }
         let only = q("PROD").unwrap();
@@ -1021,6 +1025,7 @@ mod tests {
                 &args(json!({"source": source, "sql": "select cast(name as int) from menu"})),
             )
             .unwrap_err()
+            .to_string()
         };
         assert!(!cast("prod").contains("123-45"), "{}", cast("prod"));
         assert!(cast("shop").contains("123-45"));
@@ -1028,11 +1033,13 @@ mod tests {
         assert!(
             schema_resource(&db, "secret")
                 .unwrap_err()
+                .to_string()
                 .contains("privacy")
         );
         assert!(
             schema_resource(&db, "Secret")
                 .unwrap_err()
+                .to_string()
                 .contains("privacy")
         );
         assert!(schema_resource(&db, "prod").unwrap().contains("menu"));
@@ -1190,14 +1197,16 @@ mod tests {
             "run_query",
             &args(json!({"source": "shop", "sql": "delete from orders"})),
         )
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
         assert!(e.starts_with("refused"), "{e}");
         let e = call(
             &db,
             "run_query",
             &args(json!({"source": "shop", "sql": "select 1; drop table menu"})),
         )
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
         assert_eq!(e, "one statement per call");
         assert!(db.ran.lock().unwrap().is_empty(), "nothing ran");
 
@@ -1262,6 +1271,7 @@ mod tests {
         assert!(
             call(&db, "list_tables", &Map::new())
                 .unwrap_err()
+                .to_string()
                 .contains("`source`")
         );
         assert!(call(&db, "drop_everything", &Map::new()).is_err());
@@ -1361,7 +1371,7 @@ mod tests {
             "propose_change",
             &args(json!({"source": "shop", "statements": ["delete from orders where id = 1"], "reason": "cleanup"})),
         )
-        .unwrap_err();
+        .unwrap_err().to_string();
         assert!(e.contains("read-only"), "{e}");
         let out = call(
             &db,

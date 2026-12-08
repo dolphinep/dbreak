@@ -81,7 +81,7 @@ impl ToolExec for AgentTools {
                 shown: o.rows,
                 withheld: o.withheld,
             },
-            Err(e) => ToolOutput::error(e),
+            Err(e) => ToolOutput::error(e.to_string()),
         }
     }
 }

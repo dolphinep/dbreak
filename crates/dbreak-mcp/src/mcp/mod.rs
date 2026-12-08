@@ -11,11 +11,14 @@
 
 pub mod agent;
 pub mod backend;
+pub mod error;
 pub mod proposals;
 pub mod server;
 pub mod tools;
 
 use std::sync::Arc;
+
+pub use error::{McpError, McpResult};
 
 use crate::secrets::Secrets;
 use crate::workspace::{self as wsp, DataSource};
@@ -121,7 +124,7 @@ fn saved_sources(root: &std::path::Path, ws_name: &str) -> Vec<backend::Source> 
 /// sources (Save-mode passwords from the keychain, read on first connect)
 /// plus any from the environment. stdout carries the protocol, so logs go
 /// to stderr through `tracing`.
-pub fn run_headless(ws_name: &str) -> Result<(), String> {
+pub fn run_headless(ws_name: &str) -> McpResult<()> {
     crate::env::migrate_config_dir();
     let mut sources = env_sources();
     if let Some(root) = wsp::config_root() {

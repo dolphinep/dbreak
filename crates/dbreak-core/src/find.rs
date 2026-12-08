@@ -4,6 +4,7 @@
 //! document. Runs on a worker thread in the app; `cancel` stops it between
 //! lines.
 
+use crate::CoreResult;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -23,7 +24,7 @@ pub const MAX_HITS: usize = 2000;
 
 /// The query as a regex: the text escaped unless `regex`, `\b…\b` around it
 /// for whole words, `(?i)` unless case-sensitive.
-pub fn matcher(q: &Query) -> Result<Regex, String> {
+pub fn matcher(q: &Query) -> CoreResult<Regex> {
     let text = q.text.trim_end_matches(['\n', '\r']);
     if text.is_empty() {
         return Err("type something to find".into());
@@ -45,7 +46,7 @@ pub fn matcher(q: &Query) -> Result<Regex, String> {
             .last()
             .unwrap_or("bad regex")
             .trim()
-            .to_owned()
+            .into()
     })
 }
 

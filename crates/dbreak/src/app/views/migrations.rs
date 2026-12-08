@@ -111,7 +111,7 @@ impl MigrationsDlg {
             Err(e) => {
                 self.migrations.clear();
                 self.timeline = None;
-                self.error = Some(e);
+                self.error = Some(e.to_string());
             }
         }
     }
@@ -969,7 +969,7 @@ impl DBreakApp {
         };
         let snap = match std::fs::read_to_string(path)
             .map_err(|e| e.to_string())
-            .and_then(|t| Design::from_json(&t))
+            .and_then(|t| Design::from_json(&t).map_err(|e| e.to_string()))
         {
             Ok(d) => d,
             Err(e) => {

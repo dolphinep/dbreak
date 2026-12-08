@@ -388,7 +388,7 @@ impl DBreakApp {
                 };
                 let preview = match preview {
                     Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-                    Err(e) => e,
+                    Err(e) => e.to_string(),
                 };
                 egui::Frame::new()
                     .fill(p.surface2)

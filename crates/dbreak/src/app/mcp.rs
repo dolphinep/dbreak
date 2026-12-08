@@ -137,7 +137,7 @@ impl DBreakApp {
             }
             Err(e) => {
                 self.log(format!("mcp: cannot listen: {e}"), true);
-                self.mcp.error = Some(e);
+                self.mcp.error = Some(e.to_string());
             }
         }
     }

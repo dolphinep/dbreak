@@ -901,16 +901,16 @@ impl Driver for DuckDriver {
 }
 
 /// "Test connection": open (or reuse) the instance, read the version.
-pub fn test_connection(info: &ConnectionInfo) -> Result<(String, u128, u128), String> {
+pub fn test_connection(info: &ConnectionInfo) -> DbResult<(String, u128, u128)> {
     let started = Instant::now();
-    let (key, c) = session_conn(info).map_err(|e| super::describe(&e))?;
+    let (key, c) = session_conn(info)?;
     let connect_ms = started.elapsed().as_millis();
     let t = Instant::now();
     let v: Result<String, _> = c.query_row("select version()", [], |r| r.get(0));
     let ms = t.elapsed().as_millis();
     drop(c);
     release(&key);
-    let v = v.map_err(|e| super::describe(&e.into()))?;
+    let v = v?;
     Ok((format!("DuckDB {v}"), connect_ms, ms))
 }
 

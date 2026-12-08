@@ -2,6 +2,7 @@
 //! transport (`dbreak --mcp`) and the Streamable HTTP listener on
 //! `127.0.0.1:<port>` that the app can switch on.
 
+use super::McpResult;
 use std::convert::Infallible;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -93,7 +94,7 @@ impl Server {
     }
 
     /// X10: run one agent tool and tap its full output.
-    fn agent_call(run: &AgentRun, name: &str, args: serde_json::Value) -> Result<String, String> {
+    fn agent_call(run: &AgentRun, name: &str, args: serde_json::Value) -> McpResult<String> {
         use crate::ai::agent::ToolExec;
         let out = run.tools.call(name, &args);
         if let Ok(tx) = run.tap.lock()
@@ -108,7 +109,7 @@ impl Server {
             tracing::debug!("agent CLI run ended before its tool result was shown");
         }
         if out.is_error {
-            Err(out.for_model)
+            Err(out.for_model.into())
         } else {
             Ok(out.for_model)
         }
@@ -194,7 +195,7 @@ impl ServerHandler for Server {
             None => tools::call(db.as_ref(), &n, &a),
         })
         .await
-        .unwrap_or_else(|e| Err(format!("internal error: {e}")));
+        .unwrap_or_else(|e| Err(format!("internal error: {e}").into()));
         let ms = started.elapsed().as_millis();
         match out {
             Ok(text) => {
@@ -204,9 +205,9 @@ impl ServerHandler for Server {
             Err(e) => {
                 (self.log)(format!(
                     "mcp: {name}({shown}) · {} · {ms} ms",
-                    clip(&e, 160)
+                    clip(&e.to_string(), 160)
                 ));
-                Ok(CallToolResult::error(vec![ContentBlock::text(e)]).into())
+                Ok(CallToolResult::error(vec![ContentBlock::text(e.to_string())]).into())
             }
         }
     }
@@ -260,8 +261,8 @@ impl ServerHandler for Server {
         let s = source.clone();
         let text = tokio::task::spawn_blocking(move || tools::schema_resource(db.as_ref(), &s))
             .await
-            .unwrap_or_else(|e| Err(e.to_string()))
-            .map_err(|e| ErrorData::internal_error(e, None))?;
+            .unwrap_or_else(|e| Err(e.to_string().into()))
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         (self.log)(format!("mcp: read {uri}"));
         Ok(ReadResourceResult::new(vec![ResourceContents::text(text, uri)]).into())
     }
@@ -271,7 +272,7 @@ impl ServerHandler for Server {
 /// the process's one tokio runtime (`dbreak_driver::runtime()`). Tool calls
 /// run on its blocking pool (`spawn_blocking`), so a slow query never holds
 /// a worker that database sessions need.
-pub fn run_stdio(db: Arc<dyn Db>, log: LogFn) -> Result<(), String> {
+pub fn run_stdio(db: Arc<dyn Db>, log: LogFn) -> McpResult<()> {
     crate::driver::runtime().block_on(async {
         let running = Server::new(db, log)
             .serve(rmcp::transport::stdio())
@@ -294,7 +295,7 @@ pub struct HttpServer {
 impl HttpServer {
     /// Listen on `127.0.0.1:port` (loopback only; `Host` checked against
     /// loopback names, browser `Origin`s refused).
-    pub fn start(db: Arc<dyn Db>, port: u16, log: LogFn) -> Result<Self, String> {
+    pub fn start(db: Arc<dyn Db>, port: u16, log: LogFn) -> McpResult<Self> {
         Self::serve(Server::new(db, log), port, None)
     }
 
@@ -307,7 +308,7 @@ impl HttpServer {
         tools: Arc<super::agent::AgentTools>,
         tap: Sender<crate::ai::agent_cli::ToolRecord>,
         log: LogFn,
-    ) -> Result<(Self, String), String> {
+    ) -> McpResult<(Self, String)> {
         let bearer = new_bearer()?;
         let server = Server {
             db: tools.db.clone(),
@@ -326,7 +327,7 @@ impl HttpServer {
     /// everything the server started — the accept loop, each connection
     /// (a `JoinSet`, aborted on stop) and rmcp's sessions (the config's
     /// cancellation token).
-    fn serve(server: Server, port: u16, bearer: Option<String>) -> Result<Self, String> {
+    fn serve(server: Server, port: u16, bearer: Option<String>) -> McpResult<Self> {
         use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
         use rmcp::transport::streamable_http_server::{
             StreamableHttpServerConfig, StreamableHttpService,
@@ -420,7 +421,7 @@ impl HttpServer {
 const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// 32 random bytes as hex.
-fn new_bearer() -> Result<String, String> {
+fn new_bearer() -> McpResult<String> {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).map_err(|e| format!("random: {e}"))?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
@@ -492,10 +493,10 @@ mod tests {
                 privacy: crate::workspace::AiPrivacy::SchemaOnly,
             }]
         }
-        fn dialect(&self, _s: &str) -> Result<&'static dyn crate::driver::Dialect, String> {
+        fn dialect(&self, _s: &str) -> McpResult<&'static dyn crate::driver::Dialect> {
             Ok(crate::driver::dialect(crate::workspace::Kind::Postgres))
         }
-        fn tables(&self, _s: &str) -> Result<Vec<crate::driver::TableInfo>, String> {
+        fn tables(&self, _s: &str) -> McpResult<Vec<crate::driver::TableInfo>> {
             Ok(vec![crate::driver::TableInfo {
                 schema: "shop".into(),
                 name: "orders".into(),
@@ -503,7 +504,7 @@ mod tests {
                 ..Default::default()
             }])
         }
-        fn query(&self, _s: &str, _sql: &str, limit: usize) -> Result<crate::driver::Page, String> {
+        fn query(&self, _s: &str, _sql: &str, limit: usize) -> McpResult<crate::driver::Page> {
             let d = crate::driver::dialect(crate::workspace::Kind::Postgres);
             let rows: Vec<Vec<Option<String>>> =
                 vec![vec![Some("paid".into())], vec![Some("new".into())]];

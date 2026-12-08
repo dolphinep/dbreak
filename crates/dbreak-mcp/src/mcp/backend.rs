@@ -2,6 +2,7 @@
 //! opened on first use and kept for the life of the server. Calls are
 //! serialised per server (one statement at a time, like a console).
 
+use super::McpResult;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -81,7 +82,7 @@ impl DbBackend {
         }
     }
 
-    fn source(&self, name: &str) -> Result<&Source, String> {
+    fn source(&self, name: &str) -> McpResult<&Source> {
         self.sources
             .iter()
             .find(|s| s.ds.name == name)
@@ -92,7 +93,7 @@ impl DbBackend {
             })
             .ok_or_else(|| {
                 let names: Vec<&str> = self.sources.iter().map(|s| s.ds.name.as_str()).collect();
-                format!("no data source `{name}` (have: {})", names.join(", "))
+                format!("no data source `{name}` (have: {})", names.join(", ")).into()
             })
     }
 
@@ -100,8 +101,8 @@ impl DbBackend {
     fn with_session<T>(
         &self,
         name: &str,
-        f: impl FnOnce(&mut Session) -> Result<T, String>,
-    ) -> Result<T, String> {
+        f: impl FnOnce(&mut Session) -> McpResult<T>,
+    ) -> McpResult<T> {
         let src = self.source(name)?;
         let mut sessions = self.sessions.lock().map_err(|_| "session lock poisoned")?;
         if !sessions.contains_key(&src.ds.id) {
@@ -114,10 +115,10 @@ impl DbBackend {
                 match handle.recv_timeout(CONNECT_TIMEOUT) {
                     Some(Response::Connected(_)) => break,
                     Some(Response::ConnectError(e)) => {
-                        return Err(format!("{}: cannot connect: {e}", src.ds.name));
+                        return Err(format!("{}: cannot connect: {e}", src.ds.name).into());
                     }
                     Some(_) => continue,
-                    None => return Err(format!("{}: connect timed out", src.ds.name)),
+                    None => return Err(format!("{}: connect timed out", src.ds.name).into()),
                 }
             }
             sessions.insert(
@@ -167,11 +168,11 @@ impl Db for DbBackend {
             .collect()
     }
 
-    fn dialect(&self, source: &str) -> Result<&'static dyn Dialect, String> {
+    fn dialect(&self, source: &str) -> McpResult<&'static dyn Dialect> {
         Ok(db::dialect(self.source(source)?.ds.kind))
     }
 
-    fn tables(&self, source: &str) -> Result<Vec<TableInfo>, String> {
+    fn tables(&self, source: &str) -> McpResult<Vec<TableInfo>> {
         self.with_session(source, |s| {
             if let Some(t) = &s.tables {
                 return Ok(t.clone());
@@ -183,7 +184,7 @@ impl Db for DbBackend {
                         s.tables = Some(t.clone());
                         return Ok(t);
                     }
-                    Some(Response::Error { message, .. }) => return Err(message),
+                    Some(Response::Error { message, .. }) => return Err(message.into()),
                     Some(_) => continue,
                     None => return Err("schema load timed out".into()),
                 }
@@ -191,7 +192,7 @@ impl Db for DbBackend {
         })
     }
 
-    fn query(&self, source: &str, sql: &str, limit: usize) -> Result<Page, String> {
+    fn query(&self, source: &str, sql: &str, limit: usize) -> McpResult<Page> {
         let id = self.id();
         let reassert = self.source(source)?.ds.kind == crate::workspace::Kind::Postgres;
         self.with_session(source, |s| {
@@ -207,7 +208,9 @@ impl Db for DbBackend {
                     match s.db.recv_timeout(QUERY_TIMEOUT) {
                         Some(Response::Tx { .. }) => break,
                         Some(Response::Error { message, .. }) => {
-                            return Err(format!("cannot keep the session read-only: {message}"));
+                            return Err(
+                                format!("cannot keep the session read-only: {message}").into()
+                            );
                         }
                         Some(_) => continue,
                         None => return Err("read-only reset timed out".into()),
@@ -241,14 +244,14 @@ impl Db for DbBackend {
                         id: Some(i),
                         message,
                         ..
-                    }) if i == id => return Err(message),
+                    }) if i == id => return Err(message.into()),
                     Some(Response::Error {
                         id: None, message, ..
-                    }) => return Err(message),
+                    }) => return Err(message.into()),
                     Some(_) => continue,
                     None => {
                         s.db.cancel();
-                        return Err(format!("timed out after {} s", QUERY_TIMEOUT.as_secs()));
+                        return Err(format!("timed out after {} s", QUERY_TIMEOUT.as_secs()).into());
                     }
                 }
             }

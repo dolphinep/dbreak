@@ -1,6 +1,7 @@
 //! Ollama (local models): streaming `POST /api/chat` (newline-delimited JSON)
 //! and the model list from `GET /api/tags`. Works offline.
 
+use crate::ai::AiResult;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
@@ -127,7 +128,7 @@ pub fn parse_line(line: &str) -> Line {
 }
 
 /// Model names from a `/api/tags` body.
-pub fn parse_tags(body: &str) -> Result<Vec<String>, String> {
+pub fn parse_tags(body: &str) -> AiResult<Vec<String>> {
     let v: Value = serde_json::from_str(body).map_err(|e| format!("tags: {e}"))?;
     let mut names: Vec<String> = v["models"]
         .as_array()
@@ -143,7 +144,7 @@ pub fn parse_tags(body: &str) -> Result<Vec<String>, String> {
 
 /// The installed models (blocking; call it off the UI thread and outside
 /// the runtime `rt`, which drives the request).
-pub fn list_models_blocking(rt: &tokio::runtime::Handle, url: &str) -> Result<Vec<String>, String> {
+pub fn list_models_blocking(rt: &tokio::runtime::Handle, url: &str) -> AiResult<Vec<String>> {
     rt.block_on(async {
         let client = super::http_client()?;
         let resp = client
@@ -277,15 +278,15 @@ impl AiProvider for Ollama {
                     Line::Error(e) => e,
                     _ => text.chars().take(200).collect(),
                 };
-                return Err(format!("Ollama: HTTP {}: {msg}", status.as_u16()));
+                return Err(format!("Ollama: HTTP {}: {msg}", status.as_u16()).into());
             }
             let mut lines = LineBuffer::default();
             let mut usage = Usage::default();
-            let handle = |line: &str, usage: &mut Usage| -> Result<(), String> {
+            let handle = |line: &str, usage: &mut Usage| -> AiResult<()> {
                 match parse_line(line) {
                     Line::Text(t) => on(AiEvent::Delta(t)),
                     Line::Done(u) => *usage = u,
-                    Line::Error(e) => return Err(format!("Ollama: {e}")),
+                    Line::Error(e) => return Err(format!("Ollama: {e}").into()),
                     Line::Nothing => {}
                 }
                 Ok(())

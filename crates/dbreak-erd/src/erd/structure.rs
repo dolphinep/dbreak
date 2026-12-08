@@ -7,6 +7,7 @@
 use super::ddl_gen::{self, Statement};
 use super::design::{DColumn, DIndex, Design, PType, diff};
 use crate::dialect::Dialect;
+use crate::erd::ErdResult;
 use crate::model::{Engine, TableInfo};
 
 /// The edited copy of one table and its CHECK edits.
@@ -94,7 +95,7 @@ impl Structure {
     }
 
     /// Add an index on `cols` (comma-separated column names).
-    pub fn add_index(&mut self, name: &str, cols: &str, unique: bool) -> Result<(), String> {
+    pub fn add_index(&mut self, name: &str, cols: &str, unique: bool) -> ErdResult<()> {
         let id = self.doc.fresh_id();
         let t = self.doc.table_mut(self.table).ok_or("no table")?;
         let mut ids = Vec::new();
@@ -132,7 +133,7 @@ impl Structure {
     }
 
     /// `customer_id > customers.id` (X3 inline ref).
-    pub fn add_fk(&mut self, text: &str) -> Result<(), String> {
+    pub fn add_fk(&mut self, text: &str) -> ErdResult<()> {
         self.doc.apply_inline_ref(self.table, text).map(|_| ())
     }
 

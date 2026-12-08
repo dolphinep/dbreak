@@ -2,6 +2,7 @@
 //! in a temp folder for the process side. No test starts a real CLI.
 
 use super::*;
+use crate::ai::AiResult;
 use crate::ai::Turn;
 use serde_json::json;
 use std::sync::mpsc;
@@ -365,7 +366,7 @@ mod fake_cli {
         }
     }
 
-    fn ask(cli: &AgentCli, cancel: &AtomicBool) -> (Result<Usage, String>, Vec<AiEvent>) {
+    fn ask(cli: &AgentCli, cancel: &AtomicBool) -> (AiResult<Usage>, Vec<AiEvent>) {
         let events = StdMutex::new(Vec::new());
         let on = |e: AiEvent| events.lock().unwrap().push(e);
         let req = ChatRequest {
@@ -500,7 +501,7 @@ mod fake_cli {
         );
         let cli = AgentCli::new(CliKind::ClaudeCode, f.program.clone());
         let (r, _) = ask(&cli, &AtomicBool::new(false));
-        let e = r.unwrap_err();
+        let e = r.unwrap_err().to_string();
         assert!(
             e.contains("not logged in") && e.contains("claude auth login"),
             "{e}"
@@ -517,7 +518,7 @@ mod fake_cli {
         );
         let cli = AgentCli::new(CliKind::Codex, f.program.clone());
         let (r, _) = ask(&cli, &AtomicBool::new(false));
-        let e = r.unwrap_err();
+        let e = r.unwrap_err().to_string();
         assert!(e.contains("boom: network down"), "{e}");
         assert!(!e.contains("abc"), "{e}");
     }
@@ -534,7 +535,7 @@ mod fake_cli {
         assert!(t0.elapsed() < Duration::from_secs(10));
         cli.timeout = Duration::from_millis(400);
         let (r, _) = ask(&cli, &AtomicBool::new(false));
-        assert!(r.unwrap_err().contains("did not finish within"));
+        assert!(r.unwrap_err().to_string().contains("did not finish within"));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! statement under the caret) from a one-line instruction. The reply is
 //! shown as a line diff; Accept replaces only that range and nothing runs.
 
+use crate::ai::AiResult;
 use std::ops::Range;
 
 /// Appended to the system prompt for an inline edit.
@@ -87,7 +88,7 @@ pub fn apply(
     range: &Range<usize>,
     original: &str,
     replacement: &str,
-) -> Result<String, String> {
+) -> AiResult<String> {
     match text.get(range.clone()) {
         Some(t) if t == original => {
             let mut out = String::with_capacity(text.len() + replacement.len());

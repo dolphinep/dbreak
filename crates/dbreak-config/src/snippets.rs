@@ -14,6 +14,7 @@
 //! scope = "sql"          # or "dbml"; default "sql"
 //! ```
 
+use crate::workspace::ConfigResult;
 use serde::{Deserialize, Serialize};
 
 use crate::suggest::{Item, Kind, fuzzy};
@@ -157,10 +158,8 @@ pub fn builtins() -> Vec<Snippet> {
 }
 
 /// Parse a `snippets.toml`.
-pub fn parse(text: &str) -> Result<Vec<Snippet>, String> {
-    toml::from_str::<File>(text)
-        .map(|f| f.snippets)
-        .map_err(|e| e.to_string())
+pub fn parse(text: &str) -> ConfigResult<Vec<Snippet>> {
+    Ok(toml::from_str::<File>(text)?.snippets)
 }
 
 /// The workspace's older format (`abbr` / `text`) as SQL snippets.

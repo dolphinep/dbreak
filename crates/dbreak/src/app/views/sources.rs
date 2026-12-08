@@ -321,7 +321,7 @@ impl SourceEditor {
                     },
                 ));
             }
-            Err(e) => self.note = Some((false, e)),
+            Err(e) => self.note = Some((false, e.to_string())),
         }
     }
 }

@@ -246,7 +246,7 @@ impl DBreakApp {
         let re = match find::matcher(&self.find.query) {
             Ok(r) => r,
             Err(e) => {
-                self.find.error = Some(e);
+                self.find.error = Some(e.to_string());
                 self.find.groups.clear();
                 self.find.searched = None;
                 return;

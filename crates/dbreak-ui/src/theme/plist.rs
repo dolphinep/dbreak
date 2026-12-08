@@ -1,6 +1,8 @@
 //! A minimal XML property-list reader, enough for TextMate `.tmTheme`
 //! files: `dict`, `array`, `key`, `string` (other scalars kept as text).
 
+use crate::UiResult;
+
 /// A property-list value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -49,7 +51,7 @@ enum Tok<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn next(&mut self) -> Result<Tok<'a>, String> {
+    fn next(&mut self) -> UiResult<Tok<'a>> {
         loop {
             let rest = &self.s[self.at..];
             if rest.is_empty() {
@@ -89,7 +91,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Raw text up to `</name>`.
-    fn text_until(&mut self, name: &str) -> Result<String, String> {
+    fn text_until(&mut self, name: &str) -> UiResult<String> {
         let close = format!("</{name}>");
         let rest = &self.s[self.at..];
         let end = rest
@@ -99,7 +101,7 @@ impl<'a> Parser<'a> {
         Ok(unescape(&rest[..end]))
     }
 
-    fn value(&mut self, tok: Tok<'a>) -> Result<Value, String> {
+    fn value(&mut self, tok: Tok<'a>) -> UiResult<Value> {
         match tok {
             Tok::Open("dict") => {
                 let mut v = Vec::new();
@@ -135,8 +137,8 @@ impl<'a> Parser<'a> {
             Tok::Empty("array") => Ok(Value::Array(Vec::new())),
             Tok::Empty("string") => Ok(Value::Str(String::new())),
             Tok::Empty(n) => Ok(Value::Other(n.to_owned())),
-            Tok::Text(t) => Err(format!("unexpected text {:?}", t.trim())),
-            Tok::Close(n) => Err(format!("unexpected </{n}>")),
+            Tok::Text(t) => Err(format!("unexpected text {:?}", t.trim()).into()),
+            Tok::Close(n) => Err(format!("unexpected </{n}>").into()),
             Tok::End => Err("unexpected end".into()),
         }
     }
@@ -176,7 +178,7 @@ fn unescape(s: &str) -> String {
 }
 
 /// Parse a property list; returns the root value (inside `<plist>`).
-pub fn parse(text: &str) -> Result<Value, String> {
+pub fn parse(text: &str) -> UiResult<Value> {
     let mut p = Parser { s: text, at: 0 };
     loop {
         match p.next()? {

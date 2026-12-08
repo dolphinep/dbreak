@@ -14,6 +14,7 @@
 //! table groups, sticky notes, header colours and CHECK constraints, so a
 //! DBML file round-trips; v1 files load (the new parts start empty).
 
+use crate::erd::ErdResult;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -609,7 +610,7 @@ impl Design {
         serde_json::to_string_pretty(self).unwrap_or_default()
     }
 
-    pub fn from_json(text: &str) -> Result<Self, String> {
+    pub fn from_json(text: &str) -> ErdResult<Self> {
         let mut d: Design = serde_json::from_str(text).map_err(|e| e.to_string())?;
         // Files from before X3 have no FK flags: derive them from the columns.
         d.sync_fks();
@@ -617,7 +618,8 @@ impl Design {
             return Err(format!(
                 "design file version {} is newer than this build ({VERSION})",
                 d.version
-            ));
+            )
+            .into());
         }
         // v1 → v2: the new parts default to empty; saved as v2 from now on.
         d.version = VERSION;
@@ -966,7 +968,7 @@ impl Design {
     /// X3: 1:1 makes the FK columns unique (the column flag for one column,
     /// a unique index for several); 1:N removes that again. N:M is
     /// [`Design::make_many_to_many`].
-    pub fn set_cardinality(&mut self, tid: u32, fid: u32, card: Cardinality) -> Result<(), String> {
+    pub fn set_cardinality(&mut self, tid: u32, fid: u32, card: Cardinality) -> ErdResult<()> {
         let idx_id = self.next_id;
         let t = self.table_mut(tid).ok_or("no such table")?;
         let f = t
@@ -1024,12 +1026,7 @@ impl Design {
     }
 
     /// X3: "every child must have a parent" = NOT NULL FK columns.
-    pub fn set_parent_required(
-        &mut self,
-        tid: u32,
-        fid: u32,
-        required: bool,
-    ) -> Result<(), String> {
+    pub fn set_parent_required(&mut self, tid: u32, fid: u32, required: bool) -> ErdResult<()> {
         let t = self.table_mut(tid).ok_or("no such table")?;
         let cols = t
             .fks
@@ -1192,13 +1189,7 @@ impl Design {
     /// X3: drag an end of a line onto another column. The child end moves
     /// within the child table; the parent end may move to any table.
     /// Single-column FKs only.
-    pub fn retarget_fk(
-        &mut self,
-        tid: u32,
-        fid: u32,
-        end: End,
-        to: (u32, u32),
-    ) -> Result<(), String> {
+    pub fn retarget_fk(&mut self, tid: u32, fid: u32, end: End, to: (u32, u32)) -> ErdResult<()> {
         let f = self.fk(tid, fid).ok_or("no such FK")?.clone();
         if f.columns.len() != 1 {
             return Err("only single-column keys can be re-attached".into());
@@ -1229,7 +1220,7 @@ impl Design {
     /// that column references this one, `<>` a junction table). Missing FK
     /// columns are made. Returns the new FK's (table, fk) or the junction
     /// table's id as (junction, 0).
-    pub fn apply_inline_ref(&mut self, tid: u32, text: &str) -> Result<(u32, u32), String> {
+    pub fn apply_inline_ref(&mut self, tid: u32, text: &str) -> ErdResult<(u32, u32)> {
         let r = InlineRef::parse(text)
             .ok_or("write it like  customer_id > customers.id  (> < - <>)")?;
         let other = self

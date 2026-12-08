@@ -608,7 +608,7 @@ impl DBreakApp {
         let (semantics, semantics_error) =
             match ws_dir.as_deref().map(crate::semantics::SemanticsFile::load) {
                 Some(Ok(f)) => (f, None),
-                Some(Err(e)) => (Default::default(), Some(e)),
+                Some(Err(e)) => (Default::default(), Some(e.to_string())),
                 None => (Default::default(), None),
             };
         let mut consoles: Vec<Console> = Vec::new();

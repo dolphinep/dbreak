@@ -675,11 +675,32 @@ pub struct WorkspaceFile {
 }
 
 /// Reading a configuration file failed.
+/// The config crate's error for workspace / semantics / snippet files and
+/// connection URLs (review S2). `Msg` is already worded for the user.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("{0}")]
     Toml(#[from] toml::de::Error),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Msg(String),
 }
+
+impl From<String> for ConfigError {
+    fn from(m: String) -> Self {
+        Self::Msg(m)
+    }
+}
+
+impl From<&str> for ConfigError {
+    fn from(m: &str) -> Self {
+        Self::Msg(m.to_owned())
+    }
+}
+
+/// `Result` with [`ConfigError`].
+pub type ConfigResult<T> = Result<T, ConfigError>;
 
 impl WorkspaceFile {
     pub fn to_toml(&self) -> String {
@@ -798,7 +819,7 @@ pub struct ParsedUrl {
 /// Parse `postgres[ql]://[user[:password]@][host][:port][/db][?sslmode=…]`,
 /// or the same shape with `mysql://` / `mariadb://` (`?ssl-mode=…`).
 /// Percent-escapes are decoded; IPv6 hosts go in brackets.
-pub fn parse_url(url: &str) -> Result<ParsedUrl, String> {
+pub fn parse_url(url: &str) -> ConfigResult<ParsedUrl> {
     let url = url.trim();
     let (kind, rest) = if let Some(r) = url
         .strip_prefix("postgresql://")
@@ -905,7 +926,7 @@ pub fn parse_url(url: &str) -> Result<ParsedUrl, String> {
     Ok(out)
 }
 
-fn decode(s: &str) -> Result<String, String> {
+fn decode(s: &str) -> ConfigResult<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -919,7 +940,7 @@ fn decode(s: &str) -> Result<String, String> {
             i += 1;
         }
     }
-    String::from_utf8(out).map_err(|_| "escape is not UTF-8".to_owned())
+    String::from_utf8(out).map_err(|_| "escape is not UTF-8".into())
 }
 
 // --------------------------------------------------------------- snippets

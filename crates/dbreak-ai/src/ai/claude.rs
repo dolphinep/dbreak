@@ -4,6 +4,7 @@
 //! The key goes in `x-api-key` and nowhere else: not in logs, errors or
 //! `Debug` output.
 
+use crate::ai::AiResult;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
@@ -162,7 +163,7 @@ impl StepAcc {
     }
 
     /// Feed one event; text deltas come back for streaming.
-    pub fn push(&mut self, ev: &SseEvent) -> Result<Option<String>, String> {
+    pub fn push(&mut self, ev: &SseEvent) -> AiResult<Option<String>> {
         let Ok(v) = serde_json::from_str::<Value>(&ev.data) else {
             return Ok(None);
         };
@@ -171,7 +172,7 @@ impl StepAcc {
         // Review #8: the index comes from the server; a huge one would
         // allocate (or loop) up to it.
         if idx >= super::MAX_STREAM_INDEX {
-            return Err(format!("content block index {idx} out of range"));
+            return Err(format!("content block index {idx} out of range").into());
         }
         match kind {
             "message_start" => {
@@ -255,7 +256,7 @@ impl StepAcc {
                 return Err(v["error"]["message"]
                     .as_str()
                     .unwrap_or("stream error")
-                    .to_owned());
+                    .into());
             }
             _ => {}
         }
@@ -468,7 +469,7 @@ impl AiProvider for Claude {
             let status = resp.status();
             if !status.is_success() {
                 let text = resp.text().await.unwrap_or_default();
-                return Err(http_error(status.as_u16(), &text));
+                return Err(http_error(status.as_u16(), &text).into());
             }
             let mut parser = SseParser::default();
             let mut usage = Usage::default();
@@ -485,7 +486,7 @@ impl AiProvider for Claude {
                     match interpret(&ev, &mut usage) {
                         Step::Text(t) => on(AiEvent::Delta(t)),
                         Step::Note(n) => on(AiEvent::Note(n)),
-                        Step::Error(e) => return Err(format!("Claude API: {e}")),
+                        Step::Error(e) => return Err(format!("Claude API: {e}").into()),
                         Step::Stop | Step::Nothing => {}
                     }
                 }

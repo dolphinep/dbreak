@@ -23,6 +23,7 @@ pub mod detect;
 pub mod gemini;
 pub mod process;
 
+use crate::ai::AiResult;
 use std::any::Any;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -437,7 +438,7 @@ impl AgentCli {
     }
 
     /// A fresh, private run folder.
-    fn run_dir(&self) -> Result<RunDir, String> {
+    fn run_dir(&self) -> AiResult<RunDir> {
         static N: AtomicU64 = AtomicU64::new(0);
         let base = self.scratch.clone().unwrap_or_else(std::env::temp_dir);
         let stamp = std::time::SystemTime::now()
@@ -467,7 +468,7 @@ impl AgentCli {
         req: &ChatRequest,
         on: &(dyn Fn(AiEvent) + Send + Sync),
         cancel: &AtomicBool,
-    ) -> Result<Usage, String> {
+    ) -> AiResult<Usage> {
         let dir = self.run_dir()?;
         let text = prompt(req, self.mcp.is_some());
         let plan = self.plan(&PlanIn {
@@ -520,7 +521,8 @@ impl AgentCli {
             process::Exit::TimedOut => Err(format!(
                 "{label} did not finish within {} s (Settings → AI → Timeout); stopped it",
                 self.timeout.as_secs()
-            )),
+            )
+            .into()),
             process::Exit::Done {
                 success, stderr, ..
             } => {
@@ -533,17 +535,18 @@ impl AgentCli {
                         "{label} is not logged in (or its login expired): Settings → AI → Log in in \
                          Terminal, or run `{}` in a terminal. DBreak never sees that login.",
                         self.kind.login_command()
-                    ));
+                    ).into());
                 }
                 if let Some(e) = err {
-                    return Err(format!("{label}: {}", clip(&e, 400)));
+                    return Err(format!("{label}: {}", clip(&e, 400)).into());
                 }
                 if !success {
                     return Err(if tail.is_empty() {
                         format!("{label} ended with an error and printed nothing")
                     } else {
                         format!("{label} ended with an error: {tail}")
-                    });
+                    }
+                    .into());
                 }
                 if !state.any_text {
                     on(AiEvent::Note(format!("{label} sent no answer text")));
@@ -565,7 +568,7 @@ impl Drop for RunDir {
     }
 }
 
-fn write_private(path: &Path, body: &str) -> Result<(), String> {
+fn write_private(path: &Path, body: &str) -> AiResult<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("agent CLI: {e}"))?;
     }
@@ -577,7 +580,7 @@ fn write_private(path: &Path, body: &str) -> Result<(), String> {
         o.mode(0o600);
     }
     let mut f = o.open(path).map_err(|e| format!("agent CLI: {e}"))?;
-    std::io::Write::write_all(&mut f, body.as_bytes()).map_err(|e| format!("agent CLI: {e}"))
+    std::io::Write::write_all(&mut f, body.as_bytes()).map_err(|e| format!("agent CLI: {e}").into())
 }
 
 /// Events → chat, with the tool cards matched to the server's records.

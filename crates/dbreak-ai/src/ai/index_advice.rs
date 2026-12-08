@@ -3,6 +3,7 @@
 //! deterministic pre-check then drops what is not a plain CREATE INDEX on a
 //! known table and column, and what an existing index already covers.
 
+use crate::ai::AiResult;
 use serde::{Deserialize, Serialize};
 
 use crate::model::TableInfo;
@@ -78,7 +79,7 @@ pub fn prompt(sql: &str, plan: &str, tables: &[TableInfo]) -> String {
 }
 
 /// Parse the reply strictly (a ```json fence around it is tolerated).
-pub fn parse(reply: &str) -> Result<Vec<Suggestion>, String> {
+pub fn parse(reply: &str) -> AiResult<Vec<Suggestion>> {
     let mut t = reply.trim();
     if let Some(rest) = t.strip_prefix("```") {
         let rest = rest.strip_prefix("json").unwrap_or(rest);

@@ -316,7 +316,7 @@ impl DBreakApp {
                         self.set_editor(ctx, ci, text, Sel::caret(end));
                         self.log("assistant: inline edit accepted (not run)", false);
                     }
-                    Err(e) => self.notify(ToastKind::Error, e),
+                    Err(e) => self.notify(ToastKind::Error, e.to_string()),
                 }
                 ctx.memory_mut(|m| m.request_focus(editor::editor_id(self.consoles[ci].uid)));
             }

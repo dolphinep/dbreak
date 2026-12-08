@@ -5,6 +5,7 @@
 //! calls stream as `delta.tool_calls[i]` pieces (id + name first, then
 //! `function.arguments` fragments of a JSON string).
 
+use crate::ai::AiResult;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
@@ -145,7 +146,7 @@ pub struct StreamAcc {
 
 impl StreamAcc {
     /// One SSE event; returns text to show, or the server's error.
-    pub fn push(&mut self, ev: &SseEvent) -> Result<Option<String>, String> {
+    pub fn push(&mut self, ev: &SseEvent) -> AiResult<Option<String>> {
         let data = ev.data.trim();
         if data == "[DONE]" {
             self.done = true;
@@ -159,7 +160,7 @@ impl StreamAcc {
                 .as_str()
                 .or(e.as_str())
                 .unwrap_or("stream error")
-                .to_owned());
+                .into());
         }
         if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
             self.usage.input_tokens = u["prompt_tokens"].as_u64().unwrap_or(0);
@@ -362,7 +363,7 @@ impl AiProvider for OpenAi {
                 .await
             {
                 Ok(out) => Ok(out.usage),
-                Err(StepError::Failed(e) | StepError::NoTools(e)) => Err(e),
+                Err(StepError::Failed(e) | StepError::NoTools(e)) => Err(e.into()),
             }
         })
     }
@@ -496,7 +497,7 @@ mod tests {
             event: String::new(),
             data: "{\"error\":{\"message\":\"model overloaded\"}}".into(),
         });
-        assert_eq!(err.unwrap_err(), "model overloaded");
+        assert_eq!(err.unwrap_err().to_string(), "model overloaded");
     }
 
     #[test]

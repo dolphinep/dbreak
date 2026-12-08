@@ -420,7 +420,7 @@ impl DBreakApp {
         let path = design_path(&ws, name);
         match std::fs::read_to_string(&path)
             .map_err(|e| e.to_string())
-            .and_then(|t| Design::from_json(&t))
+            .and_then(|t| Design::from_json(&t).map_err(|e| e.to_string()))
         {
             Ok(doc) => {
                 let v = &mut self.erds[vi];
@@ -897,7 +897,11 @@ impl DBreakApp {
                 .get(tj)
                 .and_then(|x| Some((x.id, x.columns.get(cj)?.id)))
         {
-            ds.note = ds.doc.retarget_fk(t, f, end, to).err();
+            ds.note = ds
+                .doc
+                .retarget_fk(t, f, end, to)
+                .err()
+                .map(|e| e.to_string());
             ds.sel_fk = Some((t, f));
             ds.pop = Some(Pop::fk(t, f));
         }
@@ -1804,7 +1808,7 @@ fn relation_keys(ui: &egui::Ui, ds: &mut DesignState, canvas: &mut Canvas) {
             } else {
                 Cardinality::OneToMany
             };
-            ds.note = ds.doc.set_cardinality(t, f, c).err();
+            ds.note = ds.doc.set_cardinality(t, f, c).err().map(|e| e.to_string());
             if let Some(p) = ds.pop.as_mut() {
                 p.nm = None;
             }
@@ -1817,7 +1821,11 @@ fn relation_keys(ui: &egui::Ui, ds: &mut DesignState, canvas: &mut Canvas) {
         }
         if null {
             let req = ds.doc.fk(t, f).is_some_and(|x| x.parent_required);
-            ds.note = ds.doc.set_parent_required(t, f, !req).err();
+            ds.note = ds
+                .doc
+                .set_parent_required(t, f, !req)
+                .err()
+                .map(|e| e.to_string());
         }
         if flip {
             do_flip(ds, t, f);
@@ -2077,7 +2085,11 @@ fn relation_form(
                     if let Some(x) = ds.pop.as_mut() {
                         x.nm = None;
                     }
-                    ds.note = ds.doc.set_cardinality(tid, fid, c).err();
+                    ds.note = ds
+                        .doc
+                        .set_cardinality(tid, fid, c)
+                        .err()
+                        .map(|e| e.to_string());
                 }
             }
         }
@@ -2140,7 +2152,11 @@ fn relation_form(
         ))
         .changed()
     {
-        ds.note = ds.doc.set_parent_required(tid, fid, req).err();
+        ds.note = ds
+            .doc
+            .set_parent_required(tid, fid, req)
+            .err()
+            .map(|e| e.to_string());
     }
     ui.label(dim(if req {
         format!("    {} is NOT NULL", from.join(", "))
@@ -2201,12 +2217,20 @@ fn relation_form(
                 };
                 ui.label(dim(format!("{} column", t.name)));
                 if let Some(c) = pick(ui, "rel_child_col", &t, f.columns[0]) {
-                    ds.note = ds.doc.retarget_fk(tid, fid, End::Child, (tid, c)).err();
+                    ds.note = ds
+                        .doc
+                        .retarget_fk(tid, fid, End::Child, (tid, c))
+                        .err()
+                        .map(|e| e.to_string());
                 }
                 ui.end_row();
                 ui.label(dim(format!("{} column", rt.name)));
                 if let Some(c) = pick(ui, "rel_parent_col", &rt, f.ref_columns[0]) {
-                    ds.note = ds.doc.retarget_fk(tid, fid, End::Parent, (rt.id, c)).err();
+                    ds.note = ds
+                        .doc
+                        .retarget_fk(tid, fid, End::Parent, (rt.id, c))
+                        .err()
+                        .map(|e| e.to_string());
                 }
                 ui.end_row();
             }
@@ -2223,7 +2247,11 @@ fn relation_form(
     if f.on_delete == FkAction::SetNull && f.parent_required {
         warn(ui, "on delete set null needs a nullable FK column".into());
         if ui.small_button("Make it nullable").clicked() {
-            ds.note = ds.doc.set_parent_required(tid, fid, false).err();
+            ds.note = ds
+                .doc
+                .set_parent_required(tid, fid, false)
+                .err()
+                .map(|e| e.to_string());
         }
     }
     let ref_unique = {
@@ -2507,7 +2535,11 @@ fn pick_popup(ui: &mut egui::Ui, ds: &mut DesignState, canvas: &Canvas) {
             }
         }
         (PickFor::End(t, f, end), Some(c)) => {
-            ds.note = ds.doc.retarget_fk(t, f, end, (table, c)).err();
+            ds.note = ds
+                .doc
+                .retarget_fk(t, f, end, (table, c))
+                .err()
+                .map(|e| e.to_string());
             ds.sel_fk = Some((t, f));
             ds.pop = Some(Pop::fk(t, f));
         }
@@ -3164,7 +3196,7 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
                     ds.sel_fk = Some((t, f));
                 }
             }
-            Err(e) => ds.inline_err = Some(e),
+            Err(e) => ds.inline_err = Some(e.to_string()),
         }
     }
     if let Some(e) = &ds.inline_err {

@@ -21,6 +21,7 @@
 //! Matching is exact on modifiers (⌘⇧K never triggers ⌘K), unlike egui's
 //! `consume_key`, which ignores extra Shift / Alt.
 
+use crate::UiResult;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -955,7 +956,7 @@ impl Keymap {
             .collect()
     }
 
-    pub fn from_toml(text: &str) -> Result<Keymap, String> {
+    pub fn from_toml(text: &str) -> UiResult<Keymap> {
         let f: File = toml::from_str(text).map_err(|e| e.to_string())?;
         let mut k = Keymap::default();
         for (id, keys) in f.bindings {

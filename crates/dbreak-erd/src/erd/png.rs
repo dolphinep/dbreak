@@ -3,7 +3,8 @@
 //! fonts (passed in: `dbreak_ui::fonts::FONT_FILES`), no GPU and no
 //! offscreen egui pass.
 
-pub fn from_svg(svg: &str, scale: f32, fonts: &[&[u8]]) -> Result<Vec<u8>, String> {
+use crate::erd::ErdResult;
+pub fn from_svg(svg: &str, scale: f32, fonts: &[&[u8]]) -> ErdResult<Vec<u8>> {
     let mut opt = resvg::usvg::Options::default();
     {
         let db = opt.fontdb_mut();
@@ -13,7 +14,7 @@ pub fn from_svg(svg: &str, scale: f32, fonts: &[&[u8]]) -> Result<Vec<u8>, Strin
         db.set_sans_serif_family("Inter");
         db.set_monospace_family("IBM Plex Mono");
     }
-    let tree = resvg::usvg::Tree::from_str(svg, &opt).map_err(|e| e.to_string())?;
+    let tree = resvg::usvg::Tree::from_str(svg, &opt)?;
     let size = tree.size();
     let (w, h) = (
         (size.width() * scale).ceil() as u32,
@@ -37,7 +38,7 @@ pub fn from_svg(svg: &str, scale: f32, fonts: &[&[u8]]) -> Result<Vec<u8>, Strin
         resvg::tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
-    pixmap.encode_png().map_err(|e| e.to_string())
+    pixmap.encode_png().map_err(|e| e.to_string().into())
 }
 
 #[cfg(test)]

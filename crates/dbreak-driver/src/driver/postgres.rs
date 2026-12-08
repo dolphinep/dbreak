@@ -428,16 +428,13 @@ where
 }
 
 /// "Test connection" for PostgreSQL (see [`super::test_connection`]).
-pub fn test_connection(info: &ConnectionInfo) -> Result<(String, u128, u128), String> {
+pub fn test_connection(info: &ConnectionInfo) -> DbResult<(String, u128, u128)> {
     crate::runtime().block_on(async {
         let started = Instant::now();
-        let (client, _tunnel, _) = connect(info).await.map_err(|e| super::describe(&e))?;
+        let (client, _tunnel, _) = connect(info).await?;
         let connect_ms = started.elapsed().as_millis();
         let t = Instant::now();
-        let row = client
-            .query_one("select version()", &[])
-            .await
-            .map_err(|e| super::describe(&e.into()))?;
+        let row = client.query_one("select version()", &[]).await?;
         let ping_ms = t.elapsed().as_millis();
         let v: String = row.get(0);
         // "PostgreSQL 17.2 (Debian …) on x86_64…" → "PostgreSQL 17.2"

@@ -8,6 +8,7 @@
 //! Every tool call is reported ([`AiEvent::ToolStart`] / [`AiEvent::ToolEnd`])
 //! so the chat can show exactly what ran.
 
+use crate::ai::AiResult;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -145,7 +146,7 @@ pub async fn run(
     limits: Limits,
     on: &(dyn Fn(AiEvent) + Send + Sync),
     cancel: &AtomicBool,
-) -> Result<Outcome, String> {
+) -> AiResult<Outcome> {
     let mut out = Outcome {
         end: End::Answered,
         rounds: 0,
@@ -172,7 +173,7 @@ pub async fn run(
                 out.end = End::NoTools;
                 return Ok(out);
             }
-            Err(StepError::NoTools(e) | StepError::Failed(e)) => return Err(e),
+            Err(StepError::NoTools(e) | StepError::Failed(e)) => return Err(e.into()),
         };
         let step_tokens = step.usage.input_tokens + step.usage.output_tokens;
         add(&mut out.usage, step.usage);
@@ -390,7 +391,7 @@ mod tests {
         t: &Tools,
         limits: Limits,
         cancel: &AtomicBool,
-    ) -> (Result<Outcome, String>, Vec<AiEvent>) {
+    ) -> (AiResult<Outcome>, Vec<AiEvent>) {
         let events = Mutex::new(Vec::new());
         let on = |e: AiEvent| events.lock().unwrap().push(e);
         let rt = tokio::runtime::Builder::new_current_thread()

@@ -2,6 +2,7 @@
 //! JSON, INSERT, Markdown) and the streamed whole-result export (CSV, JSON,
 //! SQL INSERT, SQL UPDATE) written page by page by the db worker.
 
+use crate::CoreResult;
 #[cfg(test)]
 use crate::model::Page;
 use crate::model::{Column, TypeKind};
@@ -413,7 +414,7 @@ pub struct Writer {
 
 impl Writer {
     /// Start an export with default options; returns the file head.
-    pub fn start(format: Format, columns: Vec<Column>) -> Result<(Self, String), String> {
+    pub fn start(format: Format, columns: Vec<Column>) -> CoreResult<(Self, String)> {
         Self::start_with(format, Options::default(), columns)
     }
 
@@ -422,7 +423,7 @@ impl Writer {
         format: Format,
         opts: Options,
         columns: Vec<Column>,
-    ) -> Result<(Self, String), String> {
+    ) -> CoreResult<(Self, String)> {
         if opts.transpose && format.is_sql() {
             return Err("SQL statements cannot be transposed".into());
         }
@@ -549,7 +550,7 @@ impl Writer {
     }
 
     /// Everything still to write: the tail, or the whole buffered file.
-    pub fn finish_bytes(&self) -> Result<Vec<u8>, String> {
+    pub fn finish_bytes(&self) -> CoreResult<Vec<u8>> {
         if !self.buffers() {
             return Ok(self.finish().into_bytes());
         }
@@ -581,7 +582,7 @@ pub fn render(
     opts: &Options,
     columns: &[Column],
     rows: &[Vec<Option<String>>],
-) -> Result<Vec<u8>, String> {
+) -> CoreResult<Vec<u8>> {
     let (mut w, head) = Writer::start_with(format.clone(), opts.clone(), columns.to_vec())?;
     let mut out = head.into_bytes();
     out.extend_from_slice(w.chunk(rows).as_bytes());
@@ -615,13 +616,9 @@ fn transpose(
 
 /// One worksheet: bold header row (when `opts.header`), numbers as numbers,
 /// NULL as `opts.null_as` (blank when empty).
-fn xlsx(
-    columns: &[Column],
-    rows: &[Vec<Option<String>>],
-    opts: &Options,
-) -> Result<Vec<u8>, String> {
+fn xlsx(columns: &[Column], rows: &[Vec<Option<String>>], opts: &Options) -> CoreResult<Vec<u8>> {
     use rust_xlsxwriter::{Format as XFormat, Workbook};
-    let err = |e: rust_xlsxwriter::XlsxError| e.to_string();
+    let err = |e: rust_xlsxwriter::XlsxError| crate::CoreError::Msg(e.to_string());
     let mut book = Workbook::new();
     let sheet = book.add_worksheet();
     let bold = XFormat::new().set_bold();

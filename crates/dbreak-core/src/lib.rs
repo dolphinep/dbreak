@@ -2,6 +2,8 @@
 //! pure SQL-text / grid / plan / export module. No egui, no tokio, no
 //! network I/O; the app and the other `dbreak-*` crates build on it.
 
+pub use error::{CoreError, CoreResult};
+
 pub mod celledit;
 pub mod chartspec;
 pub mod complete;
@@ -10,6 +12,7 @@ pub mod datanav;
 pub mod ddl;
 pub mod dialect;
 pub mod editing;
+pub mod error;
 pub mod export;
 pub mod find;
 pub mod format;

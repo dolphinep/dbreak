@@ -7,10 +7,13 @@
 //! code: DBML parser, span-patching printer, Mermaid export). X5:
 //! `sqlimport` (SQL files and migration folders → a design, in memory).
 
+pub use error::{ErdError, ErdResult};
+
 pub mod compare;
 pub mod dbml;
 pub mod ddl_gen;
 pub mod design;
+pub mod error;
 pub mod extras;
 pub mod geom;
 pub mod graph;

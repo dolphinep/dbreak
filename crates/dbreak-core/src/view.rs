@@ -2,6 +2,7 @@
 //! SQL WHERE and evaluated on the page), and value kinds. No egui here, so
 //! everything is unit-tested.
 
+use crate::CoreResult;
 use std::cmp::Ordering;
 
 use crate::dialect::Dialect;
@@ -526,7 +527,7 @@ impl Chip {
 /// `1..9` between (either side may be empty) · `a,b,c` in · `null` /
 /// `!null` · `!x` not contains · `^x` starts with · `~re` regex (only when
 /// the engine has one: `regex_ok`).
-pub fn parse_cell(col: &str, text: &str, regex_ok: bool) -> Result<Vec<Chip>, String> {
+pub fn parse_cell(col: &str, text: &str, regex_ok: bool) -> CoreResult<Vec<Chip>> {
     let t = text.trim();
     let chip = |op: Op, v: &str| Chip {
         col: col.to_owned(),
@@ -535,7 +536,7 @@ pub fn parse_cell(col: &str, text: &str, regex_ok: bool) -> Result<Vec<Chip>, St
     };
     let need = |op: Op, v: &str| {
         if v.trim().is_empty() {
-            Err("a value is missing".to_owned())
+            Err("a value is missing".into())
         } else {
             Ok(vec![chip(op, v)])
         }

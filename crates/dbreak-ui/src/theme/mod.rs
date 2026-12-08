@@ -15,6 +15,7 @@
 pub mod plist;
 pub mod vscode;
 
+use crate::UiResult;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
@@ -555,7 +556,7 @@ pub fn parse(
     id: &str,
     text: &str,
     resolve: &dyn Fn(&str) -> Option<Theme>,
-) -> Result<(Theme, Vec<String>), String> {
+) -> UiResult<(Theme, Vec<String>)> {
     let raw: RawTheme = toml::from_str(text).map_err(|e| e.to_string())?;
     let mut notes = Vec::new();
     let kind = raw.kind.unwrap_or_default();
@@ -631,10 +632,7 @@ pub fn parse(
             })
             .collect();
         if !missing.is_empty() {
-            return Err(format!(
-                "no base theme and missing keys: {}",
-                missing.join(", ")
-            ));
+            return Err(format!("no base theme and missing keys: {}", missing.join(", ")).into());
         }
     }
     Ok((t, notes))
@@ -790,7 +788,7 @@ pub fn normalize_id(id: &str) -> String {
 pub struct UserTheme {
     pub path: PathBuf,
     /// `Err` = the file did not parse (shown in Appearance).
-    pub theme: Result<Theme, String>,
+    pub theme: UiResult<Theme>,
     pub notes: Vec<String>,
 }
 
@@ -827,7 +825,7 @@ pub fn load_user(dir: &Path) -> Vec<UserTheme> {
             Err(e) => {
                 out.push(UserTheme {
                     path,
-                    theme: Err(e.to_string()),
+                    theme: Err(e.to_string().into()),
                     notes: Vec::new(),
                 });
                 continue;

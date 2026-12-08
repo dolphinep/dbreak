@@ -1212,10 +1212,13 @@ impl DBreakApp {
                         let ctx = ui.ctx().clone();
                         crate::logging::spawn("ollama-models", move || {
                             // Settings may be closed meanwhile (receiver gone): nothing to tell.
-                            let _ = tx.send(ai::ollama::list_models_blocking(
-                                crate::driver::runtime().handle(),
-                                &url,
-                            ));
+                            let _ = tx.send(
+                                ai::ollama::list_models_blocking(
+                                    crate::driver::runtime().handle(),
+                                    &url,
+                                )
+                                .map_err(|e| e.to_string()),
+                            );
                             ctx.request_repaint();
                         });
                         self.assistant.models_rx = Some(rx);

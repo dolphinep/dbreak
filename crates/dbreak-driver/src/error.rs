@@ -30,6 +30,9 @@ pub enum DriverError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Join(#[from] tokio::task::JoinError),
+    /// X8: the source's password command failed (review S2: kept typed).
+    #[error(transparent)]
+    Password(#[from] dbreak_config::secrets::command::CommandError),
     /// Anything else, already worded for the user.
     #[error("{0}")]
     Msg(String),

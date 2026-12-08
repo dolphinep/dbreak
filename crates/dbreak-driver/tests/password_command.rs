@@ -47,7 +47,7 @@ fn test_connection_runs_the_command_too() {
         password_command: Some("true".into()),
         ..Default::default()
     };
-    let e = test_connection(&info).unwrap_err();
+    let e = test_connection(&info).unwrap_err().to_string();
     assert!(e.starts_with("password command printed nothing"), "{e}");
 }
 

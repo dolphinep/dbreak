@@ -216,7 +216,7 @@ async fn connect(info: &ConnectionInfo) -> DbResult<Box<dyn Driver>> {
 
 /// "Test connection": a throw-away session that reports the server version
 /// and the round trip of one query. Blocking; call it off the UI thread.
-pub fn test_connection(info: &ConnectionInfo) -> Result<(String, u128, u128), String> {
+pub fn test_connection(info: &ConnectionInfo) -> DbResult<(String, u128, u128)> {
     let mut resolved = info.clone();
     resolved.resolve_password()?;
     let info = &resolved;
@@ -235,7 +235,7 @@ pub fn test_connection(info: &ConnectionInfo) -> Result<(String, u128, u128), St
             feature = "mysql",
             feature = "duckdb"
         )))]
-        other => Err(not_built(other).to_string()),
+        other => Err(not_built(other)),
     }
 }
 
@@ -291,7 +291,8 @@ pub fn test_connection_stages(info: &ConnectionInfo) -> TestReport {
         let t = Instant::now();
         let r = resolved
             .resolve_password()
-            .map(|()| "command ran".to_owned());
+            .map(|()| "command ran".to_owned())
+            .map_err(|e| describe(&e));
         if !push(&mut report, "password", t, r) {
             return report;
         }
@@ -331,7 +332,7 @@ pub fn test_connection_stages(info: &ConnectionInfo) -> TestReport {
             report.version = Some(version.clone());
             Ok(format!("{version} · round trip {ping} ms"))
         }
-        Err(e) => Err(e),
+        Err(e) => Err(describe(&e)),
     };
     if !push(&mut report, "auth", t, r) {
         return report;
@@ -476,7 +477,7 @@ impl ConnectionInfo {
 
     /// X8: run the password command, if any, and put its output in
     /// `password`. Blocking (up to 30 s); the worker calls it on connect.
-    pub fn resolve_password(&mut self) -> Result<(), String> {
+    pub fn resolve_password(&mut self) -> DbResult<()> {
         let Some(cmd) = self.password_command.as_deref() else {
             return Ok(());
         };
@@ -489,8 +490,7 @@ impl ConnectionInfo {
             user: self.user.clone(),
             database: self.database.clone(),
         };
-        self.password = crate::secrets::command::run(cmd, &vars, crate::secrets::command::TIMEOUT)
-            .map_err(|e| e.to_string())?;
+        self.password = crate::secrets::command::run(cmd, &vars, crate::secrets::command::TIMEOUT)?;
         Ok(())
     }
 
@@ -880,7 +880,6 @@ fn worker(
             }
             Request::Connect(mut info) => match info
                 .resolve_password()
-                .map_err(DriverError::msg)
                 .and_then(|()| rt.block_on(connect(&info)))
             {
                 Ok(driver) => {
