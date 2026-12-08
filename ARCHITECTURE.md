@@ -31,6 +31,14 @@ network.
 * Each console owns its session; each data source has one more for
   introspection. One-off requests (related-row counts, enum labels) ride
   an existing session instead of opening a new connection.
+* X12: a PostgreSQL / MySQL source with an empty database is a **server
+  source**. Its own session only lists databases (`Request::ListDatabases`;
+  PostgreSQL logs in to a maintenance database, `postgres` → `template1` →
+  the user's). PostgreSQL cannot switch databases on a session, so each
+  opened database is a run-time child `SourceState` (`parent` = the
+  server's id, id `<server>/<db>`, `DataSource::child`: every setting of
+  the server, never saved) with its own introspection session; everything
+  that binds to a source binds to the child by its id.
 * Other background work uses named threads (`logging::spawn`) and an
   `mpsc` channel the UI polls: the assistant (`ai/`), find in files, PNG
   export, connection tests.

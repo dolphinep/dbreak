@@ -282,7 +282,18 @@ Demos `source-ssh` (→ `x9-source-ssh.png`, nothing connects) and `duckdb-file`
 `validate` → `Vec<FieldError { field: Field, msg }>` in form order, `Touch` = shown after leaving an edited field or
 after Save / Test (`SourceEditor::check_all` also focuses the first failing field), `shown`); every editor text field goes
 through `editor::field` + `errors_under`; `built()` returns the first error; `database` is never required.
-Demo `source-errors` (→ `x12-source-errors.png`, nothing saved).
+Demo `source-errors` (→ `x12-source-errors.png`, nothing saved). Editor rows: `editor::label` (top of the row, height from
+the last frame) + `editor::cell` for content that can grow (errors, hints) — never a bare `ui.vertical` after a label.
+**X12 (B) server sources:** `DataSource::server_level` (networked + empty `database`), `DataSource::child` / `child_id` /
+`split_child_id` (`<parent>/<db>`); driver `Driver::list_databases` / `current_database`, `Request::ListDatabases` →
+`Response::Databases(Result<…>)`, `DatabaseInfo`; PG `postgres::login_databases` + `try_next_database` (3D000 / 42501 only);
+`ConnTest.server` + `server_note`. App: `SourceState.parent` / `databases`, `is_server`, `secret_id` (children use the parent's
+password: keychain, prompt, MCP, Assistant), `tree_name`; `open_database`, `remove_children`, `sync_children`, `keeps_binding`
+(console bindings to a child are saved; `App::new` makes the child again); explorer `server_body` / `database_stub`
+(`database_node_id`, one id before and after opening), `menus::database_menu`. A child is never saved, has no access mode of
+its own (`set_source_access` goes to the parent) and is removed when the parent's connection changes or it is deleted.
+Live tests `pg_live_server_source_lists_databases`, `mysql_live_server_source_lists_databases`. Demo `server-source`
+(the PG* source with the database cleared, `breakfast` opened, console bound to it → `x12-server-source.png`, read-only).
 Cleanup round (7 Dec): demo `find-in-result` (public.menu, filter `id < 40`, Find in page open → `c1-find-in-result.png`,
 read-only; the shot for the centred single-line inputs).
 **X10 agent CLI providers (`docs/ASSISTANT.md` → "Using your subscription via an agent CLI"):** `ProviderKind::AgentCli`
@@ -336,7 +347,8 @@ CI: `.github/workflows/ci.yml` (3 OS, Windows may fail); `release.yml` is a draf
 bars, egui_dock layout (W1b: editor area + tool window, layout migration) + persistence, palette actions) · `crates/dbreak/src/app/views/grid.rs` (data grid incl. the W1b transposed grid, plan view,
 stats) · `crates/dbreak/src/app/views/table.rs` (filter bar, find, pager, banner, cell viewer, record form) ·
 `crates/dbreak/src/app/views/sources/` (data sources: `mod.rs` explorer roots, console binding, prod guard; the connection
-editor window `editor.rs` with its sections `password.rs` / `ssh.rs` / `test.rs`, X12 inline errors `validate.rs`) · `crates/dbreak/src/app/views/results/` (result tabs: `mod.rs` entry
+editor window `editor.rs` with its sections `password.rs` / `ssh.rs` / `test.rs`, X12 inline errors `validate.rs`; X12 B server
+sources: databases as run-time child sources) · `crates/dbreak/src/app/views/results/` (result tabs: `mod.rs` entry
 `result_view` + glue, `bar.rs` toolbar / status chips / `ResultsBar::at`, `body.rs` per view mode + find + strips, `paging.rs`, `actions.rs` grid actions / export / row count) ·
 `crates/dbreak/src/app/views/console.rs` (console tab: `console_view` = toolbar / editor keys / editor area / panels / completion pass) · `crates/dbreak/src/app/views/files.rs` (consoles as .sql files, Queries panel, snippets, workspace switch) ·
 `crates/dbreak/src/app/views/erd.rs` (ERD dock tab: toolbar, side pane, positions in `<ws>/erd/<source>.json`, export, demos) ·

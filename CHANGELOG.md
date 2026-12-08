@@ -31,6 +31,38 @@ Server-level connect, part A: inline validation in the connection editor.
 - Host and user are saved trimmed.
 - Demo `source-errors` → `docs/screenshots/x12-source-errors.png`.
 
+Part B: connect without choosing a database (PostgreSQL, MySQL).
+
+- Leave the database empty and the source is a **server source**: the
+  explorer lists the server's databases under it (with their count), and
+  opening one shows its schemas and tables as a source of its own
+  (`name / db`), with its own session. Consoles, ERD, Compare, Structure,
+  Export and the MCP tools work on it like on any source; New console on a
+  database row opens it with a console bound to it.
+- A database of a server source takes every setting from its server
+  (group, access mode / prod guard, AI privacy, password and how it is
+  kept); Edit server… opens the server's settings, Close database closes
+  it. Changing the server's connection or deleting it closes its
+  databases (their consoles move to the server).
+- PostgreSQL logs a server source in to `postgres`, then `template1`, then
+  the database named like the user (as `psql` does) when one does not exist
+  or may not be connected to; the log says which ("(via postgres)").
+  Templates and databases that refuse connections are not listed. MySQL
+  lists every schema but `information_schema`, `performance_schema`,
+  `mysql` and `sys`.
+- Test connection of a server source reports the database count and the
+  maintenance database it used (`auth` stage).
+- A console bound to a database of a server source keeps that binding in
+  workspace.toml (`<source id>/<database>`; an older DBreak binds it to the
+  active source instead).
+- The connection editor says "leave empty to browse every database on the
+  server" under Database.
+- Row labels in the connection editor stay level with their field when an
+  error or hint makes the row taller (they sat in the vertical middle).
+- Fixed: a MySQL source without a database crashed its session at the
+  schema load (`select database()` returned NULL).
+- Demo `server-source` → `docs/screenshots/x12-server-source.png`.
+
 ## Review fixes (8 Dec 2026)
 
 Fixes for rows of `docs/REVIEW-FULL.md` (status column there).
