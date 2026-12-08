@@ -13,7 +13,8 @@ Anything rustfmt, clippy, cargo-deny or `cargo xtask crate-graph` already
 enforces is left out. The citations below were checked by hand before this
 file was written; line numbers point at `51bf55b`.
 
-Status column: **open** until a fix commit is listed.
+Status column: **open** until a fix commit is listed. **8 Dec 2026: all 35 rows closed** in five
+fix phases (see `CHANGELOG.md` → "Review fixes (8 Dec 2026)"); the owner asked for everything to be fixed before going public.
 
 ## Standards
 
@@ -67,7 +68,7 @@ Standards totals: 9 hard, 14 smells. Worst: S1.
 
 | # | Finding | Status |
 |---|---|---|
-| C1 | X11 has no row in `dbreak-v4.md` (owner asked for it in chat on 7 Dec; recorded only in `PLAN.md:137`) | open (add the row) |
+| C1 | X11 has no row in `dbreak-v4.md` (owner asked for it in chat on 7 Dec; recorded only in `PLAN.md:137`) | fixed (channel repo `e77e54e`, row added 7 Dec evening) |
 | C2 | `skip_commit_preview` lets a `full` non-prod source skip the commit preview (`workspace.rs:187`, `commands.rs:539-545`) while `dbreak-v4.md:40` says the preview shows every time; `SAFETY.md:122` discloses it | fixed c1c8fa0 (decision: keep, prod never skips) |
 | C3 | `SHELL`, `LOGNAME`, `XDG_*` passed to agent CLIs (`process.rs:30-39`) but `ASSISTANT.md:57-59` lists neither `SHELL` nor `LOGNAME` | fixed a02b5f4 |
 
