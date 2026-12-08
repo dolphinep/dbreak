@@ -579,6 +579,26 @@ mod tests {
         assert_eq!(sqls(&t, pg())[0], sqls(&s, pg())[0]);
     }
 
+    /// X14: `method` is optional in `.design.json`: older files load, an
+    /// index without one is written as before.
+    #[test]
+    fn index_method_is_optional_in_design_json() {
+        let old: DIndex =
+            serde_json::from_str(r#"{"id":3,"name":"i","columns":[1,2],"unique":true}"#)
+                .expect("pre-X14 index");
+        assert_eq!(old.method, None);
+        let plain = serde_json::to_string(&old).expect("json");
+        assert!(!plain.contains("method"), "{plain}");
+        let with = DIndex {
+            method: Some("gin".into()),
+            ..old
+        };
+        let text = serde_json::to_string(&with).expect("json");
+        assert!(text.contains(r#""method":"gin""#), "{text}");
+        let back: DIndex = serde_json::from_str(&text).expect("back");
+        assert_eq!(back, with);
+    }
+
     #[test]
     fn checks_per_engine() {
         let mut s = Structure::new(Engine::Postgres, "shop", "orders", &tables()).expect("t");

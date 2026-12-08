@@ -9,6 +9,42 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+## X14 (9 Dec 2026)
+
+Placeholders that look like placeholders, and pickers instead of free text.
+
+- New theme role **`placeholder`**: the hint of an empty input is drawn in
+  italics in this colour (it was `text_dim`, too close to a typed value;
+  the value itself stays `text`). Every preset names it; a theme file
+  without it gets one derived from `text_faint` (dimmed toward `bg` while it
+  keeps 3.1:1 on `bg` / `surface` / `surface2`, 4.5:1 in high-contrast
+  themes), and a VS Code import uses `input.placeholderForeground` when it
+  reads. The theme editor checks it like the other pairs (`docs/THEMES.md`).
+  Theme files written now carry the key; an older DBreak notes it as an
+  unknown key and loads the theme. All 58 hints go through
+  `widgets::hint` (a test greps the sources for a plain one).
+- Structure tab: the column **type** is an editable combo of the engine's
+  common types (PostgreSQL, MySQL, SQLite, DuckDB lists) — pick one or type
+  any type (`varchar(40)`, `numeric(12,4)`, an extension type); the current
+  type is highlighted when it is in the list, else the list says "custom".
+- Structure tab, **new foreign key**: local columns (in order) → target
+  table (this schema first, then the other schemas) → target columns (its
+  primary key filled in) → ON DELETE / ON UPDATE combos with only the
+  actions the engine accepts (MySQL: no SET DEFAULT; DuckDB: NO ACTION /
+  RESTRICT). The `customer_id > customers.id` text form is kept under
+  "type it instead" and gives the same DDL.
+- Structure tab, **new index**: the table's columns picked in key order
+  (numbered chips, remove to reorder), a method combo (PostgreSQL btree /
+  hash / gin / gist / brin, MySQL BTREE / HASH; none for SQLite / DuckDB;
+  the default adds no `using`), unique. Design indexes gain an optional
+  `method` in `.design.json` (older files load unchanged).
+- Same editable combo for the ERD Design pane's column type, the Export
+  window's CSV delimiter (`,` `;` `|` `\t`) and "null as" (`NULL`, `null`,
+  `\N`), and the Claude model in Settings → AI.
+- Demo `structure-pickers` → `docs/screenshots/x14-structure-pickers.png`;
+  `x12-source-errors.png` and `x12-source-browse.png` re-shot with the new
+  placeholders.
+
 ## X13 (9 Dec 2026)
 
 Explorer selection, keyboard and refresh (`docs/KEYMAP.md` → "Explorer").

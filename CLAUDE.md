@@ -312,6 +312,14 @@ by hand: a Connect row, no auto-connect); `step` for arrow keys, `refresh_of`, `
 `tree_keys` (Explorer area of the keymap, `docs/KEYMAP.md`), `refresh_node`, `active_table`, `locate_table` / `locate_active`.
 `shell.rs` `layout_json` / `parse_explorer` / `load_explorer` (`explorer` key beside the dock state). Demo `explorer-selection`
 (public.menu opened + located, Follow on, tree focused → `x13-explorer-selection.png`, read-only).
+**X14 pickers:** theme role `placeholder` (optional key, `theme::derive_placeholder` when missing, same rule in
+`gen_presets.py`); **every `hint_text` takes `w::hint("…")`** (italic + placeholder colour; test
+`every_hint_uses_the_placeholder_role`). Finite choices are pure data in `crates/dbreak-erd/src/erd/pickers.rs`
+(`type_menu` / `type_index` per engine, `fk_actions`, `index_methods`); widgets `w::combo_text` (editable combo: pick or
+type; `ComboText.popup` opens it from code) and `w::ordered_pick` (numbered chips, pick order). Structure tab: type combo,
+`NewFk` → `Structure::add_fk_spec` (`FkSpec`; a target of another schema joins `base` + `doc` unchanged), `NewIndex` →
+`add_index_cols` (`DIndex.method`, optional in `.design.json`, `using` in `ddl_gen::index_sql_using`). Demo
+`structure-pickers` (→ `x14-structure-pickers.png`, nothing added or applied).
 Cleanup round (7 Dec): demo `find-in-result` (public.menu, filter `id < 40`, Find in page open → `c1-find-in-result.png`,
 read-only; the shot for the centred single-line inputs).
 **X10 agent CLI providers (`docs/ASSISTANT.md` → "Using your subscription via an agent CLI"):** `ProviderKind::AgentCli`
@@ -378,7 +386,7 @@ panel + favorites + ⌘E) · `crates/dbreak/src/app/views/keymap_page.rs` (W4a K
 `crates/dbreak-core/src/format.rs` (W4a SQL formatter, pure) · `crates/dbreak-core/src/editing.rs` (W4a editing commands, pure) ·
 `crates/dbreak-core/src/datanav.rs` · `crates/dbreak-core/src/celledit.rs` · `crates/dbreak-core/src/chartspec.rs` (W4b, pure) · `crates/dbreak/src/app/views/navigate.rs` · `crates/dbreak/src/app/views/cell_editors.rs` (was `editors.rs`; not the console `editor.rs`) ·
 `crates/dbreak/src/app/views/chart.rs` (W4b data navigation, cell editors / pinned results, charts + Ask about this result) ·
-`crates/dbreak-erd/src/erd/` (V4, pure + tested: `model.rs` schema → tables + relations, `layout.rs` layered auto-layout,
+`crates/dbreak-erd/src/erd/` (V4, pure + tested: X14 `pickers.rs` type / FK action / index method lists, `model.rs` schema → tables + relations, `layout.rs` layered auto-layout,
 `geom.rs` cards / edges / crow's feet, `graph.rs` force layout, `svg.rs`, `png.rs` via resvg; `canvas.rs` egui painter;
 W3a `design.rs` document + diff, `ddl_gen.rs` DDL per dialect; W3b `compare.rs` schema compare + migration script) ·
 `crates/dbreak-config/src/env.rs` (W1a: `DBREAK_*` / deprecated `DATAFASTZ_*` lookup, config dir move, Output notes, `expand_home`) ·
