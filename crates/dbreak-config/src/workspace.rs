@@ -517,6 +517,13 @@ impl DataSource {
             .unwrap_or_else(|| AccessMode::migrated(self.read_only, self.group))
     }
 
+    /// X9: Submit commits staged grid edits without the statement preview:
+    /// only when the owner ticked `skip_commit_preview` on a `full` source
+    /// that is not prod (review C2: prod never skips, whatever the file says).
+    pub fn skips_commit_preview(&self) -> bool {
+        self.skip_commit_preview && self.access() == AccessMode::Full && self.group != Group::Prod
+    }
+
     /// X9 (4): the effective AI privacy (the setting, else the group's).
     pub fn ai_privacy(&self) -> AiPrivacy {
         self.ai
@@ -1102,6 +1109,24 @@ mod tests {
         assert!(WorkspaceFile::from_toml("").unwrap().sources.is_empty());
         // X6b: sources from before the password choice keep the keychain.
         assert_eq!(s.password_mode, PasswordMode::Keychain);
+    }
+
+    #[test]
+    fn prod_never_skips_the_commit_preview() {
+        let mut ds = DataSource {
+            skip_commit_preview: true,
+            ..Default::default()
+        };
+        ds.set_access(AccessMode::Full);
+        assert!(ds.skips_commit_preview());
+        ds.group = Group::Prod;
+        assert!(!ds.skips_commit_preview());
+        ds.group = Group::Dev;
+        ds.set_access(AccessMode::ReadWrite);
+        assert!(!ds.skips_commit_preview());
+        ds.set_access(AccessMode::Full);
+        ds.skip_commit_preview = false;
+        assert!(!ds.skips_commit_preview());
     }
 
     #[test]

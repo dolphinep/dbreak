@@ -3,10 +3,10 @@
 # DBreak
 
 A database IDE written in Rust (eframe / egui), built as a learning project
-for the breakfastz channel: we studied how DataGrip behaves (clean-room, by
-observing the running product and reading its shipped bytecode for
-*behaviour*, never copying code) and rebuilt the parts we like one release
-at a time.
+for the breakfastz channel: a clean-room rebuild of how DataGrip behaves,
+worked out from using it as a user and from its public documentation. No
+JetBrains code or bytecode was read or copied; we rebuilt the parts we like
+one release at a time.
 
 > DBreak is not affiliated with or endorsed by JetBrains. DataGrip is a
 > trademark of JetBrains s.r.o. No JetBrains code, assets or text are included.
@@ -22,7 +22,8 @@ at a time.
   ProxyJump, agent, hardware keys) or the built-in client (`docs/SSH.md`).
   Test connection reports each stage (tunnel → tcp → auth → read-only session) with timings.
 - **Open data file:** CSV, TSV, Parquet and JSON files become tables you can query
-  (and join) in a console, through an in-memory DuckDB.
+  (and join) in a console, through an in-memory DuckDB (needs a build with
+  `--features duckdb`).
 - **Workspace:** many data sources; per source, the password is saved in
   the OS keychain (or an encrypted master-password file), asked for on each
   connect, kept for the session only, or printed by a command (RDS IAM
@@ -84,7 +85,12 @@ at a time.
   proposes wait in **Proposed changes** for your click. AI privacy per
   source (schema + samples / schema only / nothing), ⌘I inline edit with a
   diff, Suggest indexes from a plan (pre-checked against the schema), and
-  table / column descriptions from DB comments or `semantics.toml`.
+  table / column descriptions from DB comments or `semantics.toml`. It can
+  also run on your own subscription through an official agent CLI (Claude
+  Code, Codex CLI, GitHub Copilot CLI, Gemini CLI — the last off by
+  default): DBreak starts the CLI you logged in to and serves it its tools
+  over a per-run MCP server; it never reads, stores or passes on the
+  CLI's login or any token.
 - **MCP server (`docs/MCP.md`):** stdio (`dbreak --mcp`) or loopback HTTP,
   read-only tools plus `propose_change` / `get_proposal` into the same
   review window.
@@ -173,7 +179,7 @@ In a result: Cmd+F find · Cmd+C copy as TSV · Cmd+V paste cells · Cmd+Shift+V
 ## Status
 
 A personal project, in active development, built in phases (R1–R5, V1–V6,
-W1–W4 done; v4 = X0–X8 done). Expect rough edges; saved file formats
+W1–W4 done; v4 = X0–X11 done). Expect rough edges; saved file formats
 are migrated when they change. See `CHANGELOG.md` for what each phase added
 and `docs/PLAN.md` for what is next.
 

@@ -537,12 +537,9 @@ impl DBreakApp {
             Ok(tagged) => {
                 let commit = self.tx_mode == TxMode::Auto;
                 if !confirmed {
-                    let skip = self.csrc(self.active).is_some_and(|si| {
-                        let ds = &self.sources[si].ds;
-                        ds.skip_commit_preview
-                            && ds.access() == wsp::AccessMode::Full
-                            && ds.group != Group::Prod
-                    });
+                    let skip = self
+                        .csrc(self.active)
+                        .is_some_and(|si| self.sources[si].ds.skips_commit_preview());
                     if !skip {
                         let source_id = self
                             .csrc(self.active)

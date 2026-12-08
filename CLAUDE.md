@@ -268,7 +268,8 @@ lock / DML / DDL + destructive) via `Dialect::class_of`; `AccessMode` (`access` 
 **X9 (3) engines (`docs/ENGINES.md`, `docs/SSH.md`):** SSH tunnel `ssh.mode` = `builtin` (missing = builtin, saved
 sources) | `system` (`crates/dbreak-driver/src/ssh_system.rs`: `ssh -N -L … BatchMode=yes`, child in a registry, killed
 on drop / `shutdown()` from `main.rs`; `DBREAK_SSH_PROGRAM` = another binary — tests use a wrapper with its own `-F`,
-never the owner's keys or agent). DuckDB = feature `duckdb` (bundled, default in the app, `libduckdb-sys` dev profile
+never the owner's keys or agent). DuckDB = feature `duckdb` (bundled, **opt-in** since 7 Dec: `cargo build -p dbreak --features duckdb` /
+`cargo xtask dist --duckdb`, not in the default build; `libduckdb-sys` dev profile
 `opt-level = 1`, no debug info): `driver/duckdb.rs` (registry of instances per source, cloned sessions, extensions
 never auto-installed, read-only refused driver-side), `dialect/duckdb.rs`, `datafile.rs` (pure: data file → view SQL),
 `app/views/datafiles.rs` (Open data file: palette / explorer button / drop; unsaved `datafile-N` source with
