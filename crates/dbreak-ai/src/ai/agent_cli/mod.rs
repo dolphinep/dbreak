@@ -66,70 +66,190 @@ impl CliKind {
         CliKind::Gemini,
     ];
 
+    /// Everything DBreak knows about this CLI (review S15: one table).
+    pub fn spec(self) -> &'static CliSpec {
+        // `SPECS` is in declaration order (a test checks it).
+        &SPECS[self as usize]
+    }
+
     /// Settings key.
     pub fn id(self) -> &'static str {
-        match self {
-            CliKind::ClaudeCode => "claude-code",
-            CliKind::Codex => "codex",
-            CliKind::Copilot => "copilot",
-            CliKind::Gemini => "gemini",
-        }
+        self.spec().id
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            CliKind::ClaudeCode => "Claude Code",
-            CliKind::Codex => "Codex CLI",
-            CliKind::Copilot => "GitHub Copilot CLI",
-            CliKind::Gemini => "Gemini CLI",
-        }
+        self.spec().label
     }
 
     /// Program names looked for on PATH.
     pub fn programs(self) -> &'static [&'static str] {
-        match self {
-            CliKind::ClaudeCode => &["claude"],
-            CliKind::Codex => &["codex"],
-            CliKind::Copilot => &["copilot"],
-            CliKind::Gemini => &["gemini"],
-        }
+        self.spec().programs
     }
 
     /// What "Log in in Terminal" types (never runs).
     pub fn login_command(self) -> &'static str {
-        match self {
-            CliKind::ClaudeCode => "claude auth login",
-            CliKind::Codex => "codex login",
-            // Interactive; then `/login` inside it.
-            CliKind::Copilot => "copilot",
-            // Interactive; pick "Login with Google".
-            CliKind::Gemini => "gemini",
-        }
+        self.spec().login_command
     }
 
     pub fn install_hint(self) -> &'static str {
-        match self {
-            CliKind::ClaudeCode => "https://code.claude.com/docs/en/setup",
-            CliKind::Codex => "npm i -g @openai/codex (or brew install codex)",
-            CliKind::Copilot => "npm i -g @github/copilot",
-            CliKind::Gemini => "npm i -g @google/gemini-cli (or brew install gemini-cli)",
-        }
+        self.spec().install_hint
     }
 
     /// Where the vendor says what a subscription login may be used for.
     pub fn policy_url(self) -> &'static str {
-        match self {
-            CliKind::ClaudeCode => "code.claude.com/docs/en/legal-and-compliance",
-            CliKind::Codex => "developers.openai.com/codex/auth",
-            CliKind::Copilot => "github.blog: Copilot SDK generally available (2026-06-02)",
-            CliKind::Gemini => "geminicli.com: Terms of Service and Privacy Notice",
-        }
+        self.spec().policy_url
     }
 
     /// Needs an explicit opt-in in Settings → AI.
     pub fn off_by_default(self) -> bool {
-        self == CliKind::Gemini
+        self.spec().off_by_default
     }
+}
+
+/// How a CLI's login state is asked (never by reading its files).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginCheck {
+    /// `claude auth status --json`-style: these args, then only `loggedIn`
+    /// and `authMethod` of the JSON reply.
+    ClaudeJson(&'static [&'static str]),
+    /// These args; only the exit status counts.
+    ExitStatus(&'static [&'static str]),
+    /// No status command: the first question's auth error tells.
+    None,
+}
+
+/// How a CLI's MCP config names DBreak's per-run HTTP server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpShape {
+    /// `{"type": "http", "url": …, "headers": …}` (Claude Code, Copilot).
+    TypeHttp,
+    /// `{"httpUrl": …, "headers": …}` (Gemini CLI).
+    HttpUrl,
+    /// Passed as `-c` flags, not a JSON file (Codex).
+    Flags,
+}
+
+/// One row of [`SPECS`].
+pub struct CliSpec {
+    pub kind: CliKind,
+    /// Settings key.
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Program names looked for on PATH and in the common install folders.
+    pub programs: &'static [&'static str],
+    /// What "Log in in Terminal" types (never runs).
+    pub login_command: &'static str,
+    pub install_hint: &'static str,
+    /// Where the vendor says what a subscription login may be used for.
+    pub policy_url: &'static str,
+    /// Needs an explicit opt-in in Settings → AI.
+    pub off_by_default: bool,
+    pub login: LoginCheck,
+    pub mcp: McpShape,
+    /// Extra keys of DBreak's server entry in the MCP config, after the
+    /// shape's own (`url` / `headers`).
+    pub mcp_extra: fn() -> Vec<(&'static str, Value)>,
+    /// How to start it for one question.
+    pub plan: fn(&PlanIn<'_>) -> Plan,
+    /// A fresh reader of its output stream.
+    pub parser: fn() -> Box<dyn StreamParser>,
+}
+
+/// The four CLIs, in [`CliKind::ALL`] order.
+pub static SPECS: [CliSpec; 4] = [
+    CliSpec {
+        kind: CliKind::ClaudeCode,
+        id: "claude-code",
+        label: "Claude Code",
+        programs: &["claude"],
+        login_command: "claude auth login",
+        install_hint: "https://code.claude.com/docs/en/setup",
+        policy_url: "code.claude.com/docs/en/legal-and-compliance",
+        off_by_default: false,
+        login: LoginCheck::ClaudeJson(&["auth", "status", "--json"]),
+        mcp: McpShape::TypeHttp,
+        mcp_extra: Vec::new,
+        plan: claude_code::plan,
+        parser: || Box::<claude_code::Parser>::default(),
+    },
+    CliSpec {
+        kind: CliKind::Codex,
+        id: "codex",
+        label: "Codex CLI",
+        programs: &["codex"],
+        login_command: "codex login",
+        install_hint: "npm i -g @openai/codex (or brew install codex)",
+        policy_url: "developers.openai.com/codex/auth",
+        off_by_default: false,
+        login: LoginCheck::ExitStatus(&["login", "status"]),
+        mcp: McpShape::Flags,
+        mcp_extra: Vec::new,
+        plan: codex::plan,
+        parser: || Box::<codex::Parser>::default(),
+    },
+    CliSpec {
+        kind: CliKind::Copilot,
+        id: "copilot",
+        label: "GitHub Copilot CLI",
+        programs: &["copilot"],
+        // Interactive; then `/login` inside it.
+        login_command: "copilot",
+        install_hint: "npm i -g @github/copilot",
+        policy_url: "github.blog: Copilot SDK generally available (2026-06-02)",
+        off_by_default: false,
+        login: LoginCheck::None,
+        mcp: McpShape::TypeHttp,
+        mcp_extra: || vec![("tools", serde_json::json!(["*"]))],
+        plan: copilot::plan,
+        parser: || Box::<copilot::Parser>::default(),
+    },
+    CliSpec {
+        kind: CliKind::Gemini,
+        id: "gemini",
+        label: "Gemini CLI",
+        programs: &["gemini"],
+        // Interactive; pick "Login with Google".
+        login_command: "gemini",
+        install_hint: "npm i -g @google/gemini-cli (or brew install gemini-cli)",
+        policy_url: "geminicli.com: Terms of Service and Privacy Notice",
+        // Using a consumer Google login from another app is a grey area.
+        off_by_default: true,
+        login: LoginCheck::None,
+        mcp: McpShape::HttpUrl,
+        mcp_extra: || {
+            vec![
+                ("trust", Value::Bool(true)),
+                ("timeout", serde_json::json!(60000)),
+            ]
+        },
+        plan: gemini::plan,
+        parser: || Box::<gemini::Parser>::default(),
+    },
+];
+
+/// The `mcpServers` object for `kind`'s config: DBreak's per-run server at
+/// `url` with its bearer, in the CLI's shape (review S15: one writer for
+/// Claude Code, Copilot and Gemini).
+pub fn mcp_servers(kind: CliKind, url: &str, bearer: &str) -> Value {
+    let spec = kind.spec();
+    let auth = serde_json::json!({"Authorization": format!("Bearer {bearer}")});
+    let mut entry = serde_json::Map::new();
+    match spec.mcp {
+        McpShape::TypeHttp | McpShape::Flags => {
+            entry.insert("type".into(), "http".into());
+            entry.insert("url".into(), url.into());
+        }
+        McpShape::HttpUrl => {
+            entry.insert("httpUrl".into(), url.into());
+        }
+    }
+    entry.insert("headers".into(), auth);
+    for (k, v) in (spec.mcp_extra)() {
+        entry.insert(k.into(), v);
+    }
+    let mut servers = serde_json::Map::new();
+    servers.insert(SERVER_NAME.into(), Value::Object(entry));
+    Value::Object(servers)
 }
 
 /// The per-run MCP endpoint the CLI is pointed at.
@@ -418,21 +538,11 @@ impl AgentCli {
     }
 
     fn plan(&self, input: &PlanIn<'_>) -> Plan {
-        match self.kind {
-            CliKind::ClaudeCode => claude_code::plan(input),
-            CliKind::Codex => codex::plan(input),
-            CliKind::Copilot => copilot::plan(input),
-            CliKind::Gemini => gemini::plan(input),
-        }
+        (self.kind.spec().plan)(input)
     }
 
     fn parser(&self) -> Box<dyn StreamParser> {
-        match self.kind {
-            CliKind::ClaudeCode => Box::<claude_code::Parser>::default(),
-            CliKind::Codex => Box::<codex::Parser>::default(),
-            CliKind::Copilot => Box::<copilot::Parser>::default(),
-            CliKind::Gemini => Box::<gemini::Parser>::default(),
-        }
+        (self.kind.spec().parser)()
     }
 
     /// A fresh, private run folder.

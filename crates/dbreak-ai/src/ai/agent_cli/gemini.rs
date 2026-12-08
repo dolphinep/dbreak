@@ -44,14 +44,7 @@ pub fn settings(mcp: Option<(&str, &str)>, max_turns: usize) -> String {
         "model": {"maxSessionTurns": max_turns.max(1)},
     });
     if let Some((url, bearer)) = mcp {
-        v["mcpServers"] = json!({
-            SERVER_NAME: {
-                "httpUrl": url,
-                "headers": {"Authorization": format!("Bearer {bearer}")},
-                "trust": true,
-                "timeout": 60000
-            }
-        });
+        v["mcpServers"] = super::mcp_servers(super::CliKind::Gemini, url, bearer);
     }
     v.to_string()
 }

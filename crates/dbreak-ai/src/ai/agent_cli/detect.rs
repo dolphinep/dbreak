@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use super::CliKind;
 use super::process::{self, Exit, Spawn};
+use super::{CliKind, LoginCheck};
 
 /// Login state as far as DBreak can tell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,20 +208,18 @@ pub fn check_program(kind: CliKind, program: PathBuf) -> Status {
     let version = quick(&program, &["--version"], 10)
         .ok()
         .and_then(|(_, out)| parse_version(&out));
-    let login = match kind {
-        CliKind::ClaudeCode => match quick(&program, &["auth", "status", "--json"], 15) {
+    let login = match kind.spec().login {
+        LoginCheck::ClaudeJson(args) => match quick(&program, args, 15) {
             // `claude auth status` exits 1 when logged out; the JSON says so.
             Ok((_, out)) => parse_claude_auth(&out),
             Err(e) => Login::Unknown(e.to_string()),
         },
-        CliKind::Codex => match quick(&program, &["login", "status"], 15) {
+        LoginCheck::ExitStatus(args) => match quick(&program, args, 15) {
             Ok((true, _)) => Login::LoggedIn(None),
             Ok((false, _)) => Login::NotLoggedIn,
             Err(e) => Login::Unknown(e.to_string()),
         },
-        CliKind::Copilot | CliKind::Gemini => {
-            Login::Unknown("no status command; the first question tells".into())
-        }
+        LoginCheck::None => Login::Unknown("no status command; the first question tells".into()),
     };
     Status {
         program: Some(program),

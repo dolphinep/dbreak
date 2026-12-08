@@ -38,17 +38,7 @@ use super::{CliEv, Plan, PlanIn, SERVER_NAME, StreamParser};
 use crate::ai::Usage;
 
 pub fn mcp_config(url: &str, bearer: &str) -> String {
-    json!({
-        "mcpServers": {
-            SERVER_NAME: {
-                "type": "http",
-                "url": url,
-                "headers": {"Authorization": format!("Bearer {bearer}")},
-                "tools": ["*"]
-            }
-        }
-    })
-    .to_string()
+    json!({"mcpServers": super::mcp_servers(super::CliKind::Copilot, url, bearer)}).to_string()
 }
 
 /// Copilot's built-in tools, hidden from the model (`--excluded-tools`).

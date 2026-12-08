@@ -558,3 +558,28 @@ mod fake_cli {
         assert!(gone.load(Ordering::Relaxed));
     }
 }
+
+/// Review S15: one spec row per CLI, in `CliKind::ALL` order, and the MCP
+/// server entries keep the shape each CLI reads.
+#[test]
+fn specs_follow_kind_order_and_mcp_shapes() {
+    for (i, kind) in CliKind::ALL.into_iter().enumerate() {
+        assert_eq!(SPECS[i].kind, kind);
+        assert_eq!(kind.spec().kind, kind);
+    }
+    let claude = mcp_servers(CliKind::ClaudeCode, "http://127.0.0.1:9/mcp", "b");
+    assert_eq!(
+        claude.to_string(),
+        r#"{"dbreak":{"type":"http","url":"http://127.0.0.1:9/mcp","headers":{"Authorization":"Bearer b"}}}"#
+    );
+    let copilot = mcp_servers(CliKind::Copilot, "u", "b");
+    assert_eq!(
+        copilot.to_string(),
+        r#"{"dbreak":{"type":"http","url":"u","headers":{"Authorization":"Bearer b"},"tools":["*"]}}"#
+    );
+    let gemini = mcp_servers(CliKind::Gemini, "u", "b");
+    assert_eq!(
+        gemini.to_string(),
+        r#"{"dbreak":{"httpUrl":"u","headers":{"Authorization":"Bearer b"},"trust":true,"timeout":60000}}"#
+    );
+}

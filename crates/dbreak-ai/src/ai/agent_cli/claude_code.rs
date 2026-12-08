@@ -32,16 +32,7 @@ follow in the message. Answer briefly and concretely.";
 
 /// `--mcp-config` file: DBreak's per-run server over HTTP with its bearer.
 pub fn mcp_config(url: &str, bearer: &str) -> String {
-    json!({
-        "mcpServers": {
-            SERVER_NAME: {
-                "type": "http",
-                "url": url,
-                "headers": {"Authorization": format!("Bearer {bearer}")}
-            }
-        }
-    })
-    .to_string()
+    json!({"mcpServers": super::mcp_servers(super::CliKind::ClaudeCode, url, bearer)}).to_string()
 }
 
 pub fn plan(i: &PlanIn<'_>) -> Plan {
