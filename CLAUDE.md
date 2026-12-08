@@ -121,7 +121,7 @@ join lines, extend selection, rename targets, multi-caret ops) + `crates/dbreak/
 defaults / fixed rows, exact `Chord` matching; the keymap in use lives in the egui context (X7): `keymap::take(ctx, cmd)`,
 `keymap::label(ctx, cmd)` / `hint`, or `let km = keymap::of(ctx)` *before* an `input` closure and `km.consume(i, cmd)` /
 `km.pressed(i, cmd)` inside it (calling `of` inside an input / memory closure deadlocks); **never write a literal
-shortcut or `consume_key` chord for a command — add a `Cmd`**) + `crates/dbreak/src/app/views/keymap_page.rs` (Keymap window, chord
+shortcut or `consume_key` chord for a command — add a `Cmd`**; the command palette takes a command's label from `DEFS` via `palette_label`, `Def::in_palette` when its text differs, and `shell::palette_action` maps `Cmd` → `Action`) + `crates/dbreak/src/app/views/keymap_page.rs` (Keymap window, chord
 recording at the start of the frame, conflicts, demo `keymap` → `w4-keymap.png`) + `crates/dbreak/src/app/views/history.rs` (history
 filters / regex / favorites / row actions, ⌘E recent popup, demo `history` → `w4-history.png`, seeds two fake entries
 in memory and runs one failing statement). Settings files: `settings.json` gains `keyword_case` (upper / lower /
@@ -132,7 +132,7 @@ parse, column-stats plans with `TABLESAMPLE` / `LIMIT` sampling + parse) + `crat
 Related rows popover, explorer table tooltip, whole-table statistics pane; one-off requests ride the console session
 via `Console.aux`, table stats / enum labels the source's introspection session; demos `fk-nav` / `related` /
 `colstats`) + `crates/dbreak-core/src/celledit.rs` (pure: editor per type, date parts / month grid, bool cycle, MySQL enum labels, JSON
-tree path ops, hex literal / head, Thai-safe `clip_chars`) + `crates/dbreak/src/app/views/cell_editors.rs` (PG enum catalog query, enum labels
+tree path ops, hex literal / head; Thai-safe `clip_chars` / `clip` / `with_commas` now live in `crates/dbreak-core/src/text.rs`) + `crates/dbreak/src/app/views/cell_editors.rs` (PG enum catalog query, enum labels
 per result column, JSON Tree tab widget, bytea upload / download, `drop_unpinned` for pinned results; demos `editors` /
 `json-tree` / `pinned`) + the grid's `special_editor` (calendar / bool / enum popups) + `crates/dbreak-core/src/chartspec.rs` (pure: chart
 spec, series builder, the Assistant's fenced `{"chart": …}` parser) + `crates/dbreak/src/app/views/chart.rs` (chart view with
@@ -282,7 +282,7 @@ Cleanup round (7 Dec): demo `find-in-result` (public.menu, filter `id < 40`, Fin
 read-only; the shot for the centred single-line inputs).
 **X10 agent CLI providers (`docs/ASSISTANT.md` → "Using your subscription via an agent CLI"):** `ProviderKind::AgentCli`
 (`"agent-cli"`) + `AiSettings.cli` / `cli_programs` / `cli_gemini` (default off) / `cli_timeout_s`. Code: `dbreak-ai/src/ai/agent_cli/`
-(`mod.rs` `CliKind` + `AgentCli` provider (`tools()` = `Some(false)`: the CLI loops itself), `process.rs` minimal env / process
+(`mod.rs` `CliKind` + `SPECS` (one `CliSpec` row per CLI: names, login check, MCP config shape, plan, parser; a new CLI = a row, never a new `match CliKind`; `mcp_servers` writes DBreak's MCP entry) + `AgentCli` provider (`tools()` = `Some(false)`: the CLI loops itself), `process.rs` minimal env / process
 group / kill, `detect.rs` PATH + common dirs + override and login status, one file per CLI with `plan()` + stream `Parser`) ·
 `dbreak-mcp` `HttpServer::start_agent` (per-run loopback server, random port + bearer, agent tools bound to one source, every call
 tapped as a `ToolRecord`; dropped with the provider) · app `views/cli_provider.rs` (Settings → AI rows, status, Log in in Terminal
@@ -344,7 +344,9 @@ panel + favorites + ⌘E) · `crates/dbreak/src/app/views/keymap_page.rs` (W4a K
 `crates/dbreak-erd/src/erd/` (V4, pure + tested: `model.rs` schema → tables + relations, `layout.rs` layered auto-layout,
 `geom.rs` cards / edges / crow's feet, `graph.rs` force layout, `svg.rs`, `png.rs` via resvg; `canvas.rs` egui painter;
 W3a `design.rs` document + diff, `ddl_gen.rs` DDL per dialect; W3b `compare.rs` schema compare + migration script) ·
-`crates/dbreak-config/src/env.rs` (W1a: `DBREAK_*` / deprecated `DATAFASTZ_*` lookup, config dir move, Output notes) ·
+`crates/dbreak-config/src/env.rs` (W1a: `DBREAK_*` / deprecated `DATAFASTZ_*` lookup, config dir move, Output notes, `expand_home`) ·
+`crates/dbreak-config/src/settings.rs` (settings.json schema, defaults, load / save; `app/shell.rs` `Settings` flattens it + the UI-typed fields; `dbreak --mcp` reads the same) ·
+`crates/dbreak-core/src/text.rs` (Thai-safe `clip` / `clip_with` / `clip_chars`, `one_line`, `with_commas`; never a private clip copy) ·
 `crates/dbreak-core/src/import.rs` + `crates/dbreak/src/app/views/import_dialog.rs` (W2c Import from CSV) · `crates/dbreak-core/src/find.rs` + `crates/dbreak/src/app/views/find_panel.rs`
 (W2c Find in files / Go to) · `crates/dbreak-core/src/lint.rs` (W1a dangerous-statement linter, pure) · `crates/dbreak/src/app/views/confirm.rs` (W1a confirmation dialog: submit /
 staging / truncate-drop / commit / linter) · `crates/dbreak/src/app/views/export_dialog.rs` (W1a Export window + save picker) ·
@@ -362,7 +364,7 @@ tab, quick asks, settings, demos) · `crates/dbreak/src/app/mcp.rs` (in-app MCP 
 `Dialect` traits, request/response protocol, worker thread, `PageBuilder`, generic submit; `postgres.rs`
 tokio-postgres; `sqlite.rs` rusqlite on spawn_blocking; `mysql.rs` mysql_async — each: dialect, connect,
 introspection, run, export, cancel, read-only; new engine = a new `Kind` + one file here) · `crates/dbreak-config/src/workspace.rs` (DataSource, workspace.toml,
-URL parser, paths, snippets) · `crates/dbreak-config/src/secrets.rs` (keychain + session memory) · `crates/dbreak-driver/src/tunnel.rs` (russh port forward) · `crates/dbreak-core/src/sql.rs` (split, select-to-run, identifiers, `:name`
+URL parser, paths, snippets, `env_sources()` / `PgEnv` for PG* / `DBREAK_SQLITE` / `DBREAK_MYSQL`) · `crates/dbreak-config/src/secrets.rs` (keychain + session memory) · `crates/dbreak-driver/src/tunnel.rs` (russh port forward) · `crates/dbreak-core/src/sql.rs` (split, select-to-run, identifiers, `:name`
 parameters, read/write classifier) · `crates/dbreak-core/src/complete.rs` · `crates/dbreak-core/src/ddl.rs` · `crates/dbreak-core/src/export.rs` · `crates/dbreak-core/src/plan.rs` ·
 `assets/fonts/` (IBM Plex Sans, Inter subset without PUA, Source Sans 3, IBM Plex Mono, IBM Plex Sans Thai Looped; OFL; `README.md` = sources) · `docs/` (logo, screenshots, plan, devlog) ·
 `demo/` (seed, `seed-erd.sql` shop schema, `seed-w2c.sql` reports schema, `import-sample.csv`, up script; V5: `sqlite.sh` → `demo/shop.sqlite` (git-ignored)

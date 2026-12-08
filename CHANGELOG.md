@@ -76,6 +76,37 @@ Fixes for rows of `docs/REVIEW-FULL.md` (status column there).
 - **S22** `Design::table_named` / `table_named_mut` replace the repeated
   name lookups; `new_design` returns the new design, so the Design demos
   no longer reach back through the view.
+- **S10** One Thai-safe clipping module, `dbreak_core::text` (`clip`,
+  `clip_with`, `clip_chars`, `one_line`, `with_commas`); the eight private
+  `clip` copies that could cut a Thai tone mark off its consonant are gone.
+- **S11** `dbreak_config::workspace::env_sources()` parses PG* /
+  `DBREAK_SQLITE` / `DBREAK_MYSQL` once for the app and `dbreak --mcp`
+  (same ids, names, unsaved sources, passwords in memory). `--mcp` now also
+  logs a warning for a `DBREAK_MYSQL` URL it cannot parse.
+- **S12** `dbreak_config::settings` owns the `settings.json` schema,
+  defaults and load / save; the app's `Settings` flattens it in (the file is
+  still one JSON object, unknown keys ignored). `--mcp` reads
+  `ssh.use_control_master` through the same schema: a file the app cannot
+  read (for example one without `theme`) now gives the default there too.
+- **S13** `ConstraintKind` and `RoutineKind` enums in the core model replace
+  the catalog letters / words compared as strings; exclusion constraints
+  now get their `EX` badge in the explorer too (the ERD pane already had
+  it), and MCP `describe_table` calls them `exclusion`.
+- **S14** The command palette takes keymap commands' labels and keys from
+  `km::DEFS` (`palette_label`, `Def::in_palette` for the two rows whose
+  palette text differs); visible labels unchanged and pinned by a test.
+- **S15** One `CliSpec` row per agent CLI (`SPECS`) instead of nine
+  `match CliKind` blocks; `mcp_servers` writes the MCP server entry for
+  Claude Code, Copilot and Gemini (same JSON).
+- **S18** One `dbreak_config::env::expand_home` (leading `~/` only) for
+  system ssh, the russh tunnel, SQLite and DuckDB.
+- **S20** Unused parameters removed instead of `let _ = x;`;
+  `agent_cli::parse_all` is test-only and `agent_cli::fixture` sits behind
+  the new `dbreak-ai/demo` feature (on with `dbreak`'s `demo`).
+- **S23** `test_connection` returns `ConnTest { version, connect_ms,
+  ping_ms }`; `csrc` is now `console_source`; `views/editors.rs` is
+  `views/cell_editors.rs` (module `cell_editors`), apart from the console's
+  `editor.rs`.
 
 ### Whole-project review (7 Dec 2026)
 

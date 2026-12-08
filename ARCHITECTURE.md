@@ -71,12 +71,16 @@ prints the graph with line counts and fails if a rule below is broken.
   under the caret, `:name` parameters, read / write classifier), `complete`,
   `suggest`, `ddl`, `export`, `import`, `plan` / `plangraph`, `view` (sort,
   filter chips → WHERE), `lint`, `format`, `editing`, `find`, `datanav`,
-  `celledit`, `chartspec`, `parsecheck`, `logging`.
+  `celledit`, `chartspec`, `parsecheck`, `logging`, `text` (Thai-safe
+  `clip` / `clip_chars`, `with_commas`).
 * `crates/dbreak-config` — the files and secrets: `env` (`DBREAK_*`
-  switches, config dir, export dir), `secrets` (backend choice: OS
+  switches, config dir, export dir, `expand_home`), `settings` (the
+  `settings.json` schema + load / save; the app flattens it into its own
+  struct with the UI-typed fields), `secrets` (backend choice: OS
   keychain / master-password file `secrets/file.rs` / memory; password
   commands `secrets/command.rs`), `connimport` (pure DataGrip / DBeaver /
-  TablePlus parsers, never passwords), `workspace` (`workspace.toml`, data sources), `snippets`,
+  TablePlus parsers, never passwords), `workspace` (`workspace.toml`, data sources, `env_sources()` for PG* /
+  `DBREAK_SQLITE` / `DBREAK_MYSQL`), `snippets`,
   `history` (`history.jsonl`, append-only).
 * `crates/dbreak-driver` — sessions: the `Driver` trait, the request /
   response protocol and the worker (`DbHandle`), one file per engine behind
