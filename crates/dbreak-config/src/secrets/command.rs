@@ -383,6 +383,8 @@ pub fn run(template: &str, vars: &Vars, timeout: Duration) -> Result<String, Com
 mod tests {
     use super::*;
 
+    // Every caller runs a shell command and is unix-only.
+    #[cfg(unix)]
     fn vars() -> Vars {
         Vars {
             host: "db.example.com".into(),

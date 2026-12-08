@@ -585,9 +585,12 @@ mod tests {
     use super::*;
     use crate::workspace::SshMode;
 
-    /// Tests that start children and count [`running`] take turns.
+    /// Tests that start children and count [`running`] take turns
+    /// (those tests are unix-only, like the helpers).
+    #[cfg(unix)]
     static SERIAL: Mutex<()> = Mutex::new(());
 
+    #[cfg(unix)]
     fn serial() -> std::sync::MutexGuard<'static, ()> {
         SERIAL.lock().unwrap_or_else(|e| e.into_inner())
     }
