@@ -1170,11 +1170,11 @@ fn special_editor(
                 egui::TextEdit::singleline(&mut e.buf)
                     .desired_width(f32::INFINITY)
                     .font(TextStyle::Monospace)
-                    .hint_text(if time {
+                    .hint_text(w::hint(if time {
                         "YYYY-MM-DD HH:MM:SS"
                     } else {
                         "YYYY-MM-DD"
-                    })
+                    }))
                     .background_color(p.bg),
             );
             if e.fresh {
@@ -1592,7 +1592,7 @@ fn filter_cell(
                 let w = (ui.available_width() - 16.0).max(24.0);
                 let o = egui::TextEdit::singleline(&mut text)
                     .id(id)
-                    .hint_text(RichText::new("filter").color(p.text_faint))
+                    .hint_text(w::hint("filter"))
                     .font(egui::FontId::monospace(FS_SMALL))
                     .frame(egui::Frame::NONE)
                     .margin(Margin::symmetric(1, 2))

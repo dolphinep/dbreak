@@ -2213,7 +2213,7 @@ fn design_tools(
             let mut name: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
             ui.add(
                 egui::TextEdit::singleline(&mut name)
-                    .hint_text("design name")
+                    .hint_text(w::hint("design name"))
                     .desired_width(180.0),
             );
             if ui
@@ -2470,7 +2470,7 @@ fn design_tools(
             let mut label: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
             ui.add(
                 egui::TextEdit::singleline(&mut label)
-                    .hint_text("snapshot label")
+                    .hint_text(w::hint("snapshot label"))
                     .desired_width(130.0),
             );
             if ui

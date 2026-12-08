@@ -373,7 +373,7 @@ impl DBreakApp {
                         let r = ui.add(
                             egui::TextEdit::singleline(buf)
                                 .desired_width(f32::INFINITY)
-                                .hint_text("new name"),
+                                .hint_text(w::hint("new name")),
                         );
                         r.request_focus();
                         if ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -601,7 +601,7 @@ impl DBreakApp {
             .show(ctx, |ui| {
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut name)
-                        .hint_text("client-a")
+                        .hint_text(w::hint("client-a"))
                         .desired_width(260.0),
                 );
                 r.request_focus();

@@ -125,11 +125,11 @@ impl DBreakApp {
                 ui.label(RichText::new("Table").strong());
                 ui.add(
                     egui::TextEdit::multiline(&mut w.description)
-                        .hint_text(
+                        .hint_text(w::hint(
                             w.table_comment
                                 .as_deref()
                                 .unwrap_or("what one row is, how it is used"),
-                        )
+                        ))
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );
@@ -148,10 +148,10 @@ impl DBreakApp {
                                         .on_hover_text(ty.as_str());
                                     ui.add(
                                         egui::TextEdit::singleline(desc)
-                                            .hint_text(comment.as_deref().map_or_else(
+                                            .hint_text(w::hint(comment.as_deref().map_or_else(
                                                 || ty.clone(),
                                                 |c| format!("DB comment: {c}"),
-                                            ))
+                                            )))
                                             .desired_width(460.0),
                                     );
                                     ui.end_row();
@@ -164,7 +164,7 @@ impl DBreakApp {
                 );
                 ui.add(
                     egui::TextEdit::multiline(&mut w.glossary)
-                        .hint_text("AOV = average order value: revenue / paid orders")
+                        .hint_text(w::hint("AOV = average order value: revenue / paid orders"))
                         .font(TextStyle::Monospace)
                         .desired_rows(3)
                         .desired_width(f32::INFINITY),

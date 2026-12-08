@@ -67,11 +67,11 @@ pub(super) fn ssh_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, err
                     errs,
                     Field::SshHost,
                     egui::TextEdit::singleline(&mut e.ssh.host)
-                        .hint_text(if system {
+                        .hint_text(w::hint(if system {
                             "bastion.example.com or a ~/.ssh/config alias"
                         } else {
                             "bastion.example.com"
-                        })
+                        }))
                         .desired_width(220.0),
                 );
                 ui.label(RichText::new("port").color(p.text_dim));
@@ -96,11 +96,11 @@ pub(super) fn ssh_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, err
                 errs,
                 Field::SshUser,
                 egui::TextEdit::singleline(&mut e.ssh.user)
-                    .hint_text(if system {
+                    .hint_text(w::hint(if system {
                         "empty: from ~/.ssh/config"
                     } else {
                         ""
-                    })
+                    }))
                     .desired_width(300.0),
             );
             errors_under(ui, p, &e.inline, errs, &[Field::SshUser]);
@@ -115,11 +115,11 @@ pub(super) fn ssh_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, err
                 errs,
                 Field::SshKey,
                 egui::TextEdit::singleline(&mut e.ssh.key_path)
-                    .hint_text(if system {
+                    .hint_text(w::hint(if system {
                         "empty: ~/.ssh/config and the agent"
                     } else {
                         "~/.ssh/id_ed25519 — empty: ssh-agent"
-                    })
+                    }))
                     .desired_width(300.0),
             );
             errors_under(ui, p, &e.inline, errs, &[Field::SshKey]);

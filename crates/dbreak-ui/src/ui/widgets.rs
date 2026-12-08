@@ -305,13 +305,23 @@ pub fn callout<R>(ui: &mut Ui, color: Color32, bg: Color32, add: impl FnOnce(&mu
     resp.inner
 }
 
+/// X14: the placeholder of an input, for `TextEdit::hint_text` — italics in
+/// the theme's `placeholder` colour, so an empty field never reads as a
+/// filled one (the typed value stays `text`). Every hint goes through this;
+/// a test greps the sources for a `hint_text(` without it.
+pub fn hint(text: impl Into<String>) -> RichText {
+    RichText::new(text)
+        .italics()
+        .color(super::tokens::active().placeholder)
+}
+
 /// Text input without its own frame, for use inside a chip / group.
 pub fn bare_input<'t>(text: &'t mut String, hint: &str, width: f32) -> egui::TextEdit<'t> {
     // Cleanup round: centred in a fixed-height line, so the hint and the
     // typed text sit in the middle of the box drawn around them (the find
     // bar's hint sat at the top of its taller, rounded box).
     egui::TextEdit::singleline(text)
-        .hint_text(hint)
+        .hint_text(self::hint(hint))
         .frame(Frame::NONE)
         .margin(Margin::symmetric(S1 as i8, 2))
         .align(egui::Align2::LEFT_CENTER)
@@ -370,4 +380,69 @@ pub fn segmented<T: PartialEq + Copy>(
             });
         });
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                rust_files(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    /// X14: every `hint_text` in the workspace takes its text from [`hint`]
+    /// (placeholder colour + italics), never a plain string.
+    #[test]
+    fn every_hint_uses_the_placeholder_role() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("crates dir");
+        let mut files = Vec::new();
+        rust_files(crates, &mut files);
+        assert!(files.len() > 50, "found {} files", files.len());
+        let needle = concat!(".hint", "_text(");
+        let mut bad = Vec::new();
+        let mut seen = 0;
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap_or_default();
+            for (at, _) in text.match_indices(needle) {
+                seen += 1;
+                let rest = text[at + needle.len()..].trim_start();
+                let call: String = rest
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
+                    .collect();
+                if !(call.ends_with("hint") && rest[call.len()..].starts_with('(')) {
+                    let line = text[..at].lines().count();
+                    bad.push(format!("{}:{line}", f.display()));
+                }
+            }
+        }
+        assert!(seen >= 50, "only {seen} hints found");
+        assert!(bad.is_empty(), "hint_text without widgets::hint: {bad:?}");
+    }
+
+    #[test]
+    fn hint_is_italic_in_the_placeholder_colour() {
+        let h = hint("type here");
+        assert_eq!(h.text(), "type here");
+        let job = egui::WidgetText::from(h).into_layout_job(
+            &egui::Style::default(),
+            egui::FontSelection::Default,
+            egui::Align::LEFT,
+        );
+        let fmt = &job.sections[0].format;
+        assert!(fmt.italics);
+        assert_eq!(fmt.color, super::super::tokens::active().placeholder);
+    }
 }

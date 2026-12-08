@@ -774,7 +774,7 @@ impl DBreakApp {
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut pr.password)
                                 .password(true)
-                                .hint_text("password")
+                                .hint_text(w::hint("password"))
                                 .desired_width(f32::INFINITY),
                         );
                         if pr.focus {
@@ -872,7 +872,7 @@ impl DBreakApp {
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut pr.password)
                                 .password(true)
-                                .hint_text("master password")
+                                .hint_text(w::hint("master password"))
                                 .desired_width(f32::INFINITY),
                         );
                         if pr.focus {
@@ -885,7 +885,7 @@ impl DBreakApp {
                             let r2 = ui.add(
                                 egui::TextEdit::singleline(&mut pr.confirm)
                                     .password(true)
-                                    .hint_text("type it again")
+                                    .hint_text(w::hint("type it again"))
                                     .desired_width(f32::INFINITY),
                             );
                             enter = r2.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));

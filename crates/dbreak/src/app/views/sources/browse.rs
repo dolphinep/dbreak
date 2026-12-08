@@ -109,7 +109,7 @@ pub(super) fn below(ui: &mut egui::Ui, p: &Palette, e: &mut SourceEditor, field:
                         if names.len() > FILTER_FROM {
                             let r = ui.add(
                                 egui::TextEdit::singleline(filter)
-                                    .hint_text("filter")
+                                    .hint_text(w::hint("filter"))
                                     .desired_width(f32::INFINITY),
                             );
                             if !r.has_focus() && filter.is_empty() {

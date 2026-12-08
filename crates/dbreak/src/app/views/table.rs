@@ -321,7 +321,7 @@ pub(super) fn filter_bar(
                 ui.label(RichText::new("column").size(FS_SMALL).color(p.text_faint));
                 ui.add(
                     egui::TextEdit::singleline(&mut draft.search)
-                        .hint_text("search columns")
+                        .hint_text(w::hint("search columns"))
                         .desired_width(f32::INFINITY),
                 );
                 let needle = draft.search.to_lowercase();
@@ -356,7 +356,7 @@ pub(super) fn filter_bar(
                     };
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut draft.value)
-                            .hint_text(hint)
+                            .hint_text(w::hint(hint))
                             .desired_width(f32::INFINITY)
                             .font(TextStyle::Monospace),
                     );
@@ -1043,7 +1043,7 @@ pub(super) fn pager(
     let goto = |ui: &mut egui::Ui, text: &mut String, goto: &mut Option<usize>| {
         let r = ui.add(
             egui::TextEdit::singleline(text)
-                .hint_text("row #")
+                .hint_text(w::hint("row #"))
                 .desired_width(56.0)
                 .font(TextStyle::Monospace),
         );
@@ -2173,7 +2173,7 @@ pub(super) fn value_pick_popup(ctx: &egui::Context, t: &mut ResultTab) -> Option
                     ui.add_space(S1);
                     let s = ui.add(
                         egui::TextEdit::singleline(&mut vp.search)
-                            .hint_text("search values")
+                            .hint_text(w::hint("search values"))
                             .desired_width(264.0),
                     );
                     if vp.age == 2 {

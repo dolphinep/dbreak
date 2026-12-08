@@ -993,10 +993,10 @@ impl DBreakApp {
                             egui::TextEdit::multiline(&mut self.assistant.input)
                                 .id(id)
                                 .frame(Frame::NONE)
-                                .hint_text(match keys.label(Cmd::AssistantSend) {
+                                .hint_text(w::hint(match keys.label(Cmd::AssistantSend) {
                                     k if k.is_empty() => "Ask, or describe a query".to_owned(),
                                     k => format!("Ask, or describe a query ({k} sends)"),
-                                })
+                                }))
                                 .desired_rows(3)
                                 .desired_width(f32::INFINITY),
                         )
@@ -1143,7 +1143,7 @@ impl DBreakApp {
                 ui.label(dim("Model"));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.ai.claude_model)
-                        .hint_text(ai::DEFAULT_CLAUDE_MODEL)
+                        .hint_text(w::hint(ai::DEFAULT_CLAUDE_MODEL))
                         .desired_width(f32::INFINITY),
                 );
                 ui.label(small("e.g. claude-sonnet-5-5 (default), claude-opus-5-5"));
@@ -1153,7 +1153,7 @@ impl DBreakApp {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.assistant.key_draft)
                             .password(true)
-                            .hint_text("sk-ant-…  (stored in the keychain)")
+                            .hint_text(w::hint("sk-ant-…  (stored in the keychain)"))
                             .desired_width(ui.available_width() - 60.0),
                     );
                     if ui
@@ -1186,7 +1186,7 @@ impl DBreakApp {
                 ui.label(dim("Ollama URL"));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.ai.ollama_url)
-                        .hint_text(ai::DEFAULT_OLLAMA_URL)
+                        .hint_text(w::hint(ai::DEFAULT_OLLAMA_URL))
                         .desired_width(f32::INFINITY),
                 );
                 ui.label(dim("Model"));
@@ -1240,13 +1240,15 @@ impl DBreakApp {
                 ui.label(dim("Base URL"));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.ai.openai_url)
-                        .hint_text("http://127.0.0.1:1234/v1  (…/v1/chat/completions is called)")
+                        .hint_text(w::hint(
+                            "http://127.0.0.1:1234/v1  (…/v1/chat/completions is called)",
+                        ))
                         .desired_width(f32::INFINITY),
                 );
                 ui.label(dim("Model"));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.ai.openai_model)
-                        .hint_text("the model name the server expects")
+                        .hint_text(w::hint("the model name the server expects"))
                         .desired_width(f32::INFINITY),
                 );
                 ui.label(dim("API key (optional)"));
@@ -1254,9 +1256,9 @@ impl DBreakApp {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.assistant.key_draft)
                             .password(true)
-                            .hint_text(
+                            .hint_text(w::hint(
                                 "bearer key, if the server wants one (stored in the keychain)",
-                            )
+                            ))
                             .desired_width(ui.available_width() - 60.0),
                     );
                     if ui
@@ -1298,7 +1300,7 @@ impl DBreakApp {
         ui.label(dim("System prompt (empty = built-in)"));
         ui.add(
             egui::TextEdit::multiline(&mut self.ai.system_prompt)
-                .hint_text(clip(ai::DEFAULT_SYSTEM, 110))
+                .hint_text(w::hint(clip(ai::DEFAULT_SYSTEM, 110)))
                 .desired_rows(3)
                 .desired_width(f32::INFINITY),
         );

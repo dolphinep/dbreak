@@ -1400,7 +1400,7 @@ impl DBreakApp {
                 ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
                 ui.add(
                     egui::TextEdit::singleline(&mut name)
-                        .hint_text("design name")
+                        .hint_text(w::hint("design name"))
                         .desired_width(160.0),
                 );
                 if w::primary_button(ui, true, icon::FILE_PLUS, "New blank design").clicked() {
@@ -2928,7 +2928,7 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
         let mut comment = t.comment.clone().unwrap_or_default();
         let r = ui.add(
             egui::TextEdit::singleline(&mut comment)
-                .hint_text("comment")
+                .hint_text(w::hint("comment"))
                 .desired_width(f32::INFINITY),
         );
         if field(r, &mut key) {
@@ -3017,7 +3017,7 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
                     [72.0, 22.0],
                     egui::TextEdit::singleline(&mut d)
                         .id_salt(("col_default", cid))
-                        .hint_text("default")
+                        .hint_text(w::hint("default"))
                         .font(TextStyle::Monospace),
                 );
                 if field(r, &mut key) {
@@ -3202,7 +3202,7 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
     let r = ui
         .add(
             egui::TextEdit::singleline(&mut ds.inline)
-                .hint_text("customer_id > customers.id")
+                .hint_text(w::hint("customer_id > customers.id"))
                 .desired_width(f32::INFINITY)
                 .font(TextStyle::Monospace)
                 .id_salt(("erd_inline_ref", tid)),
@@ -3430,7 +3430,7 @@ fn color_field(
         let r = ui.add(
             egui::TextEdit::singleline(&mut text)
                 .id_salt(salt)
-                .hint_text("#rrggbb")
+                .hint_text(w::hint("#rrggbb"))
                 .desired_width(72.0),
         );
         if r.changed() {
@@ -3497,7 +3497,7 @@ fn obj_editor(ui: &mut egui::Ui, ds: &mut DesignState) -> Option<egui::Id> {
                 let mut note = g.note.clone().unwrap_or_default();
                 let r = ui.add(
                     egui::TextEdit::multiline(&mut note)
-                        .hint_text("note")
+                        .hint_text(w::hint("note"))
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );

@@ -21,7 +21,7 @@ def mix(a, b, t):
     a, b = h2rgb(a), h2rgb(b)
     return rgb2h(tuple(round(a[i]+(b[i]-a[i])*t) for i in range(3)))
 
-UI = ["bg","surface","surface2","surface3","border","border_strong","text","text_dim","text_faint",
+UI = ["bg","surface","surface2","surface3","border","border_strong","text","text_dim","text_faint","placeholder",
       "accent","on_accent","accent_text","focus_ring","yolk","yolk_text","danger","on_danger","success","info",
       "stripe","row_selected","selection_inactive","text_selection","cell_modified","row_inserted",
       "row_deleted","danger_bg","info_bg","warning_bg","prod_tint","overlay",
@@ -63,6 +63,20 @@ def fix(t, notes):
     ensure(ui, 'focus_ring', ext, [ui['bg'], ui['surface']], 3.02)
     t['terminal']['fg'] = t['terminal']['fg']
     ensure(t['terminal'], 'fg', ext, [t['terminal']['bg']])
+
+def placeholder(ui, hc):
+    """X14: text_faint moved toward bg in 2 % steps while it keeps 3.1:1
+    (4.5:1 in high-contrast themes) on bg / surface / surface2. Same integer
+    mixing and rounding as theme::derive_placeholder in dbreak-ui."""
+    need = 4.5 if hc else 3.1
+    a, b = h2rgb(ui['text_faint']), h2rgb(ui['bg'])
+    grounds = [ui['bg'], ui['surface'], ui['surface2']]
+    best = rgb2h(a)
+    for k in range(1, 51):
+        c = rgb2h(tuple((2*(a[i]*50 + (b[i]-a[i])*k) + 50)//100 for i in range(3)))
+        if min(contrast(c, g) for g in grounds) >= need: best = c
+        else: break
+    return best
 
 def a(h, alpha): return h.upper() + '%02X' % alpha
 
@@ -231,5 +245,7 @@ for tid, t in themes.items():
         chk = []
         fix(t, chk)
         if chk: print('WARN own theme adjusted', tid, chk)
+    if 'placeholder' not in t['ui']:
+        t['ui']['placeholder'] = placeholder(t['ui'], t.get('hc'))
     write(tid, t, notes)
     print(tid, len(notes), 'adjustments')

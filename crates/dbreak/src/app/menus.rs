@@ -559,7 +559,7 @@ impl DBreakApp {
                 ui.add_space(S2);
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut dlg.new_name)
-                        .hint_text("new name")
+                        .hint_text(w::hint("new name"))
                         .desired_width(300.0)
                         .font(TextStyle::Monospace),
                 );

@@ -1232,7 +1232,7 @@ impl DBreakApp {
                         ui.label("Name");
                         ui.add(
                             egui::TextEdit::singleline(&mut dlg.name)
-                                .hint_text("add_coupons")
+                                .hint_text(w::hint("add_coupons"))
                                 .desired_width(260.0),
                         );
                         ui.end_row();

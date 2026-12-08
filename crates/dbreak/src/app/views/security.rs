@@ -384,7 +384,7 @@ impl DBreakApp {
                             let r = ui.add(
                                 egui::TextEdit::singleline(&mut c.path)
                                     .font(TextStyle::Monospace)
-                                    .hint_text(c.app.file_name())
+                                    .hint_text(w::hint(c.app.file_name()))
                                     .desired_width(ui.available_width() - 170.0),
                             );
                             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {

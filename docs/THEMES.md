@@ -89,7 +89,8 @@ ansi = ["#21252B", "#E06C75", "#98C379", "#E5C07B", "#61AFEF", "#C678DD", "#56B6
 | `surface3` | hover of rows and buttons |
 | `border` | dividers |
 | `border_strong` | outline of inputs and unselected toggles (≥ 3:1 on `bg`) |
-| `text` / `text_dim` / `text_faint` | body text, secondary, hints (all ≥ 4.5:1) |
+| `text` / `text_dim` / `text_faint` | body text, secondary, captions (all ≥ 4.5:1) |
+| `placeholder` | X14: the hint of an empty input, drawn in italics so it never reads as a value (the typed text stays `text`); ≥ 3.1:1 on `bg`, `surface` and `surface2` (4.5:1 in a `high_contrast` theme) and at least 10 L* away from `text`. Optional — a file without it gets `text_faint` moved toward `bg` in 2 % steps for as long as it keeps that contrast (the presets are written with the same rule) |
 | `accent` | brand accent fills (Run, selected tab) |
 | `on_accent` | text on an `accent` fill |
 | `accent_text` | accent as text / thin lines |
@@ -127,7 +128,8 @@ shell at once.
 
 Shown as badges in the theme editor and as a verdict under the gallery:
 `text`, `text_dim`, `text_faint` on `bg` and `surface`; `text` on
-`surface2`; `accent_text`, `yolk_text`, `danger`, `success`, `info` on
+`surface2`; `placeholder` on `bg`, `surface` and `surface2` at 3.1:1
+(4.5:1 in high-contrast themes); `accent_text`, `yolk_text`, `danger`, `success`, `info` on
 `bg`; `on_accent` on `accent`; `on_danger` on `danger`; every syntax and grid colour on `bg`;
 terminal `fg` on terminal `bg` — all 4.5:1. `border_strong` and
 `focus_ring` on `bg` — 3:1. Alpha colours are composited over their
@@ -164,6 +166,7 @@ lifted for contrast — goes to **Output**.
 | `text` | `editor.foreground`, `foreground` |
 | `text_dim` | `descriptionForeground`, `sideBarTitle.foreground` |
 | `text_faint` | `editorLineNumber.foreground`, `disabledForeground` |
+| `placeholder` | `input.placeholderForeground` when it passes the placeholder rule above, else derived (with a note) |
 | `accent` / `on_accent` | `button.background` (or `focusBorder`) / `button.foreground` |
 | `accent_text` | `textLink.foreground`, `focusBorder` |
 | `focus_ring` | `focusBorder` |

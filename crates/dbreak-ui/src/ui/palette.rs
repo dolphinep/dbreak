@@ -98,7 +98,9 @@ impl CommandPalette {
                     );
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut self.query)
-                            .hint_text("Type a command, table, column, function or file…")
+                            .hint_text(super::widgets::hint(
+                                "Type a command, table, column, function or file…",
+                            ))
                             .frame(Frame::NONE)
                             .desired_width(f32::INFINITY)
                             .font(egui::TextStyle::Body),

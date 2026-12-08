@@ -187,9 +187,9 @@ impl DBreakApp {
                             let te = ui.add_enabled(
                                 !running,
                                 egui::TextEdit::singleline(&mut st.prompt)
-                                    .hint_text(
+                                    .hint_text(w::hint(
                                         "Edit the selected SQL: e.g. only last week, newest first",
-                                    )
+                                    ))
                                     .desired_width(470.0),
                             );
                             if st.focus {

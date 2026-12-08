@@ -444,11 +444,11 @@ impl DBreakApp {
                         });
                     ui.add(
                         egui::TextEdit::singleline(&mut self.terminal_app)
-                            .hint_text(if cfg!(target_os = "macos") {
+                            .hint_text(w::hint(if cfg!(target_os = "macos") {
                                 "or another app name (Warp, Ghostty…)"
                             } else {
                                 "or a terminal command"
-                            })
+                            }))
                             .desired_width(220.0),
                     );
                 });

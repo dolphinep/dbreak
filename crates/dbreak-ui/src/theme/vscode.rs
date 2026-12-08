@@ -674,6 +674,23 @@ fn map(src: Source, file_stem: &str) -> (Theme, Vec<String>) {
             }
         }
     }
+    // X14: VS Code's own placeholder colour when it reads and stands apart
+    // from the text; else the derivation every theme file without one gets.
+    let derived = super::derive_placeholder(&t.ui, hc);
+    t.ui.placeholder = match src.first(&["input.placeholderForeground"]) {
+        Some(c) if super::placeholder_ok(&t.ui, super::over(c, t.ui.bg), hc) => {
+            super::over(c, t.ui.bg)
+        }
+        Some(c) => {
+            notes.push(format!(
+                "placeholder {} too faint or too close to the text: derived {}",
+                super::color_hex(c),
+                super::color_hex(derived)
+            ));
+            derived
+        }
+        None => derived,
+    };
     for chk in super::contrast_warnings(&t) {
         notes.push(format!(
             "{} is {:.1}:1 (AA wants {})",
@@ -736,6 +753,33 @@ mod tests {
         // The line-number grey misses AA and was lifted.
         assert!(contrast(t.ui.text_faint, t.ui.bg) >= 4.5);
         assert!(notes.iter().any(|n| n.contains("text_faint")), "{notes:?}");
+        // X14: no `input.placeholderForeground` in the fixture → derived.
+        assert_eq!(
+            t.ui.placeholder,
+            crate::theme::derive_placeholder(&t.ui, false)
+        );
+        assert!(crate::theme::placeholder_ok(&t.ui, t.ui.placeholder, false));
+    }
+
+    #[test]
+    fn vscode_placeholder_is_used_when_it_reads() {
+        let theme = |ph: &str| {
+            format!(
+                "{{\"name\": \"P\", \"type\": \"dark\", \"colors\": {{\
+                 \"editor.background\": \"#1E1E1E\", \"editor.foreground\": \"#D4D4D4\", \
+                 \"input.placeholderForeground\": \"{ph}\"}}}}"
+            )
+        };
+        let (t, _) = import(&theme("#8A8A8A"), "p").unwrap();
+        assert_eq!(t.ui.placeholder, c("#8A8A8A"));
+        // Too close to the text: derived instead, with a note.
+        let (t, notes) = import(&theme("#D0D0D0"), "p").unwrap();
+        assert_ne!(t.ui.placeholder, c("#D0D0D0"));
+        assert!(crate::theme::placeholder_ok(&t.ui, t.ui.placeholder, false));
+        assert!(
+            notes.iter().any(|n| n.starts_with("placeholder")),
+            "{notes:?}"
+        );
     }
 
     #[test]

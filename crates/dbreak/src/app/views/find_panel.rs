@@ -474,7 +474,7 @@ impl DBreakApp {
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut self.find.query.text)
                             .id(egui::Id::unique("find_in_files_box"))
-                            .hint_text("Find in files, snippets and schema objects…")
+                            .hint_text(w::hint("Find in files, snippets and schema objects…"))
                             .desired_width(340.0)
                             .font(TextStyle::Monospace),
                     );

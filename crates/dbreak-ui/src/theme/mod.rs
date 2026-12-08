@@ -77,6 +77,12 @@ colors! {
         text = "text",
         text_dim = "text_dim",
         text_faint = "text_faint",
+        /// X14: placeholder (hint) text of empty inputs, drawn in italics.
+        /// Dimmer than `text_faint` so it never reads as a value: ≥ 3.1:1 on
+        /// `bg` / `surface` / `surface2` (4.5:1 in high-contrast themes) and
+        /// at least [`PLACEHOLDER_DL`] lightness away from `text`. Optional
+        /// in theme files: missing, it is derived ([`derive_placeholder`]).
+        placeholder = "placeholder",
         /// Brand accent (mint from the logo): fills.
         accent = "accent",
         /// Text drawn on an accent fill.
@@ -428,6 +434,76 @@ pub fn on_fill(fill: Color32, bg: Color32, text: Color32) -> Color32 {
     }
 }
 
+/// CIE L* lightness (0 ..= 100) of a colour (alpha ignored).
+pub fn lightness(c: Color32) -> f64 {
+    let y = luminance(c);
+    if y > 216.0 / 24_389.0 {
+        116.0 * y.cbrt() - 16.0
+    } else {
+        y * 24_389.0 / 27.0
+    }
+}
+
+/// X14: minimum contrast of `placeholder` on the surfaces inputs sit on.
+pub const PLACEHOLDER_MIN: f64 = 3.1;
+/// The same in high-contrast themes (AA for text).
+pub const PLACEHOLDER_MIN_HC: f64 = 4.5;
+/// Minimum L* distance between `placeholder` and `text`.
+pub const PLACEHOLDER_DL: f64 = 10.0;
+
+/// The surfaces a text input is drawn on (input fill = `bg`, bare inputs
+/// inside toolbar groups = `surface2`, forms on panels = `surface`).
+fn input_grounds(ui: &UiColors) -> [Color32; 3] {
+    [ui.bg, ui.surface, ui.surface2]
+}
+
+/// Whether `c` works as the placeholder colour of `ui`.
+pub fn placeholder_ok(ui: &UiColors, c: Color32, high_contrast: bool) -> bool {
+    let min = if high_contrast {
+        PLACEHOLDER_MIN_HC
+    } else {
+        PLACEHOLDER_MIN
+    };
+    input_grounds(ui).iter().all(|&g| contrast(c, g) >= min)
+        && (lightness(c) - lightness(ui.text)).abs() >= PLACEHOLDER_DL
+}
+
+/// The `placeholder` of a theme file without one: `text_faint` moved toward
+/// `bg` in 2 % steps while it keeps the minimum contrast on every input
+/// surface — the dimmest readable grey, so a hint never looks like a value.
+/// `assets/themes/gen_presets.py` writes the same rule (integer mixing,
+/// identical rounding) into every preset.
+pub fn derive_placeholder(ui: &UiColors, high_contrast: bool) -> Color32 {
+    let min = if high_contrast {
+        PLACEHOLDER_MIN_HC
+    } else {
+        PLACEHOLDER_MIN
+    };
+    let (from, to) = (ui.text_faint, ui.bg);
+    let mix = |k: i32| {
+        let ch = |a: u8, b: u8| {
+            let (a, b) = (i32::from(a), i32::from(b));
+            let v = a * 50 + (b - a) * k;
+            ((2 * v + 50) / 100).clamp(0, 255) as u8
+        };
+        Color32::from_rgb(
+            ch(from.r(), to.r()),
+            ch(from.g(), to.g()),
+            ch(from.b(), to.b()),
+        )
+    };
+    let mut best = Color32::from_rgb(from.r(), from.g(), from.b());
+    for k in 1..=50 {
+        let c = mix(k);
+        if input_grounds(ui).iter().all(|&g| contrast(c, g) >= min) {
+            best = c;
+        } else {
+            break;
+        }
+    }
+    best
+}
+
 /// `top` composited over an opaque `below`.
 pub fn over(top: Color32, below: Color32) -> Color32 {
     if top.a() == 255 {
@@ -474,6 +550,14 @@ pub fn checks(t: &Theme) -> Vec<Check> {
         }
     }
     pairs.push(((Ui, "text"), (Ui, "surface2"), 4.5));
+    let ph = if t.meta.high_contrast {
+        PLACEHOLDER_MIN_HC
+    } else {
+        PLACEHOLDER_MIN
+    };
+    for bg in ["bg", "surface", "surface2"] {
+        pairs.push(((Ui, "placeholder"), (Ui, bg), ph));
+    }
     for fg in ["accent_text", "yolk_text", "danger", "success", "info"] {
         pairs.push(((Ui, fg), (Ui, "bg"), 4.5));
     }
@@ -602,6 +686,10 @@ pub fn parse(
     // from this theme's `danger` (a base's value would follow the base's red).
     if !raw.ui.contains_key("on_danger") {
         t.ui.on_danger = on_fill(t.ui.danger, t.ui.bg, t.ui.text);
+    }
+    // X14: `placeholder` likewise follows this theme's own greys.
+    if !raw.ui.contains_key("placeholder") {
+        t.ui.placeholder = derive_placeholder(&t.ui, t.meta.high_contrast);
     }
     put(Section::Syntax, &raw.syntax, &mut t);
     put(Section::Grid, &raw.grid, &mut t);
@@ -950,6 +1038,66 @@ mod tests {
         let text = "base = \"dbreak-dark\"\n[ui]\non_danger = \"#101010\"\n";
         let (t, _) = parse("own", text, &found).unwrap();
         assert_eq!(t.ui.on_danger, Color32::from_rgb(0x10, 0x10, 0x10));
+    }
+
+    /// X14: every preset names its placeholder, it reads (≥ 3.1:1 on the
+    /// input surfaces, 4.5:1 in high contrast), is visibly away from `text`
+    /// (ΔL*), and equals what the derivation rule gives (the generator and
+    /// the parser agree).
+    #[test]
+    fn every_preset_has_a_readable_distinct_placeholder() {
+        for (id, text) in PRESETS {
+            assert!(
+                text.contains("\nplaceholder = \""),
+                "{id}: no placeholder key"
+            );
+        }
+        for t in builtin() {
+            let ui = &t.ui;
+            assert!(
+                placeholder_ok(ui, ui.placeholder, t.meta.high_contrast),
+                "{}: placeholder {} too faint or too close to text",
+                t.meta.id,
+                color_hex(ui.placeholder)
+            );
+            assert!(contrast(ui.placeholder, ui.bg) >= 3.0, "{}", t.meta.id);
+            assert!(
+                (lightness(ui.placeholder) - lightness(ui.text)).abs() >= PLACEHOLDER_DL,
+                "{}",
+                t.meta.id
+            );
+            assert_ne!(ui.placeholder, ui.text, "{}", t.meta.id);
+            assert_eq!(
+                ui.placeholder,
+                derive_placeholder(ui, t.meta.high_contrast),
+                "{}: generator and parser disagree",
+                t.meta.id
+            );
+        }
+    }
+
+    #[test]
+    fn placeholder_is_derived_when_a_file_has_none() {
+        let found = |b: &str| builtin_by_id(b).cloned();
+        // A pre-X14 user theme (no placeholder key) gets one from its greys.
+        let text = "base = \"dbreak-dark\"\n[ui]\ntext_faint = \"#8A8A8A\"\n";
+        let (t, notes) = parse("old", text, &found).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(t.ui.placeholder, derive_placeholder(&t.ui, false));
+        assert!(placeholder_ok(&t.ui, t.ui.placeholder, false));
+        assert_ne!(
+            t.ui.placeholder,
+            builtin_by_id("dbreak-dark").unwrap().ui.placeholder
+        );
+        // An explicit value wins.
+        let text = "base = \"dbreak-dark\"\n[ui]\nplaceholder = \"#707070\"\n";
+        let (t, _) = parse("own", text, &found).unwrap();
+        assert_eq!(t.ui.placeholder, Color32::from_rgb(0x70, 0x70, 0x70));
+        // A file written by this version still parses in one that has no
+        // `placeholder` role: the key is only an "unknown key" note there,
+        // which is what an older parser does with any key it lacks.
+        let written = to_toml(builtin_by_id("dbreak-dark").unwrap());
+        assert!(written.contains("placeholder = "));
     }
 
     #[test]

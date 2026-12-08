@@ -614,7 +614,7 @@ fn columns_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView) {
                 if ui
                     .add_sized(
                         [100.0, 20.0],
-                        egui::TextEdit::singleline(&mut def).hint_text("no default"),
+                        egui::TextEdit::singleline(&mut def).hint_text(w::hint("no default")),
                     )
                     .changed()
                 {
@@ -711,12 +711,12 @@ fn indexes_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView) {
         let (n, c, u) = &mut v.new_index;
         ui.add(
             egui::TextEdit::singleline(n)
-                .hint_text("name (optional)")
+                .hint_text(w::hint("name (optional)"))
                 .desired_width(150.0),
         );
         ui.add(
             egui::TextEdit::singleline(c)
-                .hint_text("col_a, col_b")
+                .hint_text(w::hint("col_a, col_b"))
                 .desired_width(160.0),
         );
         ui.checkbox(u, "unique");
@@ -788,7 +788,7 @@ fn fks_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView, others: &[Str
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut v.new_fk)
-                .hint_text("customer_id > customers.id")
+                .hint_text(w::hint("customer_id > customers.id"))
                 .desired_width(240.0),
         )
         .on_hover_text(format!("tables here: {}", others.join(", ")));
@@ -855,7 +855,7 @@ fn checks_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView, live: &[(S
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut v.new_check)
-                .hint_text("total >= 0")
+                .hint_text(w::hint("total >= 0"))
                 .desired_width(240.0),
         );
         if ui.small_button(format!("{}  Check", icon::PLUS)).clicked()

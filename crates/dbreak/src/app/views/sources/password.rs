@@ -65,7 +65,7 @@ pub(super) fn password_rows(
                 egui::TextEdit::multiline(&mut e.pw_cmd)
                     .font(TextStyle::Monospace)
                     .desired_rows(2)
-                    .hint_text("aws rds generate-db-auth-token --hostname %HOSTNAME% --port %PORT% --username %USERNAME% --region ap-southeast-1")
+                    .hint_text(w::hint("aws rds generate-db-auth-token --hostname %HOSTNAME% --port %PORT% --username %USERNAME% --region ap-southeast-1"))
                     .desired_width(300.0),
             )
             .on_hover_text(
@@ -129,7 +129,7 @@ pub(super) fn password_rows(
             .add(
                 egui::TextEdit::singleline(&mut e.password)
                     .password(true)
-                    .hint_text(hint)
+                    .hint_text(w::hint(hint))
                     .desired_width(300.0),
             )
             .changed()

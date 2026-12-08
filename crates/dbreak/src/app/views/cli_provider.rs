@@ -313,7 +313,7 @@ impl DBreakApp {
         let changed = ui
             .add(
                 egui::TextEdit::singleline(path)
-                    .hint_text(found)
+                    .hint_text(w::hint(found))
                     .desired_width(f32::INFINITY),
             )
             .lost_focus();

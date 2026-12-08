@@ -329,11 +329,11 @@ impl DBreakApp {
                                     ui.add(
                                         egui::TextEdit::singleline(&mut dlg.opts.null_as)
                                             .desired_width(70.0)
-                                            .hint_text(if *f == Format::Markdown {
+                                            .hint_text(w::hint(if *f == Format::Markdown {
                                                 "NULL"
                                             } else {
                                                 "(empty)"
-                                            }),
+                                            })),
                                     );
                                 }
                                 if !f.is_sql() {

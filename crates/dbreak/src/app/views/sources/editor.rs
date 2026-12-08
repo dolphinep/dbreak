@@ -316,7 +316,9 @@ fn url_row(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
         ui.label(RichText::new(icon::LINK_SIMPLE).color(p.text_faint));
         let r = ui.add(
             egui::TextEdit::singleline(&mut e.url)
-                .hint_text("paste postgres://user:pw@host:5432/db?sslmode=require")
+                .hint_text(w::hint(
+                    "paste postgres://user:pw@host:5432/db?sslmode=require",
+                ))
                 .desired_width(f32::INFINITY),
         );
         if r.changed() {
@@ -363,7 +365,7 @@ fn general_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, errs: &[Fi
             errs,
             Field::Name,
             egui::TextEdit::singleline(&mut e.draft.name)
-                .hint_text("shop-dev")
+                .hint_text(w::hint("shop-dev"))
                 .desired_width(300.0),
         );
         errors_under(ui, p, &e.inline, errs, &[Field::Name]);
@@ -487,7 +489,7 @@ fn database_rows(
                     errs,
                     Field::Database,
                     egui::TextEdit::singleline(&mut e.draft.database)
-                        .hint_text("all databases")
+                        .hint_text(w::hint("all databases"))
                         .desired_width(300.0),
                 );
                 if browse::button(ui, e) {
@@ -541,7 +543,7 @@ fn file_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette, errs: &[Field
             errs,
             Field::Path,
             egui::TextEdit::singleline(&mut e.draft.path)
-                .hint_text(hint)
+                .hint_text(w::hint(hint))
                 .desired_width(300.0),
         );
         if r.changed() {
@@ -633,7 +635,7 @@ fn access_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
     label(ui, p, "Pre-connect");
     ui.add(
         egui::TextEdit::singleline(&mut e.draft.pre_connect)
-            .hint_text("cloud-sql-proxy my-project:region:db --port 5433")
+            .hint_text(w::hint("cloud-sql-proxy my-project:region:db --port 5433"))
             .desired_width(300.0),
     )
     .on_hover_text(

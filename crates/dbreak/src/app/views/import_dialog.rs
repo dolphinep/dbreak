@@ -627,7 +627,7 @@ impl DBreakApp {
                                     .add(
                                         egui::TextEdit::singleline(&mut dlg.csv.null_text)
                                             .desired_width(64.0)
-                                            .hint_text("empty"),
+                                            .hint_text(w::hint("empty")),
                                     )
                                     .changed();
                             });
@@ -676,7 +676,7 @@ impl DBreakApp {
                                         ui.label(RichText::new(".").color(p.text_faint));
                                         ui.add(
                                             egui::TextEdit::singleline(&mut dlg.name)
-                                                .hint_text("table name")
+                                                .hint_text(w::hint("table name"))
                                                 .desired_width(220.0)
                                                 .font(TextStyle::Monospace),
                                         );
