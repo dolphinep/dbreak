@@ -21,6 +21,8 @@ one release at a time.
 - **Connections:** TLS, and SSH tunnels through your system `ssh` (`~/.ssh/config`,
   ProxyJump, agent, hardware keys) or the built-in client (`docs/SSH.md`).
   Test connection reports each stage (tunnel → tcp → auth → read-only session) with timings.
+  The connection editor marks a missing or wrong field in place (host, user, port, SSH
+  settings, a database file that is not there) once you leave it or click Save / Test.
 - **Open data file:** CSV, TSV, Parquet and JSON files become tables you can query
   (and join) in a console, through an in-memory DuckDB (needs a build with
   `--features duckdb`).

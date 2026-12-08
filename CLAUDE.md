@@ -278,6 +278,11 @@ never auto-installed, read-only refused driver-side), `dialect/duckdb.rs`, `data
 never silent); `cargo xtask live [--engine …] [--no-start]`. Test connection = `driver::test_connection_stages`.
 Demos `source-ssh` (→ `x9-source-ssh.png`, nothing connects) and `duckdb-file` (`demo/data/cafe-sales.csv` +
 `cafe-menu.parquet` → `x9-duckdb-file.png`, files only read).
+**X12 (A) inline validation:** `crates/dbreak/src/app/views/sources/validate.rs` (pure apart from an injected `exists`:
+`validate` → `Vec<FieldError { field: Field, msg }>` in form order, `Touch` = shown after leaving an edited field or
+after Save / Test (`SourceEditor::check_all` also focuses the first failing field), `shown`); every editor text field goes
+through `editor::field` + `errors_under`; `built()` returns the first error; `database` is never required.
+Demo `source-errors` (→ `x12-source-errors.png`, nothing saved).
 Cleanup round (7 Dec): demo `find-in-result` (public.menu, filter `id < 40`, Find in page open → `c1-find-in-result.png`,
 read-only; the shot for the centred single-line inputs).
 **X10 agent CLI providers (`docs/ASSISTANT.md` → "Using your subscription via an agent CLI"):** `ProviderKind::AgentCli`
@@ -331,7 +336,7 @@ CI: `.github/workflows/ci.yml` (3 OS, Windows may fail); `release.yml` is a draf
 bars, egui_dock layout (W1b: editor area + tool window, layout migration) + persistence, palette actions) · `crates/dbreak/src/app/views/grid.rs` (data grid incl. the W1b transposed grid, plan view,
 stats) · `crates/dbreak/src/app/views/table.rs` (filter bar, find, pager, banner, cell viewer, record form) ·
 `crates/dbreak/src/app/views/sources/` (data sources: `mod.rs` explorer roots, console binding, prod guard; the connection
-editor window `editor.rs` with its sections `password.rs` / `ssh.rs` / `test.rs`) · `crates/dbreak/src/app/views/results/` (result tabs: `mod.rs` entry
+editor window `editor.rs` with its sections `password.rs` / `ssh.rs` / `test.rs`, X12 inline errors `validate.rs`) · `crates/dbreak/src/app/views/results/` (result tabs: `mod.rs` entry
 `result_view` + glue, `bar.rs` toolbar / status chips / `ResultsBar::at`, `body.rs` per view mode + find + strips, `paging.rs`, `actions.rs` grid actions / export / row count) ·
 `crates/dbreak/src/app/views/console.rs` (console tab: `console_view` = toolbar / editor keys / editor area / panels / completion pass) · `crates/dbreak/src/app/views/files.rs` (consoles as .sql files, Queries panel, snippets, workspace switch) ·
 `crates/dbreak/src/app/views/erd.rs` (ERD dock tab: toolbar, side pane, positions in `<ws>/erd/<source>.json`, export, demos) ·

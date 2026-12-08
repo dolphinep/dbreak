@@ -9,6 +9,28 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+## X12 (8 Dec 2026)
+
+Server-level connect, part A: inline validation in the connection editor.
+
+- The connection editor shows a field's error in place (red border + a short
+  message under it) once you leave the field after editing it, or after the
+  first Save / Save & connect / Test connection click; nothing is red when
+  the window opens.
+- Save and Test connection with errors do nothing but show every error and
+  put the keyboard focus on the first failing field; the buttons stay enabled.
+  Test connection runs the same checks as Save (before X12 it reported a
+  "settings" stage with the first error only).
+- New checks: empty host, empty user, a port outside 1–65535 (was: any
+  number), an SSH port outside 1–65535, a missing key file for the built-in
+  SSH client, a SQLite / DuckDB file that does not exist (`:memory:` and a
+  DuckDB "Create new…" path are fine; that one needs its folder), missing data
+  files of an "Open data file" source (now listed in the editor).
+- The database name is no longer treated as required for PostgreSQL / MySQL
+  (it never was enforced; part B lets an empty database browse the server).
+- Host and user are saved trimmed.
+- Demo `source-errors` → `docs/screenshots/x12-source-errors.png`.
+
 ## Review fixes (8 Dec 2026)
 
 Fixes for rows of `docs/REVIEW-FULL.md` (status column there).

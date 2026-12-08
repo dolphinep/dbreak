@@ -119,7 +119,8 @@ prints the graph with line counts and fails if a rule below is broken.
     submit); `responses.rs` turns worker responses into state.
   * `views/` — one file per window or panel: `console.rs`, `results/`
     (toolbar / body / paging / actions), `grid.rs` / `table.rs`, `sources/`
-    (explorer + the connection editor's sections), `erd.rs` / `design.rs` /
+    (explorer + the connection editor's sections + its pure
+    `validate.rs`), `erd.rs` / `design.rs` /
     `compare.rs`, `history.rs`, `termview.rs`, `assistant.rs`, dialogs, …
     (`#[path]` keeps them direct children of `app`).
   * `shell.rs` (bars, dock layout, palette actions), `menus.rs`, `mcp.rs`,
