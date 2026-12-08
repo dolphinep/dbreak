@@ -1,0 +1,9 @@
+# Checkout with LF everywhere: tests compare fixtures (DBML, JSONL, SQL)
+# byte for byte, and Windows runners would otherwise get CRLF.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary
+*.jpg binary
+*.woff2 binary
+*.ttf binary
