@@ -937,14 +937,18 @@ impl DBreakApp {
 /// from the glyphs on screen (one frame, nothing visible).
 pub(crate) const MAX_TEXTURE_SIDE: usize = 4096;
 
-/// `max_texture_side` for `RawInput`: the GPU's value, capped.
-pub(crate) fn cap_texture_side(reported: Option<usize>) -> usize {
-    reported.map_or(MAX_TEXTURE_SIDE, |m| m.min(MAX_TEXTURE_SIDE))
+/// `max_texture_side` for `RawInput`: the GPU's value, capped. egui-winit
+/// sends the value with the first frame only (`take_egui_input` moves it
+/// out) and egui keeps the last one it got when a frame brings `None`, so
+/// `None` stays `None`: writing the cap every frame would raise a smaller
+/// GPU limit (2048) to 4096 from frame 2 on, and the atlas upload fails.
+pub(crate) fn cap_texture_side(reported: Option<usize>) -> Option<usize> {
+    reported.map(|m| m.min(MAX_TEXTURE_SIDE))
 }
 
 impl eframe::App for DBreakApp {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        raw_input.max_texture_side = Some(cap_texture_side(raw_input.max_texture_side));
+        raw_input.max_texture_side = cap_texture_side(raw_input.max_texture_side);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1307,12 +1311,32 @@ fn save_history(h: &[HistoryEntry]) {
 mod tests {
 
     /// The GPU's limit is capped so the font atlas can never grow to a
-    /// gigabyte; a missing value (web, tests) gets the cap itself.
+    /// gigabyte; a frame without a value (every frame after the first)
+    /// stays without one, so egui keeps the capped value it already has.
     #[test]
     fn texture_side_is_capped() {
-        assert_eq!(cap_texture_side(Some(16384)), 4096);
-        assert_eq!(cap_texture_side(Some(2048)), 2048);
-        assert_eq!(cap_texture_side(None), 4096);
+        assert_eq!(cap_texture_side(Some(16384)), Some(4096));
+        assert_eq!(cap_texture_side(Some(2048)), Some(2048));
+        assert_eq!(cap_texture_side(None), None);
+    }
+
+    /// Through egui: the capped first value is kept on later frames, and a
+    /// GPU limit below the cap is never raised.
+    #[test]
+    fn texture_side_survives_frames_without_a_value() {
+        for (gpu, want) in [(16384, 4096), (2048, 2048)] {
+            let ctx = egui::Context::default();
+            for frame in 0..3 {
+                let mut raw = egui::RawInput {
+                    max_texture_side: (frame == 0).then_some(gpu),
+                    ..Default::default()
+                };
+                raw.max_texture_side = cap_texture_side(raw.max_texture_side);
+                let mut full = ctx.run_ui(raw, |_| {});
+                full.textures_delta.clear();
+                assert_eq!(ctx.input(|i| i.max_texture_side), want, "gpu {gpu}");
+            }
+        }
     }
     use super::*;
 

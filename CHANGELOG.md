@@ -13,8 +13,10 @@ long write-up of each phase with screenshots is in the git history of
 - Memory: a day-long session with canvas zooming grew to 2.5 GB. egui's
   font atlas was allowed to reach the GPU's 16384² texture limit (1 GB on
   the heap and again on the GPU) before resetting. DBreak now caps the
-  texture side at 4096 (`raw_input_hook`), snaps zoomed canvas text to
-  whole points, and downscales image cells larger than the cap.
+  texture side at 4096 (`raw_input_hook`; a smaller GPU limit is kept,
+  and frames that carry no value are left alone so egui keeps the capped
+  one), snaps zoomed canvas text to whole points, and downscales image
+  cells larger than egui's texture limit.
 - Memory: the Output tool window kept every line for the whole session and
   laid out all of them each frame. It now keeps the last 5,000 rows (one
   row per line of an entry), clips an entry to 2,000 characters, and lays
