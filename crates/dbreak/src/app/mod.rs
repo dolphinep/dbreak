@@ -222,7 +222,8 @@ pub struct DBreakApp {
     /// Placement the editor / tool window split was last sized for.
     placement_applied: ResultsPlacement,
     tool_collapse: Option<Option<bool>>,
-    log: Vec<LogLine>,
+    /// Output tool window rows, capped (`push_log`).
+    log: VecDeque<LogLine>,
     show_log: bool,
     autorun: bool,
     /// DBREAK_SCREENSHOT=<path.png>: save a frame once results are in, then quit.
@@ -647,7 +648,7 @@ impl DBreakApp {
             native_title_bar: settings.base.native_title_bar,
             titlebar: titlebar::resolve(&ws_name),
             tool_collapse: None,
-            log: Vec::new(),
+            log: VecDeque::new(),
             show_log: true,
             autorun: crate::env::var_os("AUTORUN").is_some(),
             screenshot_path: crate::env::var("SCREENSHOT"),
@@ -846,11 +847,7 @@ impl DBreakApp {
         if is_error && toast {
             self.toasts.push(ToastKind::Error, clip_error(&text));
         }
-        self.log.push(LogLine {
-            when,
-            text,
-            is_error,
-        });
+        push_log(&mut self.log, when, &text, is_error);
     }
 
     fn notify(&mut self, kind: ToastKind, text: impl Into<String>) {
@@ -875,20 +872,37 @@ impl DBreakApp {
                         }
                     });
                 });
+                // One row per line: only the visible rows are laid out.
+                let row_h = ui
+                    .text_style_height(&TextStyle::Monospace)
+                    .max(ui.text_style_height(&TextStyle::Body));
+                let log = &self.log;
                 egui::ScrollArea::vertical()
                     .stick_to_bottom(true)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for line in &self.log {
+                    .show_rows(ui, row_h, log.len(), |ui, rows| {
+                        for line in log.range(rows) {
                             ui.horizontal(|ui| {
+                                ui.set_height(row_h);
+                                // Continuation rows keep the columns aligned.
+                                let when = if line.when.is_empty() {
+                                    "        "
+                                } else {
+                                    line.when.as_str()
+                                };
                                 ui.label(
-                                    RichText::new(&line.when)
+                                    RichText::new(when)
                                         .monospace()
                                         .size(FS_SMALL)
                                         .color(p.text_faint),
                                 );
                                 if line.is_error {
-                                    ui.label(RichText::new(icon::WARNING_CIRCLE).color(p.danger));
+                                    let mark = if line.when.is_empty() {
+                                        Color32::TRANSPARENT
+                                    } else {
+                                        p.danger
+                                    };
+                                    ui.label(RichText::new(icon::WARNING_CIRCLE).color(mark));
                                     ui.label(RichText::new(&line.text).monospace().color(p.danger));
                                 } else {
                                     ui.label(

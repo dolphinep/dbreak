@@ -15,6 +15,10 @@ long write-up of each phase with screenshots is in the git history of
   the heap and again on the GPU) before resetting. DBreak now caps the
   texture side at 4096 (`raw_input_hook`), snaps zoomed canvas text to
   whole points, and downscales image cells larger than the cap.
+- Memory: the Output tool window kept every line for the whole session and
+  laid out all of them each frame. It now keeps the last 5,000 rows (one
+  row per line of an entry), clips an entry to 2,000 characters, and lays
+  out only the visible rows.
 
 ## X14 (9 Dec 2026)
 

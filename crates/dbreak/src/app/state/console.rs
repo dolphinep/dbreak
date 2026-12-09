@@ -4,9 +4,49 @@
 use super::*;
 
 pub(super) struct LogLine {
+    /// Empty on the continuation rows of a multi-line entry.
     pub(super) when: String,
+    /// One display row (no newline).
     pub(super) text: String,
     pub(super) is_error: bool,
+}
+
+/// Output tool window: rows kept (the oldest go first).
+pub(super) const LOG_MAX_LINES: usize = 5_000;
+/// Output tool window: characters kept of one entry.
+pub(super) const LOG_MAX_CHARS: usize = 2_000;
+
+/// Append an Output entry: clipped to [`LOG_MAX_CHARS`] (with "…"), split
+/// into one row per line so the panel can lay out only the visible rows,
+/// and the log trimmed to [`LOG_MAX_LINES`] rows.
+pub(super) fn push_log(log: &mut VecDeque<LogLine>, when: String, text: &str, is_error: bool) {
+    let clipped;
+    let text = match text.char_indices().nth(LOG_MAX_CHARS) {
+        Some((cut, _)) => {
+            clipped = format!("{}…", &text[..cut]);
+            clipped.as_str()
+        }
+        None => text,
+    };
+    let mut when = Some(when);
+    for row in text.lines() {
+        log.push_back(LogLine {
+            when: when.take().unwrap_or_default(),
+            text: row.to_owned(),
+            is_error,
+        });
+    }
+    if let Some(when) = when {
+        // An empty entry still gets its row.
+        log.push_back(LogLine {
+            when,
+            text: String::new(),
+            is_error,
+        });
+    }
+    while log.len() > LOG_MAX_LINES {
+        log.pop_front();
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -135,4 +175,36 @@ impl Console {
 pub(super) struct GuardBlock {
     pub(super) statements: Vec<sql::Statement>,
     pub(super) message: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_log_is_capped_and_lines_are_clipped() {
+        let mut log = VecDeque::new();
+        for i in 0..6_000 {
+            push_log(&mut log, "12:00:00".into(), &format!("line {i}"), false);
+        }
+        assert_eq!(log.len(), LOG_MAX_LINES);
+        assert_eq!(log.front().unwrap().text, "line 1000");
+        assert_eq!(log.back().unwrap().text, "line 5999");
+
+        let mut log = VecDeque::new();
+        push_log(&mut log, "t".into(), &"é".repeat(10_000), true);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].text.chars().count(), LOG_MAX_CHARS + 1);
+        assert!(log[0].text.ends_with('…'));
+
+        // A multi-line entry is one row per line; only the first has a time.
+        let mut log = VecDeque::new();
+        push_log(&mut log, "t".into(), "a\nb\nc", true);
+        push_log(&mut log, "u".into(), "", false);
+        let rows: Vec<_> = log
+            .iter()
+            .map(|l| (l.when.as_str(), l.text.as_str()))
+            .collect();
+        assert_eq!(rows, [("t", "a"), ("", "b"), ("", "c"), ("u", "")]);
+    }
 }
