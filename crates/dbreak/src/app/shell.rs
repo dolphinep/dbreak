@@ -2773,7 +2773,7 @@ mod tests {
             type_name: "text".into(),
             kind: TypeKind::Text,
         };
-        let t = ResultTab {
+        let mut t = ResultTab {
             uid,
             page: Some(Page {
                 columns: vec![col("a"), col("b")],
@@ -2787,8 +2787,16 @@ mod tests {
         };
         TextEditState::default().store(ctx, table::where_input_id(uid));
         TextEditState::default().store(ctx, grid::filter_cell_id(uid, 1));
-        let scroll = egui::Id::unique(("test_scroll", uid));
-        egui::containers::scroll_area::State::default().store(ctx, scroll);
+        // The Record view's scroll area, drawn the way the view draws it
+        // (the id egui gives it is not the salt's persistent id).
+        let mut scroll = None;
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let out = t.scroll_area(ui, ("record_view", uid), |ui, _| ui.label("x"));
+            scroll = Some(out.id);
+        });
+        full.textures_delta.clear();
+        let scroll = scroll.expect("drawn");
+        assert!(egui::containers::scroll_area::State::load(ctx, scroll).is_some());
         (t, scroll)
     }
 
@@ -2813,8 +2821,7 @@ mod tests {
             .tables
             .insert("shop.orders".into(), prefs.clone());
 
-        let (mut t, scroll) = result_with_state(&ctx, 9_001);
-        t.egui.scroll(scroll);
+        let (t, scroll) = result_with_state(&ctx, 9_001);
         app.grid_prefs.tables.insert(t.prefs_key(), prefs.clone());
         assert_eq!(t.prefs_key(), "result:9001");
         app.consoles[0].tabs.push(t);
@@ -2827,8 +2834,7 @@ mod tests {
         // A closed console takes its results' state along.
         app.new_console(&ctx);
         let ci = app.consoles.len() - 1;
-        let (mut t, scroll) = result_with_state(&ctx, 9_002);
-        t.egui.scroll(scroll);
+        let (t, scroll) = result_with_state(&ctx, 9_002);
         app.grid_prefs.tables.insert(t.prefs_key(), prefs);
         app.consoles[ci].tabs.push(t);
         // The console's own editor / Results strip scroll state.

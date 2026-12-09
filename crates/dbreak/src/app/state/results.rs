@@ -284,10 +284,23 @@ pub(super) struct ResultTab {
 }
 
 impl ResultTab {
-    /// Remember the id a scroll area drawn in `ui` with `salt` gets, so
-    /// closing the result can drop its state.
-    pub(super) fn note_scroll(&mut self, ui: &egui::Ui, salt: impl egui::AsIdSalt) {
-        self.egui.scroll(ui.make_persistent_id(salt));
+    /// A vertical scroll area (no auto-shrink) salted with `salt`, whose
+    /// id is noted so closing the result drops its state. The id is taken
+    /// from the scroll area's output: egui salts it once more
+    /// (`scope.with(IdSalt::new(salt))`), so `make_persistent_id(salt)`
+    /// would name another id.
+    pub(super) fn scroll_area<R>(
+        &mut self,
+        ui: &mut egui::Ui,
+        salt: impl egui::AsIdSalt,
+        add: impl FnOnce(&mut egui::Ui, &mut Self) -> R,
+    ) -> egui::scroll_area::ScrollAreaOutput<R> {
+        let out = egui::ScrollArea::vertical()
+            .id_salt(salt)
+            .auto_shrink([false, false])
+            .show(ui, |ui| add(ui, self));
+        self.egui.scroll(out.id);
+        out
     }
 
     /// X1: chip `i` was typed in the filter row (shown in its cell, not in
