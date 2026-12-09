@@ -905,7 +905,24 @@ impl DBreakApp {
     }
 }
 
+/// Largest texture side DBreak lets egui use. eframe reports the GPU limit
+/// (16384 on Apple Silicon) and egui's font atlas may grow to that square
+/// before it resets: 16384² RGBA is 1 GB on the heap and again on the GPU.
+/// Zooming a canvas rasterises its glyphs at every size, so a day-long
+/// session reached 2.5 GB. At 4096 the atlas resets at 64 MB and is rebuilt
+/// from the glyphs on screen (one frame, nothing visible).
+pub(crate) const MAX_TEXTURE_SIDE: usize = 4096;
+
+/// `max_texture_side` for `RawInput`: the GPU's value, capped.
+pub(crate) fn cap_texture_side(reported: Option<usize>) -> usize {
+    reported.map_or(MAX_TEXTURE_SIDE, |m| m.min(MAX_TEXTURE_SIDE))
+}
+
 impl eframe::App for DBreakApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        raw_input.max_texture_side = Some(cap_texture_side(raw_input.max_texture_side));
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let first_frame = !self.drew_once;
         if first_frame {
@@ -1264,6 +1281,15 @@ fn save_history(h: &[HistoryEntry]) {
 
 #[cfg(test)]
 mod tests {
+
+    /// The GPU's limit is capped so the font atlas can never grow to a
+    /// gigabyte; a missing value (web, tests) gets the cap itself.
+    #[test]
+    fn texture_side_is_capped() {
+        assert_eq!(cap_texture_side(Some(16384)), 4096);
+        assert_eq!(cap_texture_side(Some(2048)), 2048);
+        assert_eq!(cap_texture_side(None), 4096);
+    }
     use super::*;
 
     #[test]

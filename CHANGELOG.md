@@ -9,6 +9,13 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### Fixed
+- Memory: a day-long session with canvas zooming grew to 2.5 GB. egui's
+  font atlas was allowed to reach the GPU's 16384² texture limit (1 GB on
+  the heap and again on the GPU) before resetting. DBreak now caps the
+  texture side at 4096 (`raw_input_hook`), snaps zoomed canvas text to
+  whole points, and downscales image cells larger than the cap.
+
 ## X14 (9 Dec 2026)
 
 Placeholders that look like placeholders, and pickers instead of free text.

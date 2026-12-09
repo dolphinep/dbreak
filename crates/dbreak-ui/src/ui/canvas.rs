@@ -23,6 +23,14 @@ use crate::ui::widgets::icon;
 pub const MIN_ZOOM: f32 = 0.1;
 pub const MAX_ZOOM: f32 = 4.0;
 
+/// Font size for text drawn at canvas zoom `z`, snapped to whole points.
+/// egui rasterises a glyph set per distinct pixel size and a pinch zoom
+/// passes through hundreds of sizes; snapping keeps the font atlas small
+/// (see `MAX_TEXTURE_SIDE` in the app) and the step is not visible.
+pub fn zoom_pt(pt: f32, z: f32) -> f32 {
+    (pt * z).round().max(1.0)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Mode {
     #[default]
@@ -712,7 +720,7 @@ impl Canvas {
                         h.left_center() + vec2(10.0 * z, 0.0),
                         Align2::LEFT_CENTER,
                         &g.label,
-                        FontId::new((13.0 * z).max(10.0), semibold()),
+                        FontId::new(zoom_pt(13.0, z).max(10.0), semibold()),
                         mix_text(c, p),
                     );
             }
@@ -788,12 +796,12 @@ impl Canvas {
                 hr.left_center() + vec2(geom::PAD_X * z, 0.0),
                 Align2::LEFT_CENTER,
                 title,
-                FontId::new(13.0 * z, semibold()),
+                FontId::new(zoom_pt(13.0, z), semibold()),
                 title_col,
             );
             let font = match n.kind {
-                NodeKind::Note => FontId::proportional(12.5 * z),
-                NodeKind::Enum => FontId::monospace(12.0 * z),
+                NodeKind::Note => FontId::proportional(zoom_pt(12.5, z)),
+                NodeKind::Enum => FontId::monospace(zoom_pt(12.0, z)),
             };
             for (k, line) in n.lines.iter().enumerate() {
                 clip.text(
@@ -1000,7 +1008,7 @@ impl Canvas {
                 sr.left_top() + vec2(geom::PAD_X * z, 14.0 * z),
                 Align2::LEFT_CENTER,
                 format!("{name}  (dropped)"),
-                FontId::proportional((12.5 * z).max(10.0)),
+                FontId::proportional(zoom_pt(12.5, z).max(10.0)),
                 c,
             );
         }
@@ -1072,12 +1080,12 @@ impl Canvas {
                 // never under 11 px.
                 let g = painter.layout_no_wrap(
                     t.name.clone(),
-                    FontId::new((15.0 * z).max(12.0), semibold()),
+                    FontId::new(zoom_pt(15.0, z).max(12.0), semibold()),
                     fade(p.text),
                 );
                 let sub = painter.layout_no_wrap(
                     format!("{} columns", t.columns.len()),
-                    FontId::proportional((11.0 * z).max(10.0)),
+                    FontId::proportional(zoom_pt(11.0, z).max(10.0)),
                     fade(p.text_dim),
                 );
                 let h = g.size().y + sub.size().y + 2.0;
@@ -1109,8 +1117,11 @@ impl Canvas {
                 && z > 0.3
             {
                 let label = geom::rows_label(n);
-                let g =
-                    painter.layout_no_wrap(label, FontId::proportional(10.5 * z), fade(p.text_dim));
+                let g = painter.layout_no_wrap(
+                    label,
+                    FontId::proportional(zoom_pt(10.5, z)),
+                    fade(p.text_dim),
+                );
                 let w = g.size().x + 10.0 * z;
                 let b = Rect::from_min_size(
                     pos2(
@@ -1161,7 +1172,7 @@ impl Canvas {
                         row.left_center() + vec2(geom::PAD_X * z, 0.0),
                         Align2::LEFT_CENTER,
                         g,
-                        FontId::proportional(12.0 * z),
+                        FontId::proportional(zoom_pt(12.0, z)),
                         fade(gc),
                     );
                 }
@@ -1169,7 +1180,7 @@ impl Canvas {
                     row.left_center() + vec2((geom::PAD_X + 20.0) * z, 0.0),
                     Align2::LEFT_CENTER,
                     &c.name,
-                    FontId::proportional(12.5 * z),
+                    FontId::proportional(zoom_pt(12.5, z)),
                     fade(if c.pk || c.fk.is_some() {
                         p.text
                     } else {
@@ -1180,7 +1191,7 @@ impl Canvas {
                     row.right_center() - vec2(geom::PAD_X * z, 0.0),
                     Align2::RIGHT_CENTER,
                     geom::short_type(&c.data_type),
-                    FontId::new(11.0 * z, FontFamily::Monospace),
+                    FontId::new(zoom_pt(11.0, z), FontFamily::Monospace),
                     fade(p.text_faint),
                 );
             }
@@ -1318,7 +1329,7 @@ impl Canvas {
                     c + vec2(0.0, rad + 4.0),
                     Align2::CENTER_TOP,
                     &t.name,
-                    FontId::proportional((12.0 * z).max(10.0)),
+                    FontId::proportional(zoom_pt(12.0, z).max(10.0)),
                     fade(p.text),
                 );
             }
@@ -1447,4 +1458,20 @@ fn row_at(m: &Model, rects: &[Rect], shown: Shown, q: Pos2) -> Option<(usize, us
 /// A label colour from a user colour that still reads on the canvas.
 fn mix_text(c: Color32, p: &Palette) -> Color32 {
     crate::erd::extras::mix(c, p.text, 0.35)
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    use super::zoom_pt;
+
+    /// Whole points only, never below 1: a pinch zoom yields a few dozen
+    /// glyph sizes instead of hundreds.
+    #[test]
+    fn zoomed_font_sizes_snap_to_whole_points() {
+        assert_eq!(zoom_pt(13.0, 1.0), 13.0);
+        assert_eq!(zoom_pt(13.0, 1.03), 13.0);
+        assert_eq!(zoom_pt(13.0, 1.04), 14.0);
+        assert_eq!(zoom_pt(13.0, 0.1), 1.0);
+        assert_eq!(zoom_pt(12.5, 4.0), 50.0);
+    }
 }

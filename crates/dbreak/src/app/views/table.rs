@@ -1506,6 +1506,14 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
                         v.texture = Some(
                             image::load_from_memory(&v.bytes)
                                 .map(|img| {
+                                    // Over egui's texture limit: show a
+                                    // downscaled copy (MAX_TEXTURE_SIDE).
+                                    let max = MAX_TEXTURE_SIDE as u32;
+                                    let img = if img.width() > max || img.height() > max {
+                                        img.thumbnail(max, max)
+                                    } else {
+                                        img
+                                    };
                                     let img = img.into_rgba8();
                                     let (w, h) = img.dimensions();
                                     let ci = egui::ColorImage::from_rgba_unmultiplied(
