@@ -40,6 +40,9 @@ pub fn clip_for_model(text: &str) -> String {
     }
 }
 
+/// Rows a tool card keeps for the user (MCP tools and agent CLIs alike).
+pub const CARD_ROWS: usize = 50;
+
 /// Rows shown to the user in a tool card.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ShownRows {

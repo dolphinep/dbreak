@@ -415,8 +415,11 @@ pub fn output_from_text(name: &str, text: &str, is_error: bool) -> ToolOutput {
                     .collect()
             })
             .unwrap_or_default(),
+        // The card keeps the first rows, like the MCP path; the summary
+        // still counts them all.
         rows: rows
             .iter()
+            .take(super::agent::CARD_ROWS)
             .map(|r| {
                 r.as_array()
                     .map(|cells| {
@@ -433,12 +436,9 @@ pub fn output_from_text(name: &str, text: &str, is_error: bool) -> ToolOutput {
             })
             .collect(),
     });
-    let summary = if let Some(s) = &shown {
-        format!(
-            "{} row{}",
-            s.rows.len(),
-            if s.rows.len() == 1 { "" } else { "s" }
-        )
+    let total = v["rows"].as_array().map_or(0, Vec::len);
+    let summary = if shown.is_some() {
+        format!("{total} row{}", if total == 1 { "" } else { "s" })
     } else if withheld {
         "rows withheld (privacy)".to_owned()
     } else if let (Some(n), Some(cols)) = (v["name"].as_str(), v["columns"].as_array()) {

@@ -199,6 +199,18 @@ fn withheld_rows_summary() {
     assert!(e.is_error);
 }
 
+#[test]
+fn cli_cards_keep_fifty_rows_like_the_mcp_path() {
+    let rows: Vec<Value> = (0..60).map(|i| json!([i])).collect();
+    let text = json!({"columns": [{"name": "id"}], "rows": rows}).to_string();
+    let o = output_from_text("run_query", &text, false);
+    assert_eq!(
+        o.shown.as_ref().map(|s| s.rows.len()),
+        Some(crate::ai::agent::CARD_ROWS)
+    );
+    assert_eq!(o.summary, "60 rows");
+}
+
 fn endpoint() -> McpEndpoint {
     McpEndpoint {
         url: "http://127.0.0.1:41234/mcp".into(),

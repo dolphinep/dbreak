@@ -24,6 +24,12 @@ long write-up of each phase with screenshots is in the git history of
   tab (its DBML pane) or the cell viewer now drops that editor's state, and
   an editor whose text grows past 200 KB keeps 10 undo points instead of
   100 (⌘Z still goes back to the text before it grew).
+- Memory: the Assistant chat kept every message and tool card for the
+  session and sent the whole history with each question. It now keeps the
+  last 40 messages, tool cards older than the last 5 replies keep only
+  their one-line summary (rows and long tool output dropped), a question
+  sends the last 20 messages, and an agent CLI's tool card keeps 50 rows
+  like the MCP path (the summary still counts them all).
 
 ## X14 (9 Dec 2026)
 

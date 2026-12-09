@@ -470,7 +470,7 @@ pub fn schema_text(source: &str, tables: &[TableInfo]) -> String {
 }
 
 /// Rows a tool card shows the user (in-app agent).
-pub const CARD_ROWS: usize = 50;
+pub const CARD_ROWS: usize = crate::ai::agent::CARD_ROWS;
 
 /// A tool result: the text the caller gets, a one-line summary, and the
 /// rows (for the in-app tool card).

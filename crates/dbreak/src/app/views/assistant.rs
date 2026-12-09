@@ -99,6 +99,67 @@ pub(super) struct Assistant {
     pub cli: cli_provider::CliUi,
 }
 
+/// Messages the chat keeps (the oldest go first).
+const MAX_MESSAGES: usize = 40;
+/// Messages sent to the model with a question (the most recent ones).
+const SENT_MESSAGES: usize = 20;
+/// Replies whose tool cards keep their rows and full output; older cards
+/// keep their one-line summary.
+const FULL_CARD_REPLIES: usize = 5;
+/// An older card's `for_model` text is kept when this short (errors,
+/// a proposal id).
+const KEPT_TOOL_TEXT: usize = 512;
+
+impl Assistant {
+    /// Push a message and trim the chat: at most [`MAX_MESSAGES`], and tool
+    /// cards older than the last [`FULL_CARD_REPLIES`] replies lose their
+    /// rows and long output.
+    pub(super) fn push(&mut self, m: Msg) {
+        self.messages.push(m);
+        if self.messages.len() > MAX_MESSAGES {
+            let drop = self.messages.len() - MAX_MESSAGES;
+            self.messages.drain(..drop);
+        }
+        let mut replies = 0;
+        for m in self.messages.iter_mut().rev() {
+            if m.role != Role::Assistant {
+                continue;
+            }
+            replies += 1;
+            if replies <= FULL_CARD_REPLIES {
+                continue;
+            }
+            for c in &mut m.tools {
+                if let Some(o) = &mut c.out {
+                    o.shown = None;
+                    if o.for_model.len() > KEPT_TOOL_TEXT {
+                        o.for_model = String::new();
+                    }
+                }
+            }
+        }
+    }
+
+    /// The turns sent with a question: the last [`SENT_MESSAGES`] usable
+    /// messages, starting with a user turn.
+    fn turns(&self) -> Vec<Turn> {
+        let usable: Vec<&Msg> = self
+            .messages
+            .iter()
+            .filter(|m| m.error.is_none() && !m.text.is_empty())
+            .collect();
+        let recent = &usable[usable.len().saturating_sub(SENT_MESSAGES)..];
+        recent
+            .iter()
+            .skip_while(|m| m.role != Role::User)
+            .map(|m| Turn {
+                role: m.role,
+                text: m.text.clone(),
+            })
+            .collect()
+    }
+}
+
 /// Quick questions from elsewhere in the app.
 #[derive(Clone, Debug)]
 pub(super) enum Ask {
@@ -366,9 +427,7 @@ impl DBreakApp {
 
     /// Send a question about result `uid` (its reply's chart applies there).
     pub(super) fn ai_send_about(&mut self, prompt: String, shown: String, uid: u64) {
-        let before = self.assistant.messages.len();
-        self.ai_send_as(prompt, Some(shown));
-        if self.assistant.messages.len() > before
+        if self.ai_send_as(prompt, Some(shown))
             && let Some(m) = self.assistant.messages.last_mut()
         {
             m.about = Some(uid);
@@ -376,27 +435,19 @@ impl DBreakApp {
     }
 
     /// Send `prompt`, showing `shown` in the chat instead (quick asks).
-    pub(super) fn ai_send_as(&mut self, prompt: String, shown: Option<String>) {
+    /// False when nothing was sent (empty, or a reply still running).
+    pub(super) fn ai_send_as(&mut self, prompt: String, shown: Option<String>) -> bool {
         let prompt = prompt.trim().to_owned();
         if prompt.is_empty() || self.assistant.job.is_some() {
-            return;
+            return false;
         }
         self.show_assistant = true;
         self.focus_assistant = true;
         let mut m = Msg::user(prompt);
         m.shown = shown;
-        self.assistant.messages.push(m);
+        self.assistant.push(m);
         let (system, built) = self.ai_context();
-        let turns: Vec<Turn> = self
-            .assistant
-            .messages
-            .iter()
-            .filter(|m| m.error.is_none() && !m.text.is_empty())
-            .map(|m| Turn {
-                role: m.role,
-                text: m.text.clone(),
-            })
-            .collect();
+        let turns = self.assistant.turns();
         // X10: an agent CLI runs its own loop with DBreak's tools over a
         // per-run MCP server; DBreak's loop is not used for it.
         let cli_run = self.ai_cli_run();
@@ -496,7 +547,8 @@ impl DBreakApp {
                 reply.error = Some(e);
             }
         }
-        self.assistant.messages.push(reply);
+        self.assistant.push(reply);
+        true
     }
 
     /// Collect streamed events (every frame).
@@ -1740,6 +1792,61 @@ fn tool_card(ui: &mut egui::Ui, c: &ToolCard) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reply_with_card(n: usize) -> Msg {
+        let mut m = Msg::user(format!("reply {n}"));
+        m.role = Role::Assistant;
+        m.tools.push(ToolCard {
+            id: format!("t{n}"),
+            name: "run_query".into(),
+            input: serde_json::Value::Null,
+            at: 0,
+            ms: Some(1),
+            out: Some(ai::agent::ToolOutput {
+                for_model: "x".repeat(10_000),
+                summary: "50 rows".into(),
+                shown: Some(ai::agent::ShownRows {
+                    columns: vec!["id".into()],
+                    rows: vec![vec![Some("1".into())]; 50],
+                }),
+                ..Default::default()
+            }),
+            open: false,
+        });
+        m
+    }
+
+    #[test]
+    fn the_chat_keeps_forty_messages_and_strips_old_cards() {
+        let mut a = Assistant::default();
+        for i in 0..25 {
+            a.push(Msg::user(format!("question {i}")));
+            a.push(reply_with_card(i));
+        }
+        assert_eq!(a.messages.len(), MAX_MESSAGES);
+        assert_eq!(a.messages[0].text, "question 5");
+        let full: Vec<bool> = a
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::Assistant)
+            .map(|m| m.tools[0].out.as_ref().unwrap().shown.is_some())
+            .collect();
+        assert_eq!(full.iter().filter(|f| **f).count(), FULL_CARD_REPLIES);
+        assert!(full[full.len() - FULL_CARD_REPLIES..].iter().all(|f| *f));
+        let old = a.messages[1].tools[0].out.as_ref().unwrap();
+        assert!(old.for_model.is_empty());
+        assert_eq!(old.summary, "50 rows");
+
+        // Only the recent turns go to the model, starting with a question.
+        let turns = a.turns();
+        assert_eq!(turns.len(), SENT_MESSAGES);
+        assert_eq!(turns[0].role, Role::User);
+        assert_eq!(turns.last().unwrap().text, "reply 24");
+        a.push(Msg::user("one more".into()));
+        let turns = a.turns();
+        assert_eq!(turns.len(), SENT_MESSAGES - 1);
+        assert_eq!(turns[0].role, Role::User);
+    }
 
     #[test]
     fn run_is_blocked_only_for_writes_on_guarded_sources() {
