@@ -564,6 +564,7 @@ impl DBreakApp {
             let s = self.sources.remove(ci);
             s.db.send(Request::Disconnect);
             self.assistant.forget_ro_db(&s.ds.id);
+            self.values.forget_source(&s.ds.id);
             if self.active_source == s.ds.id {
                 self.active_source = parent.to_owned();
             }
@@ -1034,6 +1035,7 @@ impl DBreakApp {
         self.sources[si].connecting = false;
         // The Assistant's read-only session goes with the connection.
         self.assistant.forget_ro_db(&id);
+        self.values.forget_source(&id);
         // X12: a server source takes its databases with it.
         for ci in self.children_of(&id) {
             self.disconnect_source(ci);
@@ -1671,6 +1673,7 @@ impl DBreakApp {
             let s = self.sources.remove(si);
             s.db.send(Request::Disconnect);
             self.assistant.forget_ro_db(&id);
+            self.values.forget_source(&id);
             for ci in 0..self.consoles.len() {
                 if self.consoles[ci].source == id {
                     self.bind_console(ci, &parent);
@@ -1689,6 +1692,7 @@ impl DBreakApp {
         let s = self.sources.remove(si);
         s.db.send(Request::Disconnect);
         self.assistant.forget_ro_db(&s.ds.id);
+        self.values.forget_source(&s.ds.id);
         // X6b: only keychain sources have an entry to delete.
         if s.ds.password_mode.is_keychain() {
             self.secrets.delete(&s.ds.id);

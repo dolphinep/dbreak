@@ -69,6 +69,14 @@ long write-up of each phase with screenshots is in the git history of
   widgets use (`app::egui_gc::Ids`) and drop that state when they close.
   Left behind by egui's public API: the area of a popup that was opened
   (no remove) and `Grid` layout state (private type, temporary).
+- Memory: the value-suggestion caches only grew. Common values per column
+  now keep at most 500 columns (the first fetched go first, fetched again
+  when needed) and a source's cached values and distinct-value lists go
+  when it disconnects or is deleted; expired distinct-value lists (5 min)
+  are dropped when a new one arrives instead of only being skipped on
+  read. A console closed before its common-values query answered no
+  longer leaves that column marked "being fetched" (it was then never
+  fetched again).
 
 ## X14 (9 Dec 2026)
 

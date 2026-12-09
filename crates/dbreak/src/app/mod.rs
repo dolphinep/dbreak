@@ -813,6 +813,8 @@ impl DBreakApp {
             self.forget_result_state(t);
         }
         closed.egui.drop_state(&self.ctx);
+        // Its unanswered common-values queries: free those columns.
+        self.values.forget_pending(closed.aux.values());
         if self.active >= self.consoles.len() {
             self.active = self.consoles.len() - 1;
         }

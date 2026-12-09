@@ -16,6 +16,14 @@ pub(super) struct TermState {
     pub(super) last_size: Option<(u16, u16)>,
 }
 
+/// A column whose common values are cached: (source id, schema, table,
+/// column).
+pub(super) type ValueKey = (String, String, String, String);
+
+/// Columns whose common values are kept at most (the first fetched go
+/// first; a column dropped is fetched again when needed).
+pub(super) const MAX_TOP_VALUES: usize = 500;
+
 /// X1 / X6: value caches behind the completion popups.
 #[derive(Default)]
 pub(super) struct ValueCache {
@@ -23,13 +31,63 @@ pub(super) struct ValueCache {
     pub(super) recent: Vec<String>,
     /// X1: common values per (source, schema, table, column) for value
     /// suggestions, the ones being fetched, and a counter bumped on arrival.
-    pub(super) cache: HashMap<(String, String, String, String), Vec<String>>,
+    /// Write through [`Self::insert_top`].
+    pub(super) cache: HashMap<ValueKey, Vec<String>>,
+    /// `cache` keys in the order they were fetched (eviction).
+    cache_order: VecDeque<ValueKey>,
     /// X6: Load distinct values results by source id + query: (time, rows).
+    /// Write through [`Self::insert_distinct`].
     pub(super) distinct: HashMap<String, DistinctEntry>,
-    pub(super) pending: HashSet<(String, String, String, String)>,
+    pub(super) pending: HashSet<ValueKey>,
     pub(super) generation: u64,
     /// `generation` the open popups were built with.
     pub(super) generation_seen: u64,
+}
+
+impl ValueCache {
+    /// The common values of `key` arrived (an empty list on failure).
+    pub(super) fn insert_top(&mut self, key: ValueKey, values: Vec<String>) {
+        self.pending.remove(&key);
+        if self.cache.insert(key.clone(), values).is_none() {
+            self.cache_order.push_back(key);
+        }
+        while self.cache.len() > MAX_TOP_VALUES {
+            let Some(old) = self.cache_order.pop_front() else {
+                break;
+            };
+            self.cache.remove(&old);
+        }
+        self.generation += 1;
+    }
+
+    /// A Load distinct values answer; expired entries go at the same time
+    /// (they are never shown again).
+    pub(super) fn insert_distinct(&mut self, key: String, entry: DistinctEntry) {
+        self.distinct
+            .retain(|_, (at, _)| at.elapsed().as_secs_f64() < DISTINCT_TTL);
+        self.distinct.insert(key, entry);
+    }
+
+    /// Drop what is cached for source `id` (it disconnected or went).
+    pub(super) fn forget_source(&mut self, id: &str) {
+        self.cache.retain(|k, _| k.0 != id);
+        self.cache_order.retain(|k| k.0 != id);
+        let prefix = format!("{id}\u{1f}");
+        self.distinct.retain(|k, _| !k.starts_with(&prefix));
+    }
+
+    /// A console closed with these side queries unanswered: their columns
+    /// are no longer being fetched (else they never would be again).
+    pub(super) fn forget_pending<'a>(
+        &mut self,
+        asked: impl IntoIterator<Item = &'a navigate::Aux>,
+    ) {
+        for a in asked {
+            if let navigate::Aux::TopValues { key } = a {
+                self.pending.remove(key);
+            }
+        }
+    }
 }
 
 /// Statement history, favorites and the ⌘E popup.
@@ -92,4 +150,81 @@ pub(super) struct Dialogs {
     pub(super) describe_win: Option<describe::DescribeWin>,
     /// W4b: the Related rows popover.
     pub(super) related: Option<navigate::RelatedPopup>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn key(source: &str, col: usize) -> ValueKey {
+        (
+            source.into(),
+            "shop".into(),
+            "orders".into(),
+            format!("c{col}"),
+        )
+    }
+
+    #[test]
+    fn common_values_are_capped_and_dropped_per_source() {
+        let mut v = ValueCache::default();
+        v.pending.insert(key("a", 0));
+        for i in 0..MAX_TOP_VALUES + 10 {
+            v.insert_top(key("a", i), vec!["x".into()]);
+        }
+        assert!(v.pending.is_empty());
+        assert_eq!(v.cache.len(), MAX_TOP_VALUES);
+        assert_eq!(v.cache_order.len(), MAX_TOP_VALUES);
+        assert!(
+            !v.cache.contains_key(&key("a", 9)),
+            "first fetched go first"
+        );
+        assert!(v.cache.contains_key(&key("a", 10)));
+        assert_eq!(v.generation, (MAX_TOP_VALUES + 10) as u64);
+        // Fetched again: no second slot in the order.
+        v.insert_top(key("a", 10), Vec::new());
+        assert_eq!(v.cache_order.len(), MAX_TOP_VALUES);
+
+        v.insert_top(key("b", 0), vec!["y".into()]);
+        v.distinct
+            .insert("a\u{1f}select 1".into(), (Instant::now(), Vec::new()));
+        v.distinct
+            .insert("ab\u{1f}select 1".into(), (Instant::now(), Vec::new()));
+        v.forget_source("a");
+        assert_eq!(v.cache.len(), 1);
+        assert_eq!(v.cache_order.len(), 1);
+        assert_eq!(
+            v.distinct.keys().collect::<Vec<_>>(),
+            ["ab\u{1f}select 1"],
+            "another source whose id starts the same stays"
+        );
+    }
+
+    #[test]
+    fn expired_distinct_lists_go_on_insert() {
+        let mut v = ValueCache::default();
+        let old = Instant::now() - Duration::from_secs_f64(DISTINCT_TTL + 1.0);
+        v.distinct.insert("s\u{1f}old".into(), (old, Vec::new()));
+        v.distinct
+            .insert("s\u{1f}fresh".into(), (Instant::now(), Vec::new()));
+        v.insert_distinct("s\u{1f}new".into(), (Instant::now(), Vec::new()));
+        let mut keys: Vec<&String> = v.distinct.keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["s\u{1f}fresh", "s\u{1f}new"]);
+    }
+
+    #[test]
+    fn unanswered_value_queries_are_freed() {
+        let mut v = ValueCache::default();
+        v.pending.insert(key("a", 1));
+        v.pending.insert(key("a", 2));
+        let asked = [
+            navigate::Aux::TopValues { key: key("a", 1) },
+            navigate::Aux::ExportEstimate { uid: 3 },
+        ];
+        v.forget_pending(asked.iter());
+        assert_eq!(v.pending.len(), 1);
+        assert!(v.pending.contains(&key("a", 2)));
+    }
 }

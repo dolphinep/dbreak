@@ -318,8 +318,7 @@ impl DBreakApp {
                     );
                     if let (Some(key), Some(items)) = (vp.cache_key.take(), &vp.items) {
                         self.values
-                            .distinct
-                            .insert(key, (Instant::now(), items.clone()));
+                            .insert_distinct(key, (Instant::now(), items.clone()));
                     }
                 }
                 Response::Error { message, .. } => vp.error = Some(message),
@@ -337,9 +336,7 @@ impl DBreakApp {
                     .collect(),
                 _ => Vec::new(),
             };
-            self.values.pending.remove(&key);
-            self.values.cache.insert(key, values);
-            self.values.generation += 1;
+            self.values.insert_top(key, values);
             return;
         }
         let (page, err) = match r {

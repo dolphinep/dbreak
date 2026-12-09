@@ -2835,7 +2835,19 @@ mod tests {
         let own = egui::Id::unique(("test_editor_scroll", 9_002));
         egui::containers::scroll_area::State::default().store(&ctx, own);
         app.consoles[ci].egui.scroll(own);
+        // A common-values query it never got the answer to.
+        let vk = (
+            "src".to_owned(),
+            "s".to_owned(),
+            "t".to_owned(),
+            "c".to_owned(),
+        );
+        app.values.pending.insert(vk.clone());
+        app.consoles[ci]
+            .aux
+            .insert(77, navigate::Aux::TopValues { key: vk.clone() });
         app.close_console(ci);
+        assert!(!app.values.pending.contains(&vk));
         assert!(!app.grid_prefs.tables.contains_key("result:9002"));
         assert!(!state_left(&ctx, 9_002, scroll));
         assert!(egui::containers::scroll_area::State::load(&ctx, own).is_none());
