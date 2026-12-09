@@ -364,6 +364,7 @@ fn data_area(
                 }
                 if t.record_view {
                     if let Some(row) = table::record_nav(ui, t, view_rows) {
+                        t.note_scroll(ui, ("record_view", t.uid));
                         egui::ScrollArea::vertical()
                             .id_salt(("record_view", t.uid))
                             .auto_shrink([false, false])

@@ -675,7 +675,8 @@ impl DBreakApp {
             persist,
             layout_saved: String::new(),
             layout_checked_at: 0.0,
-            grid_prefs: settings.base.grid.clone(),
+            // `persistent()`: an older settings file may hold `result:` keys.
+            grid_prefs: settings.base.grid.persistent(),
             settings_saved: settings,
             notebook_applied: false,
             focus_result: None,
@@ -806,7 +807,10 @@ impl DBreakApp {
         }
         // egui keeps the editor's undo history (copies of the text) per id.
         editor::forget_text_edit(&self.ctx, editor::editor_id(self.consoles[i].uid));
-        self.consoles.remove(i);
+        let closed = self.consoles.remove(i);
+        for t in &closed.tabs {
+            self.forget_result_state(t);
+        }
         if self.active >= self.consoles.len() {
             self.active = self.consoles.len() - 1;
         }

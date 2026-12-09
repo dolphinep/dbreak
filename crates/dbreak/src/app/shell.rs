@@ -782,7 +782,8 @@ impl DBreakApp {
         if ti >= c.tabs.len() {
             return;
         }
-        c.tabs.remove(ti);
+        let t = c.tabs.remove(ti);
+        let c = &mut self.consoles[ci];
         for map in [&mut c.pending, &mut c.counts] {
             map.retain(|_, t| *t != ti);
             for t in map.values_mut() {
@@ -796,6 +797,27 @@ impl DBreakApp {
         }
         // Do not yank focus to another result just because one closed.
         c.shown_uid = c.tabs.get(c.active_tab).map(|t| t.uid);
+        self.forget_result_state(&t);
+    }
+
+    /// What a closed result leaves behind outside its tab: its in-memory
+    /// column prefs (`result:<uid>`; table prefs stay) and the egui state of
+    /// its inputs (filter row, WHERE: cursor + undo history) and Record view.
+    pub(super) fn forget_result_state(&mut self, t: &ResultTab) {
+        let key = t.prefs_key();
+        if key.starts_with("result:") {
+            self.grid_prefs.tables.remove(&key);
+        }
+        let cols = t.page.as_ref().map_or(0, |p| p.columns.len());
+        let uid = t.uid;
+        editor::forget_text_edit(&self.ctx, table::where_input_id(uid));
+        for c in 0..cols {
+            editor::forget_text_edit(&self.ctx, grid::filter_cell_id(uid, c));
+        }
+        for &id in &t.scroll_ids {
+            self.ctx
+                .data_mut(|d| d.remove::<egui::containers::scroll_area::State>(id));
+        }
     }
 
     // ------------------------------------------------------------ frame
@@ -2738,6 +2760,77 @@ impl TabViewer for Viewer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A console result with columns a, b and some egui input state.
+    fn result_with_state(ctx: &egui::Context, uid: u64) -> (ResultTab, egui::Id) {
+        use egui::text_edit::TextEditState;
+        let col = |n: &str| db::Column {
+            name: n.into(),
+            type_name: "text".into(),
+            kind: TypeKind::Text,
+        };
+        let t = ResultTab {
+            uid,
+            page: Some(Page {
+                columns: vec![col("a"), col("b")],
+                rows: Vec::new().into(),
+                offset: 0,
+                page_size: 500,
+                total: 0,
+                precise: true,
+            }),
+            ..Default::default()
+        };
+        TextEditState::default().store(ctx, table::where_input_id(uid));
+        TextEditState::default().store(ctx, grid::filter_cell_id(uid, 1));
+        let scroll = egui::Id::unique(("test_scroll", uid));
+        egui::containers::scroll_area::State::default().store(ctx, scroll);
+        (t, scroll)
+    }
+
+    fn state_left(ctx: &egui::Context, uid: u64, scroll: egui::Id) -> bool {
+        use egui::text_edit::TextEditState;
+        TextEditState::load(ctx, table::where_input_id(uid)).is_some()
+            || TextEditState::load(ctx, grid::filter_cell_id(uid, 1)).is_some()
+            || egui::containers::scroll_area::State::load(ctx, scroll).is_some()
+    }
+
+    /// Closing a result (or its console) drops its `result:<uid>` column
+    /// prefs and the egui state of its inputs; table prefs stay.
+    #[test]
+    fn closing_results_and_consoles_drops_their_state() {
+        let ctx = egui::Context::default();
+        let mut app = DBreakApp::new_with(&ctx, "test".into(), true, false);
+        let prefs = ColPrefs {
+            widths: [("a".to_owned(), 80.0)].into(),
+            ..Default::default()
+        };
+        app.grid_prefs
+            .tables
+            .insert("shop.orders".into(), prefs.clone());
+
+        let (mut t, scroll) = result_with_state(&ctx, 9_001);
+        t.scroll_ids.push(scroll);
+        app.grid_prefs.tables.insert(t.prefs_key(), prefs.clone());
+        assert_eq!(t.prefs_key(), "result:9001");
+        app.consoles[0].tabs.push(t);
+        let ti = app.consoles[0].tabs.len() - 1;
+        app.close_result(0, ti);
+        assert!(!app.grid_prefs.tables.contains_key("result:9001"));
+        assert!(app.grid_prefs.tables.contains_key("shop.orders"));
+        assert!(!state_left(&ctx, 9_001, scroll));
+
+        // A closed console takes its results' state along.
+        app.new_console(&ctx);
+        let ci = app.consoles.len() - 1;
+        let (mut t, scroll) = result_with_state(&ctx, 9_002);
+        t.scroll_ids.push(scroll);
+        app.grid_prefs.tables.insert(t.prefs_key(), prefs);
+        app.consoles[ci].tabs.push(t);
+        app.close_console(ci);
+        assert!(!app.grid_prefs.tables.contains_key("result:9002"));
+        assert!(!state_left(&ctx, 9_002, scroll));
+    }
 
     /// A layout as the app writes it: rects of a never-drawn tree are
     /// infinite (JSON `null`), drawn ones are finite.

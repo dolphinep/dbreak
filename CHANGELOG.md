@@ -36,6 +36,12 @@ long write-up of each phase with screenshots is in the git history of
   (same delay and hover rules), and the cell viewer, the value picker and
   the Related rows popover use one fixed id each instead of one per result
   or per opening.
+- Memory: a closed console result left its `result:<uid>` column prefs in
+  memory (walked by every autosave check) and the egui state of its filter
+  row, WHERE input (cursor and undo history) and Record view behind.
+  Closing a result, or the console that holds it, now drops them; table
+  column prefs stay. Settings files are unchanged (`result:` keys were
+  never written; one found in an older file is dropped on load).
 
 ## X14 (9 Dec 2026)
 

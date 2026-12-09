@@ -2015,6 +2015,7 @@ impl DBreakApp {
                     return;
                 };
                 ui.add_space(S1);
+                t.note_scroll(ui, ("record_panel", t.uid));
                 egui::ScrollArea::vertical()
                     .id_salt(("record_panel", t.uid))
                     .auto_shrink([false, false])
