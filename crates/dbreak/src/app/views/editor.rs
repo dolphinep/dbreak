@@ -22,55 +22,73 @@ pub(super) fn editor_id(uid: u64) -> egui::Id {
     egui::Id::unique(("console_editor", uid))
 }
 
-/// Texts above this size keep [`BIG_TEXT_UNDOS`] undo points, not egui's 100
-/// (each undo point is a full copy of the text).
-pub(super) const BIG_TEXT: usize = 200 * 1024;
-pub(super) const BIG_TEXT_UNDOS: usize = 10;
+/// Bytes of undo history an editor may keep: each undo point is a full copy
+/// of the text, so a text keeps `UNDO_BUDGET / len` points, between
+/// [`MIN_UNDOS`] and egui's own 100 (a 100 KB text keeps 40, 400 KB or more
+/// keeps 10; up to 40 KB nothing changes).
+pub(super) const UNDO_BUDGET: usize = 4 * 1024 * 1024;
+pub(super) const MIN_UNDOS: usize = 10;
+/// egui's default `max_undos`.
+const EGUI_UNDOS: usize = 100;
+
+/// Undo points a text of `len` bytes keeps.
+pub(super) fn undo_limit(len: usize) -> usize {
+    (UNDO_BUDGET / len.max(1)).clamp(MIN_UNDOS, EGUI_UNDOS)
+}
 
 /// Forget a `TextEdit`'s state: its cursor and its undo history (egui keeps
 /// up to 100 full copies of the text per widget id until the id is removed).
 pub(super) fn forget_text_edit(ctx: &egui::Context, id: egui::Id) {
     ctx.data_mut(|d| {
         d.remove::<egui::text_edit::TextEditState>(id);
-        d.remove::<bool>(id.with("dbreak_small_undo"));
+        d.remove::<usize>(undo_mark(id));
     });
 }
 
-/// Call before showing the `TextEdit` `id`: once its text grows past
-/// [`BIG_TEXT`], its undo history is cut to [`BIG_TEXT_UNDOS`] points. The
-/// last undo point with a different text is carried over, so ⌘Z still
-/// undoes the paste / load that made the text big.
+/// Where [`limit_undo`] notes the `max_undos` it gave the editor `id`.
+fn undo_mark(id: egui::Id) -> egui::Id {
+    id.with("dbreak_undo_limit")
+}
+
+/// Call before showing the `TextEdit` `id`: as its text grows, its undo
+/// history is limited to [`undo_limit`] points (a byte budget). The undoer
+/// is rebuilt only when the limit falls (or doubles again after the text
+/// shrank), and keeps its most recent points, so ⌘Z still undoes the
+/// paste / load that made the text big.
 pub(super) fn limit_undo(ctx: &egui::Context, id: egui::Id, text: &str) {
-    if text.len() <= BIG_TEXT {
-        return;
-    }
-    let mark = id.with("dbreak_small_undo");
-    if ctx.data_mut(|d| d.get_temp::<bool>(mark)).unwrap_or(false) {
+    let want = undo_limit(text.len());
+    let mark = undo_mark(id);
+    let has = ctx
+        .data_mut(|d| d.get_temp::<usize>(mark))
+        .unwrap_or(EGUI_UNDOS);
+    if want == has || (want > has && want < has * 2) {
         return;
     }
     let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
-    let mut small = egui::util::undoer::Undoer::with_settings(egui::util::undoer::Settings {
-        max_undos: BIG_TEXT_UNDOS,
-        ..Default::default()
-    });
     let mut old = state.undoer();
     let mut at = (
         state.cursor.char_range().unwrap_or_default(),
         text.to_owned(),
     );
-    for _ in 0..4 {
+    // Walk back through the history (newest first), keeping `want` points.
+    let mut kept = Vec::new();
+    while kept.len() < want {
         let Some(prev) = old.undo(&at).cloned() else {
             break;
         };
-        if prev.1 != text {
-            small.add_undo(&prev);
-            break;
-        }
+        kept.push(prev.clone());
         at = prev;
+    }
+    let mut small = egui::util::undoer::Undoer::with_settings(egui::util::undoer::Settings {
+        max_undos: want,
+        ..Default::default()
+    });
+    for point in kept.iter().rev() {
+        small.add_undo(point);
     }
     state.set_undoer(small);
     state.store(ctx, id);
-    ctx.data_mut(|d| d.insert_temp(mark, true));
+    ctx.data_mut(|d| d.insert_temp(mark, want));
 }
 
 fn chars(text: &str, byte: usize) -> usize {
@@ -794,11 +812,20 @@ mod tests {
     }
 
     #[test]
+    fn undo_points_follow_a_byte_budget() {
+        assert_eq!(undo_limit(0), 100);
+        assert_eq!(undo_limit(40 * 1024), 100);
+        assert_eq!(undo_limit(100 * 1024), 40);
+        assert_eq!(undo_limit(400 * 1024), 10);
+        assert_eq!(undo_limit(50 * 1024 * 1024), 10);
+    }
+
+    #[test]
     fn a_big_text_keeps_ten_undo_points_and_its_last_one() {
         let ctx = egui::Context::default();
         let id = editor_id(8);
         let small = "select 1".to_owned();
-        let big = "x".repeat(BIG_TEXT + 1);
+        let big = "x".repeat(UNDO_BUDGET / MIN_UNDOS + 1);
         let cur = CCursorRange::default();
         let mut st = TextEditState::default();
         let mut u = st.undoer();
@@ -824,12 +851,48 @@ mod tests {
         let mut st = TextEditState::load(&ctx, id).unwrap();
         st.set_undoer(u);
         st.store(&ctx, id);
-        assert_eq!(undo_count(&ctx, id), BIG_TEXT_UNDOS);
+        assert_eq!(undo_count(&ctx, id), MIN_UNDOS);
 
         // Applied once: the next frame does not reset the history again.
         limit_undo(&ctx, id, &big);
-        assert_eq!(undo_count(&ctx, id), BIG_TEXT_UNDOS);
+        assert_eq!(undo_count(&ctx, id), MIN_UNDOS);
         forget_text_edit(&ctx, id);
         assert!(TextEditState::load(&ctx, id).is_none());
+    }
+
+    /// A 100 KB text keeps 40 points, the most recent ones: growing past
+    /// the budget trims the oldest history, not all of it.
+    #[test]
+    fn a_medium_text_keeps_its_most_recent_points() {
+        let ctx = egui::Context::default();
+        let id = editor_id(9);
+        let cur = CCursorRange::default();
+        let base = "y".repeat(100 * 1024);
+        let mut st = TextEditState::default();
+        let mut u = st.undoer();
+        for i in 0..60 {
+            u.add_undo(&(cur, format!("{base}{i}")));
+        }
+        st.set_undoer(u);
+        st.store(&ctx, id);
+        let now = format!("{base}now");
+        limit_undo(&ctx, id, &now);
+        assert_eq!(undo_count(&ctx, id), 40);
+        let mut u = TextEditState::load(&ctx, id).unwrap().undoer();
+        assert_eq!(
+            u.undo(&(cur, now.clone())).map(|s| s.1.clone()),
+            Some(format!("{base}59")),
+            "the newest point is kept"
+        );
+        // More points never go past the new limit, and the same size does
+        // not rebuild the history on the next frames.
+        for i in 0..20 {
+            u.add_undo(&(cur, format!("{base}more{i}")));
+        }
+        let mut st = TextEditState::load(&ctx, id).unwrap();
+        st.set_undoer(u);
+        st.store(&ctx, id);
+        limit_undo(&ctx, id, &now);
+        assert_eq!(undo_count(&ctx, id), 40);
     }
 }

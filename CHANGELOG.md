@@ -24,8 +24,10 @@ long write-up of each phase with screenshots is in the git history of
 - Memory: egui keeps up to 100 full copies of an editor's text as undo
   history per widget id, and nothing removed it. Closing a console, an ERD
   tab (its DBML pane) or the cell viewer now drops that editor's state, and
-  an editor whose text grows past 200 KB keeps 10 undo points instead of
-  100 (⌘Z still goes back to the text before it grew).
+  an editor's undo history follows a 4 MB budget: a text keeps
+  4 MB / its size undo points, between 10 and egui's 100 (a 100 KB text
+  keeps 40, 400 KB or more keeps 10). Shrinking the history keeps the most
+  recent points, so ⌘Z still goes back to the text before it grew.
 - Memory: the Assistant chat kept every message and tool card for the
   session and sent the whole history with each question. It now keeps the
   last 40 messages, tool cards older than the last 5 replies keep only
