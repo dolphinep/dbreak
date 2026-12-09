@@ -180,7 +180,7 @@ fn graph(ui: &mut egui::Ui, p: &Plan, st: &mut PlanUi) {
         };
         painter.rect_filled(bar, 0.0, bar_col);
         if z >= 0.35 {
-            let fs = (FS_BODY * z).clamp(8.0, 22.0);
+            let (fs, fs_small) = node_font_pts(z);
             let room = r.width() - 16.0 * z;
             let clip = |s: String, per_char: f32| -> String {
                 let max_chars = (room / (fs * per_char)).max(4.0) as usize;
@@ -207,7 +207,7 @@ fn graph(ui: &mut egui::Ui, p: &Plan, st: &mut PlanUi) {
                 pos2(r.left() + 8.0 * z, r.top() + 8.0 * z + fs * 1.45),
                 Align2::LEFT_TOP,
                 clip(line, 0.46),
-                FontId::proportional(fs * 0.85),
+                FontId::proportional(fs_small),
                 c.text_dim,
             );
         }
@@ -480,6 +480,28 @@ impl DBreakApp {
         }
         if explain {
             self.ask(Ask::ExplainPlan);
+        }
+    }
+}
+
+/// Text sizes of a plan node at zoom `z` (label, summary line), in whole
+/// points: a zoom gesture must not build a glyph set per fractional size
+/// (egui's font atlas grows with each).
+fn node_font_pts(z: f32) -> (f32, f32) {
+    let fs = crate::ui::canvas::zoom_pt(FS_BODY, z).clamp(8.0, 22.0);
+    (fs, (fs * 0.85).round())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_node_text_sizes_are_whole_points() {
+        for i in 0..=300 {
+            let z = 0.35 + i as f32 * 0.0123;
+            let (a, b) = node_font_pts(z);
+            assert_eq!((a.fract(), b.fract()), (0.0, 0.0), "at {z}");
         }
     }
 }

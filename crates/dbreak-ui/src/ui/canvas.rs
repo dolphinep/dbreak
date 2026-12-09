@@ -31,6 +31,12 @@ pub fn zoom_pt(pt: f32, z: f32) -> f32 {
     (pt * z).round().max(1.0)
 }
 
+/// Text size of a relation chip `chip_h` tall (the chip follows the zoom),
+/// in whole points like [`zoom_pt`].
+fn chip_font_pt(chip_h: f32) -> f32 {
+    (chip_h * 0.62).clamp(9.0, 15.0).round()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Mode {
     #[default]
@@ -1243,7 +1249,7 @@ impl Canvas {
             ),
             StrokeKind::Inside,
         );
-        let font = FontId::new((size.y * 0.62).clamp(9.0, 15.0), semibold());
+        let font = FontId::new(chip_font_pt(size.y), semibold());
         painter.text(
             cr.center(),
             Align2::CENTER_CENTER,
@@ -1473,5 +1479,22 @@ mod zoom_tests {
         assert_eq!(zoom_pt(13.0, 1.04), 14.0);
         assert_eq!(zoom_pt(13.0, 0.1), 1.0);
         assert_eq!(zoom_pt(12.5, 4.0), 50.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Any zoom gives whole-point text sizes: egui builds a glyph set per
+    /// size, and a pinch through fractional sizes filled the font atlas.
+    #[test]
+    fn zoomed_text_sizes_are_whole_points() {
+        for i in 0..=300 {
+            let z = 0.2 + i as f32 * 0.0123;
+            let chip = chip_font_pt(geom::chip_size(z).y);
+            assert_eq!(chip.fract(), 0.0, "chip at {z}");
+            assert_eq!(zoom_pt(13.0, z).fract(), 0.0, "card at {z}");
+        }
     }
 }

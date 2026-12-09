@@ -46,6 +46,10 @@ long write-up of each phase with screenshots is in the git history of
   tools) stayed open for the whole run. It now closes when the source
   disconnects or is deleted, and with the databases of a server source
   when they go away.
+- Memory: the EXPLAIN graph's node text and the ERD relation chips still
+  scaled their font size with the zoom in fractional steps (a glyph set
+  per size in egui's font atlas); they now snap to whole points like the
+  rest of the canvas.
 
 ## X14 (9 Dec 2026)
 
