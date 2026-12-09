@@ -1151,6 +1151,16 @@ pub(super) struct CellViewer {
     pub want_download: bool,
     /// W4b: the bytes were replaced by an upload (Stage sends `text`).
     pub uploaded: bool,
+    /// Not drawn yet: the editors' state of the last viewer is dropped first.
+    pub fresh: bool,
+}
+
+/// The cell viewer's editors: fixed ids, only one viewer is open at a time.
+fn viewer_text_ids() -> [egui::Id; 2] {
+    [
+        egui::Id::unique("cell_viewer_text"),
+        egui::Id::unique("cell_viewer_json"),
+    ]
 }
 
 /// `\x89504e…` (bytea text output) → bytes; anything else → its UTF-8.
@@ -1240,6 +1250,7 @@ impl CellViewer {
             want_upload: false,
             want_download: false,
             uploaded: false,
+            fresh: true,
         }
     }
 }
@@ -1260,6 +1271,12 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
     let Some(v) = &mut t.viewer else {
         return;
     };
+    let [text_id, json_id] = viewer_text_ids();
+    if std::mem::take(&mut v.fresh) {
+        // Undo history of the last viewer's text (a copy per undo point).
+        editor::forget_text_edit(ctx, text_id);
+        editor::forget_text_edit(ctx, json_id);
+    }
     let Some(col) = page.columns.get(v.col) else {
         t.viewer = None;
         return;
@@ -1344,11 +1361,13 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
                     if v.kind == TypeKind::Date {
                         time_helper(ui, &mut v.text, editable);
                     }
+                    editor::limit_undo(ui.ctx(), text_id, &v.text);
                     egui::ScrollArea::vertical()
                         .max_height(body_h)
                         .show(ui, |ui| {
                             ui.add(
                                 egui::TextEdit::multiline(&mut v.text)
+                                    .id(text_id)
                                     .font(TextStyle::Monospace)
                                     .desired_width(f32::INFINITY)
                                     .desired_rows(10)
@@ -1394,11 +1413,13 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
                         job.wrap.max_width = wrap;
                         ui.fonts_mut(|f| f.layout_job(job))
                     };
+                    editor::limit_undo(ui.ctx(), json_id, &v.json);
                     egui::ScrollArea::vertical()
                         .max_height(body_h - 30.0)
                         .show(ui, |ui| {
                             ui.add(
                                 egui::TextEdit::multiline(&mut v.json)
+                                    .id(json_id)
                                     .code_editor()
                                     .desired_width(f32::INFINITY)
                                     .desired_rows(10)
@@ -1620,6 +1641,8 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
     }
     if !open || close {
         t.viewer = None;
+        editor::forget_text_edit(ctx, text_id);
+        editor::forget_text_edit(ctx, json_id);
     }
 }
 

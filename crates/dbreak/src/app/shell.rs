@@ -2706,6 +2706,8 @@ impl TabViewer for Viewer<'_> {
             | Tab::Welcome => OnCloseResponse::Close,
             Tab::Erd(uid) => {
                 app.erd.views.retain(|v| v.uid != uid);
+                // The DBML pane's undo history (copies of the text).
+                editor::forget_text_edit(&app.ctx, design_code::editor_id(uid));
                 OnCloseResponse::Close
             }
             Tab::Compare(uid) => {

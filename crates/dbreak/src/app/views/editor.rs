@@ -22,6 +22,57 @@ pub(super) fn editor_id(uid: u64) -> egui::Id {
     egui::Id::unique(("console_editor", uid))
 }
 
+/// Texts above this size keep [`BIG_TEXT_UNDOS`] undo points, not egui's 100
+/// (each undo point is a full copy of the text).
+pub(super) const BIG_TEXT: usize = 200 * 1024;
+pub(super) const BIG_TEXT_UNDOS: usize = 10;
+
+/// Forget a `TextEdit`'s state: its cursor and its undo history (egui keeps
+/// up to 100 full copies of the text per widget id until the id is removed).
+pub(super) fn forget_text_edit(ctx: &egui::Context, id: egui::Id) {
+    ctx.data_mut(|d| {
+        d.remove::<egui::text_edit::TextEditState>(id);
+        d.remove::<bool>(id.with("dbreak_small_undo"));
+    });
+}
+
+/// Call before showing the `TextEdit` `id`: once its text grows past
+/// [`BIG_TEXT`], its undo history is cut to [`BIG_TEXT_UNDOS`] points. The
+/// last undo point with a different text is carried over, so ⌘Z still
+/// undoes the paste / load that made the text big.
+pub(super) fn limit_undo(ctx: &egui::Context, id: egui::Id, text: &str) {
+    if text.len() <= BIG_TEXT {
+        return;
+    }
+    let mark = id.with("dbreak_small_undo");
+    if ctx.data_mut(|d| d.get_temp::<bool>(mark)).unwrap_or(false) {
+        return;
+    }
+    let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    let mut small = egui::util::undoer::Undoer::with_settings(egui::util::undoer::Settings {
+        max_undos: BIG_TEXT_UNDOS,
+        ..Default::default()
+    });
+    let mut old = state.undoer();
+    let mut at = (
+        state.cursor.char_range().unwrap_or_default(),
+        text.to_owned(),
+    );
+    for _ in 0..4 {
+        let Some(prev) = old.undo(&at).cloned() else {
+            break;
+        };
+        if prev.1 != text {
+            small.add_undo(&prev);
+            break;
+        }
+        at = prev;
+    }
+    state.set_undoer(small);
+    state.store(ctx, id);
+    ctx.data_mut(|d| d.insert_temp(mark, true));
+}
+
 fn chars(text: &str, byte: usize) -> usize {
     text[..byte.min(text.len())].chars().count()
 }
@@ -711,5 +762,74 @@ impl DBreakApp {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::text::CCursorRange;
+    use egui::text_edit::TextEditState;
+
+    fn undo_count(ctx: &egui::Context, id: egui::Id) -> usize {
+        let u = TextEditState::load(ctx, id).expect("state").undoer();
+        // Undoer exposes its size only through Debug.
+        let dbg = format!("{u:?}");
+        let n = dbg.split("undo count: ").nth(1).expect("debug format");
+        n.split(',').next().unwrap().trim().parse().unwrap()
+    }
+
+    #[test]
+    fn closing_an_editor_drops_its_undo_history() {
+        let ctx = egui::Context::default();
+        let id = editor_id(7);
+        let mut st = TextEditState::default();
+        let mut u = st.undoer();
+        u.add_undo(&(CCursorRange::default(), "select 1".to_owned()));
+        st.set_undoer(u);
+        st.store(&ctx, id);
+        assert!(TextEditState::load(&ctx, id).is_some());
+        forget_text_edit(&ctx, id);
+        assert!(TextEditState::load(&ctx, id).is_none());
+    }
+
+    #[test]
+    fn a_big_text_keeps_ten_undo_points_and_its_last_one() {
+        let ctx = egui::Context::default();
+        let id = editor_id(8);
+        let small = "select 1".to_owned();
+        let big = "x".repeat(BIG_TEXT + 1);
+        let cur = CCursorRange::default();
+        let mut st = TextEditState::default();
+        let mut u = st.undoer();
+        u.add_undo(&(cur, small.clone()));
+        u.add_undo(&(cur, big.clone()));
+        st.set_undoer(u);
+        st.store(&ctx, id);
+
+        // A small text is left alone.
+        limit_undo(&ctx, id, &small);
+        assert_eq!(undo_count(&ctx, id), 2);
+
+        limit_undo(&ctx, id, &big);
+        let mut u = TextEditState::load(&ctx, id).unwrap().undoer();
+        // ⌘Z still goes back to the text before it grew.
+        assert_eq!(
+            u.clone().undo(&(cur, big.clone())).map(|s| s.1.len()),
+            Some(small.len())
+        );
+        for i in 0..30 {
+            u.add_undo(&(cur, format!("{big}{i}")));
+        }
+        let mut st = TextEditState::load(&ctx, id).unwrap();
+        st.set_undoer(u);
+        st.store(&ctx, id);
+        assert_eq!(undo_count(&ctx, id), BIG_TEXT_UNDOS);
+
+        // Applied once: the next frame does not reset the history again.
+        limit_undo(&ctx, id, &big);
+        assert_eq!(undo_count(&ctx, id), BIG_TEXT_UNDOS);
+        forget_text_edit(&ctx, id);
+        assert!(TextEditState::load(&ctx, id).is_none());
     }
 }

@@ -270,6 +270,7 @@ pub(super) fn code_pane(
         job.wrap.max_width = wrap_width;
         ui.fonts_mut(|f| f.layout_job(job))
     };
+    editor::limit_undo(&ctx, id, &cp.text);
     let output = egui::ScrollArea::vertical()
         .id_salt(("dbml_scroll", uid))
         .auto_shrink([false, false])

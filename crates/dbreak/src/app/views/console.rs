@@ -546,6 +546,7 @@ impl DBreakApp {
             job.wrap.max_width = wrap_width;
             ui.fonts_mut(|f| f.layout_job(job))
         };
+        editor::limit_undo(ui.ctx(), editor_id, &self.consoles[self.active].editor);
         egui::ScrollArea::vertical()
             .id_salt(("editor_scroll", uid))
             .max_height(editor_h)

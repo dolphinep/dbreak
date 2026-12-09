@@ -804,6 +804,8 @@ impl DBreakApp {
             tracing::warn!("console {file} not saved on close: {e}");
             self.log(format!("console {file} not saved on close: {e}"), true);
         }
+        // egui keeps the editor's undo history (copies of the text) per id.
+        editor::forget_text_edit(&self.ctx, editor::editor_id(self.consoles[i].uid));
         self.consoles.remove(i);
         if self.active >= self.consoles.len() {
             self.active = self.consoles.len() - 1;

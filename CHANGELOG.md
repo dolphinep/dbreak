@@ -19,6 +19,11 @@ long write-up of each phase with screenshots is in the git history of
   laid out all of them each frame. It now keeps the last 5,000 rows (one
   row per line of an entry), clips an entry to 2,000 characters, and lays
   out only the visible rows.
+- Memory: egui keeps up to 100 full copies of an editor's text as undo
+  history per widget id, and nothing removed it. Closing a console, an ERD
+  tab (its DBML pane) or the cell viewer now drops that editor's state, and
+  an editor whose text grows past 200 KB keeps 10 undo points instead of
+  100 (⌘Z still goes back to the text before it grew).
 
 ## X14 (9 Dec 2026)
 
