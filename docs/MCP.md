@@ -46,6 +46,9 @@ Review round (7 Dec 2026): on PostgreSQL the backend sets
 `explain` also refuse `set_config`, MySQL `/*! … */` comments, functions
 that read files (`read_text`, `read_csv`, … on DuckDB; `load_file`,
 `pg_read_file`, `lo_import`, …) and DuckDB `FROM 'path'` scans.
+Sessions: one per source, opened on first use; at most 8 stay open (the
+least recently used closes first) and one unused for 10 minutes closes at
+the next request.
 
 ## Server sources (X12)
 
@@ -70,8 +73,8 @@ without `information_schema`, `performance_schema`, `mysql` and `sys`):
   case ignored like every source name) or `id` (`ds-1/shop`) as `source`
   to any tool. It connects to that database with every setting of the
   server (host, user, SSH, access mode, AI privacy) and the server's
-  password, read-only, on first use, and keeps that session for the life
-  of the process like any source. The server's own session only lists the
+  password, read-only, on first use, and keeps that session like any
+  source (see Sessions above). The server's own session only lists the
   databases.
 * Listing connects to the server (each `list_sources` call asks it again).
   When it cannot, the server entry carries `databases_error` instead of

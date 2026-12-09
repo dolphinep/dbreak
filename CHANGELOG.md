@@ -57,6 +57,11 @@ long write-up of each phase with screenshots is in the git history of
   the folder is re-read only when it changed (or every 10 s), and the
   review window forgets checkboxes and estimates of proposals that are
   gone.
+- Memory: the MCP server opened one database session per source (and per
+  database of a server source) it was asked about and kept each for the
+  life of the process. At most 8 now stay open (the least recently used
+  closes first), and a session unused for 10 minutes closes at the next
+  request.
 
 ## X14 (9 Dec 2026)
 

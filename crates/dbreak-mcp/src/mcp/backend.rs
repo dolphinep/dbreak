@@ -1,5 +1,7 @@
 //! [`Db`] over the real drivers: one read-only session per data source,
-//! opened on first use and kept for the life of the server. Calls are
+//! opened on first use and kept while it is used: at most
+//! [`MAX_SESSIONS`] stay open (the least recently used closes first), and
+//! one unused for [`SESSION_IDLE`] closes at the next request. Calls are
 //! serialised per server (one statement at a time, like a console).
 //!
 //! X12: a server source (PostgreSQL / MySQL saved without a database) also
@@ -11,7 +13,7 @@
 use super::McpResult;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::tools::{Db, SourceInfo};
 use crate::driver::{
@@ -22,9 +24,91 @@ use crate::workspace::{self as wsp, DataSource, Group};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Sessions kept open at most; the least recently used closes first.
+pub const MAX_SESSIONS: usize = 8;
+/// A session unused this long closes (checked on each request).
+pub const SESSION_IDLE: Duration = Duration::from_secs(10 * 60);
+
 struct Session {
     db: DbHandle,
     tables: Option<Vec<TableInfo>>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Close the connection (and its tunnel); the worker ends when the
+        // handle goes.
+        self.db.send(Request::Disconnect);
+    }
+}
+
+/// Open sessions by source id with their last use: at most `cap`, none
+/// idle longer than `idle`. Pure bookkeeping; dropping a value closes it.
+struct Pool<T> {
+    items: HashMap<String, (T, Instant)>,
+    cap: usize,
+    idle: Duration,
+}
+
+impl<T> Pool<T> {
+    fn new(cap: usize, idle: Duration) -> Self {
+        Self {
+            items: HashMap::new(),
+            cap: cap.max(1),
+            idle,
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    fn contains(&self, key: &str) -> bool {
+        self.items.contains_key(key)
+    }
+
+    /// Take out the values unused for longer than `idle` at `now`.
+    fn expire(&mut self, now: Instant) -> Vec<(String, T)> {
+        let old: Vec<String> = self
+            .items
+            .iter()
+            .filter(|(_, (_, used))| now.saturating_duration_since(*used) > self.idle)
+            .map(|(k, _)| k.clone())
+            .collect();
+        old.into_iter()
+            .filter_map(|k| self.items.remove(&k).map(|(v, _)| (k, v)))
+            .collect()
+    }
+
+    /// The value for `key`, marked used at `now`.
+    fn get_mut(&mut self, key: &str, now: Instant) -> Option<&mut T> {
+        let (v, used) = self.items.get_mut(key)?;
+        *used = now;
+        Some(v)
+    }
+
+    /// Add `v` used at `now`; takes out the least recently used values
+    /// beyond `cap` (never `v` itself).
+    fn insert(&mut self, key: String, v: T, now: Instant) -> Vec<(String, T)> {
+        self.items.insert(key.clone(), (v, now));
+        let mut out = Vec::new();
+        while self.items.len() > self.cap {
+            let Some(lru) = self
+                .items
+                .iter()
+                .filter(|(k, _)| **k != key)
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some((v, _)) = self.items.remove(&lru) {
+                out.push((lru, v));
+            }
+        }
+        out
+    }
 }
 
 /// A data source with the password it connects with (kept in memory only,
@@ -43,7 +127,7 @@ pub struct DbBackend {
     sources: Vec<Source>,
     proposals: Option<std::sync::Arc<super::proposals::ProposalStore>>,
     password_lookup: Option<PasswordLookup>,
-    sessions: Mutex<HashMap<String, Session>>,
+    sessions: Mutex<Pool<Session>>,
     next_id: Mutex<u64>,
 }
 
@@ -53,7 +137,7 @@ impl DbBackend {
             sources,
             proposals: None,
             password_lookup: None,
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(Pool::new(MAX_SESSIONS, SESSION_IDLE)),
             next_id: Mutex::new(1),
         }
     }
@@ -151,7 +235,14 @@ impl DbBackend {
     ) -> McpResult<T> {
         let (ds, owner) = self.resolve(name)?;
         let mut sessions = self.sessions.lock().map_err(|_| "session lock poisoned")?;
-        if !sessions.contains_key(&ds.id) {
+        let now = Instant::now();
+        for (id, _closed) in sessions.expire(now) {
+            tracing::debug!(
+                "MCP session {id}: closed after {} s idle",
+                SESSION_IDLE.as_secs()
+            );
+        }
+        if !sessions.contains(&ds.id) {
             let handle = DbHandle::spawn(|| {});
             let mut info = ConnectionInfo::from_source(&ds, self.password(owner));
             // MCP never writes: the session itself is read-only.
@@ -167,15 +258,21 @@ impl DbBackend {
                     None => return Err(format!("{}: connect timed out", ds.name).into()),
                 }
             }
-            sessions.insert(
+            let evicted = sessions.insert(
                 ds.id.clone(),
                 Session {
                     db: handle,
                     tables: None,
                 },
+                now,
             );
+            for (id, _closed) in evicted {
+                tracing::debug!("MCP session {id}: closed ({MAX_SESSIONS} open at most)");
+            }
         }
-        let s = sessions.get_mut(&ds.id).expect("session just inserted");
+        let s = sessions
+            .get_mut(&ds.id, now)
+            .ok_or("session closed while opening")?;
         f(s)
     }
 
@@ -349,6 +446,49 @@ mod tests {
             },
             password: password.into(),
         }
+    }
+
+    /// A stand-in session that counts how many were closed (dropped).
+    struct Fake(Arc<AtomicUsize>);
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn sessions_close_when_least_recently_used_or_idle() {
+        let closed = Arc::new(AtomicUsize::new(0));
+        let fake = || Fake(closed.clone());
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut pool = Pool::new(3, Duration::from_secs(600));
+        for (i, k) in ["a", "b", "c"].iter().enumerate() {
+            assert!(pool.insert((*k).into(), fake(), at(i as u64)).is_empty());
+        }
+        // Using `a` makes `b` the least recently used.
+        assert!(pool.get_mut("a", at(10)).is_some());
+        let out: Vec<String> = pool
+            .insert("d".into(), fake(), at(11))
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(out, ["b"]);
+        assert_eq!(closed.load(Ordering::Relaxed), 1);
+        assert_eq!(pool.len(), 3);
+        assert!(!pool.contains("b") && pool.contains("a"));
+
+        // Idle: `c` (used at 2 s) and `a` (10 s) are past 600 s at 611 s;
+        // `d` (11 s) is exactly 600 s old and stays.
+        let mut idle: Vec<String> = pool.expire(at(611)).into_iter().map(|(k, _)| k).collect();
+        idle.sort();
+        assert_eq!(idle, ["a", "c"]);
+        assert_eq!(closed.load(Ordering::Relaxed), 3);
+        assert!(pool.contains("d"));
+        assert!(pool.expire(at(611)).is_empty());
+        drop(pool);
+        assert_eq!(closed.load(Ordering::Relaxed), 4);
     }
 
     #[test]
