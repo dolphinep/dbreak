@@ -54,6 +54,10 @@ pub(super) struct ToolCard {
     pub out: Option<ai::agent::ToolOutput>,
     /// Start expanded (demo shots).
     pub open: bool,
+    /// egui state of the card (collapsing header) and of its rows (scroll
+    /// area): dropped when the card goes or loses its rows.
+    pub ui_card: egui_gc::Ids,
+    pub ui_rows: egui_gc::Ids,
 }
 
 impl Msg {
@@ -97,6 +101,8 @@ pub(super) struct Assistant {
     pub ro_dbs: HashMap<String, (DataSource, Arc<dyn crate::mcp::tools::Db>)>,
     /// X10: agent-CLI status in Settings → AI.
     pub cli: cli_provider::CliUi,
+    /// egui state of dropped / stripped tool cards, removed next frame.
+    pub gc: egui_gc::Ids,
 }
 
 /// Messages the chat keeps (the oldest go first).
@@ -118,7 +124,12 @@ impl Assistant {
         self.messages.push(m);
         if self.messages.len() > MAX_MESSAGES {
             let drop = self.messages.len() - MAX_MESSAGES;
-            self.messages.drain(..drop);
+            for mut m in self.messages.drain(..drop) {
+                for c in &mut m.tools {
+                    self.gc.take_from(&mut c.ui_card);
+                    self.gc.take_from(&mut c.ui_rows);
+                }
+            }
         }
         let mut replies = 0;
         for m in self.messages.iter_mut().rev() {
@@ -131,7 +142,9 @@ impl Assistant {
             }
             for c in &mut m.tools {
                 if let Some(o) = &mut c.out {
-                    o.shown = None;
+                    if o.shown.take().is_some() {
+                        self.gc.take_from(&mut c.ui_rows);
+                    }
                     if o.for_model.len() > KEPT_TOOL_TEXT {
                         o.for_model = String::new();
                     }
@@ -144,6 +157,17 @@ impl Assistant {
     /// or a database of a server source that went away).
     pub(super) fn forget_ro_db(&mut self, id: &str) {
         self.ro_dbs.remove(id);
+    }
+
+    /// Drop every message (the Clear button); their cards' egui state
+    /// goes next frame.
+    pub(super) fn clear(&mut self) {
+        for mut m in self.messages.drain(..) {
+            for c in &mut m.tools {
+                self.gc.take_from(&mut c.ui_card);
+                self.gc.take_from(&mut c.ui_rows);
+            }
+        }
     }
 
     /// The turns sent with a question: the last [`SENT_MESSAGES`] usable
@@ -589,6 +613,8 @@ impl DBreakApp {
                         at: m.text.len(),
                         ms: None,
                         out: None,
+                        ui_card: egui_gc::Ids::default(),
+                        ui_rows: egui_gc::Ids::default(),
                     });
                 }
                 AiEvent::ToolEnd { id, ms, out } => {
@@ -910,6 +936,7 @@ impl DBreakApp {
 
     pub(super) fn assistant_tab(&mut self, ui: &mut egui::Ui) {
         use crate::keymap::Cmd;
+        self.assistant.gc.forget(ui.ctx());
         let p = pal(ui);
         let keys = crate::keymap::of(ui.ctx());
         let mut send: Option<String> = None;
@@ -1005,7 +1032,7 @@ impl DBreakApp {
                                 ],
                             );
                         }
-                        for (i, m) in self.assistant.messages.iter().enumerate() {
+                        for (i, m) in self.assistant.messages.iter_mut().enumerate() {
                             message(
                                 ui,
                                 m,
@@ -1116,7 +1143,7 @@ impl DBreakApp {
             });
 
         if clear && !running {
-            self.assistant.messages.clear();
+            self.assistant.clear();
         }
         if stop && let Some(j) = &self.assistant.job {
             j.stop();
@@ -1493,7 +1520,7 @@ fn chart_button(ui: &mut egui::Ui, about: bool) -> bool {
 /// One chat message, with the actions of a reply that proposes SQL.
 fn message(
     ui: &mut egui::Ui,
-    m: &Msg,
+    m: &mut Msg,
     run_blocked: Option<String>,
     has_selection: bool,
     insert: &mut Option<(String, InsertMode)>,
@@ -1532,7 +1559,7 @@ fn message(
                 .on_hover_text("what was sent with this question");
             }
             let mut prev = 0;
-            for card in &m.tools {
+            for card in &mut m.tools {
                 let at = card.at.min(m.text.len());
                 if at >= prev && m.text.is_char_boundary(at) {
                     reply_text(ui, &m.text[prev..at]);
@@ -1669,7 +1696,7 @@ const CARD_SHOW_ROWS: usize = 8;
 /// X9 (4): one tool call: what ran, with which arguments, how long it took
 /// and what came back (rows, or the error). Collapsed by default. A queued
 /// `propose_change` gets a Review button: Some(proposal id) when clicked.
-fn tool_card(ui: &mut egui::Ui, c: &ToolCard) -> Option<String> {
+fn tool_card(ui: &mut egui::Ui, c: &mut ToolCard) -> Option<String> {
     let p = pal(ui);
     let mut review = None;
     let proposal = c
@@ -1700,7 +1727,8 @@ fn tool_card(ui: &mut egui::Ui, c: &ToolCard) -> Option<String> {
         .inner_margin(Margin::symmetric(S2 as i8, S1 as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            egui::CollapsingHeader::new(title)
+            let mut rows_scroll = None;
+            let header = egui::CollapsingHeader::new(title)
                 .id_salt(("tool_card", &c.id))
                 .default_open(c.open)
                 .show(ui, |ui| {
@@ -1733,7 +1761,7 @@ fn tool_card(ui: &mut egui::Ui, c: &ToolCard) -> Option<String> {
                     if let Some(rows) = &o.shown
                         && !rows.columns.is_empty()
                     {
-                        egui::ScrollArea::horizontal()
+                        let shown = egui::ScrollArea::horizontal()
                             .id_salt(("tool_rows", &c.id))
                             .show(ui, |ui| {
                                 egui::Grid::new(("tool_grid", &c.id))
@@ -1763,6 +1791,7 @@ fn tool_card(ui: &mut egui::Ui, c: &ToolCard) -> Option<String> {
                                         }
                                     });
                             });
+                        rows_scroll = Some(shown.id);
                         if rows.rows.len() > CARD_SHOW_ROWS {
                             ui.label(
                                 RichText::new(format!("+{} more rows", rows.rows.len() - CARD_SHOW_ROWS))
@@ -1782,6 +1811,10 @@ fn tool_card(ui: &mut egui::Ui, c: &ToolCard) -> Option<String> {
                         );
                     }
                 });
+            c.ui_card.collapsing(header.header_response.id);
+            if let Some(id) = rows_scroll {
+                c.ui_rows.scroll(id);
+            }
             if let Some(id) = &proposal
                 && ui
                     .button(format!("{}  Review proposed changes…", icon::LIGHTBULB))
@@ -1818,7 +1851,12 @@ mod tests {
                 ..Default::default()
             }),
             open: false,
+            ui_card: egui_gc::Ids::default(),
+            ui_rows: egui_gc::Ids::default(),
         });
+        // As drawn: the card's header and its rows' scroll area.
+        m.tools[0].ui_card.collapsing(egui::Id::unique(("card", n)));
+        m.tools[0].ui_rows.scroll(egui::Id::unique(("rows", n)));
         m
     }
 
@@ -1842,6 +1880,19 @@ mod tests {
         let old = a.messages[1].tools[0].out.as_ref().unwrap();
         assert!(old.for_model.is_empty());
         assert_eq!(old.summary, "50 rows");
+        // Stripped cards hand their rows' egui state over for removal,
+        // dropped cards all of it; full cards keep theirs.
+        assert!(a.messages[1].tools[0].ui_rows.is_empty());
+        assert!(!a.messages[1].tools[0].ui_card.is_empty());
+        assert!(!a.messages.last().unwrap().tools[0].ui_rows.is_empty());
+        assert!(!a.gc.is_empty());
+        let ctx = egui::Context::default();
+        let dropped = egui::Id::unique(("card", 0));
+        egui::collapsing_header::CollapsingState::load_with_default_open(&ctx, dropped, true)
+            .store(&ctx);
+        a.gc.forget(&ctx);
+        assert!(a.gc.is_empty());
+        assert!(egui::collapsing_header::CollapsingState::load(&ctx, dropped).is_none());
 
         // Only the recent turns go to the model, starting with a question.
         let turns = a.turns();
@@ -1852,6 +1903,10 @@ mod tests {
         let turns = a.turns();
         assert_eq!(turns.len(), SENT_MESSAGES - 1);
         assert_eq!(turns[0].role, Role::User);
+
+        a.clear();
+        assert!(a.messages.is_empty());
+        assert!(!a.gc.is_empty(), "the cleared cards' state goes next frame");
     }
 
     #[test]

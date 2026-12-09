@@ -238,7 +238,9 @@ impl DBreakApp {
 
     fn close_term(&mut self, i: usize) {
         if i < self.term.tabs.len() {
-            // Dropping the tab kills the shell.
+            // Dropping the tab kills the shell. Its grid (`push_id(uid)`)
+            // keeps no egui state of its own: an allocated rect and focus
+            // only, nothing for `egui_gc` to remove.
             self.term.tabs.remove(i);
         }
         self.term.active = self.term.active.min(self.term.tabs.len().saturating_sub(1));

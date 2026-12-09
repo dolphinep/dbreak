@@ -62,6 +62,13 @@ long write-up of each phase with screenshots is in the git history of
   life of the process. At most 8 now stay open (the least recently used
   closes first), and a session unused for 10 minutes closes at the next
   request.
+- Memory: closing a console, result, ERD tab or schema compare tab left
+  the egui state of its scroll areas, side panels and combo-box lists
+  behind (one set per tab ever opened), and so did Assistant tool cards
+  dropped or stripped by the chat cap. Owners now note the ids their
+  widgets use (`app::egui_gc::Ids`) and drop that state when they close.
+  Left behind by egui's public API: the area of a popup that was opened
+  (no remove) and `Grid` layout state (private type, temporary).
 
 ## X14 (9 Dec 2026)
 

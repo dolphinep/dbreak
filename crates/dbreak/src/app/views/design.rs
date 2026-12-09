@@ -649,7 +649,9 @@ impl DBreakApp {
 
         // ---- side pane (+ Pending DDL at its bottom)
         if v.side {
-            egui::Panel::right(ui.scope_id().with(("erd_design_side", uid)))
+            let side = ui.scope_id().with(("erd_design_side", uid));
+            v.egui.panel(ui, side);
+            egui::Panel::right(side)
                 .resizable(true)
                 .default_size(460.0)
                 .min_size(300.0)
@@ -736,7 +738,9 @@ impl DBreakApp {
                     .and_then(|i| ds.doc.tables.get(i))
                     .and_then(|t| cp.table_span(t.id)),
             };
-            let r = egui::Panel::left(ui.scope_id().with(("erd_design_code", uid)))
+            let pane = ui.scope_id().with(("erd_design_code", uid));
+            v.egui.panel(ui, pane);
+            let r = egui::Panel::left(pane)
                 .resizable(true)
                 .default_size(code_default_w)
                 .min_size(260.0)
@@ -750,6 +754,9 @@ impl DBreakApp {
                 });
             code_w = Some(r.response.rect.width().round());
             let po = r.inner;
+            if let Some(id) = po.scroll {
+                v.egui.scroll(id);
+            }
             if po.replace {
                 cp.replace_with(&ds.doc);
             }

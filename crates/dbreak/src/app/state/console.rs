@@ -123,6 +123,9 @@ pub(super) struct Console {
     pub(super) chain_current: Option<sql::Statement>,
     pub(super) chain_error: Option<String>,
     pub(super) ignore_errors: bool,
+    /// egui state of the editor's scroll area and the Results strip
+    /// (dropped when the console closes).
+    pub(super) egui: egui_gc::Ids,
 }
 
 impl Console {
@@ -167,6 +170,7 @@ impl Console {
             chain_current: None,
             chain_error: None,
             ignore_errors: false,
+            egui: egui_gc::Ids::default(),
         }
     }
 }

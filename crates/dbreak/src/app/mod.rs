@@ -56,6 +56,7 @@ mod design;
 mod design_code;
 #[path = "views/editor.rs"]
 mod editor;
+mod egui_gc;
 #[path = "views/erd.rs"]
 mod erd;
 #[path = "views/export_dialog.rs"]
@@ -811,6 +812,7 @@ impl DBreakApp {
         for t in &closed.tabs {
             self.forget_result_state(t);
         }
+        closed.egui.drop_state(&self.ctx);
         if self.active >= self.consoles.len() {
             self.active = self.consoles.len() - 1;
         }

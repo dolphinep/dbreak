@@ -278,19 +278,16 @@ pub(super) struct ResultTab {
     pub(super) pinned: bool,
     /// W4b: shown as a chart instead of the grid.
     pub(super) chart: Option<chart::ChartView>,
-    /// Scroll-state ids of the Record view / panel (dropped from egui when
-    /// the result closes).
-    pub(super) scroll_ids: Vec<egui::Id>,
+    /// egui state of the Record view / panel and the combo lists (dropped
+    /// when the result closes).
+    pub(super) egui: egui_gc::Ids,
 }
 
 impl ResultTab {
     /// Remember the id a scroll area drawn in `ui` with `salt` gets, so
     /// closing the result can drop its state.
     pub(super) fn note_scroll(&mut self, ui: &egui::Ui, salt: impl egui::AsIdSalt) {
-        let id = ui.make_persistent_id(salt);
-        if !self.scroll_ids.contains(&id) {
-            self.scroll_ids.push(id);
-        }
+        self.egui.scroll(ui.make_persistent_id(salt));
     }
 
     /// X1: chip `i` was typed in the filter row (shown in its cell, not in

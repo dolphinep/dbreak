@@ -1056,11 +1056,14 @@ pub(super) fn pager(
                 .filter(|&n| n > 0);
         }
     };
-    let size_combo = |ui: &mut egui::Ui, size: &mut usize, salt: &str| {
+    // The lists' scroll state, dropped with the result.
+    let mut lists = egui_gc::Ids::default();
+    let mut size_combo = |ui: &mut egui::Ui, size: &mut usize, salt: &str| {
         egui::ComboBox::from_id_salt(("page_size", salt, t.uid))
             .selected_text(RichText::new(size.to_string()).monospace())
             .width(64.0)
             .show_ui(ui, |ui| {
+                lists.combo_popup(ui);
                 for s in PAGE_SIZES {
                     ui.selectable_value(size, s, s.to_string());
                 }
@@ -1101,6 +1104,7 @@ pub(super) fn pager(
     if full[9] {
         size_combo(ui, &mut size, "bar");
     }
+    t.egui.take_from(&mut lists);
     if size != page_size {
         out.page_size = Some(size);
     }

@@ -109,6 +109,9 @@ pub(super) struct ErdView {
     path_sql: Option<(String, Vec<String>)>,
     /// X5: the migration timeline this design came from.
     pub timeline: Option<Box<migrations::TimelineView>>,
+    /// egui state of its panels, combo lists and the DBML pane's scroll
+    /// (dropped when the tab closes).
+    pub egui: egui_gc::Ids,
 }
 
 /// X3 present mode state.
@@ -416,6 +419,7 @@ impl DBreakApp {
             present: None,
             path_sql: None,
             timeline: None,
+            egui: egui_gc::Ids::default(),
         });
         self.erd.focus = Some(uid);
         if let Some(si) = self.src_index(source)
@@ -698,7 +702,9 @@ impl DBreakApp {
             }
             update_path(v, &quote);
             if v.side && v.present.is_none() {
-                egui::Panel::right(ui.scope_id().with(("erd_side", uid)))
+                let side = ui.scope_id().with(("erd_side", uid));
+                v.egui.panel(ui, side);
+                egui::Panel::right(side)
                     .resizable(true)
                     .default_size(290.0)
                     .min_size(220.0)
@@ -1446,7 +1452,10 @@ fn erd_left(
         egui::ComboBox::from_id_salt(("erd_source", v.uid))
             .selected_text(format!("{}  {current}", icon::DATABASE))
             .width(bar.source_w)
-            .show_ui(ui, |ui| source_items(ui, &v.source, targets, acts))
+            .show_ui(ui, |ui| {
+                v.egui.combo_popup(ui);
+                source_items(ui, &v.source, targets, acts);
+            })
             .response
             .on_hover_text(format!("data source of this diagram: {current}"));
     }
@@ -1455,6 +1464,7 @@ fn erd_left(
         .selected_text(format!("{}  {schema}", icon::FOLDER_SIMPLE))
         .width(bar.schema_w)
         .show_ui(ui, |ui| {
+            v.egui.combo_popup(ui);
             for s in &targets.schemas {
                 let on = v.scope == Scope::Schema(s.clone());
                 if ui.selectable_label(on, s).clicked() {

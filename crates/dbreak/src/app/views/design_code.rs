@@ -157,6 +157,8 @@ pub(super) struct PaneOut {
     pub fk: Option<(u32, u32)>,
     /// "Replace code with the diagram" pressed.
     pub replace: bool,
+    /// The text's scroll area (its state goes when the ERD tab closes).
+    pub scroll: Option<egui::Id>,
 }
 
 pub(super) fn editor_id(uid: u64) -> egui::Id {
@@ -271,7 +273,7 @@ pub(super) fn code_pane(
         ui.fonts_mut(|f| f.layout_job(job))
     };
     editor::limit_undo(&ctx, id, &cp.text);
-    let output = egui::ScrollArea::vertical()
+    let shown = egui::ScrollArea::vertical()
         .id_salt(("dbml_scroll", uid))
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -399,8 +401,9 @@ pub(super) fn code_pane(
                 );
             }
             o
-        })
-        .inner;
+        });
+    out.scroll = Some(shown.id);
+    let output = shown.inner;
 
     edited |= output.response.changed();
     let caret = output.cursor_range.map(|r| {

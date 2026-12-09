@@ -57,52 +57,57 @@ impl DBreakApp {
         let mut pick: Option<usize> = None;
         let mut close: Option<usize> = None;
         let mut pin: Option<usize> = None;
+        let mut strip = None;
         egui::Frame::new()
             .fill(p.surface)
             .inner_margin(Margin::symmetric(S1 as i8, 2))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                egui::ScrollArea::horizontal()
-                    .id_salt(("results_strip", c.uid))
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            for &i in &idx {
-                                let t = &c.tabs[i];
-                                let on = i == cur;
-                                let title = if t.pinned {
-                                    format!("{} {}", icon::PUSH_PIN, shell::result_title(t))
-                                } else {
-                                    shell::result_title(t)
-                                };
-                                let text = RichText::new(title).size(12.5).color(if on {
-                                    p.text
-                                } else {
-                                    p.text_dim
-                                });
-                                let r = ui
-                                    .add(egui::Button::selectable(on, text))
-                                    .on_hover_text(t.sql.lines().next().unwrap_or(""));
-                                if r.clicked() {
-                                    pick = Some(i);
-                                }
-                                r.context_menu(|ui| {
-                                    let label = if t.pinned {
-                                        "Unpin result"
+                strip = Some(
+                    egui::ScrollArea::horizontal()
+                        .id_salt(("results_strip", c.uid))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                for &i in &idx {
+                                    let t = &c.tabs[i];
+                                    let on = i == cur;
+                                    let title = if t.pinned {
+                                        format!("{} {}", icon::PUSH_PIN, shell::result_title(t))
                                     } else {
-                                        "Pin result"
+                                        shell::result_title(t)
                                     };
-                                    if ui.button(format!("{}  {label}", icon::PUSH_PIN)).clicked() {
-                                        pin = Some(i);
-                                        ui.close();
+                                    let text = RichText::new(title).size(12.5).color(if on {
+                                        p.text
+                                    } else {
+                                        p.text_dim
+                                    });
+                                    let r = ui
+                                        .add(egui::Button::selectable(on, text))
+                                        .on_hover_text(t.sql.lines().next().unwrap_or(""));
+                                    if r.clicked() {
+                                        pick = Some(i);
                                     }
-                                    if ui.button(format!("{}  Close", icon::X)).clicked() {
-                                        close = Some(i);
-                                        ui.close();
-                                    }
-                                });
-                                if on && ui
+                                    r.context_menu(|ui| {
+                                        let label = if t.pinned {
+                                            "Unpin result"
+                                        } else {
+                                            "Pin result"
+                                        };
+                                        if ui
+                                            .button(format!("{}  {label}", icon::PUSH_PIN))
+                                            .clicked()
+                                        {
+                                            pin = Some(i);
+                                            ui.close();
+                                        }
+                                        if ui.button(format!("{}  Close", icon::X)).clicked() {
+                                            close = Some(i);
+                                            ui.close();
+                                        }
+                                    });
+                                    if on && ui
                                     .add(
                                         egui::Button::new(
                                             RichText::new(icon::PUSH_PIN).size(11.0).color(
@@ -124,33 +129,38 @@ impl DBreakApp {
                                 {
                                     pin = Some(i);
                                 }
-                                if r.middle_clicked() {
-                                    close = Some(i);
-                                }
-                                if on
-                                    && ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(icon::X)
-                                                    .size(11.0)
-                                                    .color(p.text_faint),
+                                    if r.middle_clicked() {
+                                        close = Some(i);
+                                    }
+                                    if on
+                                        && ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(icon::X)
+                                                        .size(11.0)
+                                                        .color(p.text_faint),
+                                                )
+                                                .frame(false),
                                             )
-                                            .frame(false),
-                                        )
-                                        .on_hover_text(crate::keymap::hint(
-                                            ui.ctx(),
-                                            "close this result",
-                                            crate::keymap::Cmd::CloseResult,
-                                        ))
-                                        .clicked()
-                                {
-                                    close = Some(i);
+                                            .on_hover_text(crate::keymap::hint(
+                                                ui.ctx(),
+                                                "close this result",
+                                                crate::keymap::Cmd::CloseResult,
+                                            ))
+                                            .clicked()
+                                    {
+                                        close = Some(i);
+                                    }
+                                    ui.add_space(S1);
                                 }
-                                ui.add_space(S1);
-                            }
-                        });
-                    });
+                            });
+                        })
+                        .id,
+                );
             });
+        if let Some(id) = strip {
+            self.consoles[ci].egui.scroll(id);
+        }
         let before = ui.cursor().top();
         self.result_view(ui, cur);
         let hit = ui.ui_contains_pointer()

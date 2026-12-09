@@ -103,6 +103,7 @@ pub(super) fn chart_view(ui: &mut egui::Ui, t: &mut ResultTab) {
         egui::ComboBox::from_id_salt(("chart_x", t.uid))
             .selected_text(&cols[cv.x])
             .show_ui(ui, |ui| {
+                t.egui.combo_popup(ui);
                 for (i, c) in cols.iter().enumerate() {
                     ui.selectable_value(&mut cv.x, i, c);
                 }
@@ -137,6 +138,7 @@ pub(super) fn chart_view(ui: &mut egui::Ui, t: &mut ResultTab) {
         egui::ComboBox::from_id_salt(("chart_agg", t.uid))
             .selected_text(cv.agg.label())
             .show_ui(ui, |ui| {
+                t.egui.combo_popup(ui);
                 for a in Agg::ALL {
                     ui.selectable_value(&mut cv.agg, a, a.label());
                 }

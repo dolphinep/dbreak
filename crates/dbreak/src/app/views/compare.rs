@@ -59,6 +59,9 @@ pub(super) struct CompareView {
     /// Open these table rows once (demo).
     open_tables: Vec<String>,
     error: Option<String>,
+    /// egui state of its panels and scroll areas (dropped when the tab
+    /// closes).
+    pub egui: egui_gc::Ids,
 }
 
 impl CompareView {
@@ -381,6 +384,7 @@ impl DBreakApp {
             selected: None,
             open_tables: Vec::new(),
             error: None,
+            egui: egui_gc::Ids::default(),
         });
         let k = self.compares.len() - 1;
         self.compute_compare(k);
@@ -646,7 +650,10 @@ impl DBreakApp {
         // ---- left: tree + detail
         let mut selected = v.selected;
         let open_tables = std::mem::take(&mut v.open_tables);
-        egui::Panel::left(ui.scope_id().with(("cmp_tree", uid)))
+        let gc = &mut v.egui;
+        let tree = ui.scope_id().with(("cmp_tree", uid));
+        gc.panel(ui, tree);
+        egui::Panel::left(tree)
             .resizable(true)
             .default_size(ui.available_width() * 0.46)
             .min_size(260.0)
@@ -656,7 +663,9 @@ impl DBreakApp {
                     .inner_margin(Margin::symmetric(S3 as i8, S2 as i8)),
             )
             .show(ui, |ui| {
-                egui::Panel::bottom(ui.scope_id().with(("cmp_detail", uid)))
+                let detail = ui.scope_id().with(("cmp_detail", uid));
+                gc.panel(ui, detail);
+                egui::Panel::bottom(detail)
                     .resizable(true)
                     .default_size(210.0)
                     .min_size(90.0)
@@ -691,7 +700,7 @@ impl DBreakApp {
                     legend(ui, p.yolk, "changed");
                 });
                 ui.add_space(S1);
-                egui::ScrollArea::vertical()
+                let shown = egui::ScrollArea::vertical()
                     .id_salt(("cmp_tree_scroll", uid))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -705,6 +714,7 @@ impl DBreakApp {
                             tree_row(ui, c, ti, t, &mut selected, &open_tables, uid);
                         }
                     });
+                gc.scroll(shown.id);
             });
         v.selected = selected;
 
@@ -789,7 +799,7 @@ impl DBreakApp {
                     .stroke(egui::Stroke::new(1.0, p.border))
                     .corner_radius(4.0)
                     .show(ui, |ui| {
-                        egui::ScrollArea::both()
+                        let script = egui::ScrollArea::both()
                             .id_salt(("cmp_script", uid))
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
@@ -807,6 +817,7 @@ impl DBreakApp {
                                         );
                                     });
                             });
+                        gc.scroll(script.id);
                     });
             });
 

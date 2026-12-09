@@ -802,7 +802,8 @@ impl DBreakApp {
 
     /// What a closed result leaves behind outside its tab: its in-memory
     /// column prefs (`result:<uid>`; table prefs stay) and the egui state of
-    /// its inputs (filter row, WHERE: cursor + undo history) and Record view.
+    /// its inputs (filter row, WHERE: cursor + undo history), Record view
+    /// and combo lists (page size, chart axes).
     pub(super) fn forget_result_state(&mut self, t: &ResultTab) {
         let key = t.prefs_key();
         if key.starts_with("result:") {
@@ -814,10 +815,7 @@ impl DBreakApp {
         for c in 0..cols {
             editor::forget_text_edit(&self.ctx, grid::filter_cell_id(uid, c));
         }
-        for &id in &t.scroll_ids {
-            self.ctx
-                .data_mut(|d| d.remove::<egui::containers::scroll_area::State>(id));
-        }
+        t.egui.drop_state(&self.ctx);
     }
 
     // ------------------------------------------------------------ frame
@@ -2727,12 +2725,18 @@ impl TabViewer for Viewer<'_> {
             | Tab::Find
             | Tab::Welcome => OnCloseResponse::Close,
             Tab::Erd(uid) => {
+                for v in app.erd.views.iter().filter(|v| v.uid == uid) {
+                    v.egui.drop_state(&app.ctx);
+                }
                 app.erd.views.retain(|v| v.uid != uid);
                 // The DBML pane's undo history (copies of the text).
                 editor::forget_text_edit(&app.ctx, design_code::editor_id(uid));
                 OnCloseResponse::Close
             }
             Tab::Compare(uid) => {
+                for v in app.compares.iter().filter(|v| v.uid == uid) {
+                    v.egui.drop_state(&app.ctx);
+                }
                 app.compares.retain(|v| v.uid != uid);
                 OnCloseResponse::Close
             }
@@ -2810,7 +2814,7 @@ mod tests {
             .insert("shop.orders".into(), prefs.clone());
 
         let (mut t, scroll) = result_with_state(&ctx, 9_001);
-        t.scroll_ids.push(scroll);
+        t.egui.scroll(scroll);
         app.grid_prefs.tables.insert(t.prefs_key(), prefs.clone());
         assert_eq!(t.prefs_key(), "result:9001");
         app.consoles[0].tabs.push(t);
@@ -2824,12 +2828,17 @@ mod tests {
         app.new_console(&ctx);
         let ci = app.consoles.len() - 1;
         let (mut t, scroll) = result_with_state(&ctx, 9_002);
-        t.scroll_ids.push(scroll);
+        t.egui.scroll(scroll);
         app.grid_prefs.tables.insert(t.prefs_key(), prefs);
         app.consoles[ci].tabs.push(t);
+        // The console's own editor / Results strip scroll state.
+        let own = egui::Id::unique(("test_editor_scroll", 9_002));
+        egui::containers::scroll_area::State::default().store(&ctx, own);
+        app.consoles[ci].egui.scroll(own);
         app.close_console(ci);
         assert!(!app.grid_prefs.tables.contains_key("result:9002"));
         assert!(!state_left(&ctx, 9_002, scroll));
+        assert!(egui::containers::scroll_area::State::load(&ctx, own).is_none());
     }
 
     /// A layout as the app writes it: rects of a never-drawn tree are

@@ -547,7 +547,7 @@ impl DBreakApp {
             ui.fonts_mut(|f| f.layout_job(job))
         };
         editor::limit_undo(ui.ctx(), editor_id, &self.consoles[self.active].editor);
-        egui::ScrollArea::vertical()
+        let shown = egui::ScrollArea::vertical()
             .id_salt(("editor_scroll", uid))
             .max_height(editor_h)
             .auto_shrink([false, true])
@@ -654,8 +654,9 @@ impl DBreakApp {
                 }
                 editor::paint_extras(ui, &out, &c.editor, &carets, &marks, p);
                 out
-            })
-            .inner
+            });
+        self.consoles[self.active].egui.scroll(shown.id);
+        shown.inner
     }
 
     /// After the widget: the caret and editor rects, the ⌘-click caret,
