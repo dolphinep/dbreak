@@ -140,6 +140,12 @@ impl Assistant {
         }
     }
 
+    /// Close the read-only session of source `id` (disconnected, deleted,
+    /// or a database of a server source that went away).
+    pub(super) fn forget_ro_db(&mut self, id: &str) {
+        self.ro_dbs.remove(id);
+    }
+
     /// The turns sent with a question: the last [`SENT_MESSAGES`] usable
     /// messages, starting with a user turn.
     fn turns(&self) -> Vec<Turn> {

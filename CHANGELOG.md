@@ -42,6 +42,10 @@ long write-up of each phase with screenshots is in the git history of
   Closing a result, or the console that holds it, now drops them; table
   column prefs stay. Settings files are unchanged (`result:` keys were
   never written; one found in an older file is dropped on load).
+- Memory: the Assistant's read-only session per data source (used by its
+  tools) stayed open for the whole run. It now closes when the source
+  disconnects or is deleted, and with the databases of a server source
+  when they go away.
 
 ## X14 (9 Dec 2026)
 

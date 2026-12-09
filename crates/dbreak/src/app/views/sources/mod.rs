@@ -563,6 +563,7 @@ impl DBreakApp {
         for ci in self.children_of(parent).into_iter().rev() {
             let s = self.sources.remove(ci);
             s.db.send(Request::Disconnect);
+            self.assistant.forget_ro_db(&s.ds.id);
             if self.active_source == s.ds.id {
                 self.active_source = parent.to_owned();
             }
@@ -1031,6 +1032,8 @@ impl DBreakApp {
         let id = self.sources[si].ds.id.clone();
         self.sources[si].db.send(Request::Disconnect);
         self.sources[si].connecting = false;
+        // The Assistant's read-only session goes with the connection.
+        self.assistant.forget_ro_db(&id);
         // X12: a server source takes its databases with it.
         for ci in self.children_of(&id) {
             self.disconnect_source(ci);
@@ -1667,6 +1670,7 @@ impl DBreakApp {
             let id = self.sources[si].ds.id.clone();
             let s = self.sources.remove(si);
             s.db.send(Request::Disconnect);
+            self.assistant.forget_ro_db(&id);
             for ci in 0..self.consoles.len() {
                 if self.consoles[ci].source == id {
                     self.bind_console(ci, &parent);
@@ -1684,6 +1688,7 @@ impl DBreakApp {
         };
         let s = self.sources.remove(si);
         s.db.send(Request::Disconnect);
+        self.assistant.forget_ro_db(&s.ds.id);
         // X6b: only keychain sources have an entry to delete.
         if s.ds.password_mode.is_keychain() {
             self.secrets.delete(&s.ds.id);
@@ -3196,6 +3201,54 @@ fn item_key(source: &str, schema: &str, table: &str, folder: &str, name: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Assistant's read-only sessions close with their source:
+    /// disconnect (a server takes its databases along), delete of a
+    /// database, delete of the server.
+    #[test]
+    fn assistant_sessions_close_with_their_source() {
+        let ctx = egui::Context::default();
+        let mut app = DBreakApp::new_with(&ctx, "test".into(), true, false);
+        let server = DataSource {
+            id: "srv".into(),
+            name: "srv".into(),
+            password_mode: wsp::PasswordMode::Session,
+            ..Default::default()
+        };
+        let parent = SourceState::new(server, false, &ctx);
+        let child = SourceState::child_of(&parent, "shop", &ctx);
+        let child_id = child.ds.id.clone();
+        app.sources.push(parent);
+        app.sources.push(child);
+        let session = |app: &mut DBreakApp, id: &str| {
+            let si = app.src_index(id).expect("source");
+            let db: std::sync::Arc<dyn crate::mcp::tools::Db> =
+                std::sync::Arc::new(crate::mcp::backend::DbBackend::new(Vec::new()));
+            let ds = app.sources[si].ds.clone();
+            app.assistant.ro_dbs.insert(id.to_owned(), (ds, db));
+        };
+        session(&mut app, "srv");
+        session(&mut app, &child_id);
+
+        let si = app.src_index("srv").unwrap();
+        app.disconnect_source(si);
+        assert!(app.assistant.ro_dbs.is_empty(), "disconnect");
+
+        session(&mut app, "srv");
+        session(&mut app, &child_id);
+        let ci = app.src_index(&child_id).unwrap();
+        app.delete_source(ci);
+        assert!(!app.assistant.ro_dbs.contains_key(&child_id), "delete db");
+        assert!(app.assistant.ro_dbs.contains_key("srv"));
+
+        let child =
+            SourceState::child_of(&app.sources[app.src_index("srv").unwrap()], "shop", &ctx);
+        app.sources.push(child);
+        session(&mut app, &child_id);
+        let si = app.src_index("srv").unwrap();
+        app.delete_source(si);
+        assert!(app.assistant.ro_dbs.is_empty(), "delete server");
+    }
 
     #[test]
     fn a_url_that_does_not_parse_is_said_under_the_url_line() {
