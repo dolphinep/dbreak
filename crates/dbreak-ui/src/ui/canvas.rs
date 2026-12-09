@@ -1109,7 +1109,7 @@ impl Canvas {
                 continue;
             }
             let name_font = FontId::new(
-                (13.0 * z).max(if self.present { 16.0 } else { 11.0 }),
+                zoom_pt(13.0, z).max(if self.present { 16.0 } else { 11.0 }),
                 semibold(),
             );
             clip.text(
@@ -1479,6 +1479,48 @@ mod zoom_tests {
         assert_eq!(zoom_pt(13.0, 1.04), 14.0);
         assert_eq!(zoom_pt(13.0, 0.1), 1.0);
         assert_eq!(zoom_pt(12.5, 4.0), 50.0);
+    }
+
+    /// Every `FontId` built in this file from a zoomed size goes through
+    /// `zoom_pt` (or the chip helper): a bare `13.0 * z` slipped through
+    /// once and made a glyph set per fractional size.
+    #[test]
+    fn every_zoomed_font_id_is_snapped() {
+        let src = include_str!("canvas.rs");
+        let code = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let mut bad = Vec::new();
+        for (at, _) in code.match_indices("FontId::") {
+            let rest = &code[at..];
+            let Some(open) = rest.find('(') else { continue };
+            let mut depth = 0usize;
+            let mut end = rest.len();
+            for (i, ch) in rest[open..].char_indices() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = open + i + 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let call: String = rest[..end].split_whitespace().collect::<Vec<_>>().join(" ");
+            let zoomed = ["* z)", "* z,", "* z ", "*z", "* zoom", "zoom *", "z *"]
+                .iter()
+                .any(|n| call.contains(n));
+            if zoomed && !call.contains("zoom_pt") && !call.contains("chip_font_pt") {
+                let line = code[..at].lines().count();
+                bad.push(format!("line {line}: {call}"));
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "unsnapped zoomed fonts:\n{}",
+            bad.join("\n")
+        );
     }
 }
 
