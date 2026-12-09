@@ -211,7 +211,7 @@ pub(super) fn plan_view(ui: &mut egui::Ui, t: &ResultTab, compact: bool) {
                                     .map(|(k, v)| format!("{k}: {v}"))
                                     .collect::<Vec<_>>()
                                     .join("\n");
-                                r.on_hover_text(tip);
+                                tooltip_text(&r, tip);
                             }
                             if !compact && let Some((k, v)) = n.extras.first() {
                                 ui.label(
@@ -262,11 +262,15 @@ pub(super) fn plan_view(ui: &mut egui::Ui, t: &ResultTab, compact: bool) {
                             if a / est > 10.0 || est / a.max(1.0) > 10.0 {
                                 txt = txt.color(c.danger);
                             }
-                            ui.label(txt).on_hover_text(format!(
-                                "{:.3} ms × {} loops",
-                                n.actual_ms.unwrap_or(0.0),
-                                n.loops.unwrap_or(1.0)
-                            ));
+                            let r = ui.label(txt);
+                            tooltip_text(
+                                &r,
+                                format!(
+                                    "{:.3} ms × {} loops",
+                                    n.actual_ms.unwrap_or(0.0),
+                                    n.loops.unwrap_or(1.0)
+                                ),
+                            );
                         });
                     }
                 });
@@ -1464,8 +1468,10 @@ fn header_cell(
         );
     }
     let resp = ui.interact(rect, ui.scope_id().with(("hdr", c)), Sense::click());
-    let resp =
-        resp.on_hover_text("click: sort · ⇧click: add a sort key · right-click: column menu");
+    tooltip_text(
+        &resp,
+        "click: sort · ⇧click: add a sort key · right-click: column menu",
+    );
     if resp.clicked() {
         let shift = ui.input(|i| i.modifiers.shift);
         out.push(HeaderAction::Click(c, shift));
@@ -2637,6 +2643,14 @@ pub(super) fn open_viewer(t: &mut ResultTab, r: usize, c: usize) {
     t.viewer = Some(table::CellViewer::new(r, c, value, &column));
 }
 
+/// A plain-text [`cell_tooltip`] (column headers, plan tree rows: one per
+/// widget of every result or plan ever drawn, like the cells).
+fn tooltip_text(resp: &egui::Response, text: impl Into<egui::WidgetText>) {
+    cell_tooltip(resp, |ui| {
+        ui.label(text);
+    });
+}
+
 /// The full value of a grid cell on hover, drawn in one fixed area.
 /// `on_hover_ui` gives every cell its own tooltip area, and egui keeps the
 /// state of every area id it has seen (and sorts them each frame): a day of
@@ -2718,6 +2732,32 @@ mod tests {
         h.get_by_label("elsewhere").hover();
         h.run_steps(6);
         assert!(h.query_by_label("full value 2").is_none());
+    }
+
+    /// Header and plan-row tooltips (plain text on a bare `interact`
+    /// rect) open in the same fixed area.
+    #[test]
+    fn header_tooltips_use_the_shared_area() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(400.0, 300.0))
+            .build_ui(|ui| {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(120.0, 24.0), Sense::hover());
+                let resp = ui.interact(rect, ui.scope_id().with(("hdr", 0)), Sense::click());
+                tooltip_text(&resp, "sort hint");
+                let r = ui.label("plan row");
+                tooltip_text(&r, "loops: 1");
+            });
+        let tip = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("grid_cell_tip"));
+        h.hover_at(egui::pos2(60.0, 20.0));
+        h.run_steps(6);
+        assert!(h.query_by_label("sort hint").is_some());
+        assert!(h.ctx.memory(|m| m.areas().visible_last_frame(&tip)));
+        h.get_by_label("plan row").hover();
+        h.run_steps(6);
+        assert!(h.query_by_label("loops: 1").is_some());
+        assert!(h.ctx.memory(|m| m.areas().visible_last_frame(&tip)));
     }
     use crate::driver::ConstraintInfo;
 

@@ -34,8 +34,9 @@ long write-up of each phase with screenshots is in the git history of
   like the MCP path (the summary still counts them all).
 - Memory: every grid cell hovered got its own tooltip area, and egui never
   forgets an area id (it re-sorts the whole list each frame); a day of
-  hovering left tens of thousands. Cell tooltips now share one fixed area
-  (same delay and hover rules), and the cell viewer, the value picker and
+  hovering left tens of thousands. Cell tooltips, column header hints and
+  the plan tree's row tooltips now share one fixed area (same delay and
+  hover rules), and the cell viewer, the value picker and
   the Related rows popover use one fixed id each instead of one per result
   or per opening. The cell viewer's text editors stay per result (two
   result tabs can each have a viewer open; a shared id mixed up their undo
