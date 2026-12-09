@@ -37,7 +37,9 @@ long write-up of each phase with screenshots is in the git history of
   hovering left tens of thousands. Cell tooltips now share one fixed area
   (same delay and hover rules), and the cell viewer, the value picker and
   the Related rows popover use one fixed id each instead of one per result
-  or per opening.
+  or per opening. The cell viewer's text editors stay per result (two
+  result tabs can each have a viewer open; a shared id mixed up their undo
+  history) and are dropped when the result closes.
 - Memory: a closed console result left its `result:<uid>` column prefs in
   memory (walked by every autosave check) and the egui state of its filter
   row, WHERE input (cursor and undo history) and Record view behind.

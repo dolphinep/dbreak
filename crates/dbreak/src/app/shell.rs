@@ -802,8 +802,8 @@ impl DBreakApp {
 
     /// What a closed result leaves behind outside its tab: its in-memory
     /// column prefs (`result:<uid>`; table prefs stay) and the egui state of
-    /// its inputs (filter row, WHERE: cursor + undo history), Record view
-    /// and combo lists (page size, chart axes).
+    /// its inputs (filter row, WHERE, cell viewer: cursor + undo history),
+    /// Record view and combo lists (page size, chart axes).
     pub(super) fn forget_result_state(&mut self, t: &ResultTab) {
         let key = t.prefs_key();
         if key.starts_with("result:") {
@@ -812,6 +812,9 @@ impl DBreakApp {
         let cols = t.page.as_ref().map_or(0, |p| p.columns.len());
         let uid = t.uid;
         editor::forget_text_edit(&self.ctx, table::where_input_id(uid));
+        for id in table::viewer_text_ids(uid) {
+            editor::forget_text_edit(&self.ctx, id);
+        }
         for c in 0..cols {
             editor::forget_text_edit(&self.ctx, grid::filter_cell_id(uid, c));
         }
@@ -2787,6 +2790,9 @@ mod tests {
         };
         TextEditState::default().store(ctx, table::where_input_id(uid));
         TextEditState::default().store(ctx, grid::filter_cell_id(uid, 1));
+        for id in table::viewer_text_ids(uid) {
+            TextEditState::default().store(ctx, id);
+        }
         // The Record view's scroll area, drawn the way the view draws it
         // (the id egui gives it is not the salt's persistent id).
         let mut scroll = None;
@@ -2804,7 +2810,32 @@ mod tests {
         use egui::text_edit::TextEditState;
         TextEditState::load(ctx, table::where_input_id(uid)).is_some()
             || TextEditState::load(ctx, grid::filter_cell_id(uid, 1)).is_some()
+            || table::viewer_text_ids(uid)
+                .iter()
+                .any(|&id| TextEditState::load(ctx, id).is_some())
             || egui::containers::scroll_area::State::load(ctx, scroll).is_some()
+    }
+
+    /// Each result's cell viewer has its own editor state: opening a viewer
+    /// on result B wipes B's last viewer history, not A's (A's viewer stays
+    /// open while the user looks at B).
+    #[test]
+    fn cell_viewers_of_two_results_keep_their_own_undo_state() {
+        use egui::text_edit::TextEditState;
+        let ctx = egui::Context::default();
+        let (_a, _) = result_with_state(&ctx, 9_101);
+        let (mut b, _) = result_with_state(&ctx, 9_102);
+        assert_ne!(table::viewer_text_ids(9_101), table::viewer_text_ids(9_102));
+        let column = b.page.as_ref().expect("page").columns[0].clone();
+        b.viewer = Some(table::CellViewer::new(0, 0, Some("x".into()), &column));
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+            table::viewer_window(ui.ctx(), &mut b, true);
+        });
+        full.textures_delta.clear();
+        assert!(b.viewer.as_ref().is_some_and(|v| !v.fresh), "drawn");
+        for id in table::viewer_text_ids(9_101) {
+            assert!(TextEditState::load(&ctx, id).is_some(), "A kept");
+        }
     }
 
     /// Closing a result (or its console) drops its `result:<uid>` column

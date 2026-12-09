@@ -1159,11 +1159,16 @@ pub(super) struct CellViewer {
     pub fresh: bool,
 }
 
-/// The cell viewer's editors: fixed ids, only one viewer is open at a time.
-fn viewer_text_ids() -> [egui::Id; 2] {
+/// The cell viewer's editors of result `uid`. Per result, not fixed: each
+/// result tab keeps its own viewer open while another tab opens one, and a
+/// shared id would hand one tab's undo history to the other. Dropped when
+/// the viewer opens on another cell (`fresh`) and when the result closes.
+/// The modal itself keeps one fixed id (its area state cannot be removed,
+/// and only one is shown at a time).
+pub(super) fn viewer_text_ids(uid: u64) -> [egui::Id; 2] {
     [
-        egui::Id::unique("cell_viewer_text"),
-        egui::Id::unique("cell_viewer_json"),
+        egui::Id::unique(("cell_viewer_text", uid)),
+        egui::Id::unique(("cell_viewer_json", uid)),
     ]
 }
 
@@ -1275,9 +1280,9 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
     let Some(v) = &mut t.viewer else {
         return;
     };
-    let [text_id, json_id] = viewer_text_ids();
+    let [text_id, json_id] = viewer_text_ids(t.uid);
     if std::mem::take(&mut v.fresh) {
-        // Undo history of the last viewer's text (a copy per undo point).
+        // Undo history of this result's last viewer (a copy per undo point).
         editor::forget_text_edit(ctx, text_id);
         editor::forget_text_edit(ctx, json_id);
     }
@@ -1301,8 +1306,8 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
     let body_max = (ctx.content_rect().height() - 220.0).clamp(220.0, 460.0);
     let shown = crate::ui::dialog::modal(
         ctx,
-        // One fixed id: one viewer is open at a time, and egui keeps every
-        // area id it has seen.
+        // One fixed id: one viewer is shown at a time, and egui keeps every
+        // area id it has seen (the editors inside are per result).
         "cell_viewer",
         icon::ARROWS_OUT,
         &title,
