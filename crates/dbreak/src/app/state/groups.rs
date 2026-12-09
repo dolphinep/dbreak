@@ -45,9 +45,14 @@ pub(super) struct ValueCache {
 }
 
 impl ValueCache {
-    /// The common values of `key` arrived (an empty list on failure).
+    /// The common values of `key` arrived (an empty list on failure). A
+    /// reply nobody is waiting for any more (its source disconnected or
+    /// went: [`Self::forget_source`]) is dropped, else it would re-cache the
+    /// column of a forgotten source and keep it from being fetched again.
     pub(super) fn insert_top(&mut self, key: ValueKey, values: Vec<String>) {
-        self.pending.remove(&key);
+        if !self.pending.remove(&key) {
+            return;
+        }
         if self.cache.insert(key.clone(), values).is_none() {
             self.cache_order.push_back(key);
         }
@@ -68,10 +73,12 @@ impl ValueCache {
         self.distinct.insert(key, entry);
     }
 
-    /// Drop what is cached for source `id` (it disconnected or went).
+    /// Drop what is cached for source `id` (it disconnected or went),
+    /// and its queries in flight (their late replies are dropped).
     pub(super) fn forget_source(&mut self, id: &str) {
         self.cache.retain(|k, _| k.0 != id);
         self.cache_order.retain(|k| k.0 != id);
+        self.pending.retain(|k| k.0 != id);
         let prefix = format!("{id}\u{1f}");
         self.distinct.retain(|k, _| !k.starts_with(&prefix));
     }
@@ -169,8 +176,8 @@ mod tests {
     #[test]
     fn common_values_are_capped_and_dropped_per_source() {
         let mut v = ValueCache::default();
-        v.pending.insert(key("a", 0));
         for i in 0..MAX_TOP_VALUES + 10 {
+            v.pending.insert(key("a", i));
             v.insert_top(key("a", i), vec!["x".into()]);
         }
         assert!(v.pending.is_empty());
@@ -183,9 +190,11 @@ mod tests {
         assert!(v.cache.contains_key(&key("a", 10)));
         assert_eq!(v.generation, (MAX_TOP_VALUES + 10) as u64);
         // Fetched again: no second slot in the order.
+        v.pending.insert(key("a", 10));
         v.insert_top(key("a", 10), Vec::new());
         assert_eq!(v.cache_order.len(), MAX_TOP_VALUES);
 
+        v.pending.insert(key("b", 0));
         v.insert_top(key("b", 0), vec!["y".into()]);
         v.distinct
             .insert("a\u{1f}select 1".into(), (Instant::now(), Vec::new()));
@@ -199,6 +208,26 @@ mod tests {
             ["ab\u{1f}select 1"],
             "another source whose id starts the same stays"
         );
+    }
+
+    /// A source disconnects while its common-values query runs: the late
+    /// reply (rows or the disconnect error) is not cached, so after a
+    /// reconnect the column is fetched again.
+    #[test]
+    fn late_values_of_a_forgotten_source_are_dropped() {
+        let mut v = ValueCache::default();
+        v.pending.insert(key("a", 1));
+        v.pending.insert(key("b", 1));
+        v.forget_source("a");
+        assert!(!v.pending.contains(&key("a", 1)));
+        assert!(v.pending.contains(&key("b", 1)), "other sources stay");
+        let generation = v.generation;
+        v.insert_top(key("a", 1), vec!["late".into()]);
+        assert!(!v.cache.contains_key(&key("a", 1)));
+        assert!(v.cache_order.is_empty());
+        assert_eq!(v.generation, generation, "no popup rebuild");
+        v.insert_top(key("b", 1), vec!["ok".into()]);
+        assert!(v.cache.contains_key(&key("b", 1)));
     }
 
     #[test]

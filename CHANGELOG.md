@@ -82,7 +82,9 @@ long write-up of each phase with screenshots is in the git history of
   are dropped when a new one arrives instead of only being skipped on
   read. A console closed before its common-values query answered no
   longer leaves that column marked "being fetched" (it was then never
-  fetched again).
+  fetched again), and a reply that arrives after its source disconnected
+  is dropped instead of re-caching the column (which kept it from being
+  fetched after the reconnect).
 
 ## X14 (9 Dec 2026)
 
