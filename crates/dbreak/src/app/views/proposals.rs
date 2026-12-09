@@ -59,6 +59,17 @@ impl Default for ProposalsUi {
     }
 }
 
+impl ProposalsUi {
+    /// Forget what the window kept for proposals no longer in the store
+    /// (pruned there, or deleted by another process).
+    fn retain(&mut self, ids: &HashSet<String>) {
+        self.checks.retain(|id, _| ids.contains(id));
+        self.estimates.retain(|(id, _), _| ids.contains(id));
+        self.est_asked.retain(|id| ids.contains(id));
+        self.seen.retain(|id| ids.contains(id));
+    }
+}
+
 /// The store for this run: the workspace's `proposals/` folder (shared
 /// with `dbreak --mcp`), or memory only for demo / screenshot runs.
 pub(super) fn store_for(ws_dir: Option<&std::path::Path>) -> Arc<ProposalStore> {
@@ -75,7 +86,8 @@ enum Answer {
 }
 
 impl DBreakApp {
-    /// Pick up new proposals (the folder is read at most once a second) and
+    /// Pick up new proposals (the folder is checked once a second and read
+    /// when it changed; decided proposals are pruned there) and
     /// EXPLAIN estimates. Every frame.
     pub(super) fn tick_proposals(&mut self, now: f64) {
         while let Ok((id, i, r)) = self.proposals_ui.est_rx.try_recv() {
@@ -90,6 +102,8 @@ impl DBreakApp {
             return;
         }
         self.proposals_ui.gen_seen = Some(generation);
+        let all: HashSet<String> = self.proposals.all().into_iter().map(|p| p.id).collect();
+        self.proposals_ui.retain(&all);
         let pending = self.proposals.pending();
         let fresh: Vec<&Proposal> = pending
             .iter()
@@ -714,6 +728,22 @@ mod tests {
             created: 0,
             error: None,
         }
+    }
+
+    #[test]
+    fn the_window_forgets_proposals_gone_from_the_store() {
+        let mut ui = ProposalsUi::default();
+        for id in ["a", "b"] {
+            ui.checks.insert(id.into(), vec![true]);
+            ui.estimates.insert((id.into(), 0), Ok(Some(3)));
+            ui.est_asked.insert(id.into());
+            ui.seen.insert(id.into());
+        }
+        ui.retain(&HashSet::from(["b".to_owned()]));
+        assert_eq!(ui.checks.keys().collect::<Vec<_>>(), ["b"]);
+        assert_eq!(ui.estimates.len(), 1);
+        assert!(ui.est_asked.contains("b") && !ui.est_asked.contains("a"));
+        assert_eq!(ui.seen.len(), 1);
     }
 
     #[test]

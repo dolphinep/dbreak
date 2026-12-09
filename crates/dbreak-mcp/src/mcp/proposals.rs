@@ -7,11 +7,16 @@
 //! The store keeps proposals in memory and, when it has a folder
 //! (`<workspace>/proposals/`), one JSON file per proposal, so the headless
 //! `dbreak --mcp` server and a running app see the same inbox.
+//!
+//! Decided proposals (applied, partially applied, discarded) are pruned:
+//! gone after [`KEEP_DECIDED`] since their last change, and at most
+//! [`MAX_DECIDED`] are kept (file and memory). Pending ones always stay.
 
 use super::McpResult;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use dbreak_core::text;
 use serde::{Deserialize, Serialize};
@@ -21,6 +26,14 @@ use crate::workspace::AccessMode;
 
 /// Statements per proposal.
 pub const MAX_STATEMENTS: usize = 50;
+
+/// A decided proposal is deleted this long after its last change.
+pub const KEEP_DECIDED: Duration = Duration::from_secs(7 * 24 * 3600);
+/// Decided proposals kept at most (the oldest go first).
+pub const MAX_DECIDED: usize = 200;
+/// The folder is read again at least this often even when it looks
+/// unchanged (a file rewritten within the clock's resolution).
+const FORCE_READ: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -164,8 +177,79 @@ fn valid_id(id: &str) -> bool {
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now()
+    SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// What the folder looked like at the last read: its own mtime, the
+/// number of `.json` files, the newest file mtime and their total size.
+/// Writes go through a rename, which changes the folder's mtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DirSig {
+    dir_mtime: Option<SystemTime>,
+    files: usize,
+    newest: Option<SystemTime>,
+    bytes: u64,
+}
+
+fn dir_sig(dir: &std::path::Path) -> Option<DirSig> {
+    let dir_mtime = std::fs::metadata(dir).ok()?.modified().ok();
+    let mut sig = DirSig {
+        dir_mtime,
+        files: 0,
+        newest: None,
+        bytes: 0,
+    };
+    for e in std::fs::read_dir(dir).ok()?.filter_map(Result::ok) {
+        if e.path().extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let Ok(m) = e.metadata() else { continue };
+        sig.files += 1;
+        sig.bytes += m.len();
+        let t = m.modified().ok();
+        if t > sig.newest {
+            sig.newest = t;
+        }
+    }
+    Some(sig)
+}
+
+/// When the folder was last read, and how it looked then.
+#[derive(Default)]
+struct ReadState {
+    sig: Option<DirSig>,
+    at: Option<Instant>,
+}
+
+/// Which decided proposals go: older than [`KEEP_DECIDED`] (by `changed`,
+/// Unix seconds of the last change), then the oldest beyond
+/// [`MAX_DECIDED`]. Returns the ids to delete; pending ones never are.
+fn prune_ids(items: &[(&Proposal, u64)], now: u64) -> Vec<String> {
+    let keep = KEEP_DECIDED.as_secs();
+    let mut decided: Vec<(&Proposal, u64)> = items
+        .iter()
+        .copied()
+        .filter(|(p, _)| p.status != Status::Pending)
+        .collect();
+    let mut out: Vec<String> = decided
+        .iter()
+        .filter(|(_, changed)| now.saturating_sub(*changed) > keep)
+        .map(|(p, _)| p.id.clone())
+        .collect();
+    decided.retain(|(p, _)| !out.contains(&p.id));
+    if decided.len() > MAX_DECIDED {
+        decided.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.created.cmp(&b.0.created)));
+        let extra = decided.len() - MAX_DECIDED;
+        out.extend(decided[..extra].iter().map(|(p, _)| p.id.clone()));
+    }
+    out
+}
+
+fn unix(t: SystemTime) -> u64 {
+    t.duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }
@@ -178,6 +262,9 @@ pub struct ProposalStore {
     next: AtomicU64,
     /// Bumped on every change (the app redraws its list when it moves).
     generation: AtomicU64,
+    read: Mutex<ReadState>,
+    /// Folder reads done (tests).
+    reads: AtomicU64,
 }
 
 impl ProposalStore {
@@ -205,15 +292,32 @@ impl ProposalStore {
     }
 
     /// Re-read the folder (another process may have added or changed
-    /// files). Returns true when something changed.
+    /// files) when it changed since the last read, or [`FORCE_READ`] has
+    /// passed; prune decided proposals. Returns true when something
+    /// changed.
     pub fn refresh(&self) -> bool {
         let Some(dir) = &self.dir else {
-            return false;
+            return self.prune_memory();
         };
+        let sig = dir_sig(dir);
+        {
+            let Ok(mut st) = self.read.lock() else {
+                return false;
+            };
+            let fresh = st.at.is_some_and(|t| t.elapsed() < FORCE_READ);
+            if sig.is_some() && st.sig == sig && fresh {
+                return false;
+            }
+            // The signature from before the read: a change made while
+            // reading shows up as a difference next time.
+            st.sig = sig;
+            st.at = Some(Instant::now());
+        }
         let Ok(rd) = std::fs::read_dir(dir) else {
             return false;
         };
-        let mut found: Vec<Proposal> = rd
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        let mut found: Vec<(Proposal, u64)> = rd
             .filter_map(Result::ok)
             .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
             .filter_map(|e| {
@@ -221,9 +325,36 @@ impl ProposalStore {
                     .ok()?;
                 // Review #9: the id names the file it is written back to;
                 // only ids DBreak makes, and only in their own file.
-                (valid_id(&p.id) && e.path().file_stem()? == p.id.as_str()).then_some(p)
+                if !(valid_id(&p.id) && e.path().file_stem()? == p.id.as_str()) {
+                    return None;
+                }
+                let changed = e
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .map_or(p.created, |t| unix(t).max(p.created));
+                Some((p, changed))
             })
             .collect();
+        let gone = prune_ids(
+            &found.iter().map(|(p, c)| (p, *c)).collect::<Vec<_>>(),
+            now(),
+        );
+        if !gone.is_empty() {
+            for id in &gone {
+                // Another process sharing the folder may have deleted it.
+                match std::fs::remove_file(dir.join(format!("{id}.json"))) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => tracing::warn!("proposal {id}: cannot delete: {e}"),
+                }
+            }
+            found.retain(|(p, _)| !gone.contains(&p.id));
+            if let Ok(mut st) = self.read.lock() {
+                st.sig = dir_sig(dir);
+            }
+        }
+        let mut found: Vec<Proposal> = found.into_iter().map(|(p, _)| p).collect();
         found.sort_by(|a, b| a.created.cmp(&b.created).then(a.id.cmp(&b.id)));
         let Ok(mut items) = self.items.lock() else {
             return false;
@@ -232,6 +363,25 @@ impl ProposalStore {
             return false;
         }
         *items = found;
+        drop(items);
+        self.bump();
+        true
+    }
+
+    /// [`Self::refresh`] for a store without a folder: prune decided
+    /// proposals by their creation time.
+    fn prune_memory(&self) -> bool {
+        let Ok(mut items) = self.items.lock() else {
+            return false;
+        };
+        let gone = prune_ids(
+            &items.iter().map(|p| (p, p.created)).collect::<Vec<_>>(),
+            now(),
+        );
+        if gone.is_empty() {
+            return false;
+        }
+        items.retain(|p| !gone.contains(&p.id));
         drop(items);
         self.bump();
         true
@@ -440,6 +590,127 @@ mod tests {
         assert_eq!(s.discard(&q.id).unwrap().status, Status::Discarded);
         assert!(s.pending().is_empty());
         assert!(s.discard("nope").is_err());
+    }
+
+    fn on_disk(dir: &std::path::Path, id: &str, status: Status, created: u64, age_days: u64) {
+        let p = Proposal {
+            id: id.into(),
+            source: "shop".into(),
+            statements: Vec::new(),
+            reason: String::new(),
+            status,
+            from: "mcp".into(),
+            created,
+            error: None,
+        };
+        let path = dir.join(format!("{id}.json"));
+        std::fs::write(&path, serde_json::to_string(&p).unwrap()).unwrap();
+        let t = SystemTime::now() - Duration::from_secs(age_days * 24 * 3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dbreak-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Decided proposals unchanged for 7 days go (file and memory); pending
+    /// ones stay however old; at most 200 decided ones are kept.
+    #[test]
+    fn decided_proposals_are_pruned() {
+        let dir = temp_dir("proposals-prune");
+        let old = now() - 30 * 24 * 3600;
+        on_disk(&dir, "old_pending", Status::Pending, old, 30);
+        on_disk(&dir, "old_applied", Status::Applied, old, 8);
+        on_disk(&dir, "old_discarded", Status::Discarded, old, 8);
+        // Created long ago, decided yesterday: kept.
+        on_disk(&dir, "late_decision", Status::PartiallyApplied, old, 1);
+        let s = ProposalStore::with_dir(dir.clone());
+        let mut ids: Vec<String> = s.all().into_iter().map(|p| p.id).collect();
+        ids.sort();
+        assert_eq!(ids, ["late_decision", "old_pending"]);
+        assert!(!dir.join("old_applied.json").exists());
+        assert!(!dir.join("old_discarded.json").exists());
+        assert!(dir.join("old_pending.json").exists());
+
+        // The cap: with the one above, 206 recent decided proposals; the 6
+        // changed longest ago go.
+        for i in 0..205u64 {
+            on_disk(&dir, &format!("d{i:03}"), Status::Discarded, old, 0);
+            // Older changes for the first five.
+            if i < 5 {
+                let path = dir.join(format!("d{i:03}.json"));
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(SystemTime::now() - Duration::from_secs(3600 * (6 - i)))
+                    .unwrap();
+            }
+        }
+        assert!(s.refresh());
+        let all = s.all();
+        let decided = all.iter().filter(|p| p.status != Status::Pending).count();
+        assert_eq!(decided, MAX_DECIDED);
+        assert!(all.iter().any(|p| p.id == "old_pending"));
+        assert!(!dir.join("late_decision.json").exists());
+        for i in 0..5 {
+            assert!(!dir.join(format!("d{i:03}.json")).exists(), "d{i:03}");
+        }
+        assert!(dir.join("d005.json").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // A memory store prunes by creation time.
+        let m = ProposalStore::memory();
+        m.items.lock().unwrap().push(Proposal {
+            id: "m1".into(),
+            source: "shop".into(),
+            statements: Vec::new(),
+            reason: String::new(),
+            status: Status::Applied,
+            from: "mcp".into(),
+            created: old,
+            error: None,
+        });
+        assert!(m.refresh());
+        assert!(m.all().is_empty());
+    }
+
+    /// The folder is read again only when it changed (or 10 s passed).
+    #[test]
+    fn refresh_skips_an_unchanged_folder() {
+        let dir = temp_dir("proposals-skip");
+        let app = ProposalStore::with_dir(dir.clone());
+        let server = ProposalStore::with_dir(dir.clone());
+        let reads = |s: &ProposalStore| s.reads.load(Ordering::Relaxed);
+        assert_eq!(reads(&app), 1);
+        assert!(!app.refresh());
+        assert!(!app.refresh());
+        assert_eq!(reads(&app), 1, "unchanged folder: not read");
+        server
+            .submit(
+                "shop",
+                classify(AccessMode::Full, &stmts(&["delete from t where id = 3"])).unwrap(),
+                "",
+                "mcp",
+            )
+            .unwrap();
+        assert!(app.refresh());
+        assert_eq!(reads(&app), 2);
+        assert!(!app.refresh());
+        assert_eq!(reads(&app), 2);
+        // After FORCE_READ it reads anyway.
+        app.read.lock().unwrap().at = Some(Instant::now() - FORCE_READ);
+        assert!(!app.refresh());
+        assert_eq!(reads(&app), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

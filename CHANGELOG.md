@@ -50,6 +50,13 @@ long write-up of each phase with screenshots is in the git history of
   scaled their font size with the zoom in fractional steps (a glyph set
   per size in egui's font atlas); they now snap to whole points like the
   rest of the canvas.
+- Memory: the proposals inbox kept every applied and discarded proposal
+  forever (memory and `<workspace>/proposals/`) and re-read and parsed the
+  whole folder once a second. Decided proposals are now deleted 7 days
+  after their last change (at most 200 kept; pending ones always stay),
+  the folder is re-read only when it changed (or every 10 s), and the
+  review window forgets checkboxes and estimates of proposals that are
+  gone.
 
 ## X14 (9 Dec 2026)
 

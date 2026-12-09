@@ -145,8 +145,11 @@ Proposals live in `<workspace>/proposals/`, one JSON file per proposal
 (the `Proposal` struct: id, source, statements with `sql` / `kind` /
 `destructive` / `applied`, reason, status, `from` = `mcp` / `assistant` /
 `assistant (index advice)`, created, error). The headless `dbreak --mcp`
-server and a running app share it: the app re-reads the folder at most
-once a second and toasts new proposals. Demo runs keep it in memory.
+server and a running app share it: the app checks the folder once a
+second, re-reads it only when it changed (at least every 10 s) and toasts
+new proposals. Decided proposals (applied, partially applied, discarded)
+are deleted 7 days after their last change, and at most 200 are kept;
+pending ones stay. Demo runs keep it in memory.
 
 ## AI privacy
 
