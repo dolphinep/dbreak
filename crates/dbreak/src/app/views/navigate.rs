@@ -517,7 +517,9 @@ impl DBreakApp {
         let mut open_k: Option<usize> = None;
         let mut close = false;
         let area =
-            egui::Area::new(egui::Id::unique(("related_rows", pop.id)))
+            // One fixed id: one popover at a time (an area id per popover
+            // stayed in egui's memory for good).
+            egui::Area::new(egui::Id::unique("related_rows"))
                 .order(egui::Order::Foreground)
                 .fade_in(false)
                 .fixed_pos(pop.anchor)

@@ -864,13 +864,15 @@ impl Cells<'_> {
                     let shown = dbreak_core::text::clip_chars(v, 600);
                     ui.label(RichText::new(shown).monospace());
                 };
-                if right {
+                let r = if right {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(text).on_hover_ui(tip);
-                    });
+                        ui.label(text)
+                    })
+                    .inner
                 } else {
-                    ui.label(text).on_hover_ui(tip);
-                }
+                    ui.label(text)
+                };
+                cell_tooltip(&r, tip);
             }
             None => {
                 ui.label(RichText::new("NULL").italics().color(p.grid.null));
@@ -2635,9 +2637,88 @@ pub(super) fn open_viewer(t: &mut ResultTab, r: usize, c: usize) {
     t.viewer = Some(table::CellViewer::new(r, c, value, &column));
 }
 
+/// The full value of a grid cell on hover, drawn in one fixed area.
+/// `on_hover_ui` gives every cell its own tooltip area, and egui keeps the
+/// state of every area id it has seen (and sorts them each frame): a day of
+/// hovering left tens of thousands behind.
+fn cell_tooltip(resp: &egui::Response, content: impl FnOnce(&mut egui::Ui)) {
+    let id = egui::Id::unique("grid_cell_tip");
+    let ctx = &resp.ctx;
+    let shown_at = id.with("shown_at");
+    let (now, since_click, since_move, down) = ctx.input(|i| {
+        (
+            i.time,
+            i.pointer.time_since_last_click(),
+            i.pointer.time_since_last_movement(),
+            i.pointer.any_down(),
+        )
+    });
+    // egui's own rules (delay, still pointer, not after a click) open it;
+    // once shown it stays while the pointer is on the cell, and moving to
+    // the next cell within the grace time shows that one right away.
+    let grace = f64::from(ctx.global_style().interaction.tooltip_grace_time).max(0.1);
+    let recent = ctx
+        .data_mut(|d| d.get_temp::<f64>(shown_at))
+        .is_some_and(|t| now - t <= grace);
+    let open = resp.hovered()
+        && (egui::Tooltip::should_show_tooltip(resp, false)
+            || (recent && !down && since_click > since_move + 0.1));
+    if !open {
+        return;
+    }
+    let width = ctx.global_style().spacing.tooltip_width;
+    let shown = egui::Popup::from_response(resp)
+        .id(id)
+        .kind(egui::PopupKind::Tooltip)
+        .gap(4.0)
+        .width(width)
+        .sense(Sense::hover())
+        .interactable(false)
+        .show(|ui| {
+            ui.style_mut().interaction.selectable_labels = false;
+            content(ui);
+        });
+    if shown.is_some() {
+        ctx.data_mut(|d| d.insert_temp(shown_at, now));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cell tooltips still open on hover, every cell's in the one fixed
+    /// area, and close when the pointer leaves.
+    #[test]
+    fn cell_tooltips_share_one_area_and_still_show() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(400.0, 300.0))
+            .build_ui(|ui| {
+                for i in 0..3 {
+                    let r = ui.label(format!("cell {i}"));
+                    cell_tooltip(&r, |ui| {
+                        ui.label(format!("full value {i}"));
+                    });
+                }
+                ui.add_space(80.0);
+                ui.label("elsewhere");
+            });
+        let tip = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("grid_cell_tip"));
+        for i in 0..3 {
+            h.get_by_label(&format!("cell {i}")).hover();
+            h.run_steps(6);
+            assert!(
+                h.query_by_label(&format!("full value {i}")).is_some(),
+                "cell {i}"
+            );
+            assert!(h.ctx.memory(|m| m.areas().visible_last_frame(&tip)));
+        }
+        h.get_by_label("elsewhere").hover();
+        h.run_steps(6);
+        assert!(h.query_by_label("full value 2").is_none());
+    }
     use crate::driver::ConstraintInfo;
 
     fn table_with(defs: &[(&str, &str)]) -> TableInfo {

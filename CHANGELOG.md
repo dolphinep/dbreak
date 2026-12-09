@@ -30,6 +30,12 @@ long write-up of each phase with screenshots is in the git history of
   their one-line summary (rows and long tool output dropped), a question
   sends the last 20 messages, and an agent CLI's tool card keeps 50 rows
   like the MCP path (the summary still counts them all).
+- Memory: every grid cell hovered got its own tooltip area, and egui never
+  forgets an area id (it re-sorts the whole list each frame); a day of
+  hovering left tens of thousands. Cell tooltips now share one fixed area
+  (same delay and hover rules), and the cell viewer, the value picker and
+  the Related rows popover use one fixed id each instead of one per result
+  or per opening.
 
 ## X14 (9 Dec 2026)
 

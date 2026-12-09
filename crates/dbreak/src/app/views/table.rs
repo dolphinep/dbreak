@@ -1297,7 +1297,9 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
     let body_max = (ctx.content_rect().height() - 220.0).clamp(220.0, 460.0);
     let shown = crate::ui::dialog::modal(
         ctx,
-        &format!("cell_viewer_{}", t.uid),
+        // One fixed id: one viewer is open at a time, and egui keeps every
+        // area id it has seen.
+        "cell_viewer",
         icon::ARROWS_OUT,
         &title,
         crate::ui::dialog::W_L,
@@ -2170,12 +2172,13 @@ pub(super) fn value_pick_sql(t: &ResultTab, d: &dyn db::Dialect, col: &str) -> O
 
 /// Draw the value picker. Returns `(column, cell text)` when applied.
 pub(super) fn value_pick_popup(ctx: &egui::Context, t: &mut ResultTab) -> Option<(String, String)> {
-    let uid = t.uid;
     let vp = t.value_pick.as_mut()?;
     vp.age = vp.age.saturating_add(1);
     let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
     let mut apply = None;
-    let area = egui::Area::new(egui::Id::unique(("value_pick", uid)))
+    // One fixed id: one picker is open at a time (an area id per result
+    // stayed in egui's memory for good).
+    let area = egui::Area::new(egui::Id::unique("value_pick"))
         .order(egui::Order::Foreground)
         .fixed_pos(vp.at + egui::vec2(-200.0, 4.0))
         .constrain(true)
