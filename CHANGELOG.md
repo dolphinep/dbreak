@@ -177,6 +177,20 @@ Save as and more rebindable commands.
   key is the tree's Collapse all, so the new key has its own name; files
   without it open unfolded). Tests through frames: chevron, rail button,
   ⌘1, Locate.
+- **Tab and console commands (B3).** New keymap commands, all in the
+  global Window area, in the palette and rebindable: `console.save` (⌘S:
+  write the console to its `queries/*.sql` now; one without a file asks
+  for a name), `console.save_as` (⌘⇧S: a new file that becomes the
+  console's; a name another file has is refused), `tab.rename` (F2),
+  `tab.pin` and `tab.close_others` (unbound, act on the front tab of the
+  focused pane), `tab.next` / `tab.prev` (Ctrl+Tab / Ctrl+⇧Tab, wrapping),
+  `terminal.toggle` (Ctrl+`, Control on macOS too: shows and focuses the
+  Terminal tab, or folds the tool window when the terminal has the keys)
+  and `workspace.switch` (the switcher). Ctrl+Tab and Ctrl+` are read at
+  the start of the frame so a focused editor does not type the Tab and a
+  focused terminal does not send the keys to its shell. docs/KEYMAP.md
+  has a new table; tests check the defaults clash with nothing, the doc
+  lists every id, and drive each key through egui frames.
 
 ## X14 (9 Dec 2026)
 

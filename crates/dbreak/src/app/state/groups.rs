@@ -14,6 +14,9 @@ pub(super) struct TermState {
     pub(super) focus_req: bool,
     /// Last grid size (rows, cols), for new terminals.
     pub(super) last_size: Option<(u16, u16)>,
+    /// X15 (B3): the active terminal grid's widget id, last drawn (it has
+    /// the keyboard focus while you type in the shell).
+    pub(super) grid_id: Option<egui::Id>,
 }
 
 /// A column whose common values are cached: (source id, schema, table,

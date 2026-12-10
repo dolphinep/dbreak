@@ -349,9 +349,10 @@ impl DBreakApp {
         }
         let grid_top = ui.cursor().top();
         let tab = &mut self.term.tabs[ai];
-        let (size, copied) = ui
+        let (size, copied, grid) = ui
             .push_id(tab.uid, |ui| term_grid(ui, tab, focus_req))
             .inner;
+        self.term.grid_id = Some(grid);
         if self.term.tabs[ai].prod {
             let r = ui.max_rect();
             ui.painter().rect_filled(
@@ -655,7 +656,13 @@ fn cell_at(pos: Pos2, origin: Pos2, cell: Vec2, st: &TermState) -> (u16, u16) {
 
 /// Draw terminal `t` in the rest of `ui` and handle its input. Returns the
 /// grid size (rows, cols) and whether the selection was copied.
-fn term_grid(ui: &mut egui::Ui, t: &mut TermTab, focus_req: bool) -> (Option<(u16, u16)>, bool) {
+/// Draw a terminal's grid: (its size in cells, text copied this frame,
+/// the grid's widget id for the focus check of `terminal.toggle`).
+fn term_grid(
+    ui: &mut egui::Ui,
+    t: &mut TermTab,
+    focus_req: bool,
+) -> (Option<(u16, u16)>, bool, egui::Id) {
     let p = pal(ui);
     let font = FontId::monospace(crate::ui::tokens::term_font_size());
     let (cw, ch) = ui.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
@@ -919,7 +926,7 @@ fn term_grid(ui: &mut egui::Ui, t: &mut TermTab, focus_req: bool) -> (Option<(u1
             egui::StrokeKind::Inside,
         );
     }
-    (Some(want), copied)
+    (Some(want), copied, id)
 }
 
 /// Where and how the terminal's cell grid is painted.

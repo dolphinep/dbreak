@@ -114,6 +114,15 @@ fn palette_action(c: km::Cmd) -> Option<Action> {
         km::Cmd::ToggleOutput => Action::ToggleOutput,
         km::Cmd::ToggleSide => Action::ToggleSide,
         km::Cmd::ExplorerToggle => Action::ToggleExplorer,
+        km::Cmd::ConsoleSave => Action::SaveConsole,
+        km::Cmd::ConsoleSaveAs => Action::SaveConsoleAs,
+        km::Cmd::TerminalToggle => Action::ToggleTerminal,
+        km::Cmd::TabRename => Action::RenameTab,
+        km::Cmd::TabPin => Action::PinTab,
+        km::Cmd::TabCloseOthers => Action::CloseOtherTabs,
+        km::Cmd::TabNext => Action::CycleTab(true),
+        km::Cmd::TabPrev => Action::CycleTab(false),
+        km::Cmd::WorkspaceSwitch => Action::PickWorkspace,
         km::Cmd::ToggleToolWindow => Action::ToggleToolWindow,
         km::Cmd::Assistant => Action::Ask(Ask::WriteQuery),
         km::Cmd::FindInFiles => Action::FindInFiles,
@@ -1757,7 +1766,7 @@ impl DBreakApp {
 
     // ---------------------------------------------------- command palette
 
-    fn palette_entries(&self) -> Vec<(PaletteItem, Action)> {
+    pub(super) fn palette_entries(&self) -> Vec<(PaletteItem, Action)> {
         let cmd = |icon: &'static str, label: &str, keys: &str, a: Action| {
             (
                 PaletteItem {
@@ -1991,12 +2000,7 @@ impl DBreakApp {
                 Action::UseSource(st.ds.id.clone()),
             ));
         }
-        v.push(cmd(
-            icon::FOLDER_SIMPLE,
-            "Switch workspace…",
-            "",
-            Action::PickWorkspace,
-        ));
+        v.push(keyed(icon::FOLDER_SIMPLE, km::Cmd::WorkspaceSwitch));
         v.push(cmd(
             icon::FOLDER_SIMPLE,
             "New workspace…",
@@ -2167,6 +2171,15 @@ impl DBreakApp {
         ));
         v.push(keyed(icon::ARROWS_CLOCKWISE, km::Cmd::ExplorerRefresh));
         v.push(keyed(icon::CARET_DOUBLE_LEFT, km::Cmd::ExplorerToggle));
+        // X15 (B3): consoles, tabs, terminal.
+        v.push(keyed(icon::FLOPPY_DISK, km::Cmd::ConsoleSave));
+        v.push(keyed(icon::FLOPPY_DISK, km::Cmd::ConsoleSaveAs));
+        v.push(keyed(icon::PENCIL_SIMPLE, km::Cmd::TabRename));
+        v.push(keyed(icon::PUSH_PIN, km::Cmd::TabPin));
+        v.push(keyed(icon::X, km::Cmd::TabCloseOthers));
+        v.push(keyed(icon::ARROW_RIGHT, km::Cmd::TabNext));
+        v.push(keyed(icon::ARROW_LEFT, km::Cmd::TabPrev));
+        v.push(keyed(icon::TERMINAL, km::Cmd::TerminalToggle));
         // W4a editor commands (keys from the keymap registry).
         for c in editor::EDITOR_KEYS {
             let d = crate::keymap::def(*c);
@@ -2199,6 +2212,23 @@ impl DBreakApp {
             Action::Run => self.execute_at_caret(),
             Action::LocateInExplorer => self.locate_active(),
             Action::ToggleExplorer => self.toggle_explorer(),
+            Action::SaveConsole => self.save_console(self.active),
+            Action::SaveConsoleAs => {
+                let uid = self.consoles[self.active].uid;
+                self.open_name_dlg(uid, true);
+            }
+            Action::ToggleTerminal => self.toggle_terminal(ctx),
+            Action::RenameTab => {
+                let uid = self.consoles[self.active].uid;
+                self.open_name_dlg(uid, false);
+            }
+            Action::PinTab => self.pin_front_tab(),
+            Action::CloseOtherTabs => {
+                if let Some(t) = self.front_tab() {
+                    self.tab_op(tabs::TabOp::CloseOthers(t));
+                }
+            }
+            Action::CycleTab(forward) => self.tab_op(tabs::TabOp::Cycle(forward)),
             Action::CollapseExplorer => self.tree.collapse_all(),
             Action::RefreshExplorerSelection => {
                 if let Some(key) = self.tree.sel.clone() {
@@ -2390,6 +2420,17 @@ pub(super) enum Action {
     RefreshExplorerSelection,
     /// X15 (B2): fold the explorer to its rail / unfold it (⌘1).
     ToggleExplorer,
+    /// X15 (B3): ⌘S / ⌘⇧S on the active console.
+    SaveConsole,
+    SaveConsoleAs,
+    /// X15 (B3): Ctrl+` — terminal shown and focused, or folded away.
+    ToggleTerminal,
+    /// X15 (B3): F2 — rename the active console.
+    RenameTab,
+    /// X15 (B3): pin / unpin, close others, next / previous tab.
+    PinTab,
+    CloseOtherTabs,
+    CycleTab(bool),
     /// X2: switch to a theme by id.
     SelectTheme(String),
     /// X2: import a VS Code / TextMate theme file.
@@ -3118,6 +3159,15 @@ mod tests {
             "Collapse all in explorer",
             "Refresh selected in explorer",
             "Collapse / expand the explorer",
+            "Save console to its file",
+            "Save console as…",
+            "Show / hide the terminal",
+            "Rename console tab…",
+            "Pin / unpin tab",
+            "Close other tabs (keeps pinned)",
+            "Next tab",
+            "Previous tab",
+            "Switch workspace…",
         ];
         want.sort_unstable();
         assert_eq!(got, want);

@@ -1030,6 +1030,9 @@ impl DBreakApp {
         if crate::keymap::take(ui.ctx(), crate::keymap::Cmd::FindInFiles) {
             self.open_find(None, None);
         }
+        // X15 (B3): before any widget sees Tab or ` (an editor types them,
+        // the terminal sends them to the shell).
+        self.early_keys(ui.ctx());
         self.ai_poll();
         self.tick_mcp();
         self.sweep_idle_sessions();
@@ -1141,6 +1144,24 @@ fn focus_ring(ctx: &egui::Context) {
 }
 
 impl DBreakApp {
+    /// X15 (B3): shortcuts taken at the start of the frame: next / previous
+    /// tab (Ctrl+Tab would otherwise type a tab into a focused editor) and
+    /// the terminal toggle (a focused terminal would send the key to its
+    /// shell).
+    fn early_keys(&mut self, ctx: &egui::Context) {
+        use crate::keymap::Cmd;
+        let hit = |c: Cmd| crate::keymap::take(ctx, c);
+        if hit(Cmd::TabNext) {
+            self.run_action(ctx, shell::Action::CycleTab(true));
+        }
+        if hit(Cmd::TabPrev) {
+            self.run_action(ctx, shell::Action::CycleTab(false));
+        }
+        if hit(Cmd::TerminalToggle) {
+            self.run_action(ctx, shell::Action::ToggleTerminal);
+        }
+    }
+
     /// Global shortcuts, from the keymap registry (`crate::keymap`, the
     /// Keymap page shows and rebinds them).
     fn keymap(&mut self, ctx: &egui::Context) {
@@ -1154,6 +1175,19 @@ impl DBreakApp {
         }
         if hit(Cmd::ExplorerToggle) {
             self.toggle_explorer();
+        }
+        // X15 (B3): consoles and tabs.
+        for (c, a) in [
+            (Cmd::ConsoleSave, shell::Action::SaveConsole),
+            (Cmd::ConsoleSaveAs, shell::Action::SaveConsoleAs),
+            (Cmd::TabRename, shell::Action::RenameTab),
+            (Cmd::TabPin, shell::Action::PinTab),
+            (Cmd::TabCloseOthers, shell::Action::CloseOtherTabs),
+            (Cmd::WorkspaceSwitch, shell::Action::PickWorkspace),
+        ] {
+            if hit(c) {
+                self.run_action(ctx, a);
+            }
         }
         if hit(Cmd::NewConsole) {
             self.new_console(ctx);

@@ -10,8 +10,8 @@
 //! it is drawn from).
 
 use super::*;
-use egui_dock::Tree;
 use egui_dock::tab_viewer::OnCloseResponse;
+use egui_dock::{NodeIndex, Tree};
 use std::collections::HashMap;
 
 /// A tab colour picked from the tab's menu. Drawn in the active theme's
@@ -114,6 +114,8 @@ pub(super) enum TabOp {
     CloseUnpinned(Tab),
     /// Put the tab in a new pane right of its own.
     SplitRight(Tab),
+    /// Next (`true`) or previous tab of the focused pane.
+    Cycle(bool),
 }
 
 /// The Rename / Save as popup of a console.
@@ -186,6 +188,39 @@ impl TabsUi {
     }
 }
 
+/// The pane the tab commands act on: the one holding the widget with the
+/// keyboard focus (a console editor, a grid), else the pane last clicked,
+/// else the editor area.
+pub(super) fn focused_pane(ctx: &egui::Context, tree: &Tree<Tab>) -> NodeIndex {
+    let at = ctx
+        .memory(|m| m.focused())
+        .and_then(|id| ctx.read_response(id))
+        .map(|r| r.rect.center());
+    if let Some(pos) = at {
+        for (i, node) in tree.iter().enumerate() {
+            if let Some(leaf) = node.get_leaf()
+                && !leaf.collapsed
+                && leaf.rect.contains(pos)
+            {
+                return NodeIndex(i);
+            }
+        }
+    }
+    tree.focused_leaf()
+        .filter(|n| tree[*n].is_leaf())
+        .unwrap_or_else(|| shell::editor_leaf(tree))
+}
+
+/// A menu button with its chord on the right (none when unbound). True
+/// when clicked.
+fn menu_item(ui: &mut egui::Ui, text: &str, keys: String) -> bool {
+    let mut b = egui::Button::new(text);
+    if !keys.is_empty() {
+        b = b.shortcut_text(keys);
+    }
+    ui.add(b).clicked()
+}
+
 /// Tabs that have a pin / colour menu (the fixed tool tabs cannot close,
 /// so a pin means nothing there; they still take a colour).
 pub(super) fn pinnable(t: &Tab) -> bool {
@@ -233,7 +268,7 @@ pub(super) fn tabs_to_close(
         TabOp::CloseOthers(t) => (t, true, false),
         TabOp::CloseRight(t) => (t, true, true),
         TabOp::CloseUnpinned(t) => (t, false, false),
-        TabOp::SplitRight(_) => return Vec::new(),
+        TabOp::SplitRight(_) | TabOp::Cycle(_) => return Vec::new(),
     };
     let Some((n, ti)) = tree.find_tab(&tab) else {
         return Vec::new();
@@ -299,6 +334,7 @@ impl DBreakApp {
                     let at = tree.split_right(n, 0.5, vec![t]);
                     tree.set_focused_node(at[1]);
                 }
+                TabOp::Cycle(forward) => self.cycle_tab(tree, forward),
             }
         }
         let tabs = &self.tabs;
@@ -306,6 +342,65 @@ impl DBreakApp {
         // Pins and colours of tabs that left the dock go with them.
         self.tabs.meta.retain(|t, _| tree.find_tab(t).is_some());
         self.tabs.rects.retain(|t, _| tree.find_tab(t).is_some());
+    }
+
+    /// Ctrl+Tab / Ctrl+Shift+Tab: the next / previous tab of the focused
+    /// pane (the editor area when none has the focus), wrapping around.
+    fn cycle_tab(&mut self, tree: &mut Tree<Tab>, forward: bool) {
+        let n = focused_pane(&self.ctx, tree);
+        let Some(leaf) = tree[n].get_leaf_mut() else {
+            return;
+        };
+        let len = leaf.tabs.len();
+        if len < 2 {
+            return;
+        }
+        let i = leaf.active.0;
+        let next = if forward {
+            (i + 1) % len
+        } else {
+            (i + len - 1) % len
+        };
+        leaf.active = egui_dock::TabIndex(next);
+        let tab = leaf.tabs[next];
+        tree.set_focused_node(n);
+        self.tab_shown(tab);
+    }
+
+    /// The tab in front of the focused pane (the editor area's when no
+    /// pane has the focus).
+    pub(super) fn front_tab(&self) -> Option<Tab> {
+        let tree = self.dock.as_ref()?.main_surface();
+        let leaf = tree[focused_pane(&self.ctx, tree)].get_leaf()?;
+        leaf.tabs.get(leaf.active.0).copied()
+    }
+
+    /// `tab.pin`: pin / unpin the tab in front.
+    pub(super) fn pin_front_tab(&mut self) {
+        if let Some(t) = self.front_tab().filter(pinnable) {
+            let on = !self.tabs.pinned(&t);
+            self.tabs.set_pinned(t, on);
+            self.ctx.request_repaint();
+        }
+    }
+
+    /// `terminal.toggle`: the terminal shown and focused; when it already
+    /// has the keyboard focus, the tool window folds away instead.
+    pub(super) fn toggle_terminal(&mut self, ctx: &egui::Context) {
+        let focused = self
+            .term
+            .grid_id
+            .filter(|id| ctx.memory(|m| m.has_focus(*id)));
+        match focused {
+            Some(id) => {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+                self.tool_collapse = Some(Some(true));
+            }
+            None => {
+                self.focus_tool = Some(Tab::Terminal);
+                self.term.focus_req = true;
+            }
+        }
     }
 
     /// The app side of a tab coming to the front by key or menu (a click
@@ -385,18 +480,22 @@ impl DBreakApp {
     /// The right-click menu of a dock tab (egui_dock adds its own Close
     /// under it when the tab can close).
     pub(super) fn tab_menu(&mut self, ui: &mut egui::Ui, tab: Tab) {
+        let km = crate::keymap::of(ui.ctx());
+        let keys = |c: crate::keymap::Cmd| km.label(c);
         if let Tab::Console(uid) = tab {
-            if ui
-                .button(format!("{}  Rename…", icon::PENCIL_SIMPLE))
-                .clicked()
-            {
+            if menu_item(
+                ui,
+                &format!("{}  Rename…", icon::PENCIL_SIMPLE),
+                keys(crate::keymap::Cmd::TabRename),
+            ) {
                 self.open_name_dlg(uid, false);
                 ui.close();
             }
-            if ui
-                .button(format!("{}  Save as…", icon::FLOPPY_DISK))
-                .clicked()
-            {
+            if menu_item(
+                ui,
+                &format!("{}  Save as…", icon::FLOPPY_DISK),
+                keys(crate::keymap::Cmd::ConsoleSaveAs),
+            ) {
                 self.open_name_dlg(uid, true);
                 ui.close();
             }
@@ -409,7 +508,11 @@ impl DBreakApp {
             } else {
                 (icon::PUSH_PIN, "Pin")
             };
-            if ui.button(format!("{glyph}  {text}")).clicked() {
+            if menu_item(
+                ui,
+                &format!("{glyph}  {text}"),
+                keys(crate::keymap::Cmd::TabPin),
+            ) {
                 self.tabs.set_pinned(tab, !pinned);
                 self.ctx.request_repaint();
                 ui.close();
@@ -447,16 +550,17 @@ impl DBreakApp {
         });
         ui.separator();
         let mut item = |ui: &mut egui::Ui, text: &str, keys: String, op: TabOp| {
-            let mut b = egui::Button::new(text);
-            if !keys.is_empty() {
-                b = b.shortcut_text(keys);
-            }
-            if ui.add(b).clicked() {
+            if menu_item(ui, text, keys) {
                 self.tab_op(op);
                 ui.close();
             }
         };
-        item(ui, "Close others", String::new(), TabOp::CloseOthers(tab));
+        item(
+            ui,
+            "Close others",
+            keys(crate::keymap::Cmd::TabCloseOthers),
+            TabOp::CloseOthers(tab),
+        );
         item(
             ui,
             "Close to the right",
@@ -568,6 +672,26 @@ impl DBreakApp {
         }
         self.consoles[ci].name = new.to_owned();
         Ok(())
+    }
+
+    /// ⌘S: write console `ci` to its file now; a console without one asks
+    /// for a name (Save as).
+    pub(super) fn save_console(&mut self, ci: usize) {
+        let (Some(dir), Some(file)) = (self.queries_dir(), self.consoles[ci].file.clone()) else {
+            let uid = self.consoles[ci].uid;
+            self.open_name_dlg(uid, true);
+            return;
+        };
+        std::fs::create_dir_all(&dir).log_warn("create the queries dir");
+        match std::fs::write(dir.join(&file), &self.consoles[ci].editor) {
+            Ok(()) => {
+                let c = &mut self.consoles[ci];
+                c.saved_text = c.editor.clone();
+                c.changed_at = None;
+                self.notify(ToastKind::Success, format!("saved queries/{file}"));
+            }
+            Err(e) => self.notify(ToastKind::Error, format!("{file} not saved: {e}")),
+        }
     }
 
     /// Save as: console `ci`'s text to `queries/<name>.sql`, which becomes
@@ -711,7 +835,7 @@ mod tests {
             Tab::Console(4),
         ]);
         let tree = d.main_surface_mut();
-        tree.set_active_tab(egui_dock::NodeIndex::root(), egui_dock::TabIndex(1))
+        tree.set_active_tab(NodeIndex::root(), egui_dock::TabIndex(1))
             .unwrap();
         let pinned = [Tab::Console(3), Tab::Console(4)];
         assert!(sort_pinned(tree, |t| pinned.contains(t)));
@@ -724,7 +848,7 @@ mod tests {
                 Tab::Console(2)
             ]
         );
-        let leaf = tree[egui_dock::NodeIndex::root()].get_leaf().unwrap();
+        let leaf = tree[NodeIndex::root()].get_leaf().unwrap();
         assert_eq!(leaf.tabs[leaf.active.0], Tab::Console(2), "front tab kept");
         // Already in order: nothing moves.
         assert!(!sort_pinned(tree, |t| pinned.contains(t)));
@@ -938,8 +1062,7 @@ mod tests {
         h.run_steps(3);
         tab_menu(&h, "beta");
         h.run_steps(2);
-        h.get_by_label(&format!("{}  Rename…", icon::PENCIL_SIMPLE))
-            .click();
+        h.get_by_label_contains("Rename…").click();
         h.run_steps(3);
         h.key_press_modifiers(Modifiers::COMMAND, Key::A);
         h.event(egui::Event::Text("renamed".into()));
@@ -992,5 +1115,227 @@ mod tests {
         a.ws_dir = None;
         assert!(a.save_console_as(ci, "other").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The frame order of the app (start-of-frame keys, the shell, the
+    /// global shortcuts, the popup), plus a stand-in terminal grid that
+    /// takes the focus when asked (no shell is started).
+    fn key_harness(names: &'static [&'static str]) -> Harness<'static, Option<DBreakApp>> {
+        Harness::builder()
+            .with_size(egui::vec2(1400.0, 800.0))
+            .with_accessibility_check(false)
+            .build_ui_state(
+                move |ui, app: &mut Option<DBreakApp>| {
+                    let a = app.get_or_insert_with(|| app_with_consoles(ui.ctx(), names));
+                    let ctx = ui.ctx().clone();
+                    a.early_keys(&ctx);
+                    a.shell(ui);
+                    a.keymap(&ctx);
+                    a.name_dlg_window(&ctx);
+                    egui::Area::new(egui::Id::unique("fake_term_area")).show(&ctx, |ui| {
+                        let (_, r) = ui.allocate_exact_size(egui::vec2(4.0, 4.0), Sense::click());
+                        a.term.grid_id = Some(r.id);
+                    });
+                },
+                None,
+            )
+    }
+
+    fn front(h: &Harness<'_, Option<DBreakApp>>) -> Option<Tab> {
+        h.state().as_ref().unwrap().front_tab()
+    }
+
+    /// Ctrl+Tab / Ctrl+Shift+Tab walk the tabs of the focused pane, even
+    /// with the keyboard in a console editor (which would type a tab).
+    #[test]
+    fn ctrl_tab_walks_the_tabs_without_typing_a_tab() {
+        let mut h = key_harness(&["beta"]);
+        h.run_steps(3);
+        let beta = uid_of(&h, "beta");
+        let text = h.state().as_ref().unwrap().consoles[1].editor.clone();
+        h.state()
+            .as_ref()
+            .unwrap()
+            .ctx
+            .memory_mut(|m| m.request_focus(editor::editor_id(beta)));
+        h.run_steps(2);
+        // The pane of the focused editor is the one the keys act on.
+        assert_eq!(front(&h), Some(Tab::Console(beta)));
+        h.key_press_modifiers(Modifiers::CTRL, Key::Tab);
+        h.run_steps(2);
+        let next = front(&h).unwrap();
+        assert_ne!(next, Tab::Console(beta));
+        h.key_press_modifiers(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab);
+        h.run_steps(2);
+        assert_eq!(front(&h), Some(Tab::Console(beta)));
+        let a = h.state().as_ref().unwrap();
+        assert_eq!(a.consoles[1].editor, text, "no tab typed");
+        assert_eq!(a.consoles[a.active].uid, beta);
+    }
+
+    /// ⌘S writes the console's file now; ⌘⇧S and F2 open the name popup
+    /// (Save as / Rename); a console without a file asks for a name.
+    #[test]
+    fn save_and_rename_shortcuts() {
+        let dir = temp_ws("keys");
+        let mut h = key_harness(&[]);
+        h.run_steps(1);
+        {
+            let a = h.state_mut().as_mut().unwrap();
+            a.ws_dir = Some(dir.clone());
+            a.push_console("beta".into(), "select 1;\n".into(), String::new());
+            let ci = a.active;
+            a.consoles[ci].editor = "select 42;\n".into();
+        }
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+        h.run_steps(2);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("queries/beta.sql")).unwrap(),
+            "select 42;\n"
+        );
+        let saved = {
+            let a = h.state().as_ref().unwrap();
+            a.consoles[a.active].saved_text.clone()
+        };
+        assert_eq!(saved, "select 42;\n");
+        h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+        h.run_steps(2);
+        assert!(
+            h.state()
+                .as_ref()
+                .unwrap()
+                .tabs
+                .name_dlg
+                .as_ref()
+                .is_some_and(|d| d.save_as)
+        );
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        assert!(h.state().as_ref().unwrap().tabs.name_dlg.is_none());
+        h.key_press(Key::F2);
+        h.run_steps(2);
+        let beta = uid_of(&h, "beta");
+        assert!(
+            h.state()
+                .as_ref()
+                .unwrap()
+                .tabs
+                .name_dlg
+                .as_ref()
+                .is_some_and(|d| !d.save_as && d.uid == beta && d.buf == "beta")
+        );
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        // No workspace folder: ⌘S asks for a name instead.
+        h.state_mut().as_mut().unwrap().ws_dir = None;
+        h.state_mut().as_mut().unwrap().consoles[0].file = None;
+        h.state_mut().as_mut().unwrap().active = 0;
+        h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+        h.run_steps(2);
+        assert!(
+            h.state()
+                .as_ref()
+                .unwrap()
+                .tabs
+                .name_dlg
+                .as_ref()
+                .is_some_and(|d| d.save_as)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ctrl+`: shows and focuses the Terminal tab; with the terminal
+    /// focused it folds the tool window away.
+    #[test]
+    fn ctrl_backtick_shows_then_hides_the_terminal() {
+        let mut h = key_harness(&[]);
+        h.run_steps(3);
+        let tool_front = |h: &Harness<'_, Option<DBreakApp>>| {
+            let a = h.state().as_ref().unwrap();
+            let tree = a.dock.as_ref().unwrap().main_surface();
+            let n = tree.find_tab(&Tab::Terminal).unwrap().0;
+            let leaf = tree[n].get_leaf().unwrap();
+            (leaf.tabs[leaf.active.0], leaf.collapsed)
+        };
+        assert_ne!(tool_front(&h).0, Tab::Terminal);
+        h.key_press_modifiers(Modifiers::CTRL, Key::Backtick);
+        h.run_steps(2);
+        assert_eq!(tool_front(&h), (Tab::Terminal, false));
+        assert!(h.state().as_ref().unwrap().term.focus_req);
+        // The (stand-in) grid has the keyboard focus: the key hides it.
+        let id = h.state().as_ref().unwrap().term.grid_id.unwrap();
+        h.state()
+            .as_ref()
+            .unwrap()
+            .ctx
+            .memory_mut(|m| m.request_focus(id));
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::CTRL, Key::Backtick);
+        h.run_steps(2);
+        assert_eq!(tool_front(&h), (Tab::Terminal, true));
+        assert!(!h.state().as_ref().unwrap().ctx.memory(|m| m.has_focus(id)));
+    }
+
+    /// Pin and Close others from the keyboard act on the tab in front.
+    #[test]
+    fn pin_and_close_others_commands_act_on_the_front_tab() {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1400.0, 800.0))
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, app: &mut Option<DBreakApp>| {
+                    let a =
+                        app.get_or_insert_with(|| app_with_consoles(ui.ctx(), &["beta", "gamma"]));
+                    a.shell(ui);
+                },
+                None,
+            );
+        h.run_steps(3);
+        h.get(
+            By::new()
+                .label_contains("gamma")
+                .role(egui::accesskit::Role::Tab),
+        )
+        .click();
+        h.run_steps(2);
+        let gamma = uid_of(&h, "gamma");
+        let ctx = h.ctx.clone();
+        {
+            let a = h.state_mut().as_mut().unwrap();
+            a.run_action(&ctx, shell::Action::PinTab);
+            assert!(a.tabs.pinned(&Tab::Console(gamma)));
+            a.run_action(&ctx, shell::Action::CloseOtherTabs);
+        }
+        h.run_steps(3);
+        let a = h.state().as_ref().unwrap();
+        let names: Vec<&str> = a.consoles.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["gamma"]);
+    }
+
+    /// Every X15 command is in the command palette with its chord.
+    #[test]
+    fn the_palette_lists_the_new_commands() {
+        use crate::keymap::Cmd;
+        let ctx = egui::Context::default();
+        let a = DBreakApp::new_with(&ctx, "test".into(), true, false);
+        let entries = a.palette_entries();
+        for c in [
+            Cmd::ExplorerToggle,
+            Cmd::ConsoleSave,
+            Cmd::ConsoleSaveAs,
+            Cmd::TerminalToggle,
+            Cmd::TabRename,
+            Cmd::TabPin,
+            Cmd::TabCloseOthers,
+            Cmd::TabNext,
+            Cmd::TabPrev,
+            Cmd::WorkspaceSwitch,
+        ] {
+            let label = crate::keymap::palette_label(c);
+            let hits: Vec<_> = entries.iter().filter(|(i, _)| i.label == label).collect();
+            assert_eq!(hits.len(), 1, "{label}");
+            assert_eq!(hits[0].0.keys, crate::keymap::label(&ctx, c), "{label}");
+        }
     }
 }

@@ -165,6 +165,23 @@ pub enum Cmd {
     ToggleSide,
     /// X15 (B2): fold the explorer to its rail / unfold it.
     ExplorerToggle,
+    /// X15 (B3): write the active console to its file (or Save as).
+    ConsoleSave,
+    /// X15 (B3): the active console's text to a new file.
+    ConsoleSaveAs,
+    /// X15 (B3): show and focus the terminal; hide it when focused.
+    TerminalToggle,
+    /// X15 (B3): rename the active console's tab.
+    TabRename,
+    /// X15 (B3): pin / unpin the tab in front of the focused pane.
+    TabPin,
+    /// X15 (B3): close the other unpinned tabs of the focused pane.
+    TabCloseOthers,
+    /// X15 (B3): next / previous tab of the focused pane.
+    TabNext,
+    TabPrev,
+    /// X15 (B3): the workspace switcher.
+    WorkspaceSwitch,
     NewConsole,
     CloseResult,
     ToggleHistory,
@@ -751,6 +768,63 @@ pub static DEFS: &[Def] = &[
         &["cmd+1"],
     ),
     d(
+        Cmd::ConsoleSave,
+        "console.save",
+        "Save console to its file",
+        A::Window,
+        &["cmd+S"],
+    ),
+    d(
+        Cmd::ConsoleSaveAs,
+        "console.save_as",
+        "Save console as…",
+        A::Window,
+        &["cmd+shift+S"],
+    ),
+    d(
+        Cmd::TerminalToggle,
+        "terminal.toggle",
+        "Show / hide the terminal",
+        A::Window,
+        &["ctrl+Backtick"],
+    ),
+    d(
+        Cmd::TabRename,
+        "tab.rename",
+        "Rename console tab…",
+        A::Window,
+        &["F2"],
+    ),
+    d(Cmd::TabPin, "tab.pin", "Pin / unpin tab", A::Window, &[]),
+    d(
+        Cmd::TabCloseOthers,
+        "tab.close_others",
+        "Close other tabs (keeps pinned)",
+        A::Window,
+        &[],
+    ),
+    d(
+        Cmd::TabNext,
+        "tab.next",
+        "Next tab",
+        A::Window,
+        &["ctrl+Tab"],
+    ),
+    d(
+        Cmd::TabPrev,
+        "tab.prev",
+        "Previous tab",
+        A::Window,
+        &["ctrl+shift+Tab"],
+    ),
+    d(
+        Cmd::WorkspaceSwitch,
+        "workspace.switch",
+        "Switch workspace…",
+        A::Window,
+        &[],
+    ),
+    d(
         Cmd::NewConsole,
         "window.new_console",
         "New console",
@@ -1289,6 +1363,63 @@ mod tests {
         }
         assert!(doc.contains(&format!("`{}`", def(Cmd::ExplorerLocate).id)));
         assert!(doc.contains(&format!("`{}`", def(Cmd::ReloadPage).id)));
+    }
+
+    /// X15 (B3): the tab / console / terminal commands, global, with their
+    /// defaults, clashing with nothing (Ctrl+Tab is not the ERD's bare
+    /// Tab, ⌘1 not its bare 1).
+    #[test]
+    fn x15_commands_are_global_with_their_defaults() {
+        let km = Keymap::default();
+        let want: [(Cmd, &[&str]); 10] = [
+            (Cmd::ExplorerToggle, &["cmd+1"]),
+            (Cmd::ConsoleSave, &["cmd+S"]),
+            (Cmd::ConsoleSaveAs, &["cmd+shift+S"]),
+            (Cmd::TerminalToggle, &["ctrl+Backtick"]),
+            (Cmd::TabRename, &["F2"]),
+            (Cmd::TabPin, &[]),
+            (Cmd::TabCloseOthers, &[]),
+            (Cmd::TabNext, &["ctrl+Tab"]),
+            (Cmd::TabPrev, &["ctrl+shift+Tab"]),
+            (Cmd::WorkspaceSwitch, &[]),
+        ];
+        for (c, keys) in want {
+            let d = def(c);
+            assert_eq!(d.area, Area::Window, "{}", d.id);
+            assert!(!d.fixed, "{} is rebindable", d.id);
+            let chords: Vec<Chord> = keys.iter().map(|k| Chord::parse(k).unwrap()).collect();
+            assert_eq!(km.chords(c), chords, "{}", d.id);
+            for ch in chords {
+                assert!(km.clashes(c, ch).is_empty(), "{} clashes", d.id);
+            }
+        }
+        assert!(km.conflicts().is_empty());
+        // The terminal toggle is the real Control key on macOS too.
+        assert!(Chord::parse("ctrl+Backtick").unwrap().ctrl);
+    }
+
+    /// docs/KEYMAP.md lists every X15 command id.
+    #[test]
+    fn keymap_doc_lists_the_x15_commands() {
+        let doc = include_str!("../../../docs/KEYMAP.md");
+        for id in [
+            "explorer.toggle",
+            "console.save",
+            "console.save_as",
+            "terminal.toggle",
+            "tab.rename",
+            "tab.pin",
+            "tab.close_others",
+            "tab.next",
+            "tab.prev",
+            "workspace.switch",
+        ] {
+            assert!(DEFS.iter().any(|d| d.id == id), "{id} not a command");
+            assert!(
+                doc.contains(&format!("`{id}`")),
+                "{id} missing in KEYMAP.md"
+            );
+        }
     }
 
     #[test]

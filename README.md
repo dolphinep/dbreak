@@ -92,7 +92,10 @@ one release at a time.
   console toolbar; `classic` keeps the old layout), keyboard focus rings, a
   Welcome tab on first run and a ⌘? shortcut cheat sheet. Right-click a tab
   to rename a console (its file too), pin it, give it a colour, close the
-  others or the ones to its right, or move it to a split.
+  others or the ones to its right, or move it to a split. ⌘S saves the
+  console to its file now, ⌘⇧S saves it under a new name, F2 renames it,
+  Ctrl+Tab / Ctrl+⇧Tab walk the tabs, Ctrl+` shows or hides the terminal
+  and ⌘1 folds the explorer to a rail (all rebindable).
 - **Assistant (`docs/ASSISTANT.md`):** Claude, local Ollama or any
   OpenAI-compatible server. It reads the database through read-only tools
   (tool cards, round and token limits, Stop) and never writes: changes it

@@ -52,6 +52,34 @@ table of the new tab; with it off the selection stays where it is. The toggle,
 the open nodes, the selection and the fold (`explorer.rail`) are kept in the
 workspace's `layout.json`.
 
+## Tabs, consoles and the terminal (X15)
+
+All of these are in the **Window** area (global) and in the command palette;
+rebind them on the Keymap page like any other row.
+
+| Command | Id | Default | Does |
+|---|---|---|---|
+| Save console to its file | `console.save` | cmd+S | writes the active console to its `queries/<name>.sql` now (it autosaves a second after you stop typing anyway); a console without a file asks for a name (Save as) |
+| Save console as… | `console.save_as` | cmd+shift+S | writes the console's text to `queries/<name>.sql`, which becomes its file; the old file stays; a name another file has is refused |
+| Rename console tab… | `tab.rename` | F2 | renames the active console; a file-backed console's file is renamed with it |
+| Pin / unpin tab | `tab.pin` | — | pins the tab in front of the focused pane: it moves first, loses its close button, and the close commands skip it |
+| Close other tabs (keeps pinned) | `tab.close_others` | — | closes the other closeable, unpinned tabs of the focused pane (the last console always stays) |
+| Next tab | `tab.next` | ctrl+Tab | the next tab of the focused pane, wrapping around |
+| Previous tab | `tab.prev` | ctrl+shift+Tab | the previous one |
+| Show / hide the terminal | `terminal.toggle` | ctrl+` (Control on macOS too) | shows the Terminal tab in the tool window and gives it the keyboard; when the terminal already has it, folds the tool window away |
+| Switch workspace… | `workspace.switch` | — | the workspace switcher |
+| Collapse / expand the explorer | `explorer.toggle` | cmd+1 | see Explorer above |
+
+"The focused pane" is the one holding the widget with the keyboard focus
+(a console editor, a grid), else the pane you clicked last, else the editor
+area. `tab.next` / `tab.prev` and `terminal.toggle` are read at the start of
+the frame, before any widget: a focused editor would otherwise type the Tab,
+and a focused terminal would send the keys to its shell.
+
+The right-click menu of a tab has Rename… and Save as… (consoles), Pin /
+Unpin, Colour, Close others, Close to the right, Close all unpinned and Move
+to new split (right), with these chords beside them.
+
 ### F5: Grid and Explorer on purpose
 
 `grid.reload` (Reload page, Grid) and `explorer.refresh` (Explorer) both
