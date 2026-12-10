@@ -266,12 +266,44 @@ impl ServerHandler for Server {
 /// a worker that database sessions need.
 pub fn run_stdio(db: Arc<dyn Db>, log: LogFn) -> McpResult<()> {
     crate::driver::runtime().block_on(async {
-        let running = Server::new(db, log)
-            .serve(rmcp::transport::stdio())
-            .await
-            .map_err(|e| e.to_string())?;
-        running.waiting().await.map_err(|e| e.to_string())?;
-        Ok(())
+        // X15 (A3): idle sessions close on a timer, not at the next call.
+        let sweeper = spawn_idle_sweeper(db.clone(), SWEEP_EVERY);
+        let served = async {
+            let running = Server::new(db, log)
+                .serve(rmcp::transport::stdio())
+                .await
+                .map_err(|e| e.to_string())?;
+            running.waiting().await.map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        .await;
+        sweeper.abort();
+        served
+    })
+}
+
+/// X15 (A3): how often headless `dbreak --mcp` closes idle sessions.
+pub const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// X15 (A3): every `every`, close the backend's idle sessions (on the
+/// blocking pool: closing a session waits for its worker). Abort the task
+/// to stop.
+pub fn spawn_idle_sweeper(
+    db: Arc<dyn Db>,
+    every: std::time::Duration,
+) -> tokio::task::JoinHandle<()> {
+    crate::driver::runtime().spawn(async move {
+        let mut tick = tokio::time::interval(every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let db = db.clone();
+            match tokio::task::spawn_blocking(move || db.close_idle()).await {
+                Ok(n) if n > 0 => tracing::debug!("MCP: closed {n} idle sessions"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("MCP idle sweep: {e}"),
+            }
+        }
     })
 }
 

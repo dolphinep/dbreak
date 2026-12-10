@@ -26,12 +26,15 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Sessions kept open at most; the least recently used closes first.
 pub const MAX_SESSIONS: usize = 8;
-/// A session unused this long closes (checked on each request).
+/// A session unused this long closes (checked on each request and, X15
+/// (A3), by [`Db::close_idle`] on a timer).
 pub const SESSION_IDLE: Duration = Duration::from_secs(10 * 60);
 
 struct Session {
     db: DbHandle,
     tables: Option<Vec<TableInfo>>,
+    /// X15 (A4): the source's name, for the connections popup.
+    name: String,
 }
 
 impl Drop for Session {
@@ -66,6 +69,14 @@ impl<T> Pool<T> {
 
     fn contains(&self, key: &str) -> bool {
         self.items.contains_key(key)
+    }
+
+    fn remove(&mut self, key: &str) -> Option<T> {
+        self.items.remove(key).map(|(v, _)| v)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&String, &T)> {
+        self.items.iter().map(|(k, (v, _))| (k, v))
     }
 
     /// Take out the values unused for longer than `idle` at `now`.
@@ -140,6 +151,31 @@ impl DbBackend {
             sessions: Mutex::new(Pool::new(MAX_SESSIONS, SESSION_IDLE)),
             next_id: Mutex::new(1),
         }
+    }
+
+    /// X15 (A3): close sessions unused this long instead of
+    /// [`SESSION_IDLE`] (tests).
+    pub fn with_idle(self, idle: Duration) -> Self {
+        if let Ok(mut p) = self.sessions.lock() {
+            p.idle = idle;
+        }
+        self
+    }
+
+    /// X15 (A3): [`Db::close_idle`] as of `now` (tests pass a later clock).
+    /// Skips the round (0) while a call holds the sessions.
+    pub fn close_idle_at(&self, now: Instant) -> usize {
+        let Ok(mut sessions) = self.sessions.try_lock() else {
+            return 0;
+        };
+        let gone = sessions.expire(now);
+        for (id, _closed) in &gone {
+            tracing::debug!(
+                "MCP session {id}: closed after {} s idle",
+                sessions.idle.as_secs()
+            );
+        }
+        gone.len()
     }
 
     /// X9 (4): where `propose_change` puts its proposals.
@@ -263,6 +299,7 @@ impl DbBackend {
                 Session {
                     db: handle,
                     tables: None,
+                    name: ds.name.clone(),
                 },
                 now,
             );
@@ -286,6 +323,35 @@ impl DbBackend {
 impl Db for DbBackend {
     fn proposals(&self) -> Option<&super::proposals::ProposalStore> {
         self.proposals.as_deref()
+    }
+
+    fn close_idle(&self) -> usize {
+        self.close_idle_at(Instant::now())
+    }
+
+    fn open_sessions(&self) -> Vec<super::tools::OpenSession> {
+        let Ok(sessions) = self.sessions.try_lock() else {
+            return Vec::new();
+        };
+        let mut out: Vec<_> = sessions
+            .iter()
+            .map(|(id, s)| super::tools::OpenSession {
+                id: id.clone(),
+                name: s.name.clone(),
+                info: s.db.info(),
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
+    fn close_session(&self, id: &str) -> bool {
+        // Waits for a call in progress: only from a click, never per frame.
+        self.sessions
+            .lock()
+            .ok()
+            .and_then(|mut p| p.remove(id))
+            .is_some()
     }
 
     fn sources(&self) -> Vec<SourceInfo> {
@@ -455,6 +521,68 @@ mod tests {
         fn drop(&mut self) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    fn sqlite_memory(id: &str) -> Source {
+        Source {
+            ds: DataSource {
+                id: id.into(),
+                name: id.into(),
+                kind: Kind::Sqlite,
+                path: ":memory:".into(),
+                ..Default::default()
+            },
+            password: String::new(),
+        }
+    }
+
+    /// X15 (A3): idle sessions close on the timer's clock, not only at the
+    /// next request; a session used since stays.
+    #[test]
+    fn close_idle_closes_sessions_unused_past_the_limit_at_a_later_clock() {
+        let b = DbBackend::new(vec![sqlite_memory("a"), sqlite_memory("b")]);
+        b.query("a", "select 1", 10).expect("a opens");
+        b.query("b", "select 2", 10).expect("b opens");
+        let names: Vec<String> = b.open_sessions().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["a", "b"]);
+        assert!(
+            b.open_sessions()
+                .iter()
+                .all(|s| s.info.link == db::Link::Open)
+        );
+        assert_eq!(b.close_idle_at(Instant::now() + SESSION_IDLE / 2), 0);
+        assert_eq!(
+            b.close_idle_at(Instant::now() + SESSION_IDLE + Duration::from_secs(1)),
+            2
+        );
+        assert!(b.open_sessions().is_empty());
+        // A closed one opens again on the next call.
+        b.query("a", "select 3", 10).expect("a again");
+        assert_eq!(b.open_sessions().len(), 1);
+        assert!(b.close_session("a"));
+        assert!(!b.close_session("a"));
+        assert!(b.open_sessions().is_empty());
+    }
+
+    /// X15 (A3): the headless server's sweeper closes them by itself.
+    #[test]
+    fn the_idle_sweeper_closes_sessions_without_a_request() {
+        let b = Arc::new(
+            DbBackend::new(vec![sqlite_memory("swept")]).with_idle(Duration::from_millis(50)),
+        );
+        b.query("swept", "select 1", 10).expect("opens");
+        assert_eq!(b.open_sessions().len(), 1);
+        let task = super::super::server::spawn_idle_sweeper(b.clone(), Duration::from_millis(20));
+        let mut left = 1;
+        for _ in 0..200 {
+            left = b.open_sessions().len();
+            if left == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        task.abort();
+        assert_eq!(left, 0, "closed by the sweeper");
     }
 
     #[test]

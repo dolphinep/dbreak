@@ -47,8 +47,10 @@ Review round (7 Dec 2026): on PostgreSQL the backend sets
 that read files (`read_text`, `read_csv`, … on DuckDB; `load_file`,
 `pg_read_file`, `lo_import`, …) and DuckDB `FROM 'path'` scans.
 Sessions: one per source, opened on first use; at most 8 stay open (the
-least recently used closes first) and one unused for 10 minutes closes at
-the next request.
+least recently used closes first) and one unused for 10 minutes closes
+(X15: checked every 30 s by headless `dbreak --mcp` and by the app's frame
+timer, not only at the next request). A lost connection reconnects
+transparently (`docs/CONNECTIONS.md`).
 
 ## Server sources (X12)
 

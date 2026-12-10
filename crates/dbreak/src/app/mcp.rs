@@ -43,7 +43,15 @@ pub(super) struct McpState {
     /// a change (AI privacy, access mode, a new source) restarts it so the
     /// server never answers with an old policy.
     pub served: Vec<DataSource>,
+    /// X15 (A3, A4): the running server's sessions (swept on a timer,
+    /// listed in the connections popup).
+    pub db: Option<Arc<dyn mcp::tools::Db>>,
+    /// X15 (A3): when idle sessions were last looked for.
+    pub swept_at: std::time::Instant,
 }
+
+/// X15 (A3): how often the app closes idle Assistant / MCP sessions.
+pub(super) const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl McpState {
     pub fn new(settings: McpSettings) -> Self {
@@ -57,11 +65,42 @@ impl McpState {
             calls: 0,
             missing_pw: Default::default(),
             served: Vec::new(),
+            db: None,
+            swept_at: std::time::Instant::now(),
         }
     }
 }
 
 impl DBreakApp {
+    /// X15 (A3): the Assistant's read-only sessions and the in-app MCP
+    /// server's close when idle (10 min) on a 30 s timer instead of at
+    /// their next request. Asks for a frame only while one is open.
+    pub(super) fn sweep_idle_sessions(&mut self) {
+        let dbs: Vec<Arc<dyn mcp::tools::Db>> = self
+            .assistant
+            .ro_dbs
+            .values()
+            .map(|(_, db)| db.clone())
+            .chain(self.mcp.db.clone())
+            .collect();
+        if !dbs.iter().any(|db| !db.open_sessions().is_empty()) {
+            return;
+        }
+        let since = self.mcp.swept_at.elapsed();
+        if since >= SWEEP_EVERY {
+            self.mcp.swept_at = std::time::Instant::now();
+            let closed: usize = dbs.iter().map(|db| db.close_idle()).sum();
+            if closed > 0 {
+                self.log(
+                    format!("closed {closed} idle Assistant / MCP session(s)"),
+                    false,
+                );
+            }
+        }
+        self.ctx
+            .request_repaint_after(SWEEP_EVERY.saturating_sub(self.mcp.swept_at.elapsed()));
+    }
+
     /// Start / stop the HTTP server to match the setting; move MCP log
     /// lines into the Output panel. Every frame.
     pub(super) fn tick_mcp(&mut self) {
@@ -91,6 +130,7 @@ impl DBreakApp {
                 if let Some(mut h) = self.mcp.http.take() {
                     h.stop();
                 }
+                self.mcp.db = None;
                 self.log("mcp: HTTP server stopped", false);
             }
             _ => {}
@@ -117,6 +157,7 @@ impl DBreakApp {
         }
         let db: Arc<dyn mcp::tools::Db> =
             Arc::new(mcp::backend::DbBackend::new(sources).with_proposals(self.proposals.clone()));
+        self.mcp.db = Some(db.clone());
         let tx = self.mcp.log_tx.clone();
         let ctx = self.ctx.clone();
         let log: mcp::server::LogFn = Arc::new(move |l| {
@@ -139,6 +180,7 @@ impl DBreakApp {
             Err(e) => {
                 self.log(format!("mcp: cannot listen: {e}"), true);
                 self.mcp.error = Some(e.to_string());
+                self.mcp.db = None;
             }
         }
     }
@@ -163,6 +205,7 @@ impl DBreakApp {
         if let Some(mut h) = self.mcp.http.take() {
             h.stop();
         }
+        self.mcp.db = None;
         self.mcp.error = None;
     }
 
@@ -248,5 +291,46 @@ impl DBreakApp {
             ui.ctx().copy_text(t);
             self.notify(ToastKind::Success, "copied");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// X15 (A3): an idle Assistant session closes on the app's timer, with
+    /// no request to the source.
+    #[test]
+    fn the_frame_timer_closes_idle_assistant_sessions() {
+        let ctx = egui::Context::default();
+        let mut app = DBreakApp::new_with(&ctx, "test".into(), true, false);
+        let ds = DataSource {
+            id: "mem".into(),
+            name: "mem".into(),
+            kind: wsp::Kind::Sqlite,
+            path: ":memory:".into(),
+            ..Default::default()
+        };
+        let backend = mcp::backend::DbBackend::new(vec![mcp::backend::Source {
+            ds: ds.clone(),
+            password: String::new(),
+        }])
+        .with_idle(Duration::from_millis(1));
+        let db: Arc<dyn mcp::tools::Db> = Arc::new(backend);
+        db.query("mem", "select 1", 10).expect("opens");
+        app.assistant.ro_dbs.insert("mem".into(), (ds, db.clone()));
+        std::thread::sleep(Duration::from_millis(5));
+        // Not yet time for a round: nothing closes.
+        app.mcp.swept_at = std::time::Instant::now();
+        app.sweep_idle_sessions();
+        assert_eq!(db.open_sessions().len(), 1);
+        // A round is due.
+        app.mcp.swept_at = std::time::Instant::now()
+            .checked_sub(SWEEP_EVERY)
+            .expect("clock");
+        app.sweep_idle_sessions();
+        assert!(db.open_sessions().is_empty());
+        assert!(app.log.iter().any(|l| l.text.contains("closed 1 idle")));
     }
 }

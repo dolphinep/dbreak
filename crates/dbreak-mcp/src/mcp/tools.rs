@@ -70,6 +70,30 @@ pub trait Db: Send + Sync {
     fn proposals(&self) -> Option<&super::proposals::ProposalStore> {
         None
     }
+    /// X15 (A3): close the sessions unused for too long now (not at the
+    /// next request); returns how many closed. Never blocks: a backend busy
+    /// with a call skips this round.
+    fn close_idle(&self) -> usize {
+        0
+    }
+    /// X15 (A4): the open sessions, for the connections popup (empty while
+    /// a call holds them).
+    fn open_sessions(&self) -> Vec<OpenSession> {
+        Vec::new()
+    }
+    /// X15 (A4): close the session of source id `id` (true when one was open).
+    fn close_session(&self, _id: &str) -> bool {
+        false
+    }
+}
+
+/// X15 (A4): one open database session of a [`Db`].
+#[derive(Clone, Debug)]
+pub struct OpenSession {
+    /// The data source id (`<server id>/<db>` for a database of a server).
+    pub id: String,
+    pub name: String,
+    pub info: crate::driver::HandleInfo,
 }
 
 /// Name, description, input schema, read-only hint.

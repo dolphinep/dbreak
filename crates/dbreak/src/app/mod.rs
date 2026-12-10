@@ -1010,6 +1010,7 @@ impl DBreakApp {
         }
         self.ai_poll();
         self.tick_mcp();
+        self.sweep_idle_sessions();
         let ctx = ui.ctx().clone();
         self.tick_proposals(ctx.input(|i| i.time));
         self.index_advice_poll();

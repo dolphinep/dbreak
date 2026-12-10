@@ -123,6 +123,14 @@ the status bar shows every open connection.
   `:memory:`, DuckDB views), which would lose its data. The explorer and the
   status bar draw such a session as a hollow dot ("idle"). A worker with a
   session open now wakes every 2 s to pick up timer changes.
+- **Idle timers on a tick (A3).** The Assistant's read-only sessions and
+  the MCP backend's session pool closed an idle session (10 min) only when
+  the next request came. Now `Db::close_idle` runs every 30 s: in the app
+  from the frame (asking for a repaint only while such a session is open,
+  never blocking on a backend that is busy with a call), in headless
+  `dbreak --mcp` from a tokio interval beside the stdio server
+  (`server::spawn_idle_sweeper`). Tests: the pool at a later clock, the
+  sweeper against a real SQLite session, the app's frame timer.
 
 ## X14 (9 Dec 2026)
 
