@@ -312,6 +312,18 @@ with a file of your own as an option.
   default 270 px explorer. Re-shot `x15-tabs.png`, `x15-tab-menu.png`,
   `x15-explorer-rail.png`, `x15-connections.png` and `x15-databases.png`
   (now with the workspace chip in the top bar).
+- **Idle timers through frames (R9, R10).** A frame test now runs the
+  real eframe frame loop until an idle console connection closes on the
+  limit `apply_session_timers()` hands it and an idle Assistant session
+  closes on a `sweep_idle_sessions()` round. It found a real bug: a
+  worker already waiting on the old limit (Settings 30 min) slept that
+  long before it saw a shorter one; it now looks again at least every
+  2 s (worker test `a_shorter_limit_applies_without_a_request`). A start
+  test opens a temp workspace whose `layout.json` pins and colours tabs
+  and whose `settings.json` picks a custom UI font file: both are in
+  effect after the first frame (`DBreakApp::new_in`; the snippets file
+  under the config root is read only when the app persists). The demo
+  only items use `#[expect(dead_code, reason)]` instead of `allow`.
 
 ## X14 (9 Dec 2026)
 

@@ -1750,8 +1750,12 @@ fn worker(
         let cursor_idle = millis(&idle_ms);
         let idle_close = millis(&idle_close_ms);
         let req = match w.next_deadline(cursor_idle, idle_close) {
-            Some((wait, cursor)) => match rx.recv_timeout(wait) {
+            // X15 review R9: never sleep past `TIMER_POLL`, so a limit
+            // made shorter while waiting (Settings, 30 → 1 min) is read
+            // again without a request.
+            Some((wait, cursor)) => match rx.recv_timeout(wait.min(TIMER_POLL)) {
                 Ok(r) => r,
+                Err(mpsc::RecvTimeoutError::Timeout) if wait > TIMER_POLL => continue,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if !cursor {
                         w.close_idle(idle_close.unwrap_or_default());

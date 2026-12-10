@@ -328,7 +328,10 @@ exports; never a write that broke mid-flight), in a transaction `LOST_IN_TX` (un
 = never idle-closed and `Response::Reconnected { state_lost }` → red Output + toast `STATE_LOST`; MySQL
 `set autocommit = 0` = in a transaction (`Session.autocommit_off`); `Response::Reconnected` / `IdleClosed`; `DbHandle::info()` → `HandleInfo` (link Open / Idle / Closed, last use,
 last SQL). settings.json `connections.idle_close_min` (default 30, 0 = never); in-memory databases are never
-idle-closed. Assistant / MCP pools: `Db::close_idle` every 30 s (`mcp::sweep_idle_sessions` from the frame,
+idle-closed; the worker never waits longer than `TIMER_POLL` (2 s), so a changed limit applies without a request.
+Frame tests: `DBreakApp::new_in(ctx, name, true, false, Some(temp_dir))` opens a temp workspace folder (nothing
+else on disk is touched; `persist` off) and `app::IDLE_CLOSE_TEST` (thread-local, tests only) replaces the
+minutes setting in `apply_session_timers`. Assistant / MCP pools: `Db::close_idle` every 30 s (`mcp::sweep_idle_sessions` from the frame,
 `server::spawn_idle_sweeper` headless), `open_sessions` / `close_session` for the popup. Status bar
 "N connections" + popup `app/views/connections.rs`. The fake PostgreSQL server for worker tests is
 `driver/fakepg.rs` (feature `fake-pg`, enabled only by the app's dev-dependency for its reconnect tests). Demo `connections` (→ `x15-connections.png`, read-only; consoles after the first get a 2 s

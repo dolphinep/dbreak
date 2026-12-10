@@ -333,4 +333,92 @@ mod tests {
         assert!(db.open_sessions().is_empty());
         assert!(app.log.iter().any(|l| l.text.contains("closed 1 idle")));
     }
+
+    /// Review R9, through real eframe frames: an idle console connection
+    /// closes on the limit `apply_session_timers()` sets, and an idle
+    /// Assistant session on a `sweep_idle_sessions()` round, with neither
+    /// called by hand.
+    #[test]
+    fn idle_sessions_close_while_frames_pass() {
+        use egui_kittest::Harness;
+        let dir = std::env::temp_dir().join(format!("dbreak-frames-idle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("idle.sqlite");
+        let _ = std::fs::remove_file(&path);
+        let path = path.to_string_lossy().into_owned();
+        dbreak_driver::sqlite::create_file(&path).unwrap();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1400.0, 800.0))
+            .with_accessibility_check(false)
+            .build_eframe(|cc| DBreakApp::new_with(&cc.egui_ctx, "test".into(), true, false));
+        let step_until =
+            |h: &mut Harness<'_, DBreakApp>, what: &str, ok: &dyn Fn(&DBreakApp) -> bool| {
+                for _ in 0..500 {
+                    h.step();
+                    if ok(h.state()) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let lines: Vec<&str> = h.state().log.iter().map(|l| l.text.as_str()).collect();
+                panic!("{what}: {lines:#?}");
+            };
+        let ctx = h.ctx.clone();
+        let ds = DataSource {
+            id: "idle".into(),
+            name: "idle-db".into(),
+            kind: wsp::Kind::Sqlite,
+            path,
+            ..Default::default()
+        };
+        h.state_mut()
+            .sources
+            .push(SourceState::new(ds, false, &ctx));
+        h.state_mut().bind_console(0, "idle");
+        step_until(&mut h, "connected", &|a| a.consoles[0].connected);
+
+        // The console: the frames hand the (short) limit to the session.
+        IDLE_CLOSE_TEST.with(|c| c.set(Some(Duration::from_millis(100))));
+        step_until(&mut h, "the console closes", &|a| {
+            a.log
+                .iter()
+                .any(|l| l.text.contains("console: connection closed after"))
+        });
+        assert_eq!(
+            h.state().consoles[0].db.idle_close(),
+            Some(Duration::from_millis(100))
+        );
+        assert_eq!(h.state().consoles[0].db.info().link, db::Link::Idle);
+        assert!(h.state().consoles[0].connected, "still bound");
+        IDLE_CLOSE_TEST.with(|c| c.set(None));
+
+        // The Assistant: a round is due, the frames run it.
+        let mem = DataSource {
+            id: "mem".into(),
+            name: "mem".into(),
+            kind: wsp::Kind::Sqlite,
+            path: ":memory:".into(),
+            ..Default::default()
+        };
+        let backend = mcp::backend::DbBackend::new(vec![mcp::backend::Source {
+            ds: mem.clone(),
+            password: String::new(),
+        }])
+        .with_idle(Duration::from_millis(1));
+        let db: Arc<dyn mcp::tools::Db> = Arc::new(backend);
+        db.query("mem", "select 1", 10).expect("opens");
+        std::thread::sleep(Duration::from_millis(5));
+        h.state_mut()
+            .assistant
+            .ro_dbs
+            .insert("mem".into(), (mem, db.clone()));
+        h.state_mut().mcp.swept_at = std::time::Instant::now()
+            .checked_sub(SWEEP_EVERY)
+            .expect("clock");
+        step_until(&mut h, "the Assistant session closes", &|a| {
+            a.log.iter().any(|l| l.text.contains("closed 1 idle"))
+        });
+        assert!(db.open_sessions().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

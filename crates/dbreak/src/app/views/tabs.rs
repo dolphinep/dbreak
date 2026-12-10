@@ -1428,4 +1428,69 @@ mod tests {
             assert_eq!(hits[0].0.keys, crate::keymap::label(&ctx, c), "{label}");
         }
     }
+
+    /// Review R9: a workspace opened at start (`new_in` on its folder, as
+    /// `App::new` does) brings back the tabs' pins and colours from
+    /// `layout.json` and the custom UI font file from `settings.json`, both
+    /// in effect after the first frame.
+    #[test]
+    fn a_workspace_brings_back_tab_pins_and_a_custom_font_at_start() {
+        let dir = temp_ws("start");
+        let font = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/fonts/Inter-Regular.ttf"
+        );
+        let rows = vec![
+            SavedTab {
+                tab: Tab::Console(1),
+                meta: TabMeta {
+                    pinned: true,
+                    color: Some(TabColor::Orange),
+                },
+            },
+            SavedTab {
+                tab: Tab::Output,
+                meta: TabMeta {
+                    pinned: false,
+                    color: Some(TabColor::Blue),
+                },
+            },
+        ];
+        // A dock never drawn has no rects yet (`null`); a saved one has.
+        let layout = shell::layout_json(&shell::default_dock(1), &Default::default(), &rows)
+            .unwrap()
+            .replace("\"x\":null", "\"x\":0.0")
+            .replace("\"y\":null", "\"y\":0.0");
+        std::fs::write(dir.join("layout.json"), layout).unwrap();
+        let mut s = Settings::default();
+        s.appearance.ui_face = crate::ui::fonts::UiFace::Custom;
+        s.font_files.ui = font.to_owned();
+        dbreak_config::settings::save(&dir, &s);
+
+        let ws = dir.clone();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1400.0, 800.0))
+            .with_accessibility_check(false)
+            .build_eframe(move |cc| {
+                DBreakApp::new_in(&cc.egui_ctx, "test".into(), true, false, Some(ws.clone()))
+            });
+        h.step();
+        let a = h.state();
+        assert_eq!(a.ws_dir.as_deref(), Some(dir.as_path()));
+        assert!(a.tabs.pinned(&Tab::Console(1)));
+        assert_eq!(a.tabs.color(&Tab::Console(1)), Some(TabColor::Orange));
+        assert!(!a.tabs.pinned(&Tab::Output));
+        assert_eq!(a.tabs.color(&Tab::Output), Some(TabColor::Blue));
+        assert_eq!(
+            a.themes.appearance.ui_face,
+            crate::ui::fonts::UiFace::Custom
+        );
+        assert!(a.themes.font_errors.iter().all(Option::is_none));
+        let lines: Vec<&str> = a.log.iter().map(|l| l.text.as_str()).collect();
+        assert!(!lines.iter().any(|l| l.contains("UI font")), "{lines:#?}");
+        let (ui_file, mono_file) = crate::ui::fonts::installed_files(&h.ctx);
+        assert_eq!(ui_file.as_deref(), Some(font));
+        assert_eq!(mono_file, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

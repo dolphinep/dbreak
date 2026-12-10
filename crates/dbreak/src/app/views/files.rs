@@ -32,12 +32,16 @@ pub(super) fn read_workspace(dir: &Path) -> WorkspaceFile {
 /// X6: every snippet a console knows: built-ins, then the user's
 /// `~/.config/dbreak/snippets.toml` (a commented template is written on
 /// first use), then the workspace's `snippets.toml`. Demo / screenshot runs
-/// (`dir` = None) read neither file.
-pub(super) fn all_snippets(dir: Option<&Path>) -> Vec<crate::snippets::Snippet> {
+/// (`dir` = None) read neither file; `user_root` is the config root
+/// (`None`: no user file, as in tests on a temp workspace).
+pub(super) fn all_snippets(
+    dir: Option<&Path>,
+    user_root: Option<&Path>,
+) -> Vec<crate::snippets::Snippet> {
     use crate::snippets as sn;
     let mut user = Vec::new();
     if dir.is_some()
-        && let Some(root) = wsp::config_root()
+        && let Some(root) = user_root
     {
         let path = root.join("snippets.toml");
         match std::fs::read_to_string(&path) {

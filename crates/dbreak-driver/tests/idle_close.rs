@@ -191,3 +191,22 @@ fn a_session_with_a_temp_table_is_never_idle_closed() {
         other => panic!("{other:?}"),
     }
 }
+
+/// X15 review R9: a limit made shorter while the worker already waits on
+/// the old one (Settings 30 → 1 min) applies within the 2 s timer poll,
+/// with no request in between.
+#[test]
+fn a_shorter_limit_applies_without_a_request() {
+    let path = temp_db("shorter");
+    let h = open(&path);
+    h.set_idle_close(Some(Duration::from_secs(3600)));
+    run(&h, 1, "select 1");
+    until(&h, 1);
+    // The worker now waits on the hour.
+    h.set_idle_close(Some(SHORT));
+    match next(&h, Duration::from_millis(3000)) {
+        Some(Response::IdleClosed { idle }) => assert_eq!(idle, SHORT),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(h.info().link, Link::Idle);
+}

@@ -295,6 +295,14 @@ pub fn ensure(ctx: &egui::Context, ui: UiFace, mono: MonoFace) {
     }
 }
 
+/// The paths of the custom UI / mono files installed in `ctx` (`None`
+/// for a slot on a bundled face).
+pub fn installed_files(ctx: &egui::Context) -> (Option<String>, Option<String>) {
+    ctx.data(|d| d.get_temp::<Installed>(installed_id()))
+        .map(|i| (i.ui_file, i.mono_file))
+        .unwrap_or_default()
+}
+
 /// Install the fonts with UI face `face` and the default mono face.
 pub fn install(ctx: &egui::Context, face: UiFace) {
     install_with(ctx, face, MonoFace::default(), None, None);

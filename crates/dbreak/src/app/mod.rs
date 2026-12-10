@@ -175,7 +175,10 @@ pub(crate) enum DemoStep {
 impl DemoStep {
     /// The following numbered step: frame counters walk `Step(7)` →
     /// `Step(8)` … and the mode turns the last one into `Ready`.
-    #[cfg_attr(not(feature = "demo"), allow(dead_code))]
+    #[cfg_attr(
+        all(not(feature = "demo"), not(test)),
+        expect(dead_code, reason = "used by the demo modes (and their tests) only")
+    )]
     fn next(self) -> Self {
         match self {
             Self::Start => Self::Step(1),
@@ -238,7 +241,10 @@ pub struct DBreakApp {
     autorun: bool,
     /// DBREAK_SCREENSHOT=<path.png>: save a frame once results are in, then quit.
     screenshot_path: Option<String>,
-    #[cfg_attr(not(feature = "demo"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "demo"),
+        expect(dead_code, reason = "read by the demo modes only")
+    )]
     screenshot_requested: bool,
     /// DBREAK_DEMO=stage|submit: stage a few edits on the first editable
     /// result (and submit them) — used for screenshots and smoke tests.
@@ -248,11 +254,17 @@ pub struct DBreakApp {
     /// X6: parse-check results from the background passes.
     parse_chan: parse_check::ParseChan,
     /// W2b: when the current demo step started (seconds, egui time).
-    #[cfg_attr(not(feature = "demo"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "demo"),
+        expect(dead_code, reason = "read by the demo modes only")
+    )]
     demo_t0: f64,
     /// X15: input events a demo injects into the next frame (a real
     /// right-click on a tab for the "tab-menu" shot).
-    #[cfg_attr(not(feature = "demo"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "demo"),
+        expect(dead_code, reason = "read by the demo modes only")
+    )]
     demo_input: Vec<egui::Event>,
 
     // ---- V1 shell
@@ -333,7 +345,10 @@ pub struct DBreakApp {
     /// Bring this Compare tab to the front once.
     focus_compare: Option<u64>,
     /// Demo `compare`: the session that makes / drops the scratch schema.
-    #[cfg_attr(not(feature = "demo"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "demo"),
+        expect(dead_code, reason = "read by the demo modes only")
+    )]
     demo_db: Option<(usize, DbHandle)>,
 
     // ---- V6 terminal
@@ -411,9 +426,6 @@ impl DBreakApp {
         unattended: bool,
         persist: bool,
     ) -> Self {
-        crate::ui::fonts::install(egui_ctx, Default::default());
-        crate::ui::fit::install(egui_ctx);
-        bench::phase("fonts");
         let ws_dir = if persist {
             wsp::config_root().map(|root| {
                 if ws_name == wsp::DEFAULT_WORKSPACE {
@@ -426,6 +438,23 @@ impl DBreakApp {
         } else {
             None
         };
+        Self::new_in(egui_ctx, ws_name, unattended, persist, ws_dir)
+    }
+
+    /// The app on workspace folder `ws_dir` (`None`: nothing on disk).
+    /// Without `persist` nothing outside that folder is read or written
+    /// (no recent list, user themes, snippets, history or keymap); tests
+    /// pass a temp folder that way (review R9).
+    fn new_in(
+        egui_ctx: &egui::Context,
+        ws_name: String,
+        unattended: bool,
+        persist: bool,
+        ws_dir: Option<std::path::PathBuf>,
+    ) -> Self {
+        crate::ui::fonts::install(egui_ctx, Default::default());
+        crate::ui::fit::install(egui_ctx);
+        bench::phase("fonts");
         // X15 (C2): the config root lists the workspaces; opening one
         // puts it first in the recent list.
         let ws_root = if persist { wsp::config_root() } else { None };
@@ -439,7 +468,7 @@ impl DBreakApp {
         // Before any source connects (review #23).
         dbreak_driver::ssh_system::set_use_control_master(settings.base.ssh.use_control_master);
         bench::phase("config dir + settings.json");
-        let themes = appearance::Themes::from_settings(&settings, ws_dir.is_some());
+        let themes = appearance::Themes::from_settings(&settings, persist && ws_dir.is_some());
         themes.apply(egui_ctx);
         bench::phase("themes");
         let ctx = egui_ctx.clone();
@@ -625,7 +654,7 @@ impl DBreakApp {
             .and_then(|d| shell::load_layout(d, &uids))
             .unwrap_or_else(|| (shell::default_dock(uids[0]), false));
         bench::phase("sources + consoles + layout");
-        let snippets = files::all_snippets(ws_dir.as_deref());
+        let snippets = files::all_snippets(ws_dir.as_deref(), ws_root.as_deref());
         // The console in front of the restored layout is the active one.
         let front = dock.main_surface().iter().find_map(|n| {
             let leaf = n.get_leaf()?;
@@ -1017,6 +1046,14 @@ impl eframe::App for DBreakApp {
     }
 }
 
+// Review R9: the idle-close limit frame tests use instead of the setting
+// (minutes); `None` = the setting.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static IDLE_CLOSE_TEST: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
 impl DBreakApp {
     /// X9 (2) / X15 (A2): the session timers from Settings; an atomic
     /// store per session, cheap enough every frame.
@@ -1024,6 +1061,9 @@ impl DBreakApp {
         let idle = (self.cursor_idle_min > 0)
             .then(|| std::time::Duration::from_secs(u64::from(self.cursor_idle_min) * 60));
         let close = self.connections.idle_close();
+        // The setting is in minutes; frame tests set a shorter limit.
+        #[cfg(test)]
+        let close = IDLE_CLOSE_TEST.with(std::cell::Cell::get).or(close);
         // The "connections" demo shows a console closed while idle: every
         // console after the first gets a 2 s limit there.
         #[cfg(feature = "demo")]
