@@ -83,6 +83,9 @@ pub struct Appearance {
     pub density: Density,
     /// X6b: the UI face (settings.json `appearance.ui_face`).
     pub ui_face: crate::ui::fonts::UiFace,
+    /// X15: the editor / mono face (`appearance.mono_face`; older files:
+    /// IBM Plex Mono).
+    pub mono_face: crate::ui::fonts::MonoFace,
     pub ui_font: f32,
     pub editor_font: f32,
     pub term_font: f32,
@@ -95,6 +98,7 @@ impl Default for Appearance {
         Self {
             density: Density::Normal,
             ui_face: crate::ui::fonts::UiFace::default(),
+            mono_face: crate::ui::fonts::MonoFace::default(),
             ui_font: FS_BODY,
             editor_font: 13.0,
             term_font: FS_MONO,
@@ -226,7 +230,7 @@ pub fn term_font_size() -> f32 {
 pub fn apply(ctx: &egui::Context, t: &theme::Theme, a: Appearance) {
     let p = intern(Palette::of_theme(t));
     let a = a.clamped();
-    crate::ui::fonts::ensure(ctx, a.ui_face);
+    crate::ui::fonts::ensure(ctx, a.ui_face, a.mono_face);
     *ACTIVE
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = p;

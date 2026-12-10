@@ -92,6 +92,7 @@ pub(super) const MODES: &[&str] = &[
     "settings",
     "settings-ai",
     "settings-ai-cli",
+    "settings-fonts",
     "settings-privacy",
     "settings-security",
     "sort",
@@ -375,9 +376,31 @@ impl DBreakApp {
         // X2 "settings": the Settings tab at Appearance (theme gallery).
         // "theme-editor": the editor on a copy of DBreak Dark with two
         // edits (one that fails contrast) previewing live. Nothing is saved.
-        if mode == "settings" || mode == "theme-editor" {
+        // X15 C3 "settings-fonts": Appearance scrolled to the font pickers,
+        // UI = Geist, editor = JetBrains Mono (in memory, nothing saved).
+        if mode == "settings-fonts" && self.demo_state != DemoStep::Start {
+            self.settings_fonts_demo(ctx);
+            return;
+        }
+        if matches!(
+            mode.as_str(),
+            "settings" | "theme-editor" | "settings-fonts"
+        ) {
             if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 self.open_settings(Some(settings_page::Page::Appearance));
+                if mode == "settings-fonts" {
+                    let mut a = self.themes.appearance;
+                    a.ui_face = crate::ui::fonts::UiFace::Geist;
+                    a.mono_face = crate::ui::fonts::MonoFace::JetbrainsMono;
+                    self.set_appearance(ctx, a);
+                    self.settings_page.scroll_to_fonts = true;
+                    self.show_log = false;
+                    self.tool_collapse = Some(Some(true));
+                    self.demo_t0 = ctx.input(|i| i.time);
+                    self.demo_state = DemoStep::Step(1);
+                    ctx.request_repaint();
+                    return;
+                }
                 if mode == "theme-editor" {
                     self.start_theme_editor();
                     if let Some(ed) = self.settings_page.editor.as_mut() {
@@ -1792,6 +1815,45 @@ impl DBreakApp {
             }
             DemoStep::Step(2) => {
                 if let Some(r) = ctx.data(|d| d.get_temp::<egui::Rect>(workspaces::chip_id())) {
+                    self.demo_input.push(egui::Event::PointerButton {
+                        pos: r.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                self.demo_t0 = now;
+                self.demo_state = DemoStep::Step(3);
+            }
+            DemoStep::Step(3) if now - self.demo_t0 > 0.6 => {
+                self.demo_state = DemoStep::Ready;
+            }
+            _ => {}
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+
+    /// X15 C3 "settings-fonts" after the page opened: a real click on the
+    /// editor font picker so its list shows (see `run_demo`).
+    fn settings_fonts_demo(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let rect = ctx.data(|d| d.get_temp::<egui::Rect>(settings_page::mono_combo_id()));
+        match self.demo_state {
+            DemoStep::Step(1) if now - self.demo_t0 > 0.4 => {
+                if let Some(r) = rect {
+                    let pos = r.center();
+                    self.demo_input.push(egui::Event::PointerMoved(pos));
+                    self.demo_input.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    });
+                    self.demo_state = DemoStep::Step(2);
+                }
+            }
+            DemoStep::Step(2) => {
+                if let Some(r) = rect {
                     self.demo_input.push(egui::Event::PointerButton {
                         pos: r.center(),
                         button: egui::PointerButton::Primary,

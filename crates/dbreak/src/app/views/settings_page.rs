@@ -12,6 +12,7 @@ use super::appearance::TopBar;
 use super::*;
 use crate::keymap as km;
 use crate::theme::{self as th, Section as TSec, Theme};
+use crate::ui::fonts::{MonoFace, UiFace};
 use crate::ui::tokens::{self, Density, FS_HEADING, S4};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -71,6 +72,20 @@ pub(super) struct ThemeEditor {
 pub(super) struct SettingsPage {
     pub page: Page,
     pub editor: Option<ThemeEditor>,
+    /// X15 (C3): scroll Appearance to the font pickers once (demo).
+    pub scroll_to_fonts: bool,
+}
+
+/// X15 (C3): ctx temp key of the editor font picker's rect (demo clicks).
+pub(in crate::app) fn mono_combo_id() -> egui::Id {
+    egui::Id::unique("settings-mono-combo")
+}
+
+/// X15 (C3): which font file a row edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FontSlot {
+    Ui = 0,
+    Mono = 1,
 }
 
 impl DBreakApp {
@@ -314,14 +329,47 @@ impl DBreakApp {
                     }
                 });
                 ui.end_row();
-                label(ui, "UI font");
-                ui.horizontal(|ui| {
-                    for f in crate::ui::fonts::UiFace::ALL {
-                        ui.selectable_value(&mut a.ui_face, f, f.label());
+                // X15 (C3): family pickers + a file of your own each.
+                let fonts_row = label(ui, "UI font");
+                if self.settings_page.scroll_to_fonts {
+                    self.settings_page.scroll_to_fonts = false;
+                    ui.scroll_to_rect(fonts_row.rect, Some(egui::Align::Center));
+                }
+                ui.vertical(|ui| {
+                    egui::ComboBox::from_id_salt("ui_face")
+                        .selected_text(a.ui_face.label())
+                        .width(220.0)
+                        .show_ui(ui, |ui| {
+                            for f in UiFace::ALL.into_iter().chain([UiFace::Custom]) {
+                                ui.selectable_value(&mut a.ui_face, f, f.label());
+                            }
+                        })
+                        .response
+                        .on_hover_text("menus, labels and grid text; Thai falls back to IBM Plex Sans Thai Looped (Anuphan draws Thai itself)");
+                    if a.ui_face == UiFace::Custom {
+                        self.font_file_row(ui, FontSlot::Ui);
                     }
-                })
-                .response
-                .on_hover_text("menus, labels and grid text; the editor, values and terminal stay IBM Plex Mono");
+                });
+                ui.end_row();
+                label(ui, "Editor font");
+                ui.vertical(|ui| {
+                    let combo = egui::ComboBox::from_id_salt("mono_face")
+                        .selected_text(a.mono_face.label())
+                        .width(220.0)
+                        .show_ui(ui, |ui| {
+                            for f in MonoFace::ALL.into_iter().chain([MonoFace::Custom]) {
+                                ui.selectable_value(&mut a.mono_face, f, f.label());
+                            }
+                        })
+                        .response
+                        .on_hover_text("the SQL editor, grid values, the terminal and all code text");
+                    // Where the demo clicks to open the list.
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(mono_combo_id(), combo.rect));
+                    if a.mono_face == MonoFace::Custom {
+                        self.font_file_row(ui, FontSlot::Mono);
+                    }
+                });
                 ui.end_row();
                 label(ui, "UI font size");
                 ui.horizontal(|ui| {
@@ -359,6 +407,65 @@ impl DBreakApp {
                 ui.end_row();
             });
         self.set_appearance(ui.ctx(), a);
+    }
+
+    /// X15 (C3): the file of a `custom` face: its path, Choose…, and why
+    /// it is not in use.
+    fn font_file_row(&mut self, ui: &mut egui::Ui, slot: FontSlot) {
+        let p = pal(ui);
+        let path = match slot {
+            FontSlot::Ui => self.themes.font_files.ui.clone(),
+            FontSlot::Mono => self.themes.font_files.mono.clone(),
+        };
+        let mut pick = false;
+        ui.horizontal(|ui| {
+            let shown = if path.is_empty() {
+                "no file chosen".to_owned()
+            } else {
+                dbreak_core::text::clip(&path, 48)
+            };
+            ui.label(
+                RichText::new(shown)
+                    .monospace()
+                    .size(FS_SMALL)
+                    .color(if path.is_empty() {
+                        p.text_faint
+                    } else {
+                        p.text_dim
+                    }),
+            )
+            .on_hover_text(&path);
+            if ui
+                .button(format!("{}  Choose…", icon::FOLDER_OPEN))
+                .on_hover_text("a .ttf or .otf file; one file serves regular and semibold")
+                .clicked()
+            {
+                pick = true;
+            }
+        });
+        if let Some(e) = &self.themes.font_errors[slot as usize] {
+            ui.label(
+                RichText::new(format!("{}  {e}", icon::WARNING))
+                    .size(FS_SMALL)
+                    .color(p.danger),
+            );
+        }
+        if pick
+            && let Some(f) = rfd::FileDialog::new()
+                .add_filter("Fonts", &["ttf", "otf", "TTF", "OTF"])
+                .pick_file()
+        {
+            self.set_font_file(ui.ctx(), slot, f.to_string_lossy().into_owned());
+        }
+    }
+
+    /// X15 (C3): use `path` as the file of `slot` (read and applied now).
+    pub(super) fn set_font_file(&mut self, ctx: &egui::Context, slot: FontSlot, path: String) {
+        match slot {
+            FontSlot::Ui => self.themes.font_files.ui = path,
+            FontSlot::Mono => self.themes.font_files.mono = path,
+        }
+        self.load_font_files(ctx);
     }
 
     fn editor_page(&mut self, ui: &mut egui::Ui) {
@@ -911,9 +1018,80 @@ fn preview(ui: &mut egui::Ui, t: &Theme) {
 #[cfg(test)]
 mod tests {
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{By, Queryable};
 
     use super::*;
+
+    fn appearance_harness() -> Harness<'static, Option<DBreakApp>> {
+        Harness::builder()
+            .with_size(vec2(1000.0, 1400.0))
+            .build_ui_state(
+                |ui, app: &mut Option<DBreakApp>| {
+                    let a = app.get_or_insert_with(|| {
+                        DBreakApp::new_with(ui.ctx(), "test".into(), true, false)
+                    });
+                    egui::ScrollArea::vertical().show(ui, |ui| a.settings_tab(ui));
+                },
+                None,
+            )
+    }
+
+    /// X15 (C3) through frames: the Editor font picker switches the mono
+    /// face; Custom file… with a missing file falls back with a warning in
+    /// Output and under the picker; a real file is then used.
+    #[test]
+    fn the_font_pickers_switch_faces_and_a_missing_file_falls_back() {
+        let mut h = appearance_harness();
+        h.run_steps(3);
+        let combo =
+            |value: &'static str| By::new().role(egui::accesskit::Role::ComboBox).value(value);
+        h.get(combo("IBM Plex Mono")).click();
+        h.run_steps(2);
+        h.get_by_label("JetBrains Mono").click();
+        h.run_steps(3);
+        assert_eq!(
+            h.state().as_ref().unwrap().themes.appearance.mono_face,
+            MonoFace::JetbrainsMono
+        );
+        let missing = std::env::temp_dir()
+            .join(format!("dbreak-no-font-{}.ttf", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        let ctx = h.ctx.clone();
+        {
+            let a = h.state_mut().as_mut().unwrap();
+            a.themes.font_files.mono = missing.clone();
+        }
+        h.get(combo("JetBrains Mono")).click();
+        h.run_steps(2);
+        h.get_by_label("Custom file…").click();
+        h.run_steps(3);
+        {
+            let a = h.state().as_ref().unwrap();
+            assert_eq!(a.themes.appearance.mono_face, MonoFace::Custom);
+            assert!(
+                a.log.iter().any(|l| l.is_error
+                    && l.text.contains("editor font file")
+                    && l.text.contains("file not found; using IBM Plex Mono")),
+                "{:?}",
+                a.log.iter().map(|l| &l.text).collect::<Vec<_>>()
+            );
+        }
+        h.get_by_label_contains("file not found; using IBM Plex Mono");
+        // A real file: no warning left.
+        let real = format!(
+            "{}/../../assets/fonts/GeistMono-Regular.ttf",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        h.state_mut()
+            .as_mut()
+            .unwrap()
+            .set_font_file(&ctx, FontSlot::Mono, real);
+        h.run_steps(3);
+        let a = h.state().as_ref().unwrap();
+        assert!(a.themes.font_errors[1].is_none());
+        assert!(h.query_by_label_contains("file not found").is_none());
+    }
 
     /// PLAN follow-up: the whole Settings tab on an app built in memory
     /// (unattended: no keychain, no config folder read or written).

@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use super::*;
 use crate::theme::{self as th, Kind, Theme, UserTheme};
-use crate::ui::fonts::UiFace;
+use crate::ui::fonts::{self, FontFiles, MonoFace, UiFace};
 use crate::ui::tokens::{self, Appearance};
 
 /// Where Run / Explain / Auto-Manual / the source picker live (X2).
@@ -35,6 +35,10 @@ pub(super) struct Themes {
     pub dark_id: String,
     pub light_id: String,
     pub appearance: Appearance,
+    /// X15 (C3): the files of the `custom` faces (settings.json).
+    pub font_files: FontFiles,
+    /// X15 (C3): why the UI / mono file is not in use (shown in Settings).
+    pub font_errors: [Option<String>; 2],
     pub user: Vec<UserTheme>,
     /// `~/.config/dbreak/themes`; `None` in demo / screenshot runs.
     pub dir: Option<PathBuf>,
@@ -64,6 +68,8 @@ impl Themes {
             dark_id: s.base.theme_dark.clone(),
             light_id: s.base.theme_light.clone(),
             appearance: s.appearance.clamped(),
+            font_files: s.font_files.clone(),
+            font_errors: [None, None],
             user,
             dir,
             fingerprint,
@@ -78,6 +84,13 @@ impl Themes {
             .and_then(UiFace::parse)
         {
             t.appearance.ui_face = f;
+        }
+        // X15: DBREAK_MONO_FONT=plex-mono|jetbrains-mono|… likewise.
+        if let Some(f) = crate::env::var("MONO_FONT")
+            .as_deref()
+            .and_then(MonoFace::parse)
+        {
+            t.appearance.mono_face = f;
         }
         // DBREAK_THEME=<id> (or the old light / dark) wins for one run.
         if let Some(env) = crate::env::var("THEME") {
@@ -232,9 +245,67 @@ impl DBreakApp {
 
     pub(super) fn set_appearance(&mut self, ctx: &egui::Context, a: Appearance) {
         if a != self.themes.appearance {
+            let faces = (a.ui_face, a.mono_face)
+                != (
+                    self.themes.appearance.ui_face,
+                    self.themes.appearance.mono_face,
+                );
             self.themes.appearance = a.clamped();
-            self.themes.apply(ctx);
+            if faces {
+                // X15 (C3): a `custom` face reads its file first.
+                self.load_font_files(ctx);
+            } else {
+                self.themes.apply(ctx);
+            }
         }
+    }
+
+    /// X15 (C3): read the files of the `custom` faces and hand them to the
+    /// font installer, then apply. A file that is missing or unreadable
+    /// leaves the default face in its place, with a warning in Output (and
+    /// under the picker in Settings).
+    pub(super) fn load_font_files(&mut self, ctx: &egui::Context) {
+        let a = self.themes.appearance;
+        let files = self.themes.font_files.clone();
+        let slots = [
+            (
+                a.ui_face == UiFace::Custom,
+                files.ui.as_str(),
+                "UI font",
+                UiFace::default().label(),
+            ),
+            (
+                a.mono_face == MonoFace::Custom,
+                files.mono.as_str(),
+                "editor font",
+                MonoFace::default().label(),
+            ),
+        ];
+        let mut loaded: [Option<fonts::FontFile>; 2] = [None, None];
+        let mut errors: [Option<String>; 2] = [None, None];
+        for (i, (custom, path, what, fallback)) in slots.into_iter().enumerate() {
+            if !custom {
+                continue;
+            }
+            let res = if path.trim().is_empty() {
+                Err("no file chosen".to_owned())
+            } else {
+                let full = crate::env::expand_home(path.trim());
+                fonts::read_font_file(&full.to_string_lossy())
+            };
+            match res {
+                Ok(f) => loaded[i] = Some(f),
+                Err(e) => {
+                    let shown = if path.is_empty() { "(none)" } else { path };
+                    self.log(format!("{what} file {shown}: {e}; using {fallback}"), true);
+                    errors[i] = Some(format!("{e}; using {fallback}"));
+                }
+            }
+        }
+        let [ui, mono] = loaded;
+        fonts::set_files(ctx, ui, mono);
+        self.themes.font_errors = errors;
+        self.themes.apply(ctx);
     }
 
     /// Once per frame: hot reload of user themes and Follow OS.

@@ -237,6 +237,33 @@ Save as and more rebindable commands.
   `workspaces` → `docs/screenshots/x15-workspaces.png` (four workspaces
   made under `$TMPDIR/dbreak-demo-ws`, never the real config dir; the menu
   opened by a real click the demo injects).
+- **Fonts (C3).** Settings → Appearance has two family pickers. UI font:
+  IBM Plex Sans (default), Inter, Source Sans 3, Geist, Anuphan, or Custom
+  file…; Editor font (SQL editor, grid values, terminal, all code text):
+  IBM Plex Mono (default), JetBrains Mono, JetBrains Mono Medium, Geist
+  Mono, or Custom file…. New bundled files, all OFL 1.1 with their licence
+  texts in `assets/fonts/` (about 1.2 MB): Geist Regular / SemiBold, Geist
+  Mono Regular, JetBrains Mono Regular / Medium (subset to drop its
+  Powerline private-use glyphs, which sat on two Phosphor icons the app
+  uses), Anuphan Regular / SemiBold (upstream static files).
+  Thai still comes from IBM Plex Sans Thai Looped, unless Anuphan is the UI
+  font: then Anuphan draws Thai everywhere. Custom file… takes a .ttf /
+  .otf path per slot (`~` allowed; settings.json `font_files.ui` /
+  `font_files.mono`, the faces `appearance.ui_face` / `appearance.mono_face`
+  = `custom`). The file is checked before egui sees it (it panics on a bad
+  font): a file that is missing, not a font, or without Latin letters and
+  digits leaves the default face in place, with a warning in Output and
+  under the picker ("file not found; using IBM Plex Mono"). Fonts are now
+  tracked per egui context instead of a process-wide static.
+  `DBREAK_MONO_FONT=<id>` picks the editor face for one run, like
+  `DBREAK_UI_FONT`. Older settings files load unchanged (no `mono_face` =
+  IBM Plex Mono, no `font_files` = none). Tests: loading a font from a
+  path and refusing bad ones, a custom file used and a missing one falling
+  back, Thai from Anuphan only when it is the UI face, the private-use
+  codepoints read from every bundled file, and through egui frames the
+  pickers switching faces and a missing file's warning. Demo
+  `settings-fonts` → `docs/screenshots/x15-settings-fonts.png` (UI Geist,
+  editor JetBrains Mono, the editor font list open).
 
 ## X14 (9 Dec 2026)
 

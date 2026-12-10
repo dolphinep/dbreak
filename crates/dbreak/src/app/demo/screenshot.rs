@@ -124,6 +124,7 @@ impl DBreakApp {
                         "connections",
                         "databases",
                         "workspaces",
+                        "settings-fonts",
                         "tabs",
                         "tab-menu",
                         "explorer-rail",

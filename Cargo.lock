@@ -1508,6 +1508,7 @@ dependencies = [
  "egui_kittest",
  "serde",
  "serde_json",
+ "skrifa",
  "thiserror 2.0.21",
  "toml",
  "tracing",

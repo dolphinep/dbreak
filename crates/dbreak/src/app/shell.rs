@@ -72,6 +72,9 @@ pub(super) struct Settings {
     /// X2: density, font sizes, focus ring.
     #[serde(default)]
     pub appearance: tokens::Appearance,
+    /// X15 (C3): font files of your own for the `custom` UI / mono faces.
+    #[serde(default, skip_serializing_if = "crate::ui::fonts::FontFiles::is_empty")]
+    pub font_files: crate::ui::fonts::FontFiles,
     /// X2: where Run / Explain / Auto-Manual sit.
     #[serde(default)]
     pub top_bar: appearance::TopBar,
@@ -777,6 +780,7 @@ impl DBreakApp {
                 connections: self.connections,
             },
             appearance: self.themes.appearance,
+            font_files: self.themes.font_files.clone(),
             top_bar: self.top_bar,
             ai: self.ai.clone(),
             mcp: self.mcp.settings.clone(),

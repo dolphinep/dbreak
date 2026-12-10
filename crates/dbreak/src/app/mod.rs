@@ -774,6 +774,12 @@ impl DBreakApp {
             app.tabs.restore(rows, dock.main_surface());
         }
         app.load_favorites();
+        // X15 (C3): the files of `custom` font faces (warnings to Output).
+        if app.themes.appearance.ui_face == crate::ui::fonts::UiFace::Custom
+            || app.themes.appearance.mono_face == crate::ui::fonts::MonoFace::Custom
+        {
+            app.load_font_files(egui_ctx);
+        }
         if let Some(note) = keymap_page::load_keymap(egui_ctx, app.persist) {
             app.log(note, true);
         }

@@ -351,6 +351,14 @@ workspace only; `window_title`, also used by `main.rs`) + `dbreak-config` `creat
 settings.json is per workspace). `DBreakApp.ws_root` = the config root only when persisting (demo / test runs list
 just their own workspace; tests set it to a temp dir). Demo `workspaces` (→ `x15-workspaces.png`, workspaces under
 `$TMPDIR/dbreak-demo-ws`, the menu opened by an injected click).
+C3 `dbreak-ui` `ui/fonts.rs`: `UiFace` + Geist / Anuphan / Custom, new `MonoFace` (`Appearance.mono_face`), `FontFiles`
+(app `Settings.font_files`, skipped when empty) / `read_font_file` (skrifa checks the file first: egui panics on a bad
+font) / `set_files` / `ensure`; what is installed lives in ctx temp data (`Installed`), not a static. Thai fallback =
+Plex Thai Looped unless the UI face is Anuphan. App side `load_font_files` (appearance.rs; logs "… font file …; using
+<default>", `themes.font_errors` shown under the picker) + `settings_page.rs` pickers / `font_file_row` /
+`set_font_file`. `face_pua()` reads the private-use codepoints of every bundled file (JetBrains Mono is subset without
+its Powerline glyphs; see `assets/fonts/README.md`). Demo `settings-fonts` (→ `x15-settings-fonts.png`, list opened by
+an injected click on `mono_combo_id()`).
 Cleanup round (7 Dec): demo `find-in-result` (public.menu, filter `id < 40`, Find in page open → `c1-find-in-result.png`,
 read-only; the shot for the centred single-line inputs).
 **X10 agent CLI providers (`docs/ASSISTANT.md` → "Using your subscription via an agent CLI"):** `ProviderKind::AgentCli`
