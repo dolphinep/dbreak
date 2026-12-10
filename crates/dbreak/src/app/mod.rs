@@ -518,7 +518,7 @@ impl DBreakApp {
                     ds.group = Group::Prod;
                 }
                 // X12 demo: the env source as a server source (no database).
-                if demo.as_deref() == Some("server-source") {
+                if matches!(demo.as_deref(), Some("server-source" | "databases")) {
                     ds.name = "demo-server".into();
                     ds.database.clear();
                 }
@@ -1085,6 +1085,7 @@ impl DBreakApp {
         self.describe_window(&ctx);
         self.related_window(&ctx);
         self.connections_popup(&ctx);
+        self.db_picker_window(&ctx);
         self.viewer_io();
         self.cheat_sheet_window(&ctx);
         focus_ring(&ctx);

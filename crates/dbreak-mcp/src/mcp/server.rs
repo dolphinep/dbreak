@@ -518,6 +518,7 @@ mod tests {
                 access: "read-only".into(),
                 mode: crate::workspace::AccessMode::ReadOnly,
                 privacy: crate::workspace::AiPrivacy::SchemaOnly,
+                shown: None,
             }]
         }
         fn dialect(&self, _s: &str) -> McpResult<&'static dyn crate::driver::Dialect> {

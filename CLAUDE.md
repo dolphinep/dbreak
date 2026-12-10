@@ -339,6 +339,12 @@ layout.json gains optional `tabs` (`SavedTab` rows) and `explorer.rail` (the exp
 `DBreakApp::early_keys` at frame start, not in `keymap()`. Demos `tabs`, `tab-menu` (a real right-click injected
 through `raw_input_hook` from `demo_input`), `explorer-rail` (→ `x15-tabs.png`, `x15-tab-menu.png`,
 `x15-explorer-rail.png`, read-only).
+**X15 databases / workspace / fonts:** C1 `DataSource.databases` (`Option<Vec<String>>`, server sources only,
+`None` = all, never on a child: `child()` clears it; `shows_database` / `set_shown_databases`, every listed one
+ticked = `None`) + `app/views/sources/pick_dbs.rs` (`DbPicker` in `dialogs.db_picker`, the count badge / "(N
+hidden)" hint push `ExplorerAct::PickDatabases`; Save = `apply_db_filter`: filter, `close_databases` of the hidden
+open ones, their tree nodes closed). MCP `SourceInfo.shown`; `list_sources` drops hidden databases and adds
+`hidden`. Demo `databases` (→ `x15-databases.png`, the env source as a server source, filter in memory).
 Cleanup round (7 Dec): demo `find-in-result` (public.menu, filter `id < 40`, Find in page open → `c1-find-in-result.png`,
 read-only; the shot for the centred single-line inputs).
 **X10 agent CLI providers (`docs/ASSISTANT.md` → "Using your subscription via an agent CLI"):** `ProviderKind::AgentCli`

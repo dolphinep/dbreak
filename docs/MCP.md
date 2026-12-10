@@ -83,6 +83,11 @@ without `information_schema`, `performance_schema`, `mysql` and `sys`):
   `databases` and the tools still take a database by name.
 * A database the app has opened (in-app HTTP server) is listed once, under
   its server.
+* X15: a server source that shows only some of its databases
+  (`databases = [...]` in workspace.toml, chosen in the explorer) lists only
+  those; `databases` counts them and `hidden` says how many more the server
+  has (no `hidden` key when every database is shown). A hidden database
+  still works as `source` when named.
 * `id` and `server` are on every entry, `parent` only on databases; the
   older fields keep their names and meaning.
 

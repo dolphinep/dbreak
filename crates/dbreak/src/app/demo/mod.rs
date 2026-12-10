@@ -24,6 +24,7 @@ pub(super) const MODES: &[&str] = &[
     "complete",
     "confirm",
     "connections",
+    "databases",
     "design",
     "design-alter",
     "design-code",
@@ -1121,6 +1122,14 @@ impl DBreakApp {
             self.connections_demo(ctx);
             return;
         }
+        // X15 C1 "databases": the PG* source as a server source showing only
+        // `breakfast` (the filter in memory, nothing saved); the explorer's
+        // "(N hidden)" hint and the databases popup under the badge.
+        // Read-only.
+        if mode == "databases" {
+            self.databases_demo(ctx);
+            return;
+        }
         // X15 "tabs" / "tab-menu" / "explorer-rail": three consoles, one
         // pinned and two coloured, a result in the pinned one; "tab-menu"
         // right-clicks the pinned tab, "explorer-rail" folds the explorer.
@@ -1736,6 +1745,44 @@ impl DBreakApp {
             }
             _ => {}
         }
+    }
+
+    /// X15 C1 "databases" (see `run_demo`).
+    fn databases_demo(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let si = self.sources.iter().position(|s| s.is_server());
+        match (self.demo_state, si) {
+            (DemoStep::Start, Some(si)) => {
+                let Some(Ok(listed)) = &self.sources[si].databases else {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    return;
+                };
+                let keep: BTreeSet<String> = listed
+                    .iter()
+                    .map(|d| d.name.clone())
+                    .filter(|d| d == "breakfast")
+                    .collect();
+                self.show_log = false;
+                let id = self.sources[si].ds.id.clone();
+                self.apply_db_filter(&id, &keep);
+                self.tree.set_open(sources::NodeKey::Source(id), true);
+                self.demo_t0 = now;
+                self.demo_state = DemoStep::Step(1);
+            }
+            (DemoStep::Step(1), Some(si)) if now - self.demo_t0 > 0.3 => {
+                let id = self.sources[si].ds.id.clone();
+                if let Some(r) = ctx.data(|d| d.get_temp::<egui::Rect>(sources::badge_id(&id))) {
+                    self.open_db_picker(si, r.left_bottom());
+                    self.demo_t0 = now;
+                    self.demo_state = DemoStep::Step(2);
+                }
+            }
+            (DemoStep::Step(2), _) if now - self.demo_t0 > 0.4 => {
+                self.demo_state = DemoStep::Ready;
+            }
+            _ => {}
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 
     /// X15 "connections" (see `run_demo`).

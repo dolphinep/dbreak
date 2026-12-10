@@ -162,6 +162,8 @@ pub(super) struct Dialogs {
     pub(super) related: Option<navigate::RelatedPopup>,
     /// X15: the status bar's connections popup.
     pub(super) connections: Option<connections::ConnPopup>,
+    /// X15 (C1): the databases popup of a server source.
+    pub(super) db_picker: Option<sources::DbPicker>,
 }
 
 #[cfg(test)]

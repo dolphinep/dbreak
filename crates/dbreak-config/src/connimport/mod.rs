@@ -104,6 +104,7 @@ impl Imported {
             },
             user: self.user.clone(),
             database: self.database.clone(),
+            databases: None,
             ssl: self.ssl,
             read_only: self.group == Group::Prod,
             access: Some(crate::workspace::AccessMode::default_for(self.group)),

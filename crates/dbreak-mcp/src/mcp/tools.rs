@@ -39,6 +39,9 @@ pub struct SourceInfo {
     pub mode: crate::workspace::AccessMode,
     /// X9 (4): what of this source may reach the model.
     pub privacy: AiPrivacy,
+    /// X15 (C1): a server source: the databases it shows (`None` = all);
+    /// `list_sources` leaves the others out and counts them as `hidden`.
+    pub shown: Option<Vec<String>>,
 }
 
 /// What the tools need from the databases.
@@ -110,7 +113,7 @@ pub fn tool_defs() -> Vec<ToolDef> {
         ToolDef {
             name: "list_sources",
             title: "List data sources",
-            description: "Data sources configured in DBreak: name, engine, database, group (prod/dev/…) and whether it is read-only.",
+            description: "Data sources configured in DBreak: name, engine, database, group (prod/dev/…) and whether it is read-only; a server source is followed by the databases it shows (`hidden` = how many more it has).",
             schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },
         ToolDef {
@@ -674,7 +677,8 @@ fn source_json(s: &SourceInfo) -> Value {
 /// databases (`<server> / <db>`, usable as `source` in every tool) and says
 /// how many it has, or why they could not be listed (`databases_error`).
 /// A database listed twice (opened in the app and listed by its server)
-/// appears once.
+/// appears once. X15 (C1): only the databases the server source shows
+/// (`databases` counts them; `hidden` = how many more the server has).
 fn list_sources(db: &dyn Db) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -683,17 +687,36 @@ fn list_sources(db: &dyn Db) -> Vec<Value> {
             out.push(v);
         }
     };
-    for s in db.sources() {
-        let mut v = source_json(&s);
+    let sources = db.sources();
+    let shows = |server: &str, c: &SourceInfo| {
+        sources
+            .iter()
+            .find(|s| s.name == server)
+            .and_then(|s| s.shown.as_ref())
+            .is_none_or(|v| v.contains(&c.database))
+    };
+    for s in &sources {
+        let mut v = source_json(s);
+        if let Some(server) = &s.parent {
+            if shows(server, s) {
+                push(&mut out, v, &s.name);
+            }
+            continue;
+        }
         if !s.server {
             push(&mut out, v, &s.name);
             continue;
         }
         match db.databases(&s.name) {
             Ok(children) => {
-                v["databases"] = json!(children.len());
+                let (shown, hidden): (Vec<SourceInfo>, Vec<SourceInfo>) =
+                    children.into_iter().partition(|c| shows(&s.name, c));
+                v["databases"] = json!(shown.len());
+                if !hidden.is_empty() {
+                    v["hidden"] = json!(hidden.len());
+                }
                 push(&mut out, v, &s.name);
-                for c in children {
+                for c in shown {
                     push(&mut out, source_json(&c), &c.name);
                 }
             }
@@ -947,6 +970,7 @@ mod tests {
                     access: "read-only".into(),
                     mode: crate::workspace::AccessMode::ReadOnly,
                     privacy: AiPrivacy::SchemaAndSamples,
+                    shown: None,
                 },
                 SourceInfo {
                     name: "dev".into(),
@@ -960,6 +984,7 @@ mod tests {
                     access: "full".into(),
                     mode: crate::workspace::AccessMode::Full,
                     privacy: AiPrivacy::SchemaAndSamples,
+                    shown: None,
                 },
                 SourceInfo {
                     name: "prod".into(),
@@ -973,6 +998,7 @@ mod tests {
                     access: "read-only".into(),
                     mode: crate::workspace::AccessMode::ReadOnly,
                     privacy: AiPrivacy::SchemaOnly,
+                    shown: None,
                 },
                 SourceInfo {
                     name: "secret".into(),
@@ -986,6 +1012,7 @@ mod tests {
                     access: "read-only".into(),
                     mode: crate::workspace::AccessMode::ReadOnly,
                     privacy: AiPrivacy::Nothing,
+                    shown: None,
                 },
             ]
         }
@@ -1520,6 +1547,7 @@ mod tests {
             access: "full".into(),
             mode: crate::workspace::AccessMode::Full,
             privacy: AiPrivacy::SchemaAndSamples,
+            shown: None,
         }
     }
 
@@ -1550,6 +1578,55 @@ mod tests {
         fn query(&self, _s: &str, _sql: &str, _limit: usize) -> McpResult<Page> {
             Err("no rows here".into())
         }
+    }
+
+    /// X15 (C1): a server source that shows `b` and `c` of `a`, `b`, `c`;
+    /// the app has opened `a` (hidden since).
+    struct Filtered;
+
+    fn db_info(db: &str) -> SourceInfo {
+        let mut i = info(&format!("srv / {db}"), false, Some("srv"));
+        i.database = db.into();
+        i
+    }
+
+    impl Db for Filtered {
+        fn sources(&self) -> Vec<SourceInfo> {
+            let mut srv = info("srv", true, None);
+            srv.shown = Some(vec!["b".into(), "c".into()]);
+            vec![srv, db_info("a")]
+        }
+        fn databases(&self, _server: &str) -> McpResult<Vec<SourceInfo>> {
+            Ok(["a", "b", "c"].map(db_info).to_vec())
+        }
+        fn dialect(&self, _s: &str) -> McpResult<&'static dyn Dialect> {
+            Ok(crate::driver::dialect(crate::workspace::Kind::Postgres))
+        }
+        fn tables(&self, _s: &str) -> McpResult<Vec<TableInfo>> {
+            Ok(Vec::new())
+        }
+        fn query(&self, _s: &str, _sql: &str, _limit: usize) -> McpResult<Page> {
+            Err("no rows here".into())
+        }
+    }
+
+    #[test]
+    fn list_sources_leaves_out_the_hidden_databases_and_counts_them() {
+        let out = call(&Filtered, "list_sources", &Map::new()).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        let names: Vec<&str> = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["srv", "srv / b", "srv / c"], "a is hidden");
+        assert_eq!(v[0]["databases"], 2);
+        assert_eq!(v[0]["hidden"], 1);
+        // Without a filter there is no `hidden` key.
+        let all = call(&Servers, "list_sources", &Map::new()).unwrap();
+        let all: Value = serde_json::from_str(&all).unwrap();
+        assert!(all[0].get("hidden").is_none(), "{}", all[0]);
     }
 
     #[test]

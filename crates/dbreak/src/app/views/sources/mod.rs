@@ -17,11 +17,13 @@ use egui::{Color32, FontId, RichText, Sense};
 mod browse;
 mod editor;
 mod password;
+mod pick_dbs;
 mod ssh;
 mod test;
 mod tree;
 mod validate;
 
+pub(in crate::app) use pick_dbs::DbPicker;
 pub(in crate::app) use tree::{ExplorerTree, NodeKey, SavedTree};
 use tree::{Move, Step, VisRow};
 pub(in crate::app) use validate::{Field, FieldError};
@@ -501,6 +503,8 @@ pub(super) enum ExplorerAct {
     DatabaseConsole(usize, String),
     /// X12: close an opened database of a server source.
     CloseDatabase(usize),
+    /// X15 (C1): the databases popup of server source `.0`, under `.1`.
+    PickDatabases(usize, egui::Pos2),
     /// X13: select a node (a click or right-click on its row); the tree
     /// takes the keyboard focus.
     Select(NodeKey),
@@ -511,6 +515,12 @@ pub(super) enum ExplorerAct {
     /// X13: Refresh a node (⌘R / F5 in the tree, the menus): its schema,
     /// and a table's open tabs ([`tree::refresh_of`]).
     Refresh(NodeKey),
+}
+
+/// X15 (C1): where the databases badge of server source `id` was drawn
+/// last (egui temp data; the `databases` demo opens the popup under it).
+pub(in crate::app) fn badge_id(id: &str) -> egui::Id {
+    egui::Id::unique(("explorer.db_badge", id))
 }
 
 /// X12: the open databases of a server source (`open`, by name) that the
@@ -1284,6 +1294,13 @@ impl DBreakApp {
     /// while open: close them; their consoles move to the server
     /// ([`Self::delete_source`] on a database), one Output line each.
     fn close_gone_databases(&mut self, server: &str, dbs: &[String]) {
+        self.close_databases(server, dbs, "is gone on the server", true);
+    }
+
+    /// Close the opened databases `dbs` of server source `server` (their
+    /// consoles move to the server), one Output line each: "database <d>
+    /// <why>".
+    fn close_databases(&mut self, server: &str, dbs: &[String], why: &str, error: bool) {
         let sname = self
             .src_index(server)
             .map(|i| self.sources[i].ds.name.clone())
@@ -1306,10 +1323,7 @@ impl DBreakApp {
                     if consoles == 1 { "" } else { "s" }
                 )
             };
-            self.log(
-                format!("{sname}: database {d} is gone on the server{moved}"),
-                true,
-            );
+            self.log(format!("{sname}: database {d} {why}{moved}"), error);
         }
     }
 
@@ -2173,6 +2187,7 @@ impl DBreakApp {
                     self.new_console_bound(&id);
                 }
                 ExplorerAct::CloseDatabase(si) => self.delete_source(si),
+                ExplorerAct::PickDatabases(si, at) => self.open_db_picker(si, at),
                 ExplorerAct::Select(key) => {
                     self.tree.sel = Some(key);
                     ui.memory_mut(|m| m.request_focus(tree_id()));
@@ -2609,6 +2624,7 @@ impl DBreakApp {
             out.acts.push(ExplorerAct::Connect(si));
         }
         let active = self.consoles[self.active].source == s.ds.id;
+        let mut pick_at = None;
         let r = self.tree_row(ui, out, &key, depth, Expand::Node(open), |ui| {
             let glyph = if s.ds.ssh.is_some() {
                 icon::TREE_VIEW
@@ -2634,10 +2650,35 @@ impl DBreakApp {
                 w::badge(ui, s.ds.group.label(), col, p.surface2);
             }
             if let Some(Ok(dbs)) = &s.databases {
-                w::badge(ui, &dbs.len().to_string(), p.text_dim, p.surface2).on_hover_text(
-                    "databases on this server (the source has no database of its own); \
-                     right-click → Refresh to list them again",
-                );
+                // X15 (C1): the count is a button: choose the databases shown.
+                let hidden = pick_dbs::hidden_count(&s.ds, dbs);
+                let b = pick_dbs::count_button(ui, dbs.len() - hidden).on_hover_text(format!(
+                    "{} of {} databases on this server shown (the source has no database of \
+                     its own) · click: choose which · right-click → Refresh to list them again",
+                    dbs.len() - hidden,
+                    dbs.len()
+                ));
+                if b.clicked() {
+                    pick_at = Some(b.rect.left_bottom());
+                }
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(badge_id(&s.ds.id), b.rect));
+                if hidden > 0 {
+                    let h = ui
+                        .add(
+                            egui::Label::new(
+                                RichText::new(format!("({hidden} hidden)"))
+                                    .size(FS_SMALL)
+                                    .color(p.text_faint),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .on_hover_text("databases this source does not show · click: choose")
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if h.clicked() {
+                        pick_at = Some(h.rect.left_bottom());
+                    }
+                }
             }
             if child {
             } else if !s.saved && !s.ds.data_files.is_empty() {
@@ -2692,6 +2733,9 @@ impl DBreakApp {
                 );
             }
         });
+        if let Some(at) = pick_at {
+            out.acts.push(ExplorerAct::PickDatabases(si, at));
+        }
         let r = r.on_hover_text(format!(
             "{}{}\ndouble-click: open · right-click: more",
             s.ds.label(),
@@ -2811,10 +2855,13 @@ impl DBreakApp {
                 ui.label(RichText::new("no database you may connect to").color(p.text_faint));
             });
         }
+        // X15 (C1): hidden databases are left out (one opened some other
+        // way still shows while it is open).
         for d in list {
             match self.src_index(&wsp::child_id(&s.ds.id, &d.name)) {
                 Some(ci) => self.source_node(ui, out, ci, filter, depth),
-                None => self.database_stub(ui, out, si, d, depth),
+                None if s.ds.shows_database(&d.name) => self.database_stub(ui, out, si, d, depth),
+                None => {}
             }
         }
         // Opened databases the last list no longer has (dropped meanwhile).

@@ -122,6 +122,7 @@ impl DBreakApp {
                         "narrow",
                         "narrow-table",
                         "connections",
+                        "databases",
                         "tabs",
                         "tab-menu",
                         "explorer-rail",

@@ -241,6 +241,11 @@ impl DbBackend {
                 .find(|s| s.ds.id == pid)
                 .map(|s| s.ds.name.clone())
         });
+        // X15 (C1): only a server source filters its databases.
+        let shown = ds
+            .databases
+            .clone()
+            .filter(|_| parent.is_none() && ds.server_level());
         SourceInfo {
             name: ds.name.clone(),
             id: ds.id.clone(),
@@ -260,6 +265,7 @@ impl DbBackend {
             access: ds.access().label().to_owned(),
             mode: ds.access(),
             privacy: ds.ai_privacy(),
+            shown,
         }
     }
 

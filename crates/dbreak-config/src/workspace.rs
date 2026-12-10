@@ -169,6 +169,11 @@ pub struct DataSource {
     pub port: u16,
     pub user: String,
     pub database: String,
+    /// X15 (C1): a server source: the databases the explorer (and MCP
+    /// `list_sources`) shows, as the server spells them. Missing = all of
+    /// them (every source before X15); never set on a database source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub databases: Option<Vec<String>>,
     #[serde(default)]
     pub ssl: SslMode,
     /// Before X9 the only switch: `true` = refuse writes. Still written (as
@@ -494,6 +499,7 @@ impl Default for DataSource {
             port: 5432,
             user: "postgres".into(),
             database: "postgres".into(),
+            databases: None,
             ssl: SslMode::Prefer,
             read_only: false,
             access: None,
@@ -623,7 +629,38 @@ impl DataSource {
         d.id = child_id(&self.id, db);
         d.name = format!("{} / {db}", self.name);
         d.database = db.to_owned();
+        d.databases = None;
         d
+    }
+
+    /// X15 (C1): database `db` of this server source is shown (no filter =
+    /// every database is).
+    pub fn shows_database(&self, db: &str) -> bool {
+        self.databases
+            .as_ref()
+            .is_none_or(|v| v.iter().any(|d| d == db))
+    }
+
+    /// X15 (C1): keep `shown` of the `listed` databases: no filter when
+    /// every listed one is shown (a database created later shows too),
+    /// else the shown names in the listing's order.
+    pub fn set_shown_databases<'a>(
+        &mut self,
+        listed: impl IntoIterator<Item = &'a str>,
+        shown: impl Fn(&str) -> bool,
+    ) {
+        let listed: Vec<&str> = listed.into_iter().collect();
+        self.databases = if listed.iter().all(|d| shown(d)) {
+            None
+        } else {
+            Some(
+                listed
+                    .into_iter()
+                    .filter(|d| shown(d))
+                    .map(str::to_owned)
+                    .collect(),
+            )
+        };
     }
 
     /// The same source under a new id and name (passwords are not copied).
@@ -1456,6 +1493,46 @@ mod tests {
         assert_eq!(back.sources[0].label(), "postgres@localhost:5432");
         let again = WorkspaceFile::from_toml(&back.to_toml()).unwrap();
         assert_eq!(again.sources, back.sources);
+    }
+
+    /// X15 (C1): the databases a server source shows round-trip as
+    /// `databases = [...]`; a file without the key (before X15) shows all;
+    /// a database source never inherits the filter.
+    #[test]
+    fn the_shown_databases_of_a_server_source_round_trip() {
+        let old = "[[source]]\nid = \"srv\"\nname = \"pg16\"\nhost = \"db\"\nport = 5432\nuser = \"app\"\ndatabase = \"\"\n";
+        let back = WorkspaceFile::from_toml(old).unwrap();
+        assert_eq!(back.sources[0].databases, None);
+        assert!(back.sources[0].shows_database("anything"));
+        assert!(
+            !back.to_toml().contains("databases"),
+            "nothing written when unset"
+        );
+
+        let mut ws = back;
+        let listed = ["sales", "shop", "staging"];
+        ws.sources[0].set_shown_databases(listed, |d| d != "staging");
+        assert_eq!(
+            ws.sources[0].databases.as_deref(),
+            Some(&["sales".to_owned(), "shop".to_owned()][..])
+        );
+        let text = ws.to_toml();
+        assert!(text.contains("databases = ["), "{text}");
+        let again = WorkspaceFile::from_toml(&text).unwrap();
+        assert_eq!(again.sources, ws.sources);
+        let s = &again.sources[0];
+        assert!(s.shows_database("shop"));
+        assert!(!s.shows_database("staging"));
+        assert_eq!(s.child("shop").databases, None, "children never filter");
+
+        // Every listed database ticked = no filter (new ones show too).
+        let mut all = s.clone();
+        all.set_shown_databases(listed, |_| true);
+        assert_eq!(all.databases, None);
+        // None ticked is a filter of its own: an empty list.
+        all.set_shown_databases(listed, |_| false);
+        assert_eq!(all.databases, Some(Vec::new()));
+        assert!(!all.shows_database("shop"));
     }
 
     #[test]

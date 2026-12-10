@@ -295,6 +295,9 @@ const SHOTS: &[Shot] = &[
     // X15: the status bar's connections popup (console with a result, the
     // explorer, a second console closed while idle); read-only
     s("connections", "x15-connections", PG),
+    // X15 C1: a server source showing one of its databases ("(N hidden)")
+    // with the databases popup open; the filter stays in memory
+    s("databases", "x15-databases", PG),
     // X15 B: three consoles, one pinned (green), one blue, a result in the
     // pinned one; its right-click menu open; the explorer folded to a rail.
     // Read-only.

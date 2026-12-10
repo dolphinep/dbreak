@@ -198,6 +198,25 @@ Save as and more rebindable commands.
   opened by a real secondary click the demo injects) and `explorer-rail` →
   `docs/screenshots/x15-explorer-rail.png` (the explorer folded to its
   rail). All read-only.
+- **Databases shown per server source (C1).** The count badge beside a
+  server source (PostgreSQL / MySQL saved without a database) is now a
+  button: it opens a checklist of the databases from the last listing with
+  Select all / None, Refresh, a search box past 8 databases and Save /
+  Cancel. Save writes the choice to the source in workspace.toml as
+  `databases = ["a", "b"]` (every database ticked writes no key, so a
+  database created later shows too; files without the key show all, as
+  before) and closes any opened database it hides, its consoles moving to
+  the server, one Output line each. The explorer leaves hidden databases
+  out and says "(N hidden)" after the badge (a click opens the same
+  popup). MCP `list_sources` lists only the shown databases of a server
+  source; `databases` counts them and a new `hidden` key says how many
+  more the server has (`docs/MCP.md`). Tests: the filter round-trips
+  through workspace.toml and an old file loads; the popup through egui
+  frames (untick, Save, the open database closed, its console moved,
+  "(2 hidden)", Select all drops the filter; Esc saves nothing); MCP
+  listing with a filter. Demo `databases` →
+  `docs/screenshots/x15-databases.png` (the PG* source as a server source
+  showing `breakfast` only, popup open; the filter stays in memory).
 
 ## X14 (9 Dec 2026)
 
