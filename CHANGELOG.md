@@ -92,7 +92,9 @@ long write-up of each phase with screenshots is in the git history of
 ## X15 (10 Dec 2026)
 
 Connection hygiene: sessions come back by themselves, close when idle, and
-the status bar shows every open connection.
+the status bar shows every open connection. Then tabs, the explorer and
+shortcuts: a tab menu with pins and colours, a collapsible explorer, Save /
+Save as and more rebindable commands.
 
 - **Transparent reconnect (A1).** When a request fails because the
   connection is gone (socket closed or reset, broken pipe, the server ended
@@ -150,6 +152,21 @@ the status bar shows every open connection.
   Assistant / MCP timers), what counts as a lost connection per engine, the
   reconnect rules, and the two settings. README feature list and
   `docs/MCP.md` point to it.
+- **Tab menu, pins and colours (B1).** Right-click any dock tab: Rename…
+  and Save as… (consoles: a file-backed console's `queries/<name>.sql` is
+  renamed with it; a name another file has is refused with an error
+  toast), Pin / Unpin (pinned tabs sit first in their pane with a pin
+  glyph and no close button, and the close commands below skip them),
+  Colour (none or red, orange, yellow, green, blue, purple in the active
+  theme's terminal colours: a 3 px bar under the title), Close others,
+  Close to the right, Close all unpinned, Move to new split (right). A
+  console whose data source has a colour of its own (picked in its editor,
+  or a dev / staging / prod group) gets a thin line in that colour over
+  its title. Pins and colours are kept in the workspace's `layout.json`
+  under a new optional `tabs` key (older files load; an unreadable row is
+  skipped). Menu clicks queue a `TabOp` that `sync_dock` applies before
+  the dock is drawn. Tests drive the menu through egui frames (pin, close
+  others around the pin, colour, split, rename renaming the file).
 
 ## X14 (9 Dec 2026)
 

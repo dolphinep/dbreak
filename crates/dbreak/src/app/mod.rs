@@ -101,6 +101,8 @@ mod sources;
 mod structure;
 #[path = "views/table.rs"]
 mod table;
+#[path = "views/tabs.rs"]
+mod tabs;
 #[path = "views/terminal.rs"]
 mod terminal;
 #[path = "views/termview.rs"]
@@ -368,6 +370,8 @@ pub struct DBreakApp {
     term: TermState,
     /// Windows and popups in front of the dock.
     dialogs: Dialogs,
+    /// X15 (B1): pins, colours, queued tab ops, the Rename / Save as popup.
+    tabs: tabs::TabsUi,
 }
 
 impl DBreakApp {
@@ -737,10 +741,16 @@ impl DBreakApp {
             erd: ErdState::default(),
             term: TermState::default(),
             dialogs: Dialogs::default(),
+            tabs: tabs::TabsUi::default(),
         };
         // X13: the explorer as the last run left it (nothing connects).
         if let Some(saved) = app.ws_dir.as_deref().and_then(shell::load_explorer) {
             app.tree.restore(saved);
+        }
+        // X15 (B1): pins and colours of the restored tabs.
+        if let (Some(dir), Some(dock)) = (app.ws_dir.as_deref(), app.dock.as_ref()) {
+            let rows = shell::load_saved_tabs(dir);
+            app.tabs.restore(rows, dock.main_surface());
         }
         app.load_favorites();
         if let Some(note) = keymap_page::load_keymap(egui_ctx, app.persist) {
@@ -1044,6 +1054,7 @@ impl DBreakApp {
         self.password_prompt(&ctx);
         self.guard_confirm_window(&ctx);
         self.rename_window(&ctx);
+        self.name_dlg_window(&ctx);
         self.properties_window(&ctx);
         self.new_workspace_window(&ctx);
         self.param_window(&ctx);

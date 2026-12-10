@@ -193,14 +193,30 @@ pub(super) fn parse_explorer(text: &str) -> Option<sources::SavedTree> {
     serde_json::from_value(v.get("explorer")?.clone()).ok()
 }
 
+/// X15 (B1): the `tabs` list (pins, colours) of a workspace's `layout.json`.
+pub(super) fn load_saved_tabs(dir: &std::path::Path) -> Vec<tabs::SavedTab> {
+    std::fs::read_to_string(dir.join("layout.json"))
+        .map(|t| tabs::parse_saved_tabs(&t))
+        .unwrap_or_default()
+}
+
 /// The text of `layout.json`: the dock state, plus (X13) the explorer
-/// under its own key when there is anything to keep. A version before X13
-/// reads the dock state and ignores the key.
-pub(super) fn layout_json(dock: &DockState<Tab>, tree: &sources::SavedTree) -> Option<String> {
+/// under its own key and (X15) the tabs' pins and colours under `tabs`,
+/// each only when there is anything to keep. A version before X13 / X15
+/// reads the dock state and ignores the keys.
+pub(super) fn layout_json(
+    dock: &DockState<Tab>,
+    tree: &sources::SavedTree,
+    tabs: &[tabs::SavedTab],
+) -> Option<String> {
     let mut v = serde_json::to_value(dock).ok()?;
     if !tree.is_empty() {
         v.as_object_mut()?
             .insert("explorer".into(), serde_json::to_value(tree).ok()?);
+    }
+    if !tabs.is_empty() {
+        v.as_object_mut()?
+            .insert("tabs".into(), serde_json::to_value(tabs).ok()?);
     }
     serde_json::to_string(&v).ok()
 }
@@ -317,7 +333,7 @@ fn insert_into(tree: &mut Tree<Tab>, node: NodeIndex, tab: Tab, focus: bool) {
 }
 
 /// The leaf of the editor area: the one with a console (or a table / ERD).
-fn editor_leaf(tree: &Tree<Tab>) -> NodeIndex {
+pub(super) fn editor_leaf(tree: &Tree<Tab>) -> NodeIndex {
     find(tree, |t| matches!(t, Tab::Console(_)))
         .or_else(|| find(tree, |t| matches!(t, Tab::Table(_) | Tab::Erd(_))))
         .map(|(n, _)| n)
@@ -706,6 +722,8 @@ impl DBreakApp {
         {
             set_leaf_collapsed(tree, n, true);
         }
+        // X15 (B1): menu / keyboard tab ops, pinned tabs first.
+        self.apply_tab_ops(tree);
         self.dock = Some(dock);
     }
 
@@ -720,7 +738,11 @@ impl DBreakApp {
         };
         // X13: the explorer's nodes of sources that still exist.
         let tree = self.tree.saved(|id| self.src_index(id).is_some());
-        let Some(json) = self.dock.as_ref().and_then(|d| layout_json(d, &tree)) else {
+        let Some(json) = self
+            .dock
+            .as_ref()
+            .and_then(|d| layout_json(d, &tree, &self.tabs.saved(d.main_surface())))
+        else {
             return;
         };
         let settings = Settings {
@@ -2540,6 +2562,12 @@ impl TabViewer for Viewer<'_> {
 
     fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
         let app = &*self.app;
+        // X15 (B1): a pin glyph in front of a pinned tab's title.
+        let pin = if app.tabs.pinned(tab) {
+            format!("{}  ", icon::PUSH_PIN_SIMPLE)
+        } else {
+            String::new()
+        };
         let text = match *tab {
             Tab::Console(uid) => match app.find_console(uid) {
                 Some(ci) => {
@@ -2551,7 +2579,7 @@ impl TabViewer for Viewer<'_> {
                     } else {
                         icon::FILE_SQL
                     };
-                    let text = format!("{glyph}  {}{tx}", c.name);
+                    let text = format!("{pin}{glyph}  {}{tx}", c.name);
                     // With several data sources, a dot in the source colour.
                     if app.sources.len() > 1
                         && let Some(si) = app.console_source(ci)
@@ -2639,7 +2667,11 @@ impl TabViewer for Viewer<'_> {
             Tab::Settings => format!("{}  Settings", icon::GEAR),
             Tab::Welcome => format!("{}  Welcome", icon::HAND_WAVING),
         };
-        text.into()
+        if matches!(tab, Tab::Console(_)) {
+            text.into()
+        } else {
+            format!("{pin}{text}").into()
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
@@ -2691,7 +2723,12 @@ impl TabViewer for Viewer<'_> {
         }
     }
 
+    fn context_menu(&mut self, ui: &mut egui::Ui, tab: &mut Tab, _path: egui_dock::NodePath) {
+        self.app.tab_menu(ui, *tab);
+    }
+
     fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
+        self.app.paint_tab_marks(*tab, response);
         if let Tab::Table(uid) = *tab
             && response.hovered()
             && let Some((ci, ti)) = self.app.find_result(uid)
@@ -2703,86 +2740,18 @@ impl TabViewer for Viewer<'_> {
                     .on_hover_text(format!("from {}", t.source_name));
             }
         }
-        if !response.clicked() {
-            return;
-        }
-        let app = &mut *self.app;
-        match *tab {
-            Tab::Console(uid) => {
-                if let Some(ci) = app.find_console(uid) {
-                    app.active = ci;
-                }
-            }
-            Tab::Table(uid) => {
-                if let Some((ci, ti)) = app.find_result(uid) {
-                    app.active = ci;
-                    app.consoles[ci].active_tab = ti;
-                    app.consoles[ci].shown_uid = Some(uid);
-                    app.focus_result = Some(uid);
-                }
-            }
-            _ => {}
+        if response.clicked() {
+            self.app.tab_shown(*tab);
         }
     }
 
     fn is_closeable(&self, tab: &Tab) -> bool {
-        match tab {
-            Tab::Results | Tab::Problems | Tab::Terminal => false,
-            Tab::Console(_) => self.app.consoles.len() > 1,
-            _ => true,
-        }
+        // X15 (B1): a pinned tab has no close button.
+        self.app.tab_closeable(tab) && !self.app.tabs.pinned(tab)
     }
 
     fn on_close(&mut self, tab: &mut Tab) -> OnCloseResponse {
-        let app = &mut *self.app;
-        match *tab {
-            Tab::Console(uid) => match app.find_console(uid) {
-                Some(ci) if app.consoles.len() > 1 => {
-                    app.close_console(ci);
-                    OnCloseResponse::Close
-                }
-                _ => OnCloseResponse::Ignore,
-            },
-            Tab::Table(uid) => {
-                if let Some((ci, ti)) = app.find_result(uid) {
-                    app.close_result(ci, ti);
-                }
-                OnCloseResponse::Close
-            }
-            Tab::Result(_) => OnCloseResponse::Close,
-            Tab::Results | Tab::Problems | Tab::Terminal => OnCloseResponse::Ignore,
-            Tab::History
-            | Tab::Output
-            | Tab::Record
-            | Tab::Assistant
-            | Tab::Find
-            | Tab::Welcome => OnCloseResponse::Close,
-            Tab::Erd(uid) => {
-                for v in app.erd.views.iter().filter(|v| v.uid == uid) {
-                    v.egui.drop_state(&app.ctx);
-                }
-                app.erd.views.retain(|v| v.uid != uid);
-                // The DBML pane's undo history (copies of the text).
-                editor::forget_text_edit(&app.ctx, design_code::editor_id(uid));
-                OnCloseResponse::Close
-            }
-            Tab::Compare(uid) => {
-                for v in app.compares.iter().filter(|v| v.uid == uid) {
-                    v.egui.drop_state(&app.ctx);
-                }
-                app.compares.retain(|v| v.uid != uid);
-                OnCloseResponse::Close
-            }
-            Tab::Settings => {
-                // Closing the tab drops an unsaved theme edit.
-                if let Some(e) = app.settings_page.editor.take() {
-                    app.themes.selected = e.original_id;
-                    app.themes.current = e.original;
-                    app.themes.dirty = true;
-                }
-                OnCloseResponse::Close
-            }
-        }
+        self.app.on_tab_close(*tab)
     }
 
     fn allowed_in_windows(&self, _tab: &mut Tab) -> bool {
@@ -2998,7 +2967,7 @@ mod tests {
         assert!(parse_layout(&old, &[3]).is_some());
         assert_eq!(parse_explorer(&old), None);
         // Nothing to keep: no key, same text as before.
-        let none = layout_json(&d, &sources::SavedTree::default()).unwrap();
+        let none = layout_json(&d, &sources::SavedTree::default(), &[]).unwrap();
         assert!(!none.contains("explorer"));
         // With the key.
         let tree = sources::SavedTree {
@@ -3011,7 +2980,7 @@ mod tests {
             locate: true,
             ..Default::default()
         };
-        let text = layout_json(&d, &tree)
+        let text = layout_json(&d, &tree, &[])
             .unwrap()
             .replace("\"x\":null", "\"x\":0.0")
             .replace("\"y\":null", "\"y\":0.0");

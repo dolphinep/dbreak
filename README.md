@@ -90,7 +90,9 @@ one release at a time.
   Inter or Source Sans 3) (`docs/THEMES.md`).
 - **Shell:** Settings as a tab (⌘,), a slim top bar (Run / Explain in the
   console toolbar; `classic` keeps the old layout), keyboard focus rings, a
-  Welcome tab on first run and a ⌘? shortcut cheat sheet.
+  Welcome tab on first run and a ⌘? shortcut cheat sheet. Right-click a tab
+  to rename a console (its file too), pin it, give it a colour, close the
+  others or the ones to its right, or move it to a split.
 - **Assistant (`docs/ASSISTANT.md`):** Claude, local Ollama or any
   OpenAI-compatible server. It reads the database through read-only tools
   (tool cards, round and token limits, Stop) and never writes: changes it
