@@ -31,6 +31,10 @@ connection, not counted here.
   at once. Disconnecting a data source closes its consoles' sessions and
   its databases too. A console with an open transaction cannot be
   disconnected from the popup: commit or roll back first.
+- **Hiding a database** of a server source (its count badge in the
+  explorer → untick → Save) closes that database's sessions; consoles on it
+  move to the server source (Output: "… database shop hidden in the
+  explorer, its connection closed; 1 console now on …").
 - **Idle close** (`connections.idle_close_min`, default 30 minutes, 0 =
   never; Settings → Data sources → "Close idle connections"). A console or
   explorer session unused that long is closed by its worker; the connection

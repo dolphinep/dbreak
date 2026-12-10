@@ -194,15 +194,39 @@ Anything not mapped keeps the value of the base theme (DBreak Dark / Light,
 or High Contrast for `hc*` types). `text_dim` / `text_faint` that miss
 4.5:1 are lifted until they pass.
 
-## UI font (X6b)
+## Fonts (X6b, X15)
 
-Settings → Appearance → UI font picks the face of menus, labels and grid
-text (settings.json `appearance.ui_face`: `plex-sans` (default), `inter`,
-`source-sans`; `DBREAK_UI_FONT=<id>` overrides it for one run). The editor,
-grid values and the terminal stay IBM Plex Mono, and IBM Plex Sans Thai
-Looped is the Thai fallback of every face. The fonts are not part of a theme
-file. Sources and licences (all OFL 1.1, IBM Plex and Source Sans 3 shipped
-unmodified because of their Reserved Font Names): `assets/fonts/README.md`.
+![Font pickers](screenshots/x15-settings-fonts.png)
+
+Settings → Appearance has two pickers. The fonts are not part of a theme
+file; they live in settings.json.
+
+| Picker | Draws | Choices (`id`) | settings.json | One run |
+|---|---|---|---|---|
+| UI font | menus, labels, grid text | IBM Plex Sans `plex-sans` (default), Inter `inter`, Source Sans 3 `source-sans`, Geist `geist`, Anuphan `anuphan`, Custom file… `custom` | `appearance.ui_face` | `DBREAK_UI_FONT=<id>` |
+| Editor font | SQL editor, grid values, terminal, all code text | IBM Plex Mono `plex-mono` (default), JetBrains Mono `jetbrains-mono`, JetBrains Mono Medium `jetbrains-mono-medium`, Geist Mono `geist-mono`, Custom file… `custom` | `appearance.mono_face` | `DBREAK_MONO_FONT=<id>` |
+
+**Custom file…** shows a path row under the picker with Choose… (a .ttf
+or .otf; a collection's first face is used). The path is saved as
+`font_files.ui` / `font_files.mono` (`~` allowed) and read at start and
+when picked; the file is not copied. Before egui sees the file it is
+checked: a file that is missing, not a font this app can read, or without
+Latin letters and digits leaves the default face (IBM Plex Sans / IBM Plex
+Mono) in its place, with a warning in Output and under the picker, for
+example `editor font file ~/fonts/x.ttf: file not found; using IBM Plex
+Mono`.
+
+**Thai** comes from IBM Plex Sans Thai Looped behind every face, unless
+Anuphan is the UI font: then Anuphan draws Thai in the UI and in code text
+too. A custom face keeps the Plex Thai fallback for the letters it lacks,
+and Inter stays behind every face for the key symbols (⌘ ⌥ ⇧ ↵).
+
+Settings files from before X15 load unchanged: no `mono_face` means IBM
+Plex Mono, no `font_files` means none.
+
+Sources and licences (all OFL 1.1; IBM Plex and Source Sans 3 shipped
+unmodified because of their Reserved Font Names; Inter and JetBrains Mono
+subset without their private-use glyphs): `assets/fonts/README.md`.
 
 ## For developers
 

@@ -94,7 +94,9 @@ long write-up of each phase with screenshots is in the git history of
 Connection hygiene: sessions come back by themselves, close when idle, and
 the status bar shows every open connection. Then tabs, the explorer and
 shortcuts: a tab menu with pins and colours, a collapsible explorer, Save /
-Save as and more rebindable commands.
+Save as and more rebindable commands. Last, the databases a server source
+shows, a workspace chip in the top bar, and new bundled UI and editor fonts
+with a file of your own as an option.
 
 - **Transparent reconnect (A1).** When a request fails because the
   connection is gone (socket closed or reset, broken pipe, the server ended

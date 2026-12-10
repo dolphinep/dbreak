@@ -26,7 +26,9 @@ one release at a time.
   Leave the database empty (PostgreSQL, MySQL) to browse every database on the server:
   each one opens as its own node with schemas and tables, settings taken from the server.
   Browse… beside the Database field lists the server's databases with the values in the
-  form; `dbreak --mcp` lists and reaches them too. A name another source has is a warning.
+  form; `dbreak --mcp` lists and reaches them too. The count badge beside such a source picks
+  which databases it shows (a searchable checklist, saved per source; hidden ones close and
+  MCP leaves them out). A name another source has is a warning.
   A dropped connection comes back by itself (a read is run again, a write never is, an open
   transaction is reported as rolled back); unused sessions close after 30 minutes and reopen on
   the next statement; the status bar counts open connections and lists them with Disconnect
@@ -41,7 +43,9 @@ one release at a time.
   DataGrip, DBeaver and TablePlus (never their passwords,
   `docs/SECRETS.md`); prod guard
   and read-only sources, consoles saved as `.sql` files, snippets, several
-  workspaces.
+  workspaces: a chip in the top bar shows this window's one and lists the
+  others most recently used first (open in a new window or here, new,
+  rename, show the folder); the window title names it.
 - **Console:** context-aware suggestions (scope with aliases / CTEs /
   subqueries, join conditions from foreign keys, real column values),
   snippets with `${1:x}` placeholders and postfix completions
@@ -86,8 +90,10 @@ one release at a time.
   ×4, Dracula, Solarized ×2), your own TOML themes hot-reloaded without a
   restart, VS Code / TextMate theme import, a theme editor with live preview
   and WCAG contrast badges, Follow the OS, a top bar toggle between your
-  dark and light picks, density, font sizes and the UI font (IBM Plex Sans,
-  Inter or Source Sans 3) (`docs/THEMES.md`).
+  dark and light picks, density, font sizes, a UI font (IBM Plex Sans,
+  Inter, Source Sans 3, Geist or Anuphan) and an editor font (IBM Plex Mono,
+  JetBrains Mono, JetBrains Mono Medium or Geist Mono), or a .ttf / .otf
+  of your own for either (`docs/THEMES.md`).
 - **Shell:** Settings as a tab (⌘,), a slim top bar (Run / Explain in the
   console toolbar; `classic` keeps the old layout), keyboard focus rings, a
   Welcome tab on first run and a ⌘? shortcut cheat sheet. Right-click a tab
@@ -231,7 +237,15 @@ All under the SIL Open Font License 1.1, licence files next to the fonts:
 - Source Sans 3 Regular and Semibold (`assets/fonts/OFL-Source-Sans-3.txt`),
   UI font choice, unmodified.
 - IBM Plex Mono Regular and IBM Plex Sans Thai Looped
-  (`assets/fonts/OFL-IBM-Plex.txt`), code / data and the Thai fallback.
+  (`assets/fonts/OFL-IBM-Plex.txt`), the default editor font and the Thai
+  fallback.
+- Geist Regular and SemiBold, Geist Mono Regular (`assets/fonts/OFL-Geist.txt`),
+  UI and editor font choices, unmodified.
+- JetBrains Mono Regular and Medium (`assets/fonts/OFL-JetBrains-Mono.txt`),
+  editor font choices. Subset with fontTools to drop its Powerline
+  private-use glyphs (U+E0A0–E0B3), which shadowed two icons; no other change.
+- Anuphan Regular and SemiBold (`assets/fonts/OFL-Anuphan.txt`), UI font
+  choice; as the UI font it also draws Thai everywhere. Unmodified.
 
 Sources and details: `assets/fonts/README.md`.
 
