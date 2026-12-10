@@ -334,6 +334,17 @@ with a file of your own as an option.
   process holding the lock (refused, then renamed once it exits, the lock
   moving along) through frames and in `dbreak-config`; a reader looping
   while another thread rewrites the list.
+- **The connections popup never waits (R14, R15).** Disconnect on an
+  Assistant or MCP session that is running a query answers at once
+  (`Db::close_session` → `SessionClose::Busy`, `try_lock`) with "… is
+  busy with a query, try again" under the popup's title and in Output (a
+  toast would cover the popup's Disconnect buttons, both sit at the
+  bottom right). While a query holds the sessions, `open_sessions` gives
+  the list as last seen instead of none, so the popup rows and the status
+  bar count no longer flicker. Tests: the backend with its pool held
+  (answers within 100 ms, last list), and through frames a real slow
+  SQLite query in the Assistant's session (row kept, note shown, closed
+  once the query is done).
 
 ## X14 (9 Dec 2026)
 

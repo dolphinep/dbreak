@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::mcp::tools::SessionClose;
 
 /// Who owns a listed session (what Disconnect acts on).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,24 +162,49 @@ impl DBreakApp {
                 }
             }
             Owner::Assistant { source, session } => {
-                if let Some((ds, db)) = self.assistant.ro_dbs.get(source)
-                    && db.close_session(session)
-                {
-                    let name = ds.name.clone();
-                    self.log(
+                let Some((ds, db)) = self.assistant.ro_dbs.get(source) else {
+                    return;
+                };
+                let name = ds.name.clone();
+                match db.close_session(session) {
+                    SessionClose::Closed => self.log(
                         format!("{name}: closed the Assistant's read-only session"),
                         false,
-                    );
+                    ),
+                    // X15 review R14: never wait for the call on the UI thread.
+                    SessionClose::Busy => self.session_busy(format!(
+                        "{name}: the Assistant's session is busy with a query, try again"
+                    )),
+                    SessionClose::NotOpen => {}
                 }
             }
             Owner::Mcp(id) => {
-                if let Some(db) = &self.mcp.db
-                    && db.close_session(id)
-                {
-                    self.log(format!("mcp: closed the session of {id}"), false);
+                let Some(db) = &self.mcp.db else {
+                    return;
+                };
+                match db.close_session(id) {
+                    SessionClose::Closed => {
+                        self.log(format!("mcp: closed the session of {id}"), false);
+                    }
+                    SessionClose::Busy => self.session_busy(format!(
+                        "mcp: the session of {id} is busy with a query, try again"
+                    )),
+                    SessionClose::NotOpen => {}
                 }
             }
         }
+    }
+
+    /// X15 review R14: a Disconnect that found the session busy. Said in
+    /// the popup, under its title (a toast would sit on the popup's
+    /// Disconnect buttons, both are at the bottom right, and block the
+    /// retry), and in Output.
+    fn session_busy(&mut self, text: String) {
+        match &mut self.dialogs.connections {
+            Some(pop) => pop.note = Some(text.clone()),
+            None => self.notify(ToastKind::Info, text.clone()),
+        }
+        self.log(text, false);
     }
 
     /// The status bar's "N connections" button (the caller toggles the
@@ -213,6 +239,7 @@ impl DBreakApp {
                 Some(ConnPopup {
                     anchor: r.rect.right_top(),
                     opened_at: r.ctx.input(|i| i.time),
+                    note: None,
                 })
             };
         } else if let Some(pop) = &mut self.dialogs.connections {
@@ -253,6 +280,9 @@ impl DBreakApp {
                             .color(p.text_faint),
                         );
                     });
+                    if let Some(note) = &pop.note {
+                        ui.label(RichText::new(note).size(FS_SMALL).color(p.yolk_text));
+                    }
                     ui.separator();
                     if rows.is_empty() {
                         ui.label(RichText::new("No open connections").color(p.text_faint));
@@ -322,6 +352,9 @@ impl DBreakApp {
                 });
             });
         if let Some(owner) = act {
+            if let Some(pop) = &mut self.dialogs.connections {
+                pop.note = None;
+            }
             self.disconnect_row(&owner);
         }
         let now = ctx.input(|i| i.time);
@@ -340,11 +373,13 @@ impl DBreakApp {
 }
 
 /// X15 (A4): the open connections popup.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct ConnPopup {
     /// The button's top-right corner (the popup sits above it).
     pub anchor: egui::Pos2,
     pub opened_at: f64,
+    /// X15 review R14: why the last Disconnect did nothing (busy).
+    pub note: Option<String>,
 }
 
 #[cfg(test)]
@@ -451,6 +486,7 @@ mod tests {
                         a.dialogs.connections = Some(ConnPopup {
                             anchor: egui::pos2(880.0, 480.0),
                             opened_at: -10.0,
+                            note: None,
                         });
                         a
                     });
@@ -576,6 +612,7 @@ mod tests {
                         a.dialogs.connections = Some(ConnPopup {
                             anchor: egui::pos2(880.0, 480.0),
                             opened_at: -10.0,
+                            note: None,
                         });
                         a
                     });
@@ -596,5 +633,93 @@ mod tests {
                 .iter()
                 .any(|l| l.text.contains("closed the Assistant's read-only session"))
         );
+    }
+
+    /// X15 review R14 / R15, through real frames and a real query: while
+    /// the Assistant's session runs a slow query, its row stays listed and
+    /// Disconnect answers at once with "busy, try again" (no wait on the UI
+    /// thread); once the query is done it closes the session.
+    #[test]
+    fn closing_a_busy_assistant_session_says_try_again_and_keeps_its_row() {
+        // A second or two of SQLite work in a test build.
+        const SLOW: &str = "with recursive c(x) as (select 1 union all \
+                            select x + 1 from c where x < 6000000) select count(*) from c";
+        let backend = Arc::new(crate::mcp::backend::DbBackend::new(vec![
+            crate::mcp::backend::Source {
+                ds: memory_source("helper"),
+                password: String::new(),
+            },
+        ]));
+        let db: Arc<dyn crate::mcp::tools::Db> = backend.clone();
+        db.query("helper", "select 1", 10).expect("opens");
+        let in_app = db.clone();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(900.0, 500.0))
+            .build_ui_state(
+                move |ui, app: &mut Option<DBreakApp>| {
+                    let a = app.get_or_insert_with(|| {
+                        let mut a = DBreakApp::new_with(ui.ctx(), "test".into(), true, false);
+                        a.assistant
+                            .ro_dbs
+                            .insert("helper".into(), (memory_source("helper"), in_app.clone()));
+                        a.dialogs.connections = Some(ConnPopup {
+                            anchor: egui::pos2(880.0, 480.0),
+                            opened_at: -10.0,
+                            note: None,
+                        });
+                        a
+                    });
+                    a.connections_popup(ui.ctx());
+                    a.toasts.show(ui.ctx());
+                },
+                None,
+            );
+        h.run_steps(2);
+        h.get_by_label("assistant (read-only)");
+        let started = std::time::Instant::now();
+        std::thread::scope(|s| {
+            let slow = s.spawn(|| db.query("helper", SLOW, 10));
+            while !backend.is_busy() {
+                assert!(started.elapsed() < Duration::from_secs(10), "never busy");
+                std::thread::yield_now();
+            }
+            h.run_steps(2);
+            // R15: still listed while the query holds the sessions.
+            h.get_by_label("assistant (read-only)");
+            let t = std::time::Instant::now();
+            h.get_by_label("Disconnect").click();
+            h.run_steps(2);
+            assert!(
+                t.elapsed() < Duration::from_millis(500),
+                "the click never waits"
+            );
+            assert!(
+                backend.is_busy(),
+                "the query still runs: {:?}",
+                started.elapsed()
+            );
+            // Said in the popup (and in Output), not in a toast over it.
+            h.get_by_label("helper: the Assistant's session is busy with a query, try again");
+            let a = h.state().as_ref().unwrap();
+            assert!(
+                !a.log
+                    .iter()
+                    .any(|l| l.text.contains("closed the Assistant"))
+            );
+            slow.join().unwrap().expect("the slow query");
+        });
+        // The row now shows the long query: the popup settles its new
+        // width over a few frames.
+        h.run_steps(4);
+        h.get_by_label("Disconnect").click();
+        h.run_steps(2);
+        assert!(db.open_sessions().is_empty());
+        let a = h.state().as_ref().unwrap();
+        let pop = a.dialogs.connections.as_ref().expect("still open");
+        assert_eq!(pop.note, None, "the busy note goes with the next click");
+        assert!(a.log.iter().any(|l| {
+            l.text
+                .contains("helper: closed the Assistant's read-only session")
+        }));
     }
 }

@@ -1940,6 +1940,7 @@ impl DBreakApp {
                 self.dialogs.connections = Some(connections::ConnPopup {
                     anchor: ctx.content_rect().right_bottom(),
                     opened_at: ctx.input(|i| i.time),
+                    note: None,
                 });
                 self.demo_state = DemoStep::Step(3);
             }

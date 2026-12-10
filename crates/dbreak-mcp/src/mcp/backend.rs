@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::tools::{Db, SourceInfo};
+use super::tools::{Db, SessionClose, SourceInfo};
 use crate::driver::{
     self as db, ConnectionInfo, DbHandle, Dialect, Page, Request, Response, RunMode, TableInfo,
 };
@@ -140,6 +140,9 @@ pub struct DbBackend {
     password_lookup: Option<PasswordLookup>,
     sessions: Mutex<Pool<Session>>,
     next_id: Mutex<u64>,
+    /// X15 review R15: the open sessions as last listed, returned while a
+    /// call holds `sessions` (the popup and the status bar do not flicker).
+    listed: Mutex<Vec<super::tools::OpenSession>>,
 }
 
 impl DbBackend {
@@ -150,6 +153,7 @@ impl DbBackend {
             password_lookup: None,
             sessions: Mutex::new(Pool::new(MAX_SESSIONS, SESSION_IDLE)),
             next_id: Mutex::new(1),
+            listed: Mutex::new(Vec::new()),
         }
     }
 
@@ -175,7 +179,36 @@ impl DbBackend {
                 sessions.idle.as_secs()
             );
         }
+        if !gone.is_empty() {
+            self.remember(&sessions);
+        }
         gone.len()
+    }
+
+    /// X15 review R14: whether a call holds the sessions right now (a
+    /// Close would answer [`SessionClose::Busy`]).
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self.sessions.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+
+    /// The open sessions of `pool`, by name; kept as the last list seen.
+    fn remember(&self, pool: &Pool<Session>) -> Vec<super::tools::OpenSession> {
+        let mut out: Vec<_> = pool
+            .iter()
+            .map(|(id, s)| super::tools::OpenSession {
+                id: id.clone(),
+                name: s.name.clone(),
+                info: s.db.info(),
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        if let Ok(mut l) = self.listed.lock() {
+            l.clone_from(&out);
+        }
+        out
     }
 
     /// X9 (4): where `propose_change` puts its proposals.
@@ -336,28 +369,27 @@ impl Db for DbBackend {
     }
 
     fn open_sessions(&self) -> Vec<super::tools::OpenSession> {
-        let Ok(sessions) = self.sessions.try_lock() else {
-            return Vec::new();
-        };
-        let mut out: Vec<_> = sessions
-            .iter()
-            .map(|(id, s)| super::tools::OpenSession {
-                id: id.clone(),
-                name: s.name.clone(),
-                info: s.db.info(),
-            })
-            .collect();
-        out.sort_by(|a, b| a.name.cmp(&b.name));
-        out
+        match self.sessions.try_lock() {
+            Ok(sessions) => self.remember(&sessions),
+            // X15 review R15: a call holds them: the list as last seen.
+            Err(_) => self.listed.lock().map(|l| l.clone()).unwrap_or_default(),
+        }
     }
 
-    fn close_session(&self, id: &str) -> bool {
-        // Waits for a call in progress: only from a click, never per frame.
-        self.sessions
-            .lock()
-            .ok()
-            .and_then(|mut p| p.remove(id))
-            .is_some()
+    fn close_session(&self, id: &str) -> SessionClose {
+        // X15 review R14: never wait for a call in progress (the UI thread).
+        let mut pool = match self.sessions.try_lock() {
+            Ok(p) => p,
+            Err(std::sync::TryLockError::WouldBlock) => return SessionClose::Busy,
+            Err(std::sync::TryLockError::Poisoned(_)) => return SessionClose::NotOpen,
+        };
+        let closed = pool.remove(id).is_some();
+        self.remember(&pool);
+        if closed {
+            SessionClose::Closed
+        } else {
+            SessionClose::NotOpen
+        }
     }
 
     fn sources(&self) -> Vec<SourceInfo> {
@@ -565,9 +597,36 @@ mod tests {
         // A closed one opens again on the next call.
         b.query("a", "select 3", 10).expect("a again");
         assert_eq!(b.open_sessions().len(), 1);
-        assert!(b.close_session("a"));
-        assert!(!b.close_session("a"));
+        assert_eq!(b.close_session("a"), SessionClose::Closed);
+        assert_eq!(b.close_session("a"), SessionClose::NotOpen);
         assert!(b.open_sessions().is_empty());
+    }
+
+    /// X15 review R14 / R15: while a call holds the sessions, Close says
+    /// busy at once (never waits on the UI thread) and the list stays the
+    /// last one seen; once the call is done both work as usual.
+    #[test]
+    fn a_busy_backend_answers_at_once_with_the_last_list() {
+        let b = DbBackend::new(vec![sqlite_memory("a"), sqlite_memory("b")]);
+        b.query("a", "select 1", 10).expect("a opens");
+        b.query("b", "select 2", 10).expect("b opens");
+        assert_eq!(b.open_sessions().len(), 2);
+        assert!(!b.is_busy());
+        {
+            // What a running call does: it holds the pool.
+            let _call = b.sessions.lock().unwrap();
+            assert!(b.is_busy());
+            let t = Instant::now();
+            assert_eq!(b.close_session("a"), SessionClose::Busy);
+            assert!(t.elapsed() < Duration::from_millis(100), "never waits");
+            let names: Vec<String> = b.open_sessions().into_iter().map(|s| s.name).collect();
+            assert_eq!(names, ["a", "b"], "the last list, not none");
+        }
+        assert_eq!(b.close_session("a"), SessionClose::Closed);
+        // The remembered list follows the close.
+        let _call = b.sessions.lock().unwrap();
+        let names: Vec<String> = b.open_sessions().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["b"]);
     }
 
     /// X15 (A3): the headless server's sweeper closes them by itself.

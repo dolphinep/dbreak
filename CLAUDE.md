@@ -332,7 +332,8 @@ idle-closed; the worker never waits longer than `TIMER_POLL` (2 s), so a changed
 Frame tests: `DBreakApp::new_in(ctx, name, true, false, Some(temp_dir))` opens a temp workspace folder (nothing
 else on disk is touched; `persist` off) and `app::IDLE_CLOSE_TEST` (thread-local, tests only) replaces the
 minutes setting in `apply_session_timers`. Assistant / MCP pools: `Db::close_idle` every 30 s (`mcp::sweep_idle_sessions` from the frame,
-`server::spawn_idle_sweeper` headless), `open_sessions` / `close_session` for the popup. Status bar
+`server::spawn_idle_sweeper` headless), `open_sessions` (never blocks: the last list while a call holds the pool) /
+`close_session` (`try_lock` → `SessionClose::Busy`, said in `ConnPopup.note` + Output) for the popup. Status bar
 "N connections" + popup `app/views/connections.rs`. The fake PostgreSQL server for worker tests is
 `driver/fakepg.rs` (feature `fake-pg`, enabled only by the app's dev-dependency for its reconnect tests). Demo `connections` (→ `x15-connections.png`, read-only; consoles after the first get a 2 s
 idle limit in that demo only).

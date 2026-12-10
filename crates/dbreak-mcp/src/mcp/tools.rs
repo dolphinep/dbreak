@@ -79,15 +79,26 @@ pub trait Db: Send + Sync {
     fn close_idle(&self) -> usize {
         0
     }
-    /// X15 (A4): the open sessions, for the connections popup (empty while
-    /// a call holds them).
+    /// X15 (A4): the open sessions, for the connections popup. Never
+    /// blocks: while a call holds them, the list as last seen (review R15).
     fn open_sessions(&self) -> Vec<OpenSession> {
         Vec::new()
     }
-    /// X15 (A4): close the session of source id `id` (true when one was open).
-    fn close_session(&self, _id: &str) -> bool {
-        false
+    /// X15 (A4): close the session of source id `id`. Never blocks: while a
+    /// call holds the sessions, [`SessionClose::Busy`] (review R14).
+    fn close_session(&self, _id: &str) -> SessionClose {
+        SessionClose::NotOpen
     }
+}
+
+/// X15 review R14: what [`Db::close_session`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionClose {
+    Closed,
+    /// No session of that id was open.
+    NotOpen,
+    /// A call holds the sessions right now: nothing closed, try again.
+    Busy,
 }
 
 /// X15 (A4): one open database session of a [`Db`].

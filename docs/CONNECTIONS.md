@@ -32,7 +32,11 @@ connection, not counted here.
   its databases too. A console with an open transaction cannot be
   disconnected from the popup: commit or roll back first. Nor can its data
   source (or the server source whose database the console is on): the
-  source row's Disconnect is off, its tooltip names the console.
+  source row's Disconnect is off, its tooltip names the console. An
+  Assistant or MCP session that is running a query is not waited for: the
+  popup says "… is busy with a query, try again" under its title (and in
+  Output) and the session stays; while the query runs the popup keeps
+  listing the sessions as last seen.
 - **Hiding a database** of a server source (its count badge in the
   explorer → untick → Save) closes that database's sessions; consoles on it
   move to the server source (Output: "… database shop hidden in the
@@ -152,9 +156,14 @@ The Assistant / MCP limits (10 minutes, 8 sessions) are fixed.
   `session_state`, `autocommit_set`.
 - `crates/dbreak-driver/tests/idle_close.rs`: idle close and reopen on
   SQLite files, never with an open transaction, in memory, or after
-  `create temp table`.
+  `create temp table`; a limit made shorter while the worker waits applies
+  within its 2 s timer poll.
 - `crates/dbreak-driver/tests/live_reconnect.rs` (`#[ignore]`, demo Docker
   databases): ends its own backend with `pg_terminate_backend` / MySQL
   `KILL CONNECTION` and checks the reconnect.
-- App tests through egui frames: the idle close message, the frame timer
-  for Assistant sessions, the status bar count and the popup's Disconnect.
+- App tests through egui frames: the idle close message, idle console
+  and Assistant sessions closing while frames pass (no timer called by
+  hand), the status bar count and the popup's Disconnect (busy while a
+  slow query runs, then closed).
+- `crates/dbreak-mcp/src/mcp/backend.rs`: a busy backend answers Close at
+  once and lists its sessions as last seen.
