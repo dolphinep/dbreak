@@ -220,6 +220,14 @@ pub fn dot(ui: &mut Ui, color: Color32) {
     ui.painter().circle_filled(rect.center(), 3.5, color);
 }
 
+/// X15: an outlined dot (a connection closed while idle).
+pub fn hollow_dot(ui: &mut Ui, color: Color32) -> Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+    ui.painter()
+        .circle_stroke(rect.center(), 3.0, Stroke::new(1.2, color));
+    r
+}
+
 /// Header of a side panel: small caps title left, actions right.
 pub fn panel_header(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
     let p = pal(ui);

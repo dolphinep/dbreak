@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::logging::LogErr;
 use crate::workspace::{DataSource, SshTunnel, SslMode};
@@ -21,10 +21,16 @@ use crate::{DbResult, DriverError};
 
 #[cfg(feature = "duckdb")]
 pub mod duckdb;
+/// X15 (A1): connection-loss classification and the driver's loss watch.
+mod lost;
 #[cfg(feature = "mysql")]
 pub mod mysql;
 #[cfg(feature = "postgres")]
 pub mod postgres;
+pub use lost::connection_lost;
+/// X15 (tests): a scripted fake PostgreSQL server.
+#[cfg(all(test, feature = "postgres"))]
+mod fakepg;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 
@@ -138,6 +144,12 @@ pub trait Driver {
     /// tell ([`crate::sql::tx_effect`]).
     fn in_transaction(&mut self) -> DbFuture<'_, Option<bool>> {
         Box::pin(async { Ok(None) })
+    }
+    /// X15 (A1): the engine already knows the connection is gone (the
+    /// server ended it while the session sat waiting), so the next request
+    /// can reconnect before it is sent. `false` = cannot tell.
+    fn is_closed(&self) -> bool {
+        false
     }
 }
 
@@ -438,7 +450,7 @@ fn tcp_probe(host: &str, port: u16) -> Result<String, String> {
         .collect();
     let mut last = format!("{host} has no address");
     for a in &addrs {
-        match std::net::TcpStream::connect_timeout(a, std::time::Duration::from_secs(10)) {
+        match std::net::TcpStream::connect_timeout(a, Duration::from_secs(10)) {
             Ok(_) => return Ok(format!("{a} reachable")),
             Err(e) => last = format!("{a}: {e}"),
         }
@@ -687,7 +699,19 @@ pub enum Response {
     /// portal / stream and snapshot freed); `Fetch more` re-runs it.
     CursorIdle {
         end: CursorEnd,
-        idle: std::time::Duration,
+        idle: Duration,
+    },
+    /// X15 (A1, A2): the session was opened again with the saved connection
+    /// info, in `took`: after its connection was lost (`after_idle ==
+    /// false`) or after it was closed for being idle.
+    Reconnected {
+        took: Duration,
+        after_idle: bool,
+    },
+    /// X15 (A2): the session sat unused for `idle` and was closed; the
+    /// next request opens it again ([`Response::Reconnected`]).
+    IdleClosed {
+        idle: Duration,
     },
     /// W2c: an import wrote this many rows so far (of `total`).
     ImportProgress {
@@ -738,12 +762,60 @@ pub struct DbHandle {
     cancel: Arc<Mutex<Option<Canceller>>>,
     /// X9 (2): close an open result after this many ms unread (0 = never).
     idle_ms: Arc<AtomicU64>,
+    /// X15 (A2): close the session after this many ms unused (0 = never).
+    idle_close_ms: Arc<AtomicU64>,
+    /// X15 (A4): what the connections popup shows of this session.
+    info: Arc<Mutex<HandleInfo>>,
+}
+
+/// X15 (A4): the state of a session's connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Link {
+    /// No connection (never connected, disconnected, lost).
+    #[default]
+    Closed,
+    /// Connected.
+    Open,
+    /// Closed for being idle; the next request opens it again.
+    Idle,
+}
+
+impl Link {
+    pub fn label(self) -> &'static str {
+        match self {
+            Link::Closed => "closed",
+            Link::Open => "connected",
+            Link::Idle => "idle (closed)",
+        }
+    }
+}
+
+/// X15 (A4): a session as the connections popup lists it.
+#[derive(Clone, Debug, Default)]
+pub struct HandleInfo {
+    pub link: Link,
+    /// What it connected to (`user@host:port/db`, a file name).
+    pub target: String,
+    /// When a request was last sent or answered.
+    pub last_used: Option<Instant>,
+    /// The last statement sent (`Run` / `Export`), on one line.
+    pub last_sql: Option<String>,
+    /// X15 (A1): reconnects so far, and when the last one happened.
+    pub reconnects: u32,
+    pub reconnected_at: Option<Instant>,
+}
+
+impl HandleInfo {
+    /// How long nothing has been sent or answered.
+    pub fn idle_for(&self) -> Option<Duration> {
+        self.last_used.map(|t| t.elapsed())
+    }
 }
 
 /// X9 (2): default for [`DbHandle::set_cursor_idle`] (5 minutes, the
 /// settings.json default `cursor_idle_min`).
-pub const DEFAULT_CURSOR_IDLE: std::time::Duration =
-    std::time::Duration::from_secs(dbreak_config::settings::DEFAULT_CURSOR_IDLE_MIN as u64 * 60);
+pub const DEFAULT_CURSOR_IDLE: Duration =
+    Duration::from_secs(dbreak_config::settings::DEFAULT_CURSOR_IDLE_MIN as u64 * 60);
 
 impl DbHandle {
     pub fn spawn(repaint: impl Fn() + Send + 'static) -> Self {
@@ -753,27 +825,58 @@ impl DbHandle {
         let slot = cancel.clone();
         let idle_ms = Arc::new(AtomicU64::new(DEFAULT_CURSOR_IDLE.as_millis() as u64));
         let idle = idle_ms.clone();
+        let idle_close_ms = Arc::new(AtomicU64::new(0));
+        let idle_close = idle_close_ms.clone();
+        let info = Arc::new(Mutex::new(HandleInfo::default()));
+        let shared = info.clone();
         thread::Builder::new()
             .name("dbreak-db".into())
-            .spawn(move || worker(req_rx, res_tx, slot, idle, repaint))
+            .spawn(move || worker(req_rx, res_tx, slot, idle, idle_close, shared, repaint))
             .expect("spawn db worker");
         Self {
             tx: req_tx,
             rx: res_rx,
             cancel,
             idle_ms,
+            idle_close_ms,
+            info,
         }
+    }
+
+    /// X15 (A4): a snapshot of the session's state for the UI.
+    pub fn info(&self) -> HandleInfo {
+        self.info.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    /// X15 (A2): close the session once it has sat unused this long
+    /// (`None` = never, the default). Never while a transaction or a
+    /// result is open, nor an in-memory database; the next request opens
+    /// it again ([`Response::IdleClosed`], [`Response::Reconnected`]).
+    /// Takes effect the next time the worker waits for a request.
+    pub fn set_idle_close(&self, after: Option<Duration>) {
+        let ms = after.map_or(0, |d| (d.as_millis() as u64).max(1));
+        self.idle_close_ms.store(ms, Ordering::Relaxed);
     }
 
     /// X9 (2): close a result left open by a stream cut once it has sat
     /// unread this long (`None` = keep it until the next statement). Takes
     /// effect the next time the worker waits for a request.
-    pub fn set_cursor_idle(&self, after: Option<std::time::Duration>) {
+    pub fn set_cursor_idle(&self, after: Option<Duration>) {
         let ms = after.map_or(0, |d| (d.as_millis() as u64).max(1));
         self.idle_ms.store(ms, Ordering::Relaxed);
     }
 
     pub fn send(&self, req: Request) {
+        if let Ok(mut g) = self.info.lock() {
+            match &req {
+                Request::Run { sql, .. } | Request::Export { sql, .. } => {
+                    g.last_sql = Some(crate::text::clip(&crate::text::one_line(sql), 200));
+                    g.last_used = Some(Instant::now());
+                }
+                Request::Connect(_) | Request::Disconnect | Request::CloseCursor => {}
+                _ => g.last_used = Some(Instant::now()),
+            }
+        }
         // A worker that has stopped answers nothing; the UI sees the session end.
         let _ = self.tx.send(req);
     }
@@ -783,7 +886,7 @@ impl DbHandle {
     }
 
     /// Wait up to `t` for the next response (MCP calls, off the UI thread).
-    pub fn recv_timeout(&self, t: std::time::Duration) -> Option<Response> {
+    pub fn recv_timeout(&self, t: Duration) -> Option<Response> {
         self.rx.recv_timeout(t).ok()
     }
 
@@ -802,7 +905,10 @@ impl DbHandle {
 }
 
 struct Session {
+    /// The engine's driver behind [`lost::Watched`].
     driver: Box<dyn Driver>,
+    /// X15 (A1): a call failed because the connection is gone.
+    lost: lost::LostFlag,
     /// An explicit transaction is open (manual mode, a submit in progress,
     /// or X9: a `BEGIN` typed in the console).
     in_tx: bool,
@@ -882,105 +988,333 @@ impl Session {
     }
 }
 
-fn worker(
-    rx: Receiver<Request>,
+/// X15 (A1): the note added to a request's error when the connection was
+/// lost inside the user's transaction.
+pub const LOST_IN_TX: &str = "connection lost; the transaction was rolled back by the server";
+
+/// X15 (A1): the note added when the connection broke under a write that
+/// was not run again.
+pub const LOST_NOT_RETRIED: &str = "the connection broke while this ran; DBreak reconnected but did \
+     not run it again (it may or may not have taken effect: check before running it again)";
+
+/// X15 (A2): may this session be closed when idle and opened again later
+/// without losing anything? Not an in-memory database (it would be gone).
+fn idle_closable(info: &ConnectionInfo) -> bool {
+    info.engine.networked() || !(info.path.is_empty() || info.path == ":memory:")
+}
+
+/// X15 (A1): a copy of `req` to run again after a reconnect, when running
+/// it twice is harmless: reads (by the dialect's classifier), schema /
+/// routine / database listings, exports and the read-only switch. Writes
+/// and transaction control are never repeated.
+fn retry_copy(req: &Request, dialect: &dyn Dialect) -> Option<Request> {
+    Some(match req {
+        Request::Run {
+            id,
+            sql,
+            params,
+            offset,
+            page_size,
+            mode,
+        } if dialect.is_read(sql) => Request::Run {
+            id: *id,
+            sql: sql.clone(),
+            params: params.clone(),
+            offset: *offset,
+            page_size: *page_size,
+            mode: *mode,
+        },
+        Request::LoadSchema => Request::LoadSchema,
+        Request::LoadRoutines => Request::LoadRoutines,
+        Request::ListDatabases => Request::ListDatabases,
+        Request::SetReadOnly(on) => Request::SetReadOnly(*on),
+        Request::Export {
+            id,
+            sql,
+            format,
+            opts,
+            path,
+            fetch,
+            cancel,
+        } if dialect.is_read(sql) => Request::Export {
+            id: *id,
+            sql: sql.clone(),
+            format: format.clone(),
+            opts: opts.clone(),
+            path: path.clone(),
+            fetch: *fetch,
+            cancel: cancel.clone(),
+        },
+        _ => return None,
+    })
+}
+
+/// X15 (A1): add `note` to the error a response carries (no-op for a
+/// success).
+fn annotate(r: &mut Response, note: &str) {
+    let add = |m: &mut String| {
+        if !m.is_empty() {
+            m.push('\n');
+        }
+        m.push_str(note);
+    };
+    match r {
+        Response::Error { message, .. } => add(message),
+        Response::Databases(Err(m)) => add(m),
+        Response::Imported { error: Some(m), .. } => add(m),
+        Response::DdlApplied {
+            failed: Some((_, m)),
+            ..
+        } => add(m),
+        _ => {}
+    }
+}
+
+/// X15: the session worker's state between requests.
+struct Worker<R: Fn()> {
     tx: Sender<Response>,
     cancel: Arc<Mutex<Option<Canceller>>>,
-    idle_ms: Arc<AtomicU64>,
-    repaint: impl Fn(),
-) {
-    let rt = crate::runtime();
-    let mut session: Option<Session> = None;
-    let set_cancel = |c: Option<Canceller>| {
-        if let Ok(mut g) = cancel.lock() {
+    repaint: R,
+    session: Option<Session>,
+    /// X15 (A1, A2): how to open the session again (set by `Connect`,
+    /// cleared by `Disconnect` and by a connection lost in a transaction).
+    saved: Option<ConnectionInfo>,
+    /// X15 (A2): the session was closed for being idle; the next request
+    /// opens it again.
+    idle_closed: bool,
+    /// X15 (A1): the read-only state last set with `SetReadOnly`, set again
+    /// on a new session when it differs from the connect default.
+    read_only: Option<bool>,
+    /// X15 (A2): when the last request finished.
+    last_used: Instant,
+    /// X15 (A4): shared with the handle.
+    info: Arc<Mutex<HandleInfo>>,
+}
+
+impl<R: Fn()> Worker<R> {
+    fn set_cancel(&self, c: Option<Canceller>) {
+        if let Ok(mut g) = self.cancel.lock() {
             *g = c;
         }
-    };
+    }
 
-    loop {
-        // X9 (2): an open result holds a snapshot (and locks) on the
-        // server; one nobody reads for `idle_ms` is closed.
-        let idle = match idle_ms.load(Ordering::Relaxed) {
-            0 => None,
-            ms => Some(std::time::Duration::from_millis(ms)),
-        };
-        let req = match (idle, session.as_mut().filter(|s| s.cursor.is_some())) {
-            (Some(idle), Some(s)) => match rx.recv_timeout(idle) {
-                Ok(r) => r,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if let Some(end) = s.close_cursor(rt) {
-                        // The session handle may be dropped already (tab closed): nothing to tell.
-                        let _ = tx.send(Response::CursorIdle { end, idle });
-                        repaint();
-                    }
-                    continue;
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            },
-            _ => match rx.recv() {
-                Ok(r) => r,
-                Err(_) => break,
-            },
-        };
-        // X9: a request that does not continue the open result closes it
-        // first (transaction-aware, see `Driver::close_cursor`).
-        if let Some(s) = &mut session {
-            let continues = match &req {
-                Request::Run {
-                    mode: RunMode::Stream,
-                    sql,
-                    params,
-                    offset,
-                    ..
-                } => s
-                    .cursor
-                    .as_ref()
-                    .is_some_and(|c| c.sql == *sql && c.params == *params && c.pos == *offset),
-                _ => false,
-            };
-            if !continues
-                && s.cursor.is_some()
-                && let Some(end) = s.close_cursor(rt)
-            {
-                // The session handle may be dropped already (tab closed): nothing to tell.
-                let _ = tx.send(Response::CursorClosed(end));
+    fn send(&self, r: Response) {
+        // The session handle may be dropped already (tab closed): nothing to tell.
+        let _ = self.tx.send(r);
+    }
+
+    /// X15 (A4): note the link state (and the target, when given).
+    fn set_link(&self, link: Link, target: Option<String>) {
+        if let Ok(mut g) = self.info.lock() {
+            g.link = link;
+            if let Some(t) = target {
+                g.target = t;
             }
         }
-        let started = Instant::now();
-        let mut extra: Vec<Response> = Vec::new();
-        let response = match req {
-            Request::CloseCursor => {
-                // Closed above, when one was open.
-                repaint();
-                continue;
-            }
-            Request::Connect(mut info) => match info
-                .resolve_password()
-                .and_then(|()| rt.block_on(connect(&info)))
-            {
-                Ok(driver) => {
-                    debug_assert_eq!(driver.dialect().engine(), info.engine);
-                    set_cancel(driver.canceller());
-                    // X12: a server source names the database it landed in.
-                    let label = match driver.current_database() {
-                        Some(db) if info.server_level() => format!("{} (via {db})", info.label()),
-                        _ => info.label(),
-                    };
-                    session = Some(Session {
-                        driver,
-                        in_tx: false,
-                        cursor: None,
-                    });
-                    Response::Connected(label)
-                }
-                Err(e) => Response::ConnectError(describe(&e)),
+    }
+
+    /// Open a session for `info` (password command run again): the driver
+    /// behind its loss watch, and the label the UI shows.
+    fn open(info: &ConnectionInfo) -> DbResult<(Session, String)> {
+        let rt = crate::runtime();
+        let mut info = info.clone();
+        info.resolve_password()?;
+        let driver = rt.block_on(connect(&info))?;
+        debug_assert_eq!(driver.dialect().engine(), info.engine);
+        // X12: a server source names the database it landed in.
+        let label = match driver.current_database() {
+            Some(db) if info.server_level() => format!("{} (via {db})", info.label()),
+            _ => info.label(),
+        };
+        let flag = lost::LostFlag::default();
+        Ok((
+            Session {
+                driver: Box::new(lost::Watched {
+                    inner: driver,
+                    lost: flag.clone(),
+                }),
+                lost: flag,
+                in_tx: false,
+                cursor: None,
             },
-            Request::Disconnect => {
-                set_cancel(None);
-                session = None;
-                Response::Disconnected
+            label,
+        ))
+    }
+
+    /// X15 (A1, A2): open the saved session again and tell the UI. On
+    /// failure the session stays closed (and forgotten: the UI shows
+    /// Connect).
+    fn reconnect(&mut self, after_idle: bool) -> Result<(), String> {
+        let Some(info) = self.saved.clone() else {
+            return Err("not connected".into());
+        };
+        let started = Instant::now();
+        self.session = None;
+        self.set_cancel(None);
+        match Self::open(&info) {
+            Ok((mut s, _)) => {
+                if let Some(on) = self.read_only
+                    && on != info.read_only
+                {
+                    crate::runtime()
+                        .block_on(s.driver.set_read_only(on))
+                        .log_warn("restore the read-only state after a reconnect");
+                }
+                self.set_cancel(s.driver.canceller());
+                self.session = Some(s);
+                self.idle_closed = false;
+                self.set_link(Link::Open, None);
+                if let Ok(mut g) = self.info.lock() {
+                    g.reconnects += 1;
+                    g.reconnected_at = Some(Instant::now());
+                }
+                self.send(Response::Reconnected {
+                    took: started.elapsed(),
+                    after_idle,
+                });
+                Ok(())
             }
-            Request::LoadSchema => match &mut session {
+            Err(e) => {
+                self.forget();
+                Err(describe(&e))
+            }
+        }
+    }
+
+    /// Drop the session and what would open it again.
+    fn forget(&mut self) {
+        self.session = None;
+        self.saved = None;
+        self.idle_closed = false;
+        self.read_only = None;
+        self.set_cancel(None);
+        self.set_link(Link::Closed, None);
+    }
+
+    /// X15 (A1): the connection died inside the user's transaction: the
+    /// server rolled it back; nothing is retried and the UI shows Connect.
+    fn lost_in_tx(&mut self, extra: &mut Vec<Response>) {
+        self.forget();
+        extra.retain(|r| !matches!(r, Response::Tx { .. }));
+        extra.push(Response::Tx {
+            in_tx: false,
+            note: LOST_IN_TX.into(),
+        });
+        extra.push(Response::Disconnected);
+    }
+
+    /// X15 (A1, A2): before a request that needs the session: open it
+    /// again when it was idle-closed or the engine already knows the
+    /// connection is gone. Returns false when the request must be answered
+    /// without a session.
+    fn ensure_open(&mut self, extra: &mut Vec<Response>) -> bool {
+        if self.session.is_none() {
+            if !self.idle_closed {
+                return false;
+            }
+            return match self.reconnect(true) {
+                Ok(()) => true,
+                Err(e) => {
+                    self.send(Response::ConnectError(e));
+                    extra.push(Response::Disconnected);
+                    false
+                }
+            };
+        }
+        let gone = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.lost.get() || s.driver.is_closed());
+        if !gone {
+            return true;
+        }
+        if self.session.as_ref().is_some_and(|s| s.in_tx) {
+            self.send(Response::Error {
+                id: None,
+                message: LOST_IN_TX.into(),
+                elapsed_ms: 0,
+                statement: None,
+            });
+            self.lost_in_tx(extra);
+            return false;
+        }
+        match self.reconnect(false) {
+            Ok(()) => true,
+            Err(e) => {
+                self.send(Response::ConnectError(e));
+                extra.push(Response::Disconnected);
+                false
+            }
+        }
+    }
+
+    /// How long the worker may wait for the next request before an idle
+    /// rule applies, and which one: `(wait, true)` = close the open
+    /// result (X9 (2)), `(wait, false)` = close the session (X15 A2).
+    fn next_deadline(
+        &self,
+        cursor_idle: Option<Duration>,
+        idle_close: Option<Duration>,
+    ) -> Option<(Duration, bool)> {
+        let s = self.session.as_ref()?;
+        let since = self.last_used.elapsed();
+        if s.cursor.is_some() {
+            // The open result goes first; the session can only idle out
+            // once nothing is open.
+            return cursor_idle.map(|d| (d.saturating_sub(since), true));
+        }
+        if s.in_tx || !self.saved.as_ref().is_some_and(idle_closable) {
+            return None;
+        }
+        idle_close.map(|d| (d.saturating_sub(since), false))
+    }
+
+    /// X15 (A2): close the session for being idle; the saved connection
+    /// info stays, so the next request opens it again.
+    fn close_idle(&mut self, idle: Duration) {
+        self.session = None;
+        self.set_cancel(None);
+        self.idle_closed = true;
+        self.set_link(Link::Idle, None);
+        self.send(Response::IdleClosed { idle });
+        (self.repaint)();
+    }
+
+    /// Run one request on the session (or answer that there is none).
+    /// `None` = nothing to answer (`CloseCursor`).
+    fn handle(&mut self, req: Request, extra: &mut Vec<Response>) -> Option<Response> {
+        let rt = crate::runtime();
+        let started = Instant::now();
+        let req = match req {
+            // X9: closed before the request, when one was open.
+            Request::CloseCursor => return None,
+            Request::Connect(info) => {
+                return Some(match Self::open(&info) {
+                    Ok((s, label)) => {
+                        self.set_cancel(s.driver.canceller());
+                        self.session = Some(s);
+                        self.saved = Some(info);
+                        self.idle_closed = false;
+                        self.read_only = None;
+                        self.set_link(Link::Open, Some(label.clone()));
+                        Response::Connected(label)
+                    }
+                    Err(e) => Response::ConnectError(describe(&e)),
+                });
+            }
+            Request::Disconnect => {
+                self.forget();
+                return Some(Response::Disconnected);
+            }
+            other => other,
+        };
+        let tx = &self.tx;
+        let repaint = &self.repaint;
+        let session = &mut self.session;
+        Some(match req {
+            // Answered above.
+            Request::CloseCursor | Request::Connect(_) | Request::Disconnect => not_connected(None),
+            Request::LoadSchema => match session {
                 Some(s) => match rt.block_on(s.driver.load_schema()) {
                     Ok(t) => Response::Schema(t),
                     Err(e) => error(None, e),
@@ -994,7 +1328,7 @@ fn worker(
                 offset,
                 page_size,
                 mode,
-            } => match &mut session {
+            } => match session {
                 Some(s) => {
                     // X9: the open result of this very statement, at this
                     // offset: continue it instead of running it again.
@@ -1039,7 +1373,7 @@ fn worker(
                     match result {
                         Ok(RunOutcome::Rows(page)) => {
                             if !continues {
-                                s.sync_tx(rt, Some(&sql), &mut extra);
+                                s.sync_tx(rt, Some(&sql), extra);
                             }
                             Response::Rows {
                                 id,
@@ -1048,7 +1382,7 @@ fn worker(
                             }
                         }
                         Ok(RunOutcome::Affected(count)) => {
-                            s.sync_tx(rt, Some(&sql), &mut extra);
+                            s.sync_tx(rt, Some(&sql), extra);
                             Response::Affected {
                                 id,
                                 count,
@@ -1056,8 +1390,8 @@ fn worker(
                             }
                         }
                         Err(e) => {
-                            s.rollback_after_error(rt, &mut extra);
-                            s.sync_tx(rt, None, &mut extra);
+                            s.rollback_after_error(rt, extra);
+                            s.sync_tx(rt, None, extra);
                             Response::Error {
                                 id: Some(id),
                                 message: describe(&e),
@@ -1077,7 +1411,7 @@ fn worker(
                 path,
                 fetch,
                 cancel,
-            } => match &mut session {
+            } => match session {
                 Some(s) => {
                     let progress = |rows: usize| {
                         // Progress is advisory: a gone receiver only means nobody watches.
@@ -1123,7 +1457,7 @@ fn worker(
                         Err(e) => {
                             // Only reached when the user's own transaction
                             // was open and the engine aborted it.
-                            s.rollback_after_error(rt, &mut extra);
+                            s.rollback_after_error(rt, extra);
                             Response::Error {
                                 id: Some(id),
                                 message: describe(&e),
@@ -1135,7 +1469,7 @@ fn worker(
                 }
                 None => not_connected(Some(id)),
             },
-            Request::LoadRoutines => match &mut session {
+            Request::LoadRoutines => match session {
                 Some(s) => match rt.block_on(s.driver.load_routines()) {
                     Ok(r) => Response::Routines(r),
                     Err(e) => {
@@ -1145,13 +1479,13 @@ fn worker(
                 },
                 None => Response::Routines(Vec::new()),
             },
-            Request::ListDatabases => Response::Databases(match &mut session {
+            Request::ListDatabases => Response::Databases(match session {
                 Some(s) => rt
                     .block_on(s.driver.list_databases())
                     .map_err(|e| describe(&e)),
                 None => Err("not connected".to_owned()),
             }),
-            Request::Import { id, job, cancel } => match &mut session {
+            Request::Import { id, job, cancel } => match session {
                 Some(s) => {
                     let progress = |rows: usize, total: usize| {
                         // Progress is advisory: a gone receiver only means nobody watches.
@@ -1184,7 +1518,7 @@ fn worker(
                 transactional,
             } => {
                 let total = statements.len();
-                let (done, failed) = match &mut session {
+                let (done, failed) = match session {
                     Some(s) if s.in_tx => (
                         0,
                         Some((
@@ -1209,7 +1543,7 @@ fn worker(
                 id,
                 statements,
                 commit,
-            } => match &mut session {
+            } => match session {
                 Some(s) => {
                     let n = statements.len();
                     let was_in_tx = s.in_tx;
@@ -1253,7 +1587,7 @@ fn worker(
                 }
                 None => not_connected(Some(id)),
             },
-            Request::SetReadOnly(on) => match &mut session {
+            Request::SetReadOnly(on) => match session {
                 Some(s) => match rt.block_on(s.driver.set_read_only(on)) {
                     Ok(()) => Response::Tx {
                         in_tx: s.in_tx,
@@ -1270,7 +1604,7 @@ fn worker(
                     note: String::new(),
                 },
             },
-            Request::Commit | Request::Rollback => match &mut session {
+            Request::Commit | Request::Rollback => match session {
                 Some(s) => {
                     let verb = if matches!(req, Request::Commit) {
                         "COMMIT"
@@ -1305,15 +1639,164 @@ fn worker(
                 }
                 None => not_connected(None),
             },
+        })
+    }
+}
+
+fn worker(
+    rx: Receiver<Request>,
+    tx: Sender<Response>,
+    cancel: Arc<Mutex<Option<Canceller>>>,
+    idle_ms: Arc<AtomicU64>,
+    idle_close_ms: Arc<AtomicU64>,
+    info: Arc<Mutex<HandleInfo>>,
+    repaint: impl Fn(),
+) {
+    let rt = crate::runtime();
+    let mut w = Worker {
+        tx,
+        cancel,
+        repaint,
+        session: None,
+        saved: None,
+        idle_closed: false,
+        read_only: None,
+        last_used: Instant::now(),
+        info,
+    };
+    let millis = |a: &AtomicU64| match a.load(Ordering::Relaxed) {
+        0 => None,
+        ms => Some(Duration::from_millis(ms)),
+    };
+
+    loop {
+        // X9 (2): an open result holds a snapshot (and locks) on the
+        // server; one nobody reads for `idle_ms` is closed. X15 (A2): a
+        // session nobody used for `idle_close_ms` is closed and opened
+        // again by the next request.
+        let cursor_idle = millis(&idle_ms);
+        let idle_close = millis(&idle_close_ms);
+        let req = match w.next_deadline(cursor_idle, idle_close) {
+            Some((wait, cursor)) => match rx.recv_timeout(wait) {
+                Ok(r) => r,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if !cursor {
+                        w.close_idle(idle_close.unwrap_or_default());
+                    } else if let Some(s) = w.session.as_mut()
+                        && let Some(end) = s.close_cursor(rt)
+                    {
+                        w.send(Response::CursorIdle {
+                            end,
+                            idle: cursor_idle.unwrap_or_default(),
+                        });
+                        (w.repaint)();
+                    }
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+            None => match rx.recv() {
+                Ok(r) => r,
+                Err(_) => break,
+            },
         };
-        if tx.send(response).is_err() {
+        // X9: a request that does not continue the open result closes it
+        // first (transaction-aware, see `Driver::close_cursor`).
+        let mut continuing = false;
+        if let Some(s) = &mut w.session {
+            continuing = match &req {
+                Request::Run {
+                    mode: RunMode::Stream,
+                    sql,
+                    params,
+                    offset,
+                    ..
+                } => s
+                    .cursor
+                    .as_ref()
+                    .is_some_and(|c| c.sql == *sql && c.params == *params && c.pos == *offset),
+                _ => false,
+            };
+            if !continuing
+                && s.cursor.is_some()
+                && let Some(end) = s.close_cursor(rt)
+            {
+                // The session handle may be dropped already (tab closed): nothing to tell.
+                let _ = w.tx.send(Response::CursorClosed(end));
+            }
+        }
+        let mut extra: Vec<Response> = Vec::new();
+        let needs_session = !matches!(
+            req,
+            Request::Connect(_) | Request::Disconnect | Request::CloseCursor
+        );
+        // X15 (A1, A2): open the session again first when it was closed
+        // for being idle or its connection is known to be gone.
+        if needs_session && !w.ensure_open(&mut extra) {
+            continuing = false;
+        }
+        if continuing && w.session.as_ref().is_some_and(|s| s.cursor.is_none()) {
+            continuing = false;
+        }
+        let was_in_tx = w.session.as_ref().is_some_and(|s| s.in_tx);
+        let retry = w
+            .session
+            .as_ref()
+            .and_then(|s| retry_copy(&req, s.driver.dialect()));
+        let set_read_only = match (&req, &w.session) {
+            (Request::SetReadOnly(on), Some(_)) => Some(*on),
+            _ => None,
+        };
+        let Some(mut response) = w.handle(req, &mut extra) else {
+            w.last_used = Instant::now();
+            (w.repaint)();
+            continue;
+        };
+        // X15 (A1): the connection died under this request.
+        if needs_session && w.session.as_ref().is_some_and(|s| s.lost.get()) {
+            if was_in_tx {
+                annotate(&mut response, LOST_IN_TX);
+                w.lost_in_tx(&mut extra);
+            } else {
+                match w.reconnect(false) {
+                    Ok(()) => match retry.filter(|_| !continuing) {
+                        Some(again) => {
+                            extra.clear();
+                            if let Some(r) = w.handle(again, &mut extra) {
+                                response = r;
+                            }
+                        }
+                        None if continuing => {
+                            annotate(
+                                &mut response,
+                                "the connection broke; DBreak reconnected, the open result is \
+                                 gone (Fetch more runs the statement again)",
+                            );
+                            extra.push(Response::CursorClosed(CursorEnd::Closed));
+                        }
+                        None => annotate(&mut response, LOST_NOT_RETRIED),
+                    },
+                    Err(e) => {
+                        annotate(&mut response, &format!("reconnect failed: {e}"));
+                        extra.push(Response::Disconnected);
+                    }
+                }
+            }
+        }
+        if let (Some(on), Response::Tx { .. }) = (set_read_only, &response) {
+            w.read_only = Some(on);
+        }
+        w.last_used = Instant::now();
+        if let Ok(mut g) = w.info.lock() {
+            g.last_used = Some(w.last_used);
+        }
+        if w.tx.send(response).is_err() {
             break;
         }
         for r in extra {
-            // The session handle may be dropped already (tab closed): nothing to tell.
-            let _ = tx.send(r);
+            w.send(r);
         }
-        repaint();
+        (w.repaint)();
     }
 }
 

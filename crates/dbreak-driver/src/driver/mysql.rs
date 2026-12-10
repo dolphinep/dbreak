@@ -214,7 +214,7 @@ fn options(info: &ConnectionInfo, host: &str, port: u16, tls: Option<SslOpts>) -
 }
 
 async fn open(opts: Opts) -> DbResult<Conn> {
-    match tokio::time::timeout(std::time::Duration::from_secs(10), Conn::new(opts)).await {
+    match tokio::time::timeout(Duration::from_secs(10), Conn::new(opts)).await {
         Ok(r) => Ok(r?),
         Err(_) => bail!("connection timed out after 10 s"),
     }

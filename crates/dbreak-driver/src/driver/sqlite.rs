@@ -214,7 +214,7 @@ fn open(target: &Target, read_only: bool) -> DbResult<Connection> {
             c
         }
     };
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.busy_timeout(Duration::from_secs(5))?;
     // Foreign keys are off by default in SQLite; DataGrip users expect the
     // same refusals they get from a server.
     conn.pragma_update(None, "foreign_keys", true)?;

@@ -102,6 +102,10 @@ impl Driver for PgDriver {
     fn dialect(&self) -> &'static dyn Dialect {
         &PG
     }
+    fn is_closed(&self) -> bool {
+        // The connection task has ended (the server closed the socket).
+        self.client.is_closed()
+    }
     fn load_schema(&mut self) -> DbFuture<'_, Vec<TableInfo>> {
         Box::pin(load_schema(&self.client))
     }
@@ -443,7 +447,7 @@ async fn login(
         .password(&info.password)
         .dbname(db)
         .application_name("dbreak")
-        .connect_timeout(std::time::Duration::from_secs(10));
+        .connect_timeout(Duration::from_secs(10));
     if info.read_only {
         config.options("-c default_transaction_read_only=on");
     }

@@ -89,6 +89,31 @@ long write-up of each phase with screenshots is in the git history of
   is dropped instead of re-caching the column (which kept it from being
   fetched after the reconnect).
 
+## X15 (10 Dec 2026)
+
+Connection hygiene: sessions come back by themselves, close when idle, and
+the status bar shows every open connection.
+
+- **Transparent reconnect (A1).** When a request fails because the
+  connection is gone (socket closed or reset, broken pipe, the server ended
+  the session: PostgreSQL `is_closed`, class 08 and 57P01–57P03; MySQL I/O
+  errors, `ConnectionClosed`, 2006 / 2013 / 1053 / 1927; a dropped SSH
+  tunnel), the session worker opens it again with the saved connection info
+  (the password command runs again, a write window is set again) and runs the
+  request once more when that is harmless: reads, schema / routine /
+  database listings, exports, the read-only switch. A write is never run
+  twice: the console says it may or may not have taken effect. When the
+  engine already knows the connection is gone (the server ended an idle
+  session), the worker reconnects before sending anything, so even a write
+  goes through. Inside a transaction nothing is retried: the error says
+  "connection lost; the transaction was rolled back by the server" and the
+  console shows Connect. Output logs "connection lost; reconnected to …";
+  the status bar says "reconnected" for 10 s. The classification is one
+  function (`driver::connection_lost`) with a unit test per engine; worker
+  tests run against a scripted fake PostgreSQL server (no database needed);
+  live tests `crates/dbreak-driver/tests/live_reconnect.rs` end their own
+  backend (`pg_terminate_backend`, MySQL `KILL CONNECTION`).
+
 ## X14 (9 Dec 2026)
 
 Placeholders that look like placeholders, and pickers instead of free text.

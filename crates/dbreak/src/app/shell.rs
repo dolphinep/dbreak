@@ -156,6 +156,9 @@ pub(super) struct RunBar {
     pub analyze_in_row: bool,
 }
 
+/// X15: how long the status bar says "reconnected" after a reconnect.
+const RECONNECT_NOTE: std::time::Duration = std::time::Duration::from_secs(10);
+
 impl RunBar {
     pub const FULL: Self = Self {
         labels: true,
@@ -1438,6 +1441,24 @@ impl DBreakApp {
                         ui.label(small(t, c));
                     } else {
                         name.on_hover_text(t);
+                    }
+                    // X15 (A1, A2): the console's own session: closed
+                    // while idle, or just reconnected by itself.
+                    let link = self.consoles[self.active].db.info();
+                    if st.connected.is_some() && link.link == db::Link::Idle {
+                        w::hollow_dot(ui, p.success);
+                        ui.label(small("idle".into(), p.text_faint)).on_hover_text(
+                            "the connection was closed after sitting unused; \
+                             the next statement opens it again",
+                        );
+                    } else if link
+                        .reconnected_at
+                        .is_some_and(|t| t.elapsed() < RECONNECT_NOTE)
+                    {
+                        w::dot(ui, p.yolk);
+                        ui.label(small("reconnected".into(), p.yolk_text))
+                            .on_hover_text("the connection was lost and opened again (see Output)");
+                        ui.ctx().request_repaint_after(RECONNECT_NOTE);
                     }
                     // X9 (3): which SSH client carries the session.
                     if let Some(ssh) = st.ds.ssh.as_ref().filter(|_| st.ds.kind.networked()) {

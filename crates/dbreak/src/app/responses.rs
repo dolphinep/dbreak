@@ -58,6 +58,31 @@ impl DBreakApp {
                 self.consoles[ci].connected = false;
                 self.consoles[ci].in_tx = false;
             }
+            // X15 (A1, A2): the worker opened the session again by itself.
+            Response::Reconnected { took, after_idle } => {
+                let to = self
+                    .console_source(ci)
+                    .map(|si| self.sources[si].ds.name.clone())
+                    .unwrap_or_else(|| self.consoles[ci].db.info().target);
+                let how = if after_idle {
+                    "reopened the idle connection to"
+                } else {
+                    "connection lost; reconnected to"
+                };
+                self.log(
+                    format!("{name}: {how} {to} in {} ms", took.as_millis()),
+                    false,
+                );
+            }
+            Response::IdleClosed { idle } => {
+                self.log(
+                    format!(
+                        "{name}: connection closed after {} unused; the next statement opens it again",
+                        span_text(idle)
+                    ),
+                    false,
+                );
+            }
             Response::Schema(_) => {}
             Response::Rows {
                 id,
@@ -235,12 +260,7 @@ impl DBreakApp {
                 for t in &mut self.consoles[ci].tabs {
                     t.cursor_open = false;
                 }
-                let mins = idle.as_secs() / 60;
-                let after = if mins > 0 {
-                    format!("{mins} min")
-                } else {
-                    format!("{} s", idle.as_secs())
-                };
+                let after = span_text(idle);
                 self.log(
                     format!(
                         "{name}: open result closed after {after} unread ({}); Fetch more runs the statement again",
@@ -374,5 +394,15 @@ impl DBreakApp {
                 }
             }
         }
+    }
+}
+
+/// X15: "30 min", "45 s" for Output lines about idle timers.
+pub(super) fn span_text(d: std::time::Duration) -> String {
+    let mins = d.as_secs() / 60;
+    if mins > 0 {
+        format!("{mins} min")
+    } else {
+        format!("{} s", d.as_secs())
     }
 }

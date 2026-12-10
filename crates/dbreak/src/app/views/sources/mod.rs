@@ -1176,6 +1176,24 @@ impl DBreakApp {
                         }
                         self.log(format!("{name}: connect failed: {e}"), true);
                     }
+                    // X15 (A1, A2): the explorer session opened again by itself.
+                    Response::Reconnected { took, after_idle } => {
+                        let how = if after_idle {
+                            "reopened the idle explorer connection"
+                        } else {
+                            "connection lost; reconnected"
+                        };
+                        self.log(format!("{name}: {how} in {} ms", took.as_millis()), false);
+                    }
+                    Response::IdleClosed { idle } => {
+                        self.log(
+                            format!(
+                                "{name}: explorer connection closed after {} unused",
+                                responses::span_text(idle)
+                            ),
+                            false,
+                        );
+                    }
                     Response::Disconnected => {
                         let s = &mut self.sources[si];
                         s.connected = None;
@@ -2603,6 +2621,10 @@ impl DBreakApp {
             }
             if s.connecting {
                 ui.add(egui::Spinner::new().size(11.0));
+            } else if s.connected.is_some() && s.db.info().link == db::Link::Idle {
+                // X15 (A2): closed while idle, opens on the next request.
+                w::hollow_dot(ui, p.success)
+                    .on_hover_text("idle: the connection is closed until it is used");
             } else if s.connected.is_some() {
                 w::dot(ui, p.success);
             } else if s.failed.is_some() {
