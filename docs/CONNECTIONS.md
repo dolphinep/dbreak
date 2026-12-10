@@ -46,7 +46,14 @@ connection, not counted here.
   - a session running a request or holding an open result (a streamed
     result that is still being read; see the next point),
   - an in-memory database (SQLite `:memory:`, DuckDB data-file views),
-    which would lose its data.
+    which would lose its data,
+  - a session that has run a statement leaving **session state** behind:
+    `SET` (search path, role, variables, MySQL `set autocommit = 0`; not
+    `SET LOCAL` / `SET TRANSACTION`), MySQL `USE`, a temporary table / view
+    / trigger, a named `PREPARE`, `DECLARE … WITH HOLD`, `LISTEN`, SQLite
+    `ATTACH` or a `PRAGMA` that sets something (`sql::session_state`). A
+    new connection would not have it. The session stays open until
+    Disconnect.
 - **Open result** (Settings → Editor → "Close open result", default 5
   minutes): a streamed result nobody reads for that long is closed; the rows
   already fetched stay in the grid (`docs/SAFETY.md`, section 2).
@@ -78,20 +85,40 @@ What the worker does next:
    info (a password command runs again; read-only mode is applied again)
    and logs "connection lost; reconnected to … in N ms" in Output; the
    status bar says "reconnected" for 10 seconds.
-2. It runs the request **once more only when that is harmless**: a read
-   (the statement classifier says read), schema, routine and database
-   listings, exports, the read-only switch. A write that failed mid-flight
-   is **never** run twice: the console shows the error with "the
-   connection broke while this ran; DBreak reconnected but did not run it
-   again (it may or may not have taken effect: check before running it
-   again)". A retry is attempted once; a second failure is shown as it is.
+2. It runs the request **once more only when that is harmless**
+   (`sql::retry_safe`): one plain `SELECT`, `VALUES`, `TABLE`, `SHOW`,
+   `EXPLAIN` (not `EXPLAIN ANALYZE` of a write), `DESCRIBE` or `WITH …
+   SELECT` that locks nothing and calls no function except `count`, `sum`,
+   `avg`, `min`, `max`, `coalesce`, `lower`, `upper`, `length` and `now`
+   (`RETRY_SAFE_FUNCTIONS`; a schema-qualified or quoted call never
+   counts, nor `:=`). Never transaction control, `SET`, `NOTIFY` / `LISTEN`,
+   `DECLARE` / `FETCH`, `nextval` / `setval`, `pg_*` functions or any other
+   function, which may have side effects. Schema, routine and database
+   listings, exports of such a read and the read-only switch are retried
+   too. Anything else that failed mid-flight is **never** run twice: the
+   console shows the error with "the connection broke while this ran;
+   DBreak reconnected but did not run it again (it may or may not have
+   taken effect: check before running it again)". A retry is attempted
+   once; a second failure is shown as it is.
+   If the old session had **session state** (see "Idle close" above), the
+   new one does not: Output says in red, with a toast, "Reconnected —
+   session state (SET / temp tables) was lost, run them again"
+   (`Response::Reconnected { state_lost: true }`).
 3. When the engine already knows before sending that its connection is gone
    (PostgreSQL: the server ended an idle session), the worker reconnects
    first, so even a write goes through normally.
 4. **Transaction open:** nothing is retried and nothing reconnects by
    itself. The error says "connection lost; the transaction was rolled back
    by the server" and the console shows Connect: the work of that
-   transaction is gone and must be redone on purpose.
+   transaction is gone and must be redone on purpose. When the connection
+   broke **under a commit** (the Commit button, a typed `COMMIT` / `END` /
+   `PREPARE TRANSACTION`, a committing grid submit, MySQL DDL or
+   `set autocommit = 1`, which commit implicitly) the server may have
+   committed before it went away, so the error says instead "connection
+   lost while committing — the commit may or may not have been applied;
+   check before redoing the work". MySQL `set autocommit = 0` counts as an
+   open transaction from then on (the next statement after a COMMIT opens
+   one again), until `set autocommit = 1`.
 5. A streamed result whose connection broke is closed (rows already fetched
    stay); the next statement reconnects.
 
@@ -113,9 +140,14 @@ The Assistant / MCP limits (10 minutes, 8 sessions) are fixed.
 
 - `crates/dbreak-driver/src/driver/lost.rs`: the classification per engine,
   and worker tests against a scripted fake PostgreSQL server (read retried,
-  write not retried, reconnect before a write, transaction lost).
+  write not retried, reconnect before a write, transaction lost, commit
+  outcome unknown, `nextval` not retried, session state reported lost and
+  never idle-closed); `retry_copy` per request.
+- `crates/dbreak-core/src/sql.rs`: tables of SQL → `retry_safe`,
+  `session_state`, `autocommit_set`.
 - `crates/dbreak-driver/tests/idle_close.rs`: idle close and reopen on
-  SQLite files, never with an open transaction or in memory.
+  SQLite files, never with an open transaction, in memory, or after
+  `create temp table`.
 - `crates/dbreak-driver/tests/live_reconnect.rs` (`#[ignore]`, demo Docker
   databases): ends its own backend with `pg_terminate_backend` / MySQL
   `KILL CONNECTION` and checks the reconnect.

@@ -321,14 +321,17 @@ type; `ComboText.popup` opens it from code) and `w::ordered_pick` (numbered chip
 `add_index_cols` (`DIndex.method`, optional in `.design.json`, `using` in `ddl_gen::index_sql_using`). Demo
 `structure-pickers` (→ `x14-structure-pickers.png`, nothing added or applied).
 **X15 connections (`docs/CONNECTIONS.md`):** `driver::connection_lost` (one classifier, tests per engine) +
-the worker's `Watched` driver wrapper: reconnect with the saved info, retry once only via `retry_copy` (reads,
-listings, exports; never a write that broke mid-flight), in a transaction `LOST_IN_TX` + Disconnected;
-`Response::Reconnected` / `IdleClosed`; `DbHandle::info()` → `HandleInfo` (link Open / Idle / Closed, last use,
+the worker's `Watched` driver wrapper: reconnect with the saved info, retry once only via `retry_copy` (plain reads
+by `sql::retry_safe` — no tx control / `SET` / `NOTIFY` / functions outside `RETRY_SAFE_FUNCTIONS` —, listings,
+exports; never a write that broke mid-flight), in a transaction `LOST_IN_TX` (under a commit
+`LOST_COMMIT_UNKNOWN`) + Disconnected; `Session.session_state` (`sql::session_state`: SET / USE / temp tables …)
+= never idle-closed and `Response::Reconnected { state_lost }` → red Output + toast `STATE_LOST`; MySQL
+`set autocommit = 0` = in a transaction (`Session.autocommit_off`); `Response::Reconnected` / `IdleClosed`; `DbHandle::info()` → `HandleInfo` (link Open / Idle / Closed, last use,
 last SQL). settings.json `connections.idle_close_min` (default 30, 0 = never); in-memory databases are never
 idle-closed. Assistant / MCP pools: `Db::close_idle` every 30 s (`mcp::sweep_idle_sessions` from the frame,
 `server::spawn_idle_sweeper` headless), `open_sessions` / `close_session` for the popup. Status bar
 "N connections" + popup `app/views/connections.rs`. The fake PostgreSQL server for worker tests is
-`driver/fakepg.rs`. Demo `connections` (→ `x15-connections.png`, read-only; consoles after the first get a 2 s
+`driver/fakepg.rs` (feature `fake-pg`, enabled only by the app's dev-dependency for its reconnect tests). Demo `connections` (→ `x15-connections.png`, read-only; consoles after the first get a 2 s
 idle limit in that demo only).
 **X15 tabs (`app/views/tabs.rs`):** `TabsUi` (pins / colours per `Tab`, queued `TabOp`s, last tab rects, the
 Rename / Save as `NameDlg`). Menu clicks and commands only queue a `TabOp`; `sync_dock` → `apply_tab_ops` applies it,

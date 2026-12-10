@@ -33,6 +33,9 @@ sqlite = ["dep:rusqlite"]
 ssh = ["dep:russh"]
 # X9 (3): DuckDB (a .duckdb file, in-memory, or data files opened as tables).
 duckdb = ["dep:duckdb"]
+# X15 review: the scripted fake PostgreSQL server (`driver::fakepg`) for the
+# app's tests; never in a build that ships.
+fake-pg = ["postgres"]
 
 [lints]
 workspace = true

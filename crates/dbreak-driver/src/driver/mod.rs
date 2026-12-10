@@ -28,9 +28,10 @@ pub mod mysql;
 #[cfg(feature = "postgres")]
 pub mod postgres;
 pub use lost::connection_lost;
-/// X15 (tests): a scripted fake PostgreSQL server.
-#[cfg(all(test, feature = "postgres"))]
-mod fakepg;
+/// X15 (tests): a scripted fake PostgreSQL server (also for the app's tests,
+/// feature `fake-pg`).
+#[cfg(all(any(test, feature = "fake-pg"), feature = "postgres"))]
+pub mod fakepg;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 
@@ -703,10 +704,14 @@ pub enum Response {
     },
     /// X15 (A1, A2): the session was opened again with the saved connection
     /// info, in `took`: after its connection was lost (`after_idle ==
-    /// false`) or after it was closed for being idle.
+    /// false`) or after it was closed for being idle. X15 review R1:
+    /// `state_lost` = the old session had run a statement that leaves
+    /// session state (`SET`, `USE`, temp tables, … see
+    /// `sql::session_state`), which the new one does not have.
     Reconnected {
         took: Duration,
         after_idle: bool,
+        state_lost: bool,
     },
     /// X15 (A2): the session sat unused for `idle` and was closed; the
     /// next request opens it again ([`Response::Reconnected`]).
@@ -922,6 +927,13 @@ struct Session {
     in_tx: bool,
     /// X9: the statement whose result the driver holds open (stream cut).
     cursor: Option<OpenCursor>,
+    /// X15 review R1: a statement that leaves session state (`SET`, `USE`,
+    /// temp tables, …) ran here: never idle-closed, and a reconnect says
+    /// the state is lost.
+    session_state: bool,
+    /// X15 review R1: MySQL `set autocommit = 0` is in effect: every
+    /// statement runs in a transaction until COMMIT / ROLLBACK.
+    autocommit_off: bool,
 }
 
 /// X9: what a `Stream` request must match to continue the open result.
@@ -958,11 +970,22 @@ impl Session {
         extra: &mut Vec<Response>,
     ) {
         let d = self.driver.dialect();
+        if let Some(on) = sql.and_then(crate::sql::autocommit_set) {
+            self.autocommit_off = !on;
+        }
+        if sql.is_some_and(crate::sql::session_state) {
+            self.session_state = true;
+        }
         let mut now = sql.and_then(|s| crate::sql::tx_effect(s, !d.transactional_ddl()));
         if !self.driver.has_cursor()
             && let Ok(Some(engine)) = rt.block_on(self.driver.in_transaction())
         {
             now = Some(engine);
+        }
+        // X15 review R1: with autocommit off the next statement opens a
+        // transaction again (after a COMMIT / ROLLBACK).
+        if self.autocommit_off && now.is_none() {
+            now = Some(true);
         }
         if let Some(v) = now
             && v != self.in_tx
@@ -1000,6 +1023,17 @@ impl Session {
 /// lost inside the user's transaction.
 pub const LOST_IN_TX: &str = "connection lost; the transaction was rolled back by the server";
 
+/// X15 review R2: the note when the connection broke under a statement that
+/// ends the transaction (COMMIT, `Request::Commit`, a committing submit,
+/// MySQL DDL): the server may have committed before it went away.
+pub const LOST_COMMIT_UNKNOWN: &str = "connection lost while committing — the commit may or may \
+     not have been applied; check before redoing the work";
+
+/// X15 review R1: the Output / toast line after a reconnect of a session
+/// that had session state.
+pub const STATE_LOST: &str =
+    "Reconnected — session state (SET / temp tables) was lost, run them again";
+
 /// X15 (A1): the note added when the connection broke under a write that
 /// was not run again.
 pub const LOST_NOT_RETRIED: &str = "the connection broke while this ran; DBreak reconnected but did \
@@ -1012,10 +1046,12 @@ fn idle_closable(info: &ConnectionInfo) -> bool {
 }
 
 /// X15 (A1): a copy of `req` to run again after a reconnect, when running
-/// it twice is harmless: reads (by the dialect's classifier), schema /
-/// routine / database listings, exports and the read-only switch. Writes
-/// and transaction control are never repeated.
+/// it twice is harmless: plain reads ([`crate::sql::retry_safe`], X15
+/// review R3: no transaction control, `SET`, `NOTIFY` or function with side
+/// effects), schema / routine / database listings, exports of such reads
+/// and the read-only switch. Writes are never repeated.
 fn retry_copy(req: &Request, dialect: &dyn Dialect) -> Option<Request> {
+    let safe = |sql: &str| dialect.is_read(sql) && crate::sql::retry_safe(sql);
     Some(match req {
         Request::Run {
             id,
@@ -1024,7 +1060,7 @@ fn retry_copy(req: &Request, dialect: &dyn Dialect) -> Option<Request> {
             offset,
             page_size,
             mode,
-        } if dialect.is_read(sql) => Request::Run {
+        } if safe(sql) => Request::Run {
             id: *id,
             sql: sql.clone(),
             params: params.clone(),
@@ -1044,7 +1080,7 @@ fn retry_copy(req: &Request, dialect: &dyn Dialect) -> Option<Request> {
             path,
             fetch,
             cancel,
-        } if dialect.is_read(sql) => Request::Export {
+        } if safe(sql) => Request::Export {
             id: *id,
             sql: sql.clone(),
             format: format.clone(),
@@ -1055,6 +1091,23 @@ fn retry_copy(req: &Request, dialect: &dyn Dialect) -> Option<Request> {
         },
         _ => return None,
     })
+}
+
+/// X15 review R2: does `req` end the user's transaction in a way that may
+/// commit it: `Request::Commit`, a committing submit, or a console
+/// statement that commits (`COMMIT`, `END`, `PREPARE TRANSACTION`, MySQL
+/// DDL or `set autocommit = 1`), not ROLLBACK / ABORT.
+fn ends_tx(req: &Request, dialect: &dyn Dialect) -> bool {
+    match req {
+        Request::Commit => true,
+        Request::Submit { commit, .. } => *commit,
+        Request::Run { sql, .. } => {
+            let first = crate::sql::words(sql).into_iter().next();
+            crate::sql::tx_effect(sql, !dialect.transactional_ddl()) == Some(false)
+                && !matches!(first.as_deref(), Some("rollback" | "abort"))
+        }
+        _ => false,
+    }
 }
 
 /// X15 (A1): add `note` to the error a response carries (no-op for a
@@ -1148,6 +1201,8 @@ impl<R: Fn()> Worker<R> {
                 lost: flag,
                 in_tx: false,
                 cursor: None,
+                session_state: false,
+                autocommit_off: false,
             },
             label,
         ))
@@ -1161,6 +1216,7 @@ impl<R: Fn()> Worker<R> {
             return Err("not connected".into());
         };
         let started = Instant::now();
+        let state_lost = self.session.as_ref().is_some_and(|s| s.session_state);
         self.session = None;
         self.set_cancel(None);
         match Self::open(&info) {
@@ -1183,6 +1239,7 @@ impl<R: Fn()> Worker<R> {
                 self.send(Response::Reconnected {
                     took: started.elapsed(),
                     after_idle,
+                    state_lost,
                 });
                 Ok(())
             }
@@ -1204,13 +1261,15 @@ impl<R: Fn()> Worker<R> {
     }
 
     /// X15 (A1): the connection died inside the user's transaction: the
-    /// server rolled it back; nothing is retried and the UI shows Connect.
-    fn lost_in_tx(&mut self, extra: &mut Vec<Response>) {
+    /// server rolled it back (`note` = [`LOST_IN_TX`]) or, under a commit,
+    /// may have committed it ([`LOST_COMMIT_UNKNOWN`]); nothing is retried
+    /// and the UI shows Connect.
+    fn lost_in_tx(&mut self, extra: &mut Vec<Response>, note: &str) {
         self.forget();
         extra.retain(|r| !matches!(r, Response::Tx { .. }));
         extra.push(Response::Tx {
             in_tx: false,
-            note: LOST_IN_TX.into(),
+            note: note.into(),
         });
         extra.push(Response::Disconnected);
     }
@@ -1247,7 +1306,7 @@ impl<R: Fn()> Worker<R> {
                 elapsed_ms: 0,
                 statement: None,
             });
-            self.lost_in_tx(extra);
+            self.lost_in_tx(extra, LOST_IN_TX);
             return false;
         }
         match self.reconnect(false) {
@@ -1275,7 +1334,9 @@ impl<R: Fn()> Worker<R> {
             // once nothing is open.
             return cursor_idle.map(|d| (d.saturating_sub(since), true));
         }
-        if s.in_tx || !self.saved.as_ref().is_some_and(idle_closable) {
+        // X15 review R1: closing would lose what `SET` / `USE` / temp
+        // tables left in the session.
+        if s.in_tx || s.session_state || !self.saved.as_ref().is_some_and(idle_closable) {
             return None;
         }
         idle_close.map(|d| (d.saturating_sub(since), false))
@@ -1758,6 +1819,12 @@ fn worker(
             continuing = false;
         }
         let was_in_tx = w.session.as_ref().is_some_and(|s| s.in_tx);
+        // X15 review R2: a request that ends the transaction; if the
+        // connection breaks under it the outcome is unknown.
+        let commits = w
+            .session
+            .as_ref()
+            .is_some_and(|s| ends_tx(&req, s.driver.dialect()));
         let retry = w
             .session
             .as_ref()
@@ -1774,8 +1841,13 @@ fn worker(
         // X15 (A1): the connection died under this request.
         if needs_session && w.session.as_ref().is_some_and(|s| s.lost.get()) {
             if was_in_tx {
-                annotate(&mut response, LOST_IN_TX);
-                w.lost_in_tx(&mut extra);
+                let note = if commits {
+                    LOST_COMMIT_UNKNOWN
+                } else {
+                    LOST_IN_TX
+                };
+                annotate(&mut response, note);
+                w.lost_in_tx(&mut extra, note);
             } else {
                 match w.reconnect(false) {
                     Ok(()) => match retry.filter(|_| !continuing) {

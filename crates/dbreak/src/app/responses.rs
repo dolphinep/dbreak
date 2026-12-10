@@ -59,7 +59,11 @@ impl DBreakApp {
                 self.consoles[ci].in_tx = false;
             }
             // X15 (A1, A2): the worker opened the session again by itself.
-            Response::Reconnected { took, after_idle } => {
+            Response::Reconnected {
+                took,
+                after_idle,
+                state_lost,
+            } => {
                 let to = self
                     .console_source(ci)
                     .map(|si| self.sources[si].ds.name.clone())
@@ -73,6 +77,16 @@ impl DBreakApp {
                     format!("{name}: {how} {to} in {} ms", took.as_millis()),
                     false,
                 );
+                // X15 review R1: SET / USE / temp tables are gone with the
+                // old session; say so in red and in a toast.
+                if state_lost {
+                    self.log_entry(
+                        format!("{name}: {}", dbreak_driver::STATE_LOST),
+                        true,
+                        false,
+                    );
+                    self.notify(ToastKind::Error, dbreak_driver::STATE_LOST);
+                }
             }
             Response::IdleClosed { idle } => {
                 self.log(
@@ -487,5 +501,74 @@ mod tests {
             "console: reopened the idle connection to idle-db in",
         );
         assert_eq!(app.consoles[0].db.info().link, db::Link::Open);
+    }
+
+    /// X15 review R1, through real eframe frames: a console that ran `SET`
+    /// loses its connection; the worker reconnects and the app says in red
+    /// and in a toast that the session state is gone.
+    #[test]
+    fn a_reconnect_that_lost_session_state_says_so_in_red_and_in_a_toast() {
+        use dbreak_driver::fakepg::{Reply, serve};
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let port = dbreak_driver::runtime().block_on(serve(vec![
+            vec![Reply::Done("SET"), Reply::Terminate],
+            vec![Reply::Rows(vec!["7"])],
+        ]));
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1400.0, 800.0))
+            .with_accessibility_check(false)
+            .build_eframe(|cc| DBreakApp::new_with(&cc.egui_ctx, "test".into(), true, false));
+        let step_until =
+            |h: &mut Harness<'_, DBreakApp>, what: &str, ok: &dyn Fn(&DBreakApp) -> bool| {
+                for _ in 0..500 {
+                    h.step();
+                    if ok(h.state()) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let lines: Vec<&str> = h.state().log.iter().map(|l| l.text.as_str()).collect();
+                panic!("{what}: {lines:#?}");
+            };
+        h.state().consoles[0]
+            .db
+            .send(Request::Connect(ConnectionInfo {
+                engine: db::Engine::Postgres,
+                host: "127.0.0.1".into(),
+                port,
+                user: "t".into(),
+                database: "t".into(),
+                ssl: wsp::SslMode::Disable,
+                ..Default::default()
+            }));
+        step_until(&mut h, "connected", &|a| a.consoles[0].connected);
+        let run = |h: &Harness<'_, DBreakApp>, id: u64, sql: &str| {
+            h.state().consoles[0].db.send(Request::Run {
+                id,
+                sql: sql.into(),
+                params: Vec::new(),
+                offset: 0,
+                page_size: 10,
+                mode: RunMode::Console,
+            });
+        };
+        // The worker answers in order: the SET runs, then the select
+        // finds the connection gone.
+        run(&h, 9_001, "set search_path = shop");
+        run(&h, 9_002, "select 7");
+        step_until(&mut h, "the warning", &|a| {
+            a.log
+                .iter()
+                .any(|l| l.is_error && l.text.contains(dbreak_driver::STATE_LOST))
+        });
+        h.run_steps(2);
+        h.get_by_label_contains("session state (SET / temp tables) was lost");
+        assert!(
+            h.state()
+                .log
+                .iter()
+                .any(|l| !l.is_error && l.text.contains("connection lost; reconnected to"))
+        );
     }
 }

@@ -329,8 +329,8 @@ mod tests {
     mod worker {
         use super::super::super::fakepg::{Reply, Seen, serve_seen};
         use super::super::super::{
-            ConnectionInfo, DbHandle, Engine, LOST_IN_TX, LOST_NOT_RETRIED, Request, Response,
-            RunMode,
+            ConnectionInfo, DbHandle, Engine, LOST_COMMIT_UNKNOWN, LOST_IN_TX, LOST_NOT_RETRIED,
+            Request, Response, RunMode,
         };
         use crate::workspace::SslMode;
         use std::sync::Arc;
@@ -489,5 +489,161 @@ mod tests {
             }
             assert_eq!(seen.sessions.load(Ordering::SeqCst), 1);
         }
+
+        /// X15 review R1: a `SET` is gone after a reconnect; the worker says so.
+        #[test]
+        fn a_reconnect_after_set_reports_the_lost_session_state() {
+            let (h, seen) = start(vec![
+                vec![Reply::Done("SET"), Reply::Terminate],
+                vec![Reply::Rows(vec!["7"])],
+            ]);
+            run(&h, 1, "set search_path = shop");
+            assert!(
+                matches!(until(&h, 1).last(), Some(Response::Affected { .. })),
+                "the SET ran"
+            );
+            run(&h, 2, "select 7");
+            let rs = until(&h, 2);
+            let lost: Vec<bool> = rs
+                .iter()
+                .filter_map(|r| match r {
+                    Response::Reconnected { state_lost, .. } => Some(*state_lost),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(lost, [true], "{rs:?}");
+            assert!(matches!(rs.last(), Some(Response::Rows { .. })), "{rs:?}");
+            assert_eq!(seen.sessions.load(Ordering::SeqCst), 2);
+            // The new session has no state of its own yet: the next loss
+            // reports nothing lost.
+        }
+
+        /// X15 review R1: a plain session reconnects without the warning.
+        #[test]
+        fn a_reconnect_without_session_state_loses_nothing() {
+            let (h, _seen) = start(vec![vec![Reply::Terminate], vec![Reply::Rows(vec!["7"])]]);
+            run(&h, 1, "select 7");
+            let rs = until(&h, 1);
+            assert!(
+                rs.iter().any(|r| matches!(
+                    r,
+                    Response::Reconnected {
+                        state_lost: false,
+                        ..
+                    }
+                )),
+                "{rs:?}"
+            );
+        }
+
+        /// X15 review R1: a session that ran `SET` is never idle-closed.
+        #[test]
+        fn a_session_with_session_state_is_never_idle_closed() {
+            let (h, seen) = start(vec![vec![Reply::Done("SET")]]);
+            h.set_idle_close(Some(Duration::from_millis(100)));
+            run(&h, 1, "set role reporting");
+            until(&h, 1);
+            // Longer than the worker's 2 s timer poll.
+            assert!(
+                h.recv_timeout(Duration::from_millis(2600)).is_none(),
+                "closed although SET state would be lost"
+            );
+            assert_eq!(h.info().link, crate::Link::Open);
+            assert_eq!(seen.sessions.load(Ordering::SeqCst), 1);
+        }
+
+        /// X15 review R2: lost under a typed COMMIT: the outcome is unknown.
+        #[test]
+        fn a_connection_lost_under_a_typed_commit_says_the_outcome_is_unknown() {
+            let (h, _seen) = start(vec![vec![Reply::Done("BEGIN"), Reply::Terminate]]);
+            run(&h, 1, "begin");
+            until(&h, 1);
+            assert!(matches!(next(&h), Response::Tx { in_tx: true, .. }));
+            run(&h, 2, "commit");
+            let rs = until(&h, 2);
+            match rs.last() {
+                Some(Response::Error { message, .. }) => {
+                    assert!(message.contains(LOST_COMMIT_UNKNOWN), "{message}");
+                    assert!(!message.contains(LOST_IN_TX), "{message}");
+                }
+                other => panic!("{other:?}"),
+            }
+            match next(&h) {
+                Response::Tx { in_tx: false, note } => assert_eq!(note, LOST_COMMIT_UNKNOWN),
+                other => panic!("{other:?}"),
+            }
+            assert!(matches!(next(&h), Response::Disconnected));
+        }
+
+        /// X15 review R2: the same for the toolbar's Commit.
+        #[test]
+        fn a_connection_lost_under_the_commit_button_says_the_outcome_is_unknown() {
+            let (h, _seen) = start(vec![vec![Reply::Done("BEGIN"), Reply::Terminate]]);
+            run(&h, 1, "begin");
+            until(&h, 1);
+            assert!(matches!(next(&h), Response::Tx { in_tx: true, .. }));
+            h.send(Request::Commit);
+            match next(&h) {
+                Response::Error {
+                    id: None, message, ..
+                } => {
+                    assert!(message.contains(LOST_COMMIT_UNKNOWN), "{message}");
+                }
+                other => panic!("{other:?}"),
+            }
+            match next(&h) {
+                Response::Tx { in_tx: false, note } => assert_eq!(note, LOST_COMMIT_UNKNOWN),
+                other => panic!("{other:?}"),
+            }
+            assert!(matches!(next(&h), Response::Disconnected));
+        }
+
+        /// X15 review R3: a read that calls a function with side effects is
+        /// not run a second time.
+        #[test]
+        fn a_read_calling_nextval_is_not_run_again() {
+            let (h, seen) = start(vec![vec![Reply::Terminate], vec![]]);
+            run(&h, 1, "select nextval('menu_id_seq')");
+            let rs = until(&h, 1);
+            assert_eq!(reconnects(&rs), 1, "{rs:?}");
+            match rs.last() {
+                Some(Response::Error { message, .. }) => {
+                    assert!(message.contains(LOST_NOT_RETRIED), "{message}");
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(seen.queries.lock().expect("lock").is_empty());
+        }
+    }
+
+    /// X15 review R3: which requests the worker runs again after a reconnect.
+    #[test]
+    fn retry_copy_follows_retry_safe() {
+        use super::super::{Request, RunMode, retry_copy};
+        let d = super::super::dialect(crate::Engine::Postgres);
+        let run = |sql: &str| Request::Run {
+            id: 1,
+            sql: sql.into(),
+            params: Vec::new(),
+            offset: 0,
+            page_size: 10,
+            mode: RunMode::Console,
+        };
+        for (sql, again) in [
+            ("select * from menu", true),
+            ("select count(*) from menu", true),
+            ("select nextval('s')", false),
+            ("set search_path = x", false),
+            ("notify jobs", false),
+            ("begin", false),
+            ("commit", false),
+            ("fetch 10 from c", false),
+            ("update menu set x = 1", false),
+        ] {
+            assert_eq!(retry_copy(&run(sql), d).is_some(), again, "{sql}");
+        }
+        assert!(retry_copy(&Request::LoadSchema, d).is_some());
+        assert!(retry_copy(&Request::ListDatabases, d).is_some());
+        assert!(retry_copy(&Request::Commit, d).is_none());
     }
 }

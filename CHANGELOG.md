@@ -267,6 +267,31 @@ with a file of your own as an option.
   `settings-fonts` → `docs/screenshots/x15-settings-fonts.png` (UI Geist,
   editor JetBrains Mono, the editor font list open).
 
+### X15 review fixes (R1–R17)
+
+- **Session state survives (R1).** A console that has run `SET` (search
+  path, role, variables, MySQL `autocommit`), `USE`, a temporary table,
+  a named `PREPARE`, `DECLARE … WITH HOLD`, `LISTEN`, SQLite `ATTACH` or
+  a setting `PRAGMA` is never idle-closed (closing it would drop that
+  state). If such a session reconnects after a lost connection, Output
+  says in red, with a toast, "Reconnected — session state (SET / temp
+  tables) was lost, run them again" (`Response::Reconnected` gains
+  `state_lost`). MySQL `set autocommit = 0` now counts as an open
+  transaction. Tests: worker against the fake PostgreSQL server (`SET` →
+  lost → warning; `SET ROLE` → never idle-closed) and SQLite
+  (`create temp table scratch` → never idle-closed, the table still there).
+- **Commit outcome unknown (R2).** A connection lost under the Commit
+  button, a typed `COMMIT` / `END`, a committing submit or MySQL DDL now
+  says "connection lost while committing — the commit may or may not have
+  been applied; check before redoing the work" instead of "rolled back".
+  Worker tests for the typed and the button commit.
+- **Stricter retry (R3).** After a reconnect only plain reads run again
+  (`sql::retry_safe`): no transaction control, `SET`, `NOTIFY`, `FETCH`,
+  locking reads, `nextval` / `setval`, `pg_*` or any function outside a
+  small list of aggregates and pure helpers. Tests: a table of SQL →
+  retryable, `retry_copy` per request, a worker test that `nextval` is not
+  sent again.
+
 ## X14 (9 Dec 2026)
 
 Placeholders that look like placeholders, and pickers instead of free text.

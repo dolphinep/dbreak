@@ -72,7 +72,9 @@ bytes.workspace = true
 regex.workspace = true
 
 [dev-dependencies]
-egui_kittest.workspace = true
+egui_kittest = { workspace = true, features = ["eframe"] }
+# X15 review: the fake PostgreSQL server for reconnect tests.
+dbreak-driver = { workspace = true, features = ["fake-pg"] }
 
 [lints]
 workspace = true

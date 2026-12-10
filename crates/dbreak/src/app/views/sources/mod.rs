@@ -1187,13 +1187,20 @@ impl DBreakApp {
                         self.log(format!("{name}: connect failed: {e}"), true);
                     }
                     // X15 (A1, A2): the explorer session opened again by itself.
-                    Response::Reconnected { took, after_idle } => {
+                    Response::Reconnected {
+                        took,
+                        after_idle,
+                        state_lost,
+                    } => {
                         let how = if after_idle {
                             "reopened the idle explorer connection"
                         } else {
                             "connection lost; reconnected"
                         };
                         self.log(format!("{name}: {how} in {} ms", took.as_millis()), false);
+                        if state_lost {
+                            self.log(format!("{name}: {}", dbreak_driver::STATE_LOST), true);
+                        }
                     }
                     Response::IdleClosed { idle } => {
                         self.log(

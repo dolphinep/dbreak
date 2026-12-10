@@ -766,9 +766,219 @@ pub fn tx_effect(text: &str, ddl_commits: bool) -> Option<bool> {
         "commit" | "end" | "abort" => Some(false),
         "rollback" if !w.iter().any(|x| x == "to") => Some(false),
         "prepare" if second == "transaction" => Some(false),
+        // X15 review R1: MySQL `set autocommit = 0` opens a transaction
+        // (every later statement runs in one until COMMIT); `= 1` commits.
+        "set" => autocommit_words(&w).map(|on| !on),
         _ if ddl_commits && class_words(&w).effect == Effect::Ddl => Some(false),
         _ => None,
     }
+}
+
+/// X15 review R1: the autocommit value a `set [session] [@@]autocommit =
+/// v` statement switches to (`Some(false)` = autocommit off), `None` for
+/// any other statement. MySQL only; PostgreSQL refuses the statement.
+pub fn autocommit_set(text: &str) -> Option<bool> {
+    let w = words(text);
+    (w.first().map(String::as_str) == Some("set"))
+        .then(|| autocommit_words(&w))
+        .flatten()
+}
+
+fn autocommit_words(w: &[String]) -> Option<bool> {
+    let at = w.iter().position(|x| x == "autocommit")?;
+    match w.get(at + 1).map(String::as_str)? {
+        "0" | "off" | "false" => Some(false),
+        "1" | "on" | "true" => Some(true),
+        _ => None,
+    }
+}
+
+/// X15 review R1: does a statement leave state behind in the session (not
+/// in the database) that a new connection would not have? `SET` (search
+/// path, role, variables, `autocommit`; not `SET LOCAL` / `SET TRANSACTION`,
+/// which end with the transaction), MySQL `USE`, temporary tables / views /
+/// triggers, named `PREPARE`, `DECLARE … WITH HOLD`, `LISTEN`, SQLite
+/// `ATTACH` and a `PRAGMA` that sets something. Such a session is never
+/// closed for being idle, and a reconnect says the state was lost
+/// (`docs/CONNECTIONS.md`).
+pub fn session_state(text: &str) -> bool {
+    split(text).iter().any(|st| session_state_of(&st.text))
+}
+
+fn session_state_of(text: &str) -> bool {
+    let w = words(text);
+    let Some(first) = w.first().map(String::as_str) else {
+        return false;
+    };
+    let second = w.get(1).map(String::as_str).unwrap_or("");
+    match first {
+        "set" => !matches!(second, "local" | "transaction"),
+        "use" | "listen" | "attach" => true,
+        "prepare" => second != "transaction",
+        "declare" => w.windows(2).any(|p| p[0] == "with" && p[1] == "hold"),
+        "pragma" => pragma_sets(text),
+        // The words between CREATE and the object kind.
+        "create" => w[1..]
+            .iter()
+            .take_while(|x| !matches!(x.as_str(), "table" | "view" | "sequence" | "trigger"))
+            .any(|x| matches!(x.as_str(), "temp" | "temporary")),
+        // MySQL `LOCK TABLES` holds its locks until `UNLOCK TABLES`.
+        // (PostgreSQL's `LOCK [TABLE] t IN … MODE` ends with its transaction.)
+        "lock" => {
+            second == "tables"
+                || (second == "table"
+                    && w.iter().any(|x| x == "read" || x == "write")
+                    && !w.iter().any(|x| x == "mode"))
+        }
+        _ => false,
+    }
+}
+
+/// X15 review R3: the functions a statement may call and still be run a
+/// second time after a reconnect ([`retry_safe`]): aggregates and a few
+/// pure helpers. Keep the list small; anything else may have side effects
+/// (`nextval`, `setval`, `pg_*`, `get_lock`, `sleep`, user functions).
+pub const RETRY_SAFE_FUNCTIONS: &[&str] = &[
+    "avg", "coalesce", "count", "length", "lower", "max", "min", "now", "sum", "upper",
+];
+
+/// Keywords that may stand right before `(` without being a function call.
+const PAREN_KEYWORDS: &[&str] = &[
+    "all",
+    "and",
+    "any",
+    "array",
+    "as",
+    "between",
+    "by",
+    "case",
+    "else",
+    "except",
+    "exists",
+    "explain",
+    "filter",
+    "from",
+    "having",
+    "in",
+    "intersect",
+    "is",
+    "join",
+    "lateral",
+    "not",
+    "on",
+    "or",
+    "over",
+    "recursive",
+    "row",
+    "select",
+    "some",
+    "then",
+    "union",
+    "using",
+    "values",
+    "when",
+    "where",
+    "with",
+    "within",
+];
+
+/// X15 review R3: may this statement run again after the connection broke
+/// under it, without doing anything twice? Only one plain read (`SELECT`,
+/// `VALUES`, `TABLE`, `SHOW`, `EXPLAIN` without ANALYZE of a write,
+/// `DESCRIBE`, `WITH … SELECT`) that locks nothing and calls no function
+/// outside [`RETRY_SAFE_FUNCTIONS`] (a schema-qualified or quoted call is
+/// never safe). Never transaction control, `SET`, `NOTIFY`, `nextval`.
+pub fn retry_safe(text: &str) -> bool {
+    let stmts = split(text);
+    let [one] = stmts.as_slice() else {
+        return false;
+    };
+    let w = words(&one.text);
+    let first = w.first().map(String::as_str).unwrap_or("");
+    if !matches!(
+        first,
+        "select" | "values" | "table" | "show" | "explain" | "describe" | "desc" | "with"
+    ) {
+        return false;
+    }
+    if first != "describe" && first != "desc" && class_words(&w) != Class::READ {
+        return false;
+    }
+    // MySQL user variables: `select @x := 1` assigns.
+    calls_only_safe_functions(&one.text)
+}
+
+/// The function calls in `text` (an identifier, quoted or not, right before
+/// `(` outside strings and comments) are all in [`RETRY_SAFE_FUNCTIONS`],
+/// and the text assigns nothing (`:=`).
+fn calls_only_safe_functions(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let next_is_paren = |mut j: usize| {
+        while j < n && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        j < n && bytes[j] == b'('
+    };
+    let mut i = 0;
+    while i < n {
+        match bytes[i] {
+            b'\'' => i = skip_string(bytes, i),
+            b'"' | b'`' => {
+                let end = skip_quoted(bytes, i, bytes[i]);
+                if next_is_paren(end) {
+                    return false;
+                }
+                i = end;
+            }
+            b'$' => match dollar_tag_end(bytes, i) {
+                Some(tag_end) => {
+                    let tag = &bytes[i..=tag_end];
+                    let mut j = tag_end + 1;
+                    while j + tag.len() <= n && &bytes[j..j + tag.len()] != tag {
+                        j += 1;
+                    }
+                    i = (j + tag.len()).min(n);
+                }
+                None => i += 1,
+            },
+            b'-' if i + 1 < n && bytes[i + 1] == b'-' => {
+                while i < n && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < n && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(n);
+            }
+            b':' if i + 1 < n && bytes[i + 1] == b'=' => return false,
+            c if c.is_ascii_alphabetic() || c == b'_' => {
+                let s = i;
+                while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                if next_is_paren(i) {
+                    let name = text[s..i].to_ascii_lowercase();
+                    let qualified = s > 0 && bytes[s - 1] == b'.';
+                    let keyword = PAREN_KEYWORDS.contains(&name.as_str());
+                    let safe = RETRY_SAFE_FUNCTIONS.contains(&name.as_str());
+                    if qualified || !(keyword || safe) {
+                        return false;
+                    }
+                }
+            }
+            c if c.is_ascii_digit() => {
+                while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    true
 }
 
 /// The DML class of verb `verb`: UPDATE / DELETE without any WHERE touch
@@ -981,6 +1191,105 @@ mod tests {
         // MySQL commits before DDL.
         assert_eq!(tx_effect("create table t (a int)", true), Some(false));
         assert_eq!(tx_effect("insert into t values (1)", true), None);
+        // X15 review R1: MySQL autocommit off opens a transaction.
+        for (sql, want) in [
+            ("set autocommit = 0", Some(true)),
+            ("SET @@autocommit=OFF", Some(true)),
+            ("set session autocommit = false", Some(true)),
+            ("set autocommit = 1", Some(false)),
+            ("set autocommit = on", Some(false)),
+            ("set search_path = x", None),
+        ] {
+            assert_eq!(tx_effect(sql, true), want, "{sql}");
+        }
+        assert_eq!(autocommit_set("set autocommit=0"), Some(false));
+        assert_eq!(autocommit_set("select autocommit = 0"), None);
+    }
+
+    #[test]
+    fn statements_that_leave_session_state() {
+        for (sql, want) in [
+            ("set search_path = shop, public", true),
+            ("SET ROLE reporting", true),
+            ("set autocommit = 0", true),
+            ("set @x = 1", true),
+            ("set names utf8mb4", true),
+            ("set local statement_timeout = 0", false),
+            ("set transaction isolation level serializable", false),
+            ("use shop", true),
+            ("create temp table scratch (x int)", true),
+            ("CREATE TEMPORARY TABLE scratch (x int)", true),
+            ("create global temporary table g (x int)", true),
+            ("create temp view v as select 1", true),
+            ("create table t (temp int)", false),
+            ("prepare q as select 1", true),
+            ("prepare transaction 'x'", false),
+            ("declare c cursor with hold for select 1", true),
+            ("declare c cursor for select 1", false),
+            ("listen jobs", true),
+            ("attach database 'x.db' as x", true),
+            ("pragma foreign_keys = on", true),
+            ("pragma table_info(t)", false),
+            ("lock tables t write", true),
+            ("lock table t in exclusive mode", false),
+            ("select 1", false),
+            ("insert into t values (1)", false),
+            ("select 1; set search_path = x", true),
+            ("-- set x = 1\nselect 1", false),
+        ] {
+            assert_eq!(session_state(sql), want, "{sql}");
+        }
+    }
+
+    #[test]
+    fn statements_safe_to_run_twice_after_a_reconnect() {
+        for (sql, want) in [
+            ("select * from menu", true),
+            (
+                "SELECT count(*), max(price) FROM menu WHERE id IN (1, 2)",
+                true,
+            ),
+            ("select coalesce(name, 'x'), lower(name) from menu", true),
+            ("select now()", true),
+            ("with a as (select 1) select * from a", true),
+            ("values (1), (2)", true),
+            ("table menu", true),
+            ("show search_path", true),
+            ("describe menu", true),
+            ("explain select * from menu", true),
+            ("select * from (select 1) s where exists (select 1)", true),
+            ("select 'nextval(x)' as t", true),
+            ("select 1 -- nextval(x)", true),
+            ("select nextval('menu_id_seq')", false),
+            ("select setval('s', 1)", false),
+            ("select pg_terminate_backend(42)", false),
+            ("select pg_catalog.count(*) from t", false),
+            ("select \"f\"(1)", false),
+            ("select sleep(5)", false),
+            ("select get_lock('x', 1)", false),
+            ("select my_func(1)", false),
+            ("select price::numeric(10, 2) from menu", false),
+            ("select @x := 1", false),
+            ("select * from menu for update", false),
+            ("select * into backup from menu", false),
+            (
+                "with d as (delete from t returning *) select * from d",
+                false,
+            ),
+            ("explain analyze delete from menu", false),
+            ("set search_path = x", false),
+            ("begin", false),
+            ("commit", false),
+            ("notify jobs", false),
+            ("listen jobs", false),
+            ("declare c cursor for select 1", false),
+            ("fetch 10 from c", false),
+            ("insert into t values (1)", false),
+            ("select 1; select 2", false),
+            ("", false),
+        ] {
+            assert_eq!(retry_safe(sql), want, "{sql}");
+        }
     }
 
     #[test]

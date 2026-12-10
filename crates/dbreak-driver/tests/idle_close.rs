@@ -165,3 +165,29 @@ fn an_in_memory_database_is_never_idle_closed() {
     assert!(next(&h, SHORT * 4).is_none(), "the data would be gone");
     assert_eq!(h.info().link, Link::Open);
 }
+
+/// X15 review R1 (the reviewer's probe): a temp table lives only in its
+/// session, so a session that made one is never idle-closed.
+#[test]
+fn a_session_with_a_temp_table_is_never_idle_closed() {
+    let path = temp_db("temp");
+    let h = open(&path);
+    h.set_idle_close(Some(SHORT));
+    run(&h, 1, "create temp table scratch (x integer)");
+    until(&h, 1);
+    run(&h, 2, "insert into scratch values (7)");
+    until(&h, 2);
+    // Longer than the worker's 2 s timer poll.
+    assert!(
+        next(&h, Duration::from_millis(2600)).is_none(),
+        "closed although the temp table would be gone"
+    );
+    assert_eq!(h.info().link, Link::Open);
+    run(&h, 3, "select x from scratch");
+    match until(&h, 3).last() {
+        Some(Response::Rows { page, .. }) => {
+            assert_eq!(page.rows.text(0, 0).as_deref(), Some("7"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
