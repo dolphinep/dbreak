@@ -201,6 +201,8 @@ pub struct DBreakApp {
     drew_once: bool,
     /// X9 (2): Settings → Editor → close an unread open result after (min).
     cursor_idle_min: u32,
+    /// X15 (A2): Settings → Data sources → close idle connections.
+    connections: dbreak_config::settings::ConnectionSettings,
     /// Review #23: Settings → SSH.
     ssh_settings: shell::SshSettings,
     /// W4a: ⇧F6 rename popup.
@@ -631,6 +633,7 @@ impl DBreakApp {
             keyword_case: settings.base.keyword_case,
             code_pane_w: settings.base.code_pane_w,
             cursor_idle_min: settings.base.cursor_idle_min,
+            connections: settings.base.connections,
             ssh_settings: settings.base.ssh,
             drew_once: false,
             rename: None,
@@ -974,17 +977,28 @@ impl eframe::App for DBreakApp {
 }
 
 impl DBreakApp {
+    /// X9 (2) / X15 (A2): the session timers from Settings; an atomic
+    /// store per session, cheap enough every frame.
+    fn apply_session_timers(&self) {
+        let idle = (self.cursor_idle_min > 0)
+            .then(|| std::time::Duration::from_secs(u64::from(self.cursor_idle_min) * 60));
+        let close = self.connections.idle_close();
+        for c in &self.consoles {
+            c.db.set_cursor_idle(idle);
+            c.db.set_idle_close(close);
+        }
+        // Explorer sessions never hold a result open; they idle-close too.
+        for s in &self.sources {
+            s.db.set_idle_close(close);
+        }
+    }
+
     fn ui_frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         for line in crate::env::take_notes() {
             self.log(line, false);
         }
         self.drain_responses();
-        // X9 (2): an atomic store per console; cheap enough every frame.
-        let idle = (self.cursor_idle_min > 0)
-            .then(|| std::time::Duration::from_secs(u64::from(self.cursor_idle_min) * 60));
-        for c in &self.consoles {
-            c.db.set_cursor_idle(idle);
-        }
+        self.apply_session_timers();
         // Review #23: Settings → SSH applies to tunnels opened from now on.
         dbreak_driver::ssh_system::set_use_control_master(self.ssh_settings.use_control_master);
         self.poll_find();

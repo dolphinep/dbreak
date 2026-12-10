@@ -183,6 +183,32 @@ impl DBreakApp {
 
     // ------------------------------------------------------- data sources
 
+    /// X15 (A2): Settings → Data sources → close idle connections.
+    fn idle_close_row(&mut self, ui: &mut egui::Ui) {
+        let text = |m: u32| match m {
+            0 => "never".to_owned(),
+            m if m % 60 == 0 => format!("after {} h unused", m / 60),
+            m => format!("after {m} min unused"),
+        };
+        ui.horizontal(|ui| {
+            ui.label("Close idle connections");
+            egui::ComboBox::from_id_salt("idle_close_min")
+                .selected_text(text(self.connections.idle_close_min))
+                .show_ui(ui, |ui| {
+                    for m in [5u32, 15, 30, 60, 240, 0] {
+                        ui.selectable_value(&mut self.connections.idle_close_min, m, text(m));
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "Console and explorer connections nobody used for this long are closed \
+                     (never one with an open transaction or result, nor an in-memory \
+                     database). The console stays bound to its source; the next statement \
+                     opens the connection again.",
+                );
+        });
+    }
+
     pub(super) fn data_sources_page(&mut self, ui: &mut egui::Ui) {
         let p = pal(ui);
         ui.horizontal(|ui| {
@@ -210,6 +236,8 @@ impl DBreakApp {
             .size(FS_SMALL)
             .color(p.text_faint),
         );
+        ui.add_space(S3);
+        self.idle_close_row(ui);
         ui.add_space(S3);
         let mut edit: Option<usize> = None;
         let mut set_mode: Option<(usize, wsp::AccessMode)> = None;

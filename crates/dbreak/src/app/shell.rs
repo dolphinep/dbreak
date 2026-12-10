@@ -739,6 +739,7 @@ impl DBreakApp {
                 code_pane_w: self.code_pane_w,
                 cursor_idle_min: self.cursor_idle_min,
                 ssh: self.ssh_settings,
+                connections: self.connections,
             },
             appearance: self.themes.appearance,
             top_bar: self.top_bar,
@@ -3065,6 +3066,19 @@ mod tests {
         assert_eq!(s.base.code_pane_w, 320.0);
         assert_eq!(s.base.cursor_idle_min, 0);
         assert!(!s.base.ssh.use_control_master);
+        // X15 (A2): a file from before X15 has no `connections`: 30 min.
+        assert_eq!(s.base.connections.idle_close_min, 30);
+        assert_eq!(
+            s.base.connections.idle_close(),
+            Some(std::time::Duration::from_secs(1800))
+        );
+        let never: Settings =
+            serde_json::from_str(r#"{"theme":"nord","connections":{"idle_close_min":0}}"#).unwrap();
+        assert_eq!(never.base.connections.idle_close(), None);
+        assert_eq!(
+            serde_json::to_value(&never).unwrap()["connections"]["idle_close_min"],
+            0
+        );
         assert_eq!(s.top_bar, appearance::TopBar::Classic);
         assert!(s.mcp.http);
         assert_eq!(s.mcp.port, 7400);

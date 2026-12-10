@@ -80,6 +80,9 @@ pub struct Settings {
     /// Review #23: system ssh and ControlMaster (absent in older files).
     #[serde(default)]
     pub ssh: SshSettings,
+    /// X15 (A2): console / explorer connections (absent in older files).
+    #[serde(default)]
+    pub connections: ConnectionSettings,
 }
 
 impl Default for Settings {
@@ -99,6 +102,7 @@ impl Default for Settings {
             code_pane_w: 0.0,
             cursor_idle_min: DEFAULT_CURSOR_IDLE_MIN,
             ssh: SshSettings::default(),
+            connections: ConnectionSettings::default(),
         }
     }
 }
@@ -207,6 +211,35 @@ pub struct ColPrefs {
     /// X1: pinned columns, in the order they were pinned; they show first
     /// and stay put while the grid scrolls sideways.
     pub pinned: Vec<String>,
+}
+
+/// X15 (A2): minutes a console or explorer connection may sit unused
+/// before it is closed (it opens again on the next request).
+pub const DEFAULT_IDLE_CLOSE_MIN: u32 = 30;
+
+/// Settings → Data sources → Connections (X15 A2).
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy, Debug)]
+#[serde(default)]
+pub struct ConnectionSettings {
+    /// Close a console / explorer connection unused this many minutes
+    /// (0 = never). Never one with an open transaction or result.
+    pub idle_close_min: u32,
+}
+
+impl Default for ConnectionSettings {
+    fn default() -> Self {
+        Self {
+            idle_close_min: DEFAULT_IDLE_CLOSE_MIN,
+        }
+    }
+}
+
+impl ConnectionSettings {
+    /// The idle-close time (`None` = never), as the driver takes it.
+    pub fn idle_close(&self) -> Option<std::time::Duration> {
+        (self.idle_close_min > 0)
+            .then(|| std::time::Duration::from_secs(u64::from(self.idle_close_min) * 60))
+    }
 }
 
 /// Settings → SSH (review #23).

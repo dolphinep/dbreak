@@ -406,3 +406,86 @@ pub(super) fn span_text(d: std::time::Duration) -> String {
         format!("{} s", d.as_secs())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Drain responses until an Output line contains `want` (10 s at most).
+    fn pump_until(app: &mut DBreakApp, want: &str) {
+        for _ in 0..1000 {
+            app.drain_responses();
+            if app.log.iter().any(|l| l.text.contains(want)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let lines: Vec<&str> = app.log.iter().map(|l| l.text.as_str()).collect();
+        panic!("no Output line with {want:?}: {lines:#?}");
+    }
+
+    /// X15 (A2): Settings reach every session; an unused console connection
+    /// closes (hollow "idle" state, still bound) and the next statement
+    /// opens it again, each with an Output line.
+    #[test]
+    fn an_idle_console_connection_closes_and_the_next_statement_reopens_it() {
+        let ctx = egui::Context::default();
+        let mut app = DBreakApp::new_with(&ctx, "test".into(), true, false);
+        let dir = std::env::temp_dir().join(format!("dbreak-app-idle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("idle.sqlite");
+        let _ = std::fs::remove_file(&path);
+        let path = path.to_string_lossy().into_owned();
+        dbreak_driver::sqlite::create_file(&path).unwrap();
+        let ds = DataSource {
+            id: "idle".into(),
+            name: "idle-db".into(),
+            kind: wsp::Kind::Sqlite,
+            path,
+            ..Default::default()
+        };
+        app.sources.push(SourceState::new(ds, false, &ctx));
+
+        app.connections.idle_close_min = 15;
+        app.apply_session_timers();
+        let quarter = Some(Duration::from_secs(15 * 60));
+        assert!(app.consoles.iter().all(|c| c.db.idle_close() == quarter));
+        assert!(app.sources.iter().all(|s| s.db.idle_close() == quarter));
+        app.connections.idle_close_min = 0;
+        app.apply_session_timers();
+        assert!(app.consoles.iter().all(|c| c.db.idle_close().is_none()));
+
+        app.bind_console(0, "idle");
+        for _ in 0..1000 {
+            app.drain_responses();
+            if app.consoles[0].connected {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(app.consoles[0].connected);
+        // The setting is in minutes; the test uses the same switch, shorter.
+        app.consoles[0]
+            .db
+            .set_idle_close(Some(Duration::from_millis(100)));
+        pump_until(&mut app, "console: connection closed after 0 s unused");
+        assert!(app.consoles[0].connected, "still bound and shown connected");
+        assert_eq!(app.consoles[0].db.info().link, db::Link::Idle);
+
+        app.consoles[0].db.set_idle_close(None);
+        app.consoles[0].db.send(Request::Run {
+            id: 9_999,
+            sql: "select 1".into(),
+            params: Vec::new(),
+            offset: 0,
+            page_size: 10,
+            mode: RunMode::Console,
+        });
+        pump_until(
+            &mut app,
+            "console: reopened the idle connection to idle-db in",
+        );
+        assert_eq!(app.consoles[0].db.info().link, db::Link::Open);
+    }
+}

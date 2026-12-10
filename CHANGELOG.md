@@ -113,6 +113,16 @@ the status bar shows every open connection.
   tests run against a scripted fake PostgreSQL server (no database needed);
   live tests `crates/dbreak-driver/tests/live_reconnect.rs` end their own
   backend (`pg_terminate_backend`, MySQL `KILL CONNECTION`).
+- **Idle close (A2).** New setting `connections.idle_close_min`
+  (settings.json, Settings → Data sources → "Close idle connections";
+  default 30, 0 = never; files without it get 30). A console or explorer
+  session unused that long is closed by its worker, keeping the connection
+  info: the console stays bound to its source and the next statement opens
+  it again (Output: "reopened the idle connection to …"). Never a session
+  with an open transaction or result, nor an in-memory database (SQLite
+  `:memory:`, DuckDB views), which would lose its data. The explorer and the
+  status bar draw such a session as a hollow dot ("idle"). A worker with a
+  session open now wakes every 2 s to pick up timer changes.
 
 ## X14 (9 Dec 2026)
 

@@ -843,6 +843,14 @@ impl DbHandle {
         }
     }
 
+    /// X15 (A2): the idle-close time in effect (`None` = never).
+    pub fn idle_close(&self) -> Option<Duration> {
+        match self.idle_close_ms.load(Ordering::Relaxed) {
+            0 => None,
+            ms => Some(Duration::from_millis(ms)),
+        }
+    }
+
     /// X15 (A4): a snapshot of the session's state for the UI.
     pub fn info(&self) -> HandleInfo {
         self.info.lock().map(|g| g.clone()).unwrap_or_default()
@@ -852,7 +860,7 @@ impl DbHandle {
     /// (`None` = never, the default). Never while a transaction or a
     /// result is open, nor an in-memory database; the next request opens
     /// it again ([`Response::IdleClosed`], [`Response::Reconnected`]).
-    /// Takes effect the next time the worker waits for a request.
+    /// Takes effect within a couple of seconds, counted from the last use.
     pub fn set_idle_close(&self, after: Option<Duration>) {
         let ms = after.map_or(0, |d| (d.as_millis() as u64).max(1));
         self.idle_close_ms.store(ms, Ordering::Relaxed);
@@ -1069,6 +1077,10 @@ fn annotate(r: &mut Response, note: &str) {
         _ => {}
     }
 }
+
+/// X15 (A2): how often a worker with a session open and no timer running
+/// looks at its timer settings again.
+const TIMER_POLL: Duration = Duration::from_secs(2);
 
 /// X15: the session worker's state between requests.
 struct Worker<R: Fn()> {
@@ -1693,6 +1705,13 @@ fn worker(
                     }
                     continue;
                 }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+            // X15 (A2): with a session open, wake now and then so a timer
+            // switched on while waiting takes effect without a request.
+            None if w.session.is_some() => match rx.recv_timeout(TIMER_POLL) {
+                Ok(r) => r,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             },
             None => match rx.recv() {
