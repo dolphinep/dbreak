@@ -854,8 +854,153 @@ pub fn load_recent(root: &Path) -> Vec<String> {
 fn save_recent(root: &Path, recent: Vec<String>) {
     let body = serde_json::to_string_pretty(&Recent { recent }).unwrap_or_default();
     std::fs::create_dir_all(root).log_warn("create the config dir");
-    if let Err(e) = std::fs::write(root.join(RECENT_FILE), body) {
+    if let Err(e) = write_replace(&root.join(RECENT_FILE), body.as_bytes()) {
         tracing::warn!("{RECENT_FILE} not saved: {e}");
+    }
+}
+
+/// X15 review R13: write `path` whole or not at all: a temp file of this
+/// process in the same folder, then a rename over the old file, so a
+/// reader (another window) never sees half a file.
+fn write_replace(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let name = path
+        .file_name()
+        .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
+    let tmp = path.with_file_name(format!(".{name}.{}.{nanos}.tmp", std::process::id()));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(body)?;
+            f.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        std::fs::remove_file(&tmp).ok();
+    }
+    written
+}
+
+/// X15 review R12: the lock file in a workspace folder: the pids of the
+/// DBreak processes that have it open, one per line. A pid whose process
+/// is gone is stale and ignored.
+pub const LOCK_FILE: &str = ".lock";
+
+/// Held while this process has a workspace open: its pid is in the
+/// folder's [`LOCK_FILE`]; dropping it takes the pid out (and the file
+/// when no one else is left).
+#[derive(Debug)]
+pub struct WorkspaceLock {
+    dir: PathBuf,
+}
+
+impl WorkspaceLock {
+    /// Put this process in `dir`'s lock file (dead pids are dropped).
+    pub fn take(dir: &Path) -> WorkspaceLock {
+        let me = std::process::id();
+        let mut pids: Vec<u32> = lock_pids(dir)
+            .into_iter()
+            .filter(|p| *p != me && pid_alive(*p))
+            .collect();
+        pids.push(me);
+        write_lock(dir, &pids);
+        WorkspaceLock {
+            dir: dir.to_owned(),
+        }
+    }
+
+    /// The workspace folder moved (renamed by this process).
+    pub fn moved_to(&mut self, dir: &Path) {
+        self.dir = dir.to_owned();
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for WorkspaceLock {
+    fn drop(&mut self) {
+        let me = std::process::id();
+        let pids: Vec<u32> = lock_pids(&self.dir)
+            .into_iter()
+            .filter(|p| *p != me && pid_alive(*p))
+            .collect();
+        if pids.is_empty() {
+            std::fs::remove_file(self.dir.join(LOCK_FILE)).ok();
+        } else {
+            write_lock(&self.dir, &pids);
+        }
+    }
+}
+
+fn lock_pids(dir: &Path) -> Vec<u32> {
+    std::fs::read_to_string(dir.join(LOCK_FILE))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .collect()
+}
+
+fn write_lock(dir: &Path, pids: &[u32]) {
+    let body: String = pids.iter().map(|p| format!("{p}\n")).collect();
+    if let Err(e) = write_replace(&dir.join(LOCK_FILE), body.as_bytes()) {
+        tracing::warn!("workspace lock not written: {e}");
+    }
+}
+
+/// The other live processes holding workspace folder `dir` open.
+pub fn lock_holders(dir: &Path) -> Vec<u32> {
+    let me = std::process::id();
+    lock_pids(dir)
+        .into_iter()
+        .filter(|p| *p != me && pid_alive(*p))
+        .collect()
+}
+
+/// Whether process `pid` runs (asked of the OS tools, no unsafe code):
+/// `kill -0` on Unix (a process of another user counts as alive),
+/// `tasklist` on Windows. When the tool cannot be run, alive (refusing a
+/// rename is the safe side).
+pub fn pid_alive(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        match std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+        {
+            Ok(o) => String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")),
+            Err(_) => true,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let kill = if Path::new("/bin/kill").exists() {
+            "/bin/kill"
+        } else {
+            "kill"
+        };
+        match std::process::Command::new(kill)
+            .args(["-0", &pid.to_string()])
+            .stdin(std::process::Stdio::null())
+            .output()
+        {
+            Ok(o) => {
+                o.status.success()
+                    || String::from_utf8_lossy(&o.stderr)
+                        .to_ascii_lowercase()
+                        .contains("not permitted")
+            }
+            Err(_) => true,
+        }
     }
 }
 
@@ -919,8 +1064,30 @@ pub fn rename_workspace(root: &Path, from: &str, to: &str) -> ConfigResult<PathB
     if !old.is_dir() {
         return Err(format!("no workspace named {from}").into());
     }
+    // X15 review R12: another window has it open (its files would be
+    // written to the old folder again).
+    if let Some(pid) = lock_holders(&old).first() {
+        return Err(format!(
+            "workspace {from} is open in another DBreak window (process {pid}); close it first"
+        )
+        .into());
+    }
+    // Claim the new name first: `create_dir` fails when anything has it
+    // (a rename over an empty folder would succeed silently).
     let new = workspace_dir(root, to);
-    std::fs::rename(&old, &new)?;
+    if let Err(e) = std::fs::create_dir(&new) {
+        return Err(match e.kind() {
+            std::io::ErrorKind::AlreadyExists => format!("a workspace named {to} exists").into(),
+            _ => e.into(),
+        });
+    }
+    // Windows does not rename a folder over an existing (empty) one.
+    #[cfg(windows)]
+    std::fs::remove_dir(&new)?;
+    if let Err(e) = std::fs::rename(&old, &new) {
+        std::fs::remove_dir(&new).ok();
+        return Err(e.into());
+    }
     let recent: Vec<String> = load_recent(root)
         .into_iter()
         .map(|n| if n == from { to.to_owned() } else { n })
@@ -1942,6 +2109,118 @@ database = "d"
         // A broken file reads as no recent list.
         std::fs::write(root.join(RECENT_FILE), "{ nope").unwrap();
         assert!(load_recent(&root).is_empty());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A process that stays alive until killed (a stand-in for another
+    /// DBreak window).
+    fn other_process() -> std::process::Child {
+        #[cfg(windows)]
+        let mut c = std::process::Command::new("ping");
+        #[cfg(windows)]
+        c.args(["-n", "60", "127.0.0.1"]);
+        #[cfg(not(windows))]
+        let mut c = std::process::Command::new("sleep");
+        #[cfg(not(windows))]
+        c.arg("60");
+        c.stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("a child process")
+    }
+
+    /// X15 review R12: a workspace another live process holds is not
+    /// renamed; a stale lock (its process gone) does not block; a target
+    /// folder that exists, even empty, is refused; this process's own lock
+    /// moves with the folder and goes at drop.
+    #[test]
+    fn a_workspace_open_in_another_process_is_not_renamed() {
+        let root = scratch_root("lock");
+        for n in ["shop", "client-a"] {
+            create_workspace(&root, n).unwrap();
+        }
+        let shop = workspace_dir(&root, "shop");
+        let e = |r: ConfigResult<PathBuf>| r.unwrap_err().to_string();
+
+        // This process's own lock never blocks its rename.
+        let mut mine = WorkspaceLock::take(&shop);
+        let me = std::process::id().to_string();
+        assert_eq!(
+            std::fs::read_to_string(shop.join(LOCK_FILE))
+                .unwrap()
+                .trim(),
+            me
+        );
+        assert!(lock_holders(&shop).is_empty());
+
+        // Another live process holds it too: refused, nothing moves.
+        let mut other = other_process();
+        let pid = other.id();
+        std::fs::write(shop.join(LOCK_FILE), format!("{me}\n{pid}\n")).unwrap();
+        assert!(pid_alive(pid));
+        assert_eq!(lock_holders(&shop), [pid]);
+        let msg = e(rename_workspace(&root, "shop", "shop-2"));
+        assert!(msg.contains("open in another DBreak window"), "{msg}");
+        assert!(shop.is_dir() && !workspace_dir(&root, "shop-2").exists());
+
+        // It exits: its pid is stale and the rename goes through.
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert!(!pid_alive(pid));
+        assert!(lock_holders(&shop).is_empty());
+
+        // An empty folder of the new name is a taken name.
+        std::fs::create_dir_all(workspace_dir(&root, "empty")).unwrap();
+        assert!(e(rename_workspace(&root, "shop", "empty")).contains("exists"));
+        assert!(shop.is_dir());
+
+        let moved = rename_workspace(&root, "shop", "shop-2").unwrap();
+        mine.moved_to(&moved);
+        assert!(moved.join(LOCK_FILE).is_file(), "the lock moves along");
+        drop(mine);
+        assert!(
+            !moved.join(LOCK_FILE).exists(),
+            "dropped with the stale pid"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// X15 review R13: the recent list is replaced whole: a reader running
+    /// while another thread rewrites it never finds half a file.
+    #[test]
+    fn the_recent_list_is_never_read_half_written() {
+        let root = scratch_root("recent-atomic");
+        std::fs::create_dir_all(&root).unwrap();
+        let names: Vec<String> = (0..40)
+            .map(|i| format!("workspace-with-a-long-name-{i:02}"))
+            .collect();
+        touch_recent(&root, &names[0]);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for _ in 0..10 {
+                    for n in &names {
+                        touch_recent(&root, n);
+                    }
+                }
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+            let mut reads = 0;
+            while !done.load(std::sync::atomic::Ordering::Relaxed) || reads == 0 {
+                let text = std::fs::read_to_string(root.join(RECENT_FILE)).expect("always there");
+                let r: Recent = serde_json::from_str(&text)
+                    .unwrap_or_else(|e| panic!("half-written ({e}): {text:?}"));
+                assert!(!r.recent.is_empty());
+                reads += 1;
+            }
+        });
+        assert_eq!(load_recent(&root).len(), RECENT_MAX);
+        let left: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "temp files left: {left:?}");
         std::fs::remove_dir_all(&root).ok();
     }
 

@@ -202,7 +202,20 @@ impl DBreakApp {
         self.autosave_consoles(ctx, true);
         self.save_workspace_if_changed();
         let from = self.ws_name.clone();
-        let dir = wsp::rename_workspace(&root, &from, to).map_err(|e| e.to_string())?;
+        let dir = match wsp::rename_workspace(&root, &from, to) {
+            Ok(d) => d,
+            Err(e) => {
+                let e = e.to_string();
+                // X15 review R12: not a problem of the name typed.
+                if e.contains("another DBreak window") {
+                    self.notify(ToastKind::Error, &e);
+                }
+                return Err(e);
+            }
+        };
+        if let Some(lock) = &mut self.ws_lock {
+            lock.moved_to(&dir);
+        }
         self.ws_name = to.to_owned();
         self.ws_dir = Some(dir);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title(to)));
@@ -304,6 +317,7 @@ mod tests {
         let mut a = DBreakApp::new_with(ctx, ws.into(), true, false);
         a.ws_root = Some(root.to_path_buf());
         a.ws_dir = Some(wsp::workspace_dir(root, ws));
+        a.ws_lock = Some(wsp::WorkspaceLock::take(&wsp::workspace_dir(root, ws)));
         a
     }
 
@@ -383,6 +397,81 @@ mod tests {
         a.ws_root = None;
         assert_eq!(a.workspaces(), ["default"]);
         assert!(a.rename_this_workspace(&ctx, "main").is_err());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// X15 review R12, through real frames: Rename… of a workspace another
+    /// live process holds (its pid in `.lock`) is refused with a toast and
+    /// the reason under the field; once that process is gone the rename
+    /// goes through and this window's lock moves with the folder.
+    #[test]
+    fn a_workspace_open_in_another_window_is_not_renamed() {
+        let root = scratch_root("locked");
+        let root2 = root.clone();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1400.0, 800.0))
+            .with_accessibility_check(false)
+            .build_ui_state(
+                move |ui, app: &mut Option<DBreakApp>| {
+                    let a = app.get_or_insert_with(|| app_on(ui.ctx(), &root2, "shop"));
+                    a.shell(ui);
+                    a.rename_workspace_window(ui.ctx());
+                },
+                None,
+            );
+        h.run_steps(3);
+        let shop = wsp::workspace_dir(&root, "shop");
+        let me = std::process::id();
+        #[cfg(windows)]
+        let mut other = std::process::Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        #[cfg(not(windows))]
+        let mut other = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        std::fs::write(shop.join(wsp::LOCK_FILE), format!("{me}\n{}\n", other.id())).unwrap();
+
+        h.get_by_label("workspace shop").click();
+        h.run_steps(3);
+        h.get_by_label_contains("Rename shop").click();
+        h.run_steps(3);
+        let set_name = |h: &mut Harness<'_, Option<DBreakApp>>, n: &str| {
+            h.state_mut()
+                .as_mut()
+                .unwrap()
+                .rename_ws
+                .as_mut()
+                .unwrap()
+                .name = n.into();
+            h.run_steps(2);
+        };
+        set_name(&mut h, "shop-2");
+        h.get_by_label(&format!("{}  Rename", icon::CHECK)).click();
+        h.run_steps(3);
+        let a = h.state().as_ref().unwrap();
+        assert!(a.rename_ws.is_some(), "the window stays open");
+        assert_eq!(a.ws_name, "shop");
+        assert!(shop.is_dir() && !wsp::workspace_dir(&root, "shop-2").exists());
+        let said = h
+            .query_all_by_label_contains("open in another DBreak window")
+            .count();
+        assert!(said >= 2, "under the field and in a toast ({said})");
+
+        other.kill().unwrap();
+        other.wait().unwrap();
+        h.get_by_label(&format!("{}  Rename", icon::CHECK)).click();
+        h.run_steps(3);
+        let a = h.state().as_ref().unwrap();
+        assert!(a.rename_ws.is_none());
+        let moved = wsp::workspace_dir(&root, "shop-2");
+        assert_eq!(a.ws_dir.as_deref(), Some(moved.as_path()));
+        assert_eq!(a.ws_lock.as_ref().map(|l| l.dir()), Some(moved.as_path()));
+        let lock = std::fs::read_to_string(moved.join(wsp::LOCK_FILE)).unwrap();
+        assert!(lock.lines().any(|l| l == me.to_string()), "{lock}");
         std::fs::remove_dir_all(&root).ok();
     }
 }

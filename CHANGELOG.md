@@ -324,6 +324,16 @@ with a file of your own as an option.
   effect after the first frame (`DBreakApp::new_in`; the snippets file
   under the config root is read only when the app persists). The demo
   only items use `#[expect(dead_code, reason)]` instead of `allow`.
+- **Safe workspace rename (R12, R13).** Each window writes its pid to
+  the workspace folder's `.lock` (taken out at exit; a pid whose process
+  is gone is stale). Rename… refuses, with a toast and the reason under
+  the field, while another live DBreak window has that workspace open,
+  and a folder of the new name, even an empty one, is a taken name.
+  `recent-workspaces.json` is written to a temp file and renamed into
+  place, so another window never reads half a list. Tests: a second
+  process holding the lock (refused, then renamed once it exits, the lock
+  moving along) through frames and in `dbreak-config`; a reader looping
+  while another thread rewrites the list.
 
 ## X14 (9 Dec 2026)
 

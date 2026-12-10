@@ -302,6 +302,9 @@ pub struct DBreakApp {
     /// X15 (C2): `~/.config/dbreak`, where the workspaces are listed and
     /// renamed (None in demo / test runs: only this workspace is listed).
     ws_root: Option<std::path::PathBuf>,
+    /// X15 review R12: this process's pid in the workspace folder's
+    /// `.lock` (no rename while another window holds it); gone at exit.
+    ws_lock: Option<wsp::WorkspaceLock>,
     /// X15 (C2): the Rename workspace window.
     rename_ws: Option<workspaces::RenameWs>,
     ws_saved: String,
@@ -742,6 +745,7 @@ impl DBreakApp {
             ctx,
             ws_name,
             ws_saved: String::new(),
+            ws_lock: ws_dir.as_deref().map(wsp::WorkspaceLock::take),
             ws_dir,
             ws_root,
             rename_ws: None,
@@ -1043,6 +1047,9 @@ impl eframe::App for DBreakApp {
         let ctx = self.ctx.clone();
         self.autosave_consoles(&ctx, true);
         self.save_workspace_if_changed();
+        // Out of the workspace's `.lock` (also on drop; this is the exit
+        // eframe always runs).
+        self.ws_lock = None;
     }
 }
 

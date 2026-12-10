@@ -358,7 +358,10 @@ out first and truncates the title + count). MCP `SourceInfo.shown`; `list_source
 C2 `app/views/workspaces.rs` (top bar chip → `workspace_menu` → `WsAct`; `RenameWs` window renames this window's
 workspace only; `window_title`, also used by `main.rs`) + `dbreak-config` `create_workspace` / `rename_workspace` /
 `new_name_problem` / `touch_recent` / `load_recent` / `by_recent` (`<config root>/recent-workspaces.json`, global:
-settings.json is per workspace). `DBreakApp.ws_root` = the config root only when persisting (demo / test runs list
+settings.json is per workspace; written via `write_replace`, temp file + rename). `WorkspaceLock` (`DBreakApp.ws_lock`):
+this pid in `<ws>/.lock` (one pid per line, dead pids are stale via `pid_alive` = `kill -0` / `tasklist`), dropped at
+exit; `rename_workspace` refuses while `lock_holders` names another live process (toast + under the field) and claims
+the target with `create_dir` first (an existing empty folder is a taken name). `DBreakApp.ws_root` = the config root only when persisting (demo / test runs list
 just their own workspace; tests set it to a temp dir). Demo `workspaces` (→ `x15-workspaces.png`, workspaces under
 `$TMPDIR/dbreak-demo-ws`, the menu opened by an injected click).
 C3 `dbreak-ui` `ui/fonts.rs`: `UiFace` + Geist / Anuphan / Custom, new `MonoFace` (`Appearance.mono_face`), `FontFiles`
