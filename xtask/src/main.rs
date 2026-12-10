@@ -377,9 +377,10 @@ fn main() -> ExitCode {
         Some("crate-graph") => crate_graph(),
         Some("bench") => bench::bench(&args[1..]),
         Some("live") => live::live(&args[1..]),
+        Some("sweep") => sweep(&args[1..]),
         _ => {
             println!(
-                "usage: cargo xtask check\n       cargo xtask shots [--run (<mode>… | --all)] [--out <dir>] [--debug | --bin <path>] [--duckdb] [--timeout <secs>]\n       cargo xtask dist [--bin <path>] [--duckdb]\n       cargo xtask crate-graph\n       cargo xtask bench [--bin <path> | --debug] [--quick] [--runs <n>]\n       cargo xtask live [--engine <name>…] [--no-start]"
+                "usage: cargo xtask check\n       cargo xtask shots [--run (<mode>… | --all)] [--out <dir>] [--debug | --bin <path>] [--duckdb] [--timeout <secs>]\n       cargo xtask dist [--bin <path>] [--duckdb]\n       cargo xtask crate-graph\n       cargo xtask bench [--bin <path> | --debug] [--quick] [--runs <n>]\n       cargo xtask live [--engine <name>…] [--no-start]\n       cargo xtask sweep [--max-gb <n>]"
             );
             Err("unknown task".into())
         }
@@ -449,11 +450,81 @@ fn check() -> Result<(), String> {
     if has_deny {
         let mut deny = cargo();
         deny.args(["deny", "check"]);
-        run(deny, "cargo deny check")
+        run(deny, "cargo deny check")?;
     } else {
         println!("==> cargo deny check skipped (cargo install cargo-deny --locked)");
-        Ok(())
     }
+    // Only a hint here: clearing the build would make the next check slow.
+    let gb = gib(dir_size(&debug_dir()));
+    if gb > SWEEP_MAX_GB {
+        println!("==> target/debug is {gb:.1} GB; `cargo xtask sweep` clears it");
+    }
+    Ok(())
+}
+
+/// Default limit of `cargo xtask sweep`, in GB.
+const SWEEP_MAX_GB: f64 = 20.0;
+
+fn debug_dir() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root().join("target"))
+        .join("debug")
+}
+
+/// Bytes under `dir` (files only, symlinks not followed); 0 when missing.
+fn dir_size(dir: &Path) -> u64 {
+    let mut total = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let Ok(meta) = e.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(e.path());
+            } else if meta.is_file() {
+                total += meta.len();
+            }
+        }
+    }
+    total
+}
+
+fn gib(bytes: u64) -> f64 {
+    bytes as f64 / 1e9
+}
+
+/// Clears the debug build (`cargo clean --profile dev`) once it is larger
+/// than `--max-gb` (default 20). Stale object files and incremental caches
+/// pile up with every test run and cargo never removes them; the release
+/// build is left alone.
+fn sweep(args: &[String]) -> Result<(), String> {
+    let mut max = SWEEP_MAX_GB;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--max-gb" => {
+                let v = it.next().ok_or("--max-gb needs a number")?;
+                max = v
+                    .parse()
+                    .map_err(|_| format!("--max-gb {v:?} is not a number"))?;
+            }
+            other => return Err(format!("unexpected argument {other:?}")),
+        }
+    }
+    let gb = gib(dir_size(&debug_dir()));
+    if gb <= max {
+        println!("==> target/debug is {gb:.1} GB (limit {max} GB), nothing to do");
+        return Ok(());
+    }
+    let mut clean = cargo();
+    clean.args(["clean", "--profile", "dev"]);
+    run(
+        clean,
+        &format!("target/debug is {gb:.1} GB > {max} GB: cargo clean --profile dev"),
+    )
 }
 
 /// The release binary with the `dist` profile (fat LTO, one codegen unit,

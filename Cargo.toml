@@ -101,6 +101,18 @@ print_stdout = "warn"
 unwrap_used = "warn"
 too_many_arguments = "warn"
 
+# Disk: on macOS a debug build keeps every crate's object files next to the
+# binaries for the debugger (split-debuginfo "unpacked"), and stale copies
+# are never removed: target/debug grew to 56 GB (400k .o files) in a few
+# days of test runs. Our crates keep file:line backtraces; dependencies
+# carry no debug info. `cargo xtask sweep` clears target/debug when it
+# grows past a limit anyway.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # X8: argon2 in a debug build would take seconds per unlock.
 [profile.dev.package.argon2]
 opt-level = 3

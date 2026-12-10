@@ -25,6 +25,9 @@ lazily). Read `README.md`, `CHANGELOG.md` (what each phase added), `ARCHITECTURE
   `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, one after the
   other, then `cargo xtask crate-graph` and `cargo deny check` (skipped with a note if cargo-deny is not installed). Public code: English
   comments and test names.
+- **Disk.** `target/debug` only grows (stale object files + incremental caches; it reached 56 GB on 10 Dec).
+  Debug info is line tables for our crates and off for dependencies (`[profile.dev]`); `cargo xtask check` prints a
+  hint past 20 GB and `cargo xtask sweep [--max-gb n]` clears the debug build (never while another cargo runs).
 - **Moves** use `git mv` in a commit of their own (no content edits), so `git log --follow` works.
 - **Workspace layers (X7).** `crates/dbreak-core` (pure, no egui / tokio / network) · `dbreak-config` (env, keychain,
   workspace / history files) · `dbreak-driver` (sessions, features `postgres` `mysql` `sqlite` `ssh`; the process's one tokio
