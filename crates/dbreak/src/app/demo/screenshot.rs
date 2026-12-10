@@ -122,6 +122,9 @@ impl DBreakApp {
                         "narrow",
                         "narrow-table",
                         "connections",
+                        "tabs",
+                        "tab-menu",
+                        "explorer-rail",
                     ]
                     .contains(&m) =>
             {

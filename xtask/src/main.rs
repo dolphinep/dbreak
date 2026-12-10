@@ -295,6 +295,12 @@ const SHOTS: &[Shot] = &[
     // X15: the status bar's connections popup (console with a result, the
     // explorer, a second console closed while idle); read-only
     s("connections", "x15-connections", PG),
+    // X15 B: three consoles, one pinned (green), one blue, a result in the
+    // pinned one; its right-click menu open; the explorer folded to a rail.
+    // Read-only.
+    s("tabs", "x15-tabs", PG),
+    s("tab-menu", "x15-tab-menu", PG),
+    s("explorer-rail", "x15-explorer-rail", PG),
     // X14: Structure tab pickers (type list open, new index / FK filled in,
     // nothing added or applied)
     env(

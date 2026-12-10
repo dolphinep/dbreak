@@ -330,6 +330,15 @@ idle-closed. Assistant / MCP pools: `Db::close_idle` every 30 s (`mcp::sweep_idl
 "N connections" + popup `app/views/connections.rs`. The fake PostgreSQL server for worker tests is
 `driver/fakepg.rs`. Demo `connections` (→ `x15-connections.png`, read-only; consoles after the first get a 2 s
 idle limit in that demo only).
+**X15 tabs (`app/views/tabs.rs`):** `TabsUi` (pins / colours per `Tab`, queued `TabOp`s, last tab rects, the
+Rename / Save as `NameDlg`). Menu clicks and commands only queue a `TabOp`; `sync_dock` → `apply_tab_ops` applies it,
+then `sort_pinned` keeps pinned tabs first (stable, front tab kept). Pinned tabs are not closeable (egui_dock hides the
+×). `focused_pane` = the leaf holding the keyboard-focused widget, else egui_dock's focus, else `shell::editor_leaf`.
+layout.json gains optional `tabs` (`SavedTab` rows) and `explorer.rail` (the explorer folded to the 36 px rail;
+`explorer.collapsed` already means Collapse all). Keys read before any widget (Ctrl+Tab, Ctrl+`) go in
+`DBreakApp::early_keys` at frame start, not in `keymap()`. Demos `tabs`, `tab-menu` (a real right-click injected
+through `raw_input_hook` from `demo_input`), `explorer-rail` (→ `x15-tabs.png`, `x15-tab-menu.png`,
+`x15-explorer-rail.png`, read-only).
 Cleanup round (7 Dec): demo `find-in-result` (public.menu, filter `id < 40`, Find in page open → `c1-find-in-result.png`,
 read-only; the shot for the centred single-line inputs).
 **X10 agent CLI providers (`docs/ASSISTANT.md` → "Using your subscription via an agent CLI"):** `ProviderKind::AgentCli`

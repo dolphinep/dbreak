@@ -191,6 +191,13 @@ Save as and more rebindable commands.
   focused terminal does not send the keys to its shell. docs/KEYMAP.md
   has a new table; tests check the defaults clash with nothing, the doc
   lists every id, and drive each key through egui frames.
+- **Screenshots (B4).** Demos `tabs` → `docs/screenshots/x15-tabs.png`
+  (three consoles: `orders` pinned first with a green bar and no ×, a blue
+  `prices`, a result in the pinned one), `tab-menu` →
+  `docs/screenshots/x15-tab-menu.png` (the pinned tab's right-click menu,
+  opened by a real secondary click the demo injects) and `explorer-rail` →
+  `docs/screenshots/x15-explorer-rail.png` (the explorer folded to its
+  rail). All read-only.
 
 ## X14 (9 Dec 2026)
 

@@ -41,6 +41,7 @@ pub(super) const MODES: &[&str] = &[
     "erd-present",
     "explain-compare",
     "explain-graph",
+    "explorer-rail",
     "explorer-selection",
     "export",
     "export-ask",
@@ -106,7 +107,9 @@ pub(super) const MODES: &[&str] = &[
     "submit",
     "suggest-join",
     "suggest-where",
+    "tab-menu",
     "table:menu",
+    "tabs",
     "terminal",
     "terminal-colors",
     "theme-editor",
@@ -1118,6 +1121,14 @@ impl DBreakApp {
             self.connections_demo(ctx);
             return;
         }
+        // X15 "tabs" / "tab-menu" / "explorer-rail": three consoles, one
+        // pinned and two coloured, a result in the pinned one; "tab-menu"
+        // right-clicks the pinned tab, "explorer-rail" folds the explorer.
+        // Read-only (no workspace dir in demo runs, nothing is saved).
+        if matches!(mode.as_str(), "tabs" | "tab-menu" | "explorer-rail") {
+            self.tabs_demo(ctx, &mode);
+            return;
+        }
         // X13 "explorer-selection": public.menu opened from the explorer is
         // the selection (its schema open, Follow the active tab on), the
         // tree has the keyboard focus. Read-only.
@@ -1770,6 +1781,97 @@ impl DBreakApp {
             _ => {}
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+
+    /// X15 "tabs" / "tab-menu" / "explorer-rail" (see `run_demo`).
+    fn tabs_demo(&mut self, ctx: &egui::Context, mode: &str) {
+        let now = ctx.input(|i| i.time);
+        match self.demo_state {
+            DemoStep::Start
+                if self.consoles[self.active].connected && !self.tables().is_empty() =>
+            {
+                self.show_log = false;
+                let src = self.consoles[self.active].source.clone();
+                let c = &mut self.consoles[self.active];
+                c.name = "scratch".into();
+                c.editor = "-- notes for the menu review\n".into();
+                self.new_console_bound(&src);
+                let c = &mut self.consoles[self.active];
+                c.name = "prices".into();
+                c.editor = "select name, price from menu where price > 80;\n".into();
+                let prices = c.uid;
+                self.new_console_bound(&src);
+                let c = &mut self.consoles[self.active];
+                c.name = "orders".into();
+                c.editor =
+                    "select id, name, price\n  from menu\n order by price desc\n limit 12;\n"
+                        .into();
+                c.cursor = Some(0..0);
+                let orders = c.uid;
+                self.tabs.set_pinned(Tab::Console(orders), true);
+                self.tabs
+                    .set_color(Tab::Console(orders), Some(tabs::TabColor::Green));
+                self.tabs
+                    .set_color(Tab::Console(prices), Some(tabs::TabColor::Blue));
+                if mode == "explorer-rail" {
+                    self.tree.rail = true;
+                }
+                self.demo_state = DemoStep::Step(4);
+            }
+            DemoStep::Step(4) if self.consoles[self.active].connected => {
+                self.execute_at_caret();
+                self.demo_state = DemoStep::Step(5);
+            }
+            DemoStep::Step(5) if self.demo_ready_tab().is_some() => {
+                self.demo_t0 = now;
+                self.demo_state = DemoStep::Step(6);
+            }
+            DemoStep::Step(6) if now - self.demo_t0 > 0.4 => {
+                let orders = Tab::Console(self.consoles[self.active].uid);
+                match self.tabs.rects.get(&orders) {
+                    Some(r) if mode == "tab-menu" => {
+                        // A real right-click on the pinned tab: egui_dock
+                        // opens its context menu (`tab_menu`).
+                        let pos = r.center();
+                        self.demo_input.push(egui::Event::PointerMoved(pos));
+                        self.demo_input.push(egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Secondary,
+                            pressed: true,
+                            modifiers: Modifiers::NONE,
+                        });
+                        self.demo_state = DemoStep::Step(7);
+                    }
+                    Some(_) => {
+                        self.demo_t0 = now;
+                        self.demo_state = DemoStep::Step(8);
+                    }
+                    None => {}
+                }
+            }
+            DemoStep::Step(7) => {
+                if let Some(r) = self
+                    .tabs
+                    .rects
+                    .get(&Tab::Console(self.consoles[self.active].uid))
+                {
+                    self.demo_input.push(egui::Event::PointerButton {
+                        pos: r.center(),
+                        button: egui::PointerButton::Secondary,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                self.demo_t0 = now;
+                self.demo_state = DemoStep::Step(8);
+            }
+            // The menu has faded in / the layout has settled.
+            DemoStep::Step(8) if now - self.demo_t0 > 0.6 => {
+                self.demo_state = DemoStep::Ready;
+            }
+            _ => {}
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
     }
 
     /// The last result of the active console, once its page is in.

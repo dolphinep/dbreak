@@ -247,6 +247,10 @@ pub struct DBreakApp {
     /// W2b: when the current demo step started (seconds, egui time).
     #[cfg_attr(not(feature = "demo"), allow(dead_code))]
     demo_t0: f64,
+    /// X15: input events a demo injects into the next frame (a real
+    /// right-click on a tab for the "tab-menu" shot).
+    #[cfg_attr(not(feature = "demo"), allow(dead_code))]
+    demo_input: Vec<egui::Event>,
 
     // ---- V1 shell
     /// X2: active theme, user themes, appearance, theme editor.
@@ -666,6 +670,7 @@ impl DBreakApp {
             demo,
             demo_state: DemoStep::Start,
             demo_t0: 0.0,
+            demo_input: Vec::new(),
             demo_force_complete: false,
             parse_chan: parse_check::ParseChan::default(),
             themes,
@@ -964,6 +969,8 @@ pub(crate) fn cap_texture_side(reported: Option<usize>) -> Option<usize> {
 impl eframe::App for DBreakApp {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         raw_input.max_texture_side = cap_texture_side(raw_input.max_texture_side);
+        #[cfg(feature = "demo")]
+        raw_input.events.append(&mut self.demo_input);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
