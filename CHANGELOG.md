@@ -145,6 +145,11 @@ the status bar shows every open connection.
   (status bar click, Disconnect in the popup). Demo `connections`
   (→ `docs/screenshots/x15-connections.png`: a console with a result, the
   explorer, a second console closed while idle; read-only).
+- **Docs (A5).** New `docs/CONNECTIONS.md`: which parts of DBreak open a
+  connection, when each one closes (Disconnect, idle close, open result,
+  Assistant / MCP timers), what counts as a lost connection per engine, the
+  reconnect rules, and the two settings. README feature list and
+  `docs/MCP.md` point to it.
 
 ## X14 (9 Dec 2026)
 

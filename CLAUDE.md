@@ -320,6 +320,16 @@ type; `ComboText.popup` opens it from code) and `w::ordered_pick` (numbered chip
 `NewFk` → `Structure::add_fk_spec` (`FkSpec`; a target of another schema joins `base` + `doc` unchanged), `NewIndex` →
 `add_index_cols` (`DIndex.method`, optional in `.design.json`, `using` in `ddl_gen::index_sql_using`). Demo
 `structure-pickers` (→ `x14-structure-pickers.png`, nothing added or applied).
+**X15 connections (`docs/CONNECTIONS.md`):** `driver::connection_lost` (one classifier, tests per engine) +
+the worker's `Watched` driver wrapper: reconnect with the saved info, retry once only via `retry_copy` (reads,
+listings, exports; never a write that broke mid-flight), in a transaction `LOST_IN_TX` + Disconnected;
+`Response::Reconnected` / `IdleClosed`; `DbHandle::info()` → `HandleInfo` (link Open / Idle / Closed, last use,
+last SQL). settings.json `connections.idle_close_min` (default 30, 0 = never); in-memory databases are never
+idle-closed. Assistant / MCP pools: `Db::close_idle` every 30 s (`mcp::sweep_idle_sessions` from the frame,
+`server::spawn_idle_sweeper` headless), `open_sessions` / `close_session` for the popup. Status bar
+"N connections" + popup `app/views/connections.rs`. The fake PostgreSQL server for worker tests is
+`driver/fakepg.rs`. Demo `connections` (→ `x15-connections.png`, read-only; consoles after the first get a 2 s
+idle limit in that demo only).
 Cleanup round (7 Dec): demo `find-in-result` (public.menu, filter `id < 40`, Find in page open → `c1-find-in-result.png`,
 read-only; the shot for the centred single-line inputs).
 **X10 agent CLI providers (`docs/ASSISTANT.md` → "Using your subscription via an agent CLI"):** `ProviderKind::AgentCli`

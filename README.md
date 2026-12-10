@@ -27,6 +27,10 @@ one release at a time.
   each one opens as its own node with schemas and tables, settings taken from the server.
   Browse… beside the Database field lists the server's databases with the values in the
   form; `dbreak --mcp` lists and reaches them too. A name another source has is a warning.
+  A dropped connection comes back by itself (a read is run again, a write never is, an open
+  transaction is reported as rolled back); unused sessions close after 30 minutes and reopen on
+  the next statement; the status bar counts open connections and lists them with Disconnect
+  buttons (`docs/CONNECTIONS.md`).
 - **Open data file:** CSV, TSV, Parquet and JSON files become tables you can query
   (and join) in a console, through an in-memory DuckDB (needs a build with
   `--features duckdb`).
@@ -200,6 +204,7 @@ and `docs/PLAN.md` for what is next.
 - `docs/SECRETS.md` — password modes, password command, connection import, the encrypted file.
 - `docs/ENGINES.md` — engine matrix, conformance results, DuckDB notes, SQL Server evaluation.
 - `docs/SSH.md` — system ssh vs built-in tunnels, Test connection stages, troubleshooting.
+- `docs/CONNECTIONS.md` — what opens a connection, idle close, reconnect rules, settings.
 - `docs/SAFETY.md` — your SQL is sent as written; row limits, access modes, commit preview.
 - `BENCHMARKS.md` — launch time, memory and big results on one machine.
 - `docs/THEMES.md` — theme file format, tokens, VS Code import, preset licences.
