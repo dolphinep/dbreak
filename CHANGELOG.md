@@ -217,6 +217,26 @@ Save as and more rebindable commands.
   listing with a filter. Demo `databases` →
   `docs/screenshots/x15-databases.png` (the PG* source as a server source
   showing `breakfast` only, popup open; the filter stays in memory).
+- **Workspace chip (C2).** The top bar shows this window's workspace as a
+  chip next to the logo. Its menu lists every workspace, the most recently
+  opened first (this one ticked, "this window"): a click opens another one
+  in a new window, the trailing button opens it here (a new window on it,
+  this one closes); New workspace… (the existing window; an existing name
+  opens that workspace), Rename <name>… (this window's workspace: consoles
+  and workspace.toml are written first, the folder is renamed, the window
+  title and the recent list follow; a taken or invalid name is said in the
+  window; `default` keeps its name) and Open folder (the workspace's files
+  in Finder / the file manager). The recent order lives in
+  `~/.config/dbreak/recent-workspaces.json`, shared by all workspaces
+  (each workspace has its own settings.json); a missing or broken file
+  means no order. The command palette lists workspaces in the same order;
+  `workspace.switch` (B3) opens that list. The window title is
+  "DBreak — <workspace>", plain "DBreak" for `default`. Tests: create /
+  rename / recent order on a temp config dir (taken, invalid, `default`,
+  missing), and through egui frames the chip menu and Rename. Demo
+  `workspaces` → `docs/screenshots/x15-workspaces.png` (four workspaces
+  made under `$TMPDIR/dbreak-demo-ws`, never the real config dir; the menu
+  opened by a real click the demo injects).
 
 ## X14 (9 Dec 2026)
 

@@ -345,6 +345,12 @@ ticked = `None`) + `app/views/sources/pick_dbs.rs` (`DbPicker` in `dialogs.db_pi
 hidden)" hint push `ExplorerAct::PickDatabases`; Save = `apply_db_filter`: filter, `close_databases` of the hidden
 open ones, their tree nodes closed). MCP `SourceInfo.shown`; `list_sources` drops hidden databases and adds
 `hidden`. Demo `databases` (→ `x15-databases.png`, the env source as a server source, filter in memory).
+C2 `app/views/workspaces.rs` (top bar chip → `workspace_menu` → `WsAct`; `RenameWs` window renames this window's
+workspace only; `window_title`, also used by `main.rs`) + `dbreak-config` `create_workspace` / `rename_workspace` /
+`new_name_problem` / `touch_recent` / `load_recent` / `by_recent` (`<config root>/recent-workspaces.json`, global:
+settings.json is per workspace). `DBreakApp.ws_root` = the config root only when persisting (demo / test runs list
+just their own workspace; tests set it to a temp dir). Demo `workspaces` (→ `x15-workspaces.png`, workspaces under
+`$TMPDIR/dbreak-demo-ws`, the menu opened by an injected click).
 Cleanup round (7 Dec): demo `find-in-result` (public.menu, filter `id < 40`, Find in page open → `c1-find-in-result.png`,
 read-only; the shot for the centred single-line inputs).
 **X10 agent CLI providers (`docs/ASSISTANT.md` → "Using your subscription via an agent CLI"):** `ProviderKind::AgentCli`

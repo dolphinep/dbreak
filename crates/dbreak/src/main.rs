@@ -119,11 +119,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: app::titlebar_viewport(
             egui::ViewportBuilder::default()
-                .with_title(if ws == workspace::DEFAULT_WORKSPACE {
-                    "DBreak".to_owned()
-                } else {
-                    format!("DBreak — {ws}")
-                })
+                .with_title(app::window_title(&ws))
                 .with_inner_size(window_size())
                 .with_min_inner_size([900.0, 600.0])
                 .with_icon(window_icon()),

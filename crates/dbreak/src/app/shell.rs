@@ -969,6 +969,9 @@ impl DBreakApp {
             }
             ui.label(RichText::new("DBreak").family(semibold()).size(14.5));
             ui.add_space(S2);
+            // X15 (C2): this window's workspace; click → switch, new, rename.
+            self.workspace_chip(ui);
+            ui.add_space(S1);
 
             let slim = self.top_bar == appearance::TopBar::Slim;
             if slim {

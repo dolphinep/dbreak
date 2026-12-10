@@ -298,6 +298,9 @@ const SHOTS: &[Shot] = &[
     // X15 C1: a server source showing one of its databases ("(N hidden)")
     // with the databases popup open; the filter stays in memory
     s("databases", "x15-databases", PG),
+    // X15 C2: the top bar's workspace chip menu (four workspaces made under
+    // $TMPDIR/dbreak-demo-ws, never the real config dir); nothing switched
+    s("workspaces", "x15-workspaces", PG),
     // X15 B: three consoles, one pinned (green), one blue, a result in the
     // pinned one; its right-click menu open; the explorer folded to a rail.
     // Read-only.

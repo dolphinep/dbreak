@@ -119,6 +119,7 @@ pub(super) const MODES: &[&str] = &[
     "viewer",
     "viewer-image",
     "welcome",
+    "workspaces",
 ];
 
 /// Is `mode` one this build knows? An unknown `DBREAK_DEMO` is reported in
@@ -1130,6 +1131,14 @@ impl DBreakApp {
             self.databases_demo(ctx);
             return;
         }
+        // X15 C2 "workspaces": the top bar's workspace chip menu over four
+        // workspaces made under `$TMPDIR/dbreak-demo-ws/` (never the real
+        // config dir), this window on `client-a`; opened by a real click
+        // the demo injects. Nothing is switched or renamed.
+        if mode == "workspaces" {
+            self.workspaces_demo(ctx);
+            return;
+        }
         // X15 "tabs" / "tab-menu" / "explorer-rail": three consoles, one
         // pinned and two coloured, a result in the pinned one; "tab-menu"
         // right-clicks the pinned tab, "explorer-rail" folds the explorer.
@@ -1745,6 +1754,60 @@ impl DBreakApp {
             }
             _ => {}
         }
+    }
+
+    /// X15 C2 "workspaces" (see `run_demo`).
+    fn workspaces_demo(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        match self.demo_state {
+            DemoStep::Start if self.consoles[self.active].connected => {
+                let root = std::env::temp_dir().join("dbreak-demo-ws");
+                std::fs::remove_dir_all(&root).log_debug("demo: no old workspace dir");
+                for n in ["default", "client-a", "shop-staging", "analytics"] {
+                    if let Err(e) = wsp::create_workspace(&root, n) {
+                        self.log(format!("demo: {e}"), true);
+                    }
+                }
+                for n in ["analytics", "shop-staging", "client-a"] {
+                    wsp::touch_recent(&root, n);
+                }
+                self.ws_root = Some(root);
+                self.ws_name = "client-a".into();
+                self.show_log = false;
+                self.demo_t0 = now;
+                self.demo_state = DemoStep::Step(1);
+            }
+            DemoStep::Step(1) if now - self.demo_t0 > 0.4 => {
+                if let Some(r) = ctx.data(|d| d.get_temp::<egui::Rect>(workspaces::chip_id())) {
+                    let pos = r.center();
+                    self.demo_input.push(egui::Event::PointerMoved(pos));
+                    self.demo_input.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    });
+                    self.demo_state = DemoStep::Step(2);
+                }
+            }
+            DemoStep::Step(2) => {
+                if let Some(r) = ctx.data(|d| d.get_temp::<egui::Rect>(workspaces::chip_id())) {
+                    self.demo_input.push(egui::Event::PointerButton {
+                        pos: r.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                self.demo_t0 = now;
+                self.demo_state = DemoStep::Step(3);
+            }
+            DemoStep::Step(3) if now - self.demo_t0 > 0.6 => {
+                self.demo_state = DemoStep::Ready;
+            }
+            _ => {}
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 
     /// X15 C1 "databases" (see `run_demo`).

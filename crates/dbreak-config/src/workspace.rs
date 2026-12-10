@@ -827,6 +827,108 @@ pub fn list_workspaces(root: &Path) -> Vec<String> {
     v
 }
 
+/// X15 (C2): the recently opened workspaces, most recent first
+/// (`~/.config/dbreak/recent-workspaces.json`, shared by every workspace:
+/// each workspace's `settings.json` is its own).
+pub const RECENT_FILE: &str = "recent-workspaces.json";
+
+/// How many names [`RECENT_FILE`] keeps.
+const RECENT_MAX: usize = 20;
+
+#[derive(Serialize, Deserialize, Default)]
+struct Recent {
+    #[serde(default)]
+    recent: Vec<String>,
+}
+
+/// X15 (C2): the recent workspace names under config root `root`; missing
+/// or unreadable = none.
+pub fn load_recent(root: &Path) -> Vec<String> {
+    std::fs::read_to_string(root.join(RECENT_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Recent>(&t).ok())
+        .map(|r| r.recent.into_iter().filter(|n| valid_name(n)).collect())
+        .unwrap_or_default()
+}
+
+fn save_recent(root: &Path, recent: Vec<String>) {
+    let body = serde_json::to_string_pretty(&Recent { recent }).unwrap_or_default();
+    std::fs::create_dir_all(root).log_warn("create the config dir");
+    if let Err(e) = std::fs::write(root.join(RECENT_FILE), body) {
+        tracing::warn!("{RECENT_FILE} not saved: {e}");
+    }
+}
+
+/// X15 (C2): `name` was opened: first in the recent list.
+pub fn touch_recent(root: &Path, name: &str) {
+    let mut v = load_recent(root);
+    v.retain(|n| n != name);
+    v.insert(0, name.to_owned());
+    v.truncate(RECENT_MAX);
+    save_recent(root, v);
+}
+
+/// X15 (C2): `names` with the recent ones first (most recent first), the
+/// rest in their own (sorted) order.
+pub fn by_recent(names: &[String], recent: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = recent
+        .iter()
+        .filter(|r| names.contains(r))
+        .cloned()
+        .collect();
+    out.extend(names.iter().filter(|n| !recent.contains(n)).cloned());
+    out
+}
+
+/// X15 (C2): why `name` cannot be a new workspace under `root` (`None` =
+/// it can): the naming rule, or a workspace of that name exists.
+pub fn new_name_problem(root: &Path, name: &str) -> Option<String> {
+    if !valid_name(name) {
+        return Some("letters, digits, - and _ only (at most 64)".into());
+    }
+    if workspace_dir(root, name).exists() {
+        return Some(format!("a workspace named {name} exists"));
+    }
+    None
+}
+
+/// X15 (C2): make workspace `name` (its `queries/` directory) under `root`.
+pub fn create_workspace(root: &Path, name: &str) -> ConfigResult<PathBuf> {
+    if let Some(e) = new_name_problem(root, name) {
+        return Err(e.into());
+    }
+    let dir = workspace_dir(root, name);
+    std::fs::create_dir_all(dir.join("queries"))?;
+    Ok(dir)
+}
+
+/// X15 (C2): rename workspace `from` to `to` under `root` (its directory,
+/// and its place in the recent list). `default` keeps its name (a plain
+/// start opens it).
+pub fn rename_workspace(root: &Path, from: &str, to: &str) -> ConfigResult<PathBuf> {
+    if from == DEFAULT_WORKSPACE {
+        return Err("the default workspace keeps its name".into());
+    }
+    if from == to {
+        return Err("that is its name already".into());
+    }
+    if let Some(e) = new_name_problem(root, to) {
+        return Err(e.into());
+    }
+    let old = workspace_dir(root, from);
+    if !old.is_dir() {
+        return Err(format!("no workspace named {from}").into());
+    }
+    let new = workspace_dir(root, to);
+    std::fs::rename(&old, &new)?;
+    let recent: Vec<String> = load_recent(root)
+        .into_iter()
+        .map(|n| if n == from { to.to_owned() } else { n })
+        .collect();
+    save_recent(root, recent);
+    Ok(new)
+}
+
 /// Move the pre-V3 `layout.json` / `settings.json` from the config root into
 /// `workspaces/default/` (once; an existing file in the workspace wins).
 pub fn migrate_legacy(root: &Path) {
@@ -1796,6 +1898,51 @@ database = "d"
         assert!(full.allows(drop) && full.confirms(drop) && full.confirms(del_all));
         assert!(!full.confirms(upd) && !full.confirms(ddl));
         assert_eq!(AccessMode::default_for(Group::Dev), AccessMode::Full);
+    }
+
+    fn scratch_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("dbreak-ws-{}-{name}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        root
+    }
+
+    /// X15 (C2): create, rename (refusing invalid, taken and `default`
+    /// names), and the recent list that follows a rename.
+    #[test]
+    fn workspaces_are_created_renamed_and_kept_in_recent_order() {
+        let root = scratch_root("rename");
+        for n in ["default", "client-a", "shop"] {
+            create_workspace(&root, n).unwrap();
+        }
+        assert!(workspace_dir(&root, "shop").join("queries").is_dir());
+        assert!(create_workspace(&root, "shop").is_err(), "exists");
+        assert!(create_workspace(&root, "a b").is_err(), "invalid");
+        assert_eq!(list_workspaces(&root), ["client-a", "default", "shop"]);
+
+        assert!(load_recent(&root).is_empty(), "no file yet");
+        touch_recent(&root, "shop");
+        touch_recent(&root, "client-a");
+        touch_recent(&root, "shop");
+        assert_eq!(load_recent(&root), ["shop", "client-a"]);
+        assert_eq!(
+            by_recent(&list_workspaces(&root), &load_recent(&root)),
+            ["shop", "client-a", "default"]
+        );
+
+        let e = |r: ConfigResult<PathBuf>| r.unwrap_err().to_string();
+        assert!(e(rename_workspace(&root, "shop", "client-a")).contains("exists"));
+        assert!(e(rename_workspace(&root, "shop", "../x")).contains("letters"));
+        assert!(e(rename_workspace(&root, "default", "main")).contains("keeps its name"));
+        assert!(e(rename_workspace(&root, "nope", "other")).contains("no workspace"));
+        let dir = rename_workspace(&root, "shop", "shop-2026").unwrap();
+        assert!(dir.join("queries").is_dir());
+        assert!(!workspace_dir(&root, "shop").exists());
+        assert_eq!(load_recent(&root), ["shop-2026", "client-a"]);
+
+        // A broken file reads as no recent list.
+        std::fs::write(root.join(RECENT_FILE), "{ nope").unwrap();
+        assert!(load_recent(&root).is_empty());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

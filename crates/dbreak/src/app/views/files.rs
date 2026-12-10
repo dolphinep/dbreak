@@ -539,15 +539,18 @@ impl DBreakApp {
 
     // -------------------------------------------------------- workspaces
 
+    /// Every workspace, the recently opened ones first (X15); a run
+    /// without a config dir (demo, tests) knows only its own.
     pub(super) fn workspaces(&self) -> Vec<String> {
-        let mut v = wsp::config_root()
-            .map(|r| wsp::list_workspaces(&r))
-            .unwrap_or_default();
+        let (mut v, recent) = match &self.ws_root {
+            Some(r) => (wsp::list_workspaces(r), wsp::load_recent(r)),
+            None => (Vec::new(), Vec::new()),
+        };
         if !v.contains(&self.ws_name) {
             v.push(self.ws_name.clone());
             v.sort();
         }
-        v
+        wsp::by_recent(&v, &recent)
     }
 
     /// Start DBreak on workspace `name` in a new window; close this one
@@ -575,6 +578,9 @@ impl DBreakApp {
             .spawn()
         {
             Ok(_) => {
+                if let Some(root) = &self.ws_root {
+                    wsp::touch_recent(root, name);
+                }
                 self.log(format!("opened workspace {name}"), false);
                 if !keep {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -626,9 +632,12 @@ impl DBreakApp {
                 }
             });
         if go && wsp::valid_name(&name) {
-            if let Some(root) = wsp::config_root() {
-                std::fs::create_dir_all(wsp::workspace_dir(&root, &name).join("queries"))
-                    .log_warn("create the new workspace dir");
+            // X15 (C2): an existing name opens that workspace instead.
+            if let Some(root) = &self.ws_root
+                && !wsp::workspace_dir(root, &name).exists()
+                && let Err(e) = wsp::create_workspace(root, &name)
+            {
+                self.log(format!("workspace {name} not created: {e}"), true);
             }
             self.switch_workspace(ctx, &name.clone(), true);
             return;

@@ -113,6 +113,9 @@ mod titlebar;
 mod toolwin;
 #[path = "views/welcome.rs"]
 mod welcome;
+#[path = "views/workspaces.rs"]
+mod workspaces;
+pub(crate) use workspaces::window_title;
 // Console and result-tab state, the commands that change it, worker
 // responses and the two big views (X7: split out of this file).
 mod action;
@@ -284,6 +287,11 @@ pub struct DBreakApp {
     ws_name: String,
     /// `~/.config/dbreak/workspaces/<name>` (None in demo runs).
     ws_dir: Option<std::path::PathBuf>,
+    /// X15 (C2): `~/.config/dbreak`, where the workspaces are listed and
+    /// renamed (None in demo / test runs: only this workspace is listed).
+    ws_root: Option<std::path::PathBuf>,
+    /// X15 (C2): the Rename workspace window.
+    rename_ws: Option<workspaces::RenameWs>,
     ws_saved: String,
     sources: Vec<SourceState>,
     /// Source new consoles bind to (the last one picked).
@@ -418,6 +426,12 @@ impl DBreakApp {
         } else {
             None
         };
+        // X15 (C2): the config root lists the workspaces; opening one
+        // puts it first in the recent list.
+        let ws_root = if persist { wsp::config_root() } else { None };
+        if let Some(root) = &ws_root {
+            wsp::touch_recent(root, &ws_name);
+        }
         let settings = match &ws_dir {
             Some(d) => shell::load_settings(d),
             None => Settings::default(),
@@ -700,6 +714,8 @@ impl DBreakApp {
             ws_name,
             ws_saved: String::new(),
             ws_dir,
+            ws_root,
+            rename_ws: None,
             sources,
             active_source,
             secrets,
@@ -1067,6 +1083,7 @@ impl DBreakApp {
         self.name_dlg_window(&ctx);
         self.properties_window(&ctx);
         self.new_workspace_window(&ctx);
+        self.rename_workspace_window(&ctx);
         self.param_window(&ctx);
         self.themes_tick(&ctx);
         self.parse_tick(&ctx);
