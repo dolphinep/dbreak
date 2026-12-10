@@ -23,6 +23,7 @@ pub(super) const MODES: &[&str] = &[
     "compare",
     "complete",
     "confirm",
+    "connections",
     "design",
     "design-alter",
     "design-code",
@@ -1109,6 +1110,14 @@ impl DBreakApp {
             }
             return;
         }
+        // X15 "connections": the status bar's connection popup over three
+        // sessions of the PG* source: the console with a result, the
+        // explorer, and a second console closed while idle (its idle limit is
+        // 2 s in this demo). Read-only.
+        if mode == "connections" {
+            self.connections_demo(ctx);
+            return;
+        }
         // X13 "explorer-selection": public.menu opened from the explorer is
         // the selection (its schema open, Follow the active tab on), the
         // tree has the keyboard focus. Read-only.
@@ -1716,6 +1725,51 @@ impl DBreakApp {
             }
             _ => {}
         }
+    }
+
+    /// X15 "connections" (see `run_demo`).
+    fn connections_demo(&mut self, ctx: &egui::Context) {
+        match self.demo_state {
+            DemoStep::Start
+                if self.consoles[self.active].connected && !self.tables().is_empty() =>
+            {
+                let c = &mut self.consoles[self.active];
+                c.editor =
+                    "select id, name, price from menu where price > 80 order by price;\n".into();
+                c.cursor = Some(0..0);
+                self.execute_at_caret();
+                let src = self.consoles[self.active].source.clone();
+                self.new_console_bound(&src);
+                self.demo_state = DemoStep::Step(1);
+            }
+            DemoStep::Step(1) if self.consoles[self.active].connected => {
+                let c = &mut self.consoles[self.active];
+                c.editor = "select count(*) from orders;\n".into();
+                c.cursor = Some(0..0);
+                self.execute_at_caret();
+                self.demo_state = DemoStep::Step(2);
+            }
+            DemoStep::Step(2)
+                if self.demo_ready_tab().is_some()
+                    && self.consoles[self.active].db.info().link == db::Link::Idle =>
+            {
+                // console_2 stays active: the status bar shows its idle dot.
+                self.dialogs.connections = Some(connections::ConnPopup {
+                    anchor: ctx.content_rect().right_bottom(),
+                    opened_at: ctx.input(|i| i.time),
+                });
+                self.demo_state = DemoStep::Step(3);
+            }
+            DemoStep::Step(3..=8) => {
+                // A few frames for the popup to sit over the status bar.
+                self.demo_state = self.demo_state.next();
+                if self.demo_state == DemoStep::Step(9) {
+                    self.demo_state = DemoStep::Ready;
+                }
+            }
+            _ => {}
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 
     /// The last result of the active console, once its page is in.

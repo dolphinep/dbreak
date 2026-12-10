@@ -157,6 +157,8 @@ pub(super) struct Dialogs {
     pub(super) describe_win: Option<describe::DescribeWin>,
     /// W4b: the Related rows popover.
     pub(super) related: Option<navigate::RelatedPopup>,
+    /// X15: the status bar's connections popup.
+    pub(super) connections: Option<connections::ConnPopup>,
 }
 
 #[cfg(test)]

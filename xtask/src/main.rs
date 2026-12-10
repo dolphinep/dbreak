@@ -292,6 +292,9 @@ const SHOTS: &[Shot] = &[
     // X13: a table opened from the explorer selected in it (schema open,
     // header buttons, the tree focused); read-only
     s("explorer-selection", "x13-explorer-selection", PG),
+    // X15: the status bar's connections popup (console with a result, the
+    // explorer, a second console closed while idle); read-only
+    s("connections", "x15-connections", PG),
     // X14: Structure tab pickers (type list open, new index / FK filled in,
     // nothing added or applied)
     env(

@@ -44,6 +44,8 @@ mod commit_preview;
 mod compare;
 #[path = "views/confirm.rs"]
 mod confirm;
+#[path = "views/connections.rs"]
+mod connections;
 #[path = "views/datafiles.rs"]
 mod datafiles;
 #[path = "views/datagen_win.rs"]
@@ -983,9 +985,19 @@ impl DBreakApp {
         let idle = (self.cursor_idle_min > 0)
             .then(|| std::time::Duration::from_secs(u64::from(self.cursor_idle_min) * 60));
         let close = self.connections.idle_close();
-        for c in &self.consoles {
+        // The "connections" demo shows a console closed while idle: every
+        // console after the first gets a 2 s limit there.
+        #[cfg(feature = "demo")]
+        let short = self.demo.as_deref() == Some("connections");
+        #[cfg(not(feature = "demo"))]
+        let short = false;
+        for (i, c) in self.consoles.iter().enumerate() {
             c.db.set_cursor_idle(idle);
-            c.db.set_idle_close(close);
+            c.db.set_idle_close(if short && i > 0 {
+                Some(std::time::Duration::from_secs(2))
+            } else {
+                close
+            });
         }
         // Explorer sessions never hold a result open; they idle-close too.
         for s in &self.sources {
@@ -1051,6 +1063,7 @@ impl DBreakApp {
         self.proposals_window(&ctx);
         self.describe_window(&ctx);
         self.related_window(&ctx);
+        self.connections_popup(&ctx);
         self.viewer_io();
         self.cheat_sheet_window(&ctx);
         focus_ring(&ctx);

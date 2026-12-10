@@ -1422,6 +1422,9 @@ impl DBreakApp {
         let mut open_term = false;
         let mut review = false;
         let mut copied: Option<String> = None;
+        // X15: every session holding a connection (button + popup).
+        let conn_rows = self.session_rows();
+        let mut conn_btn: Option<egui::Response> = None;
         let small = |t: String, c: Color32| RichText::new(t).size(FS_SMALL + 0.5).color(c);
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = S2;
@@ -1629,6 +1632,8 @@ impl DBreakApp {
                     ui.available_width() >= w + 2.0 * S2 + 12.0
                 };
                 ui.label(small(format!("{}  ⌘K", icon::COMMAND), p.text_faint));
+                w::vsep(ui);
+                conn_btn = Some(Self::connections_button(ui, &conn_rows));
                 if let Some(h) = &self.mcp.http {
                     w::vsep(ui);
                     w::chip(
@@ -1701,6 +1706,9 @@ impl DBreakApp {
         });
         if open_term {
             self.open_terminal();
+        }
+        if let Some(r) = conn_btn {
+            self.connections_clicked(&r);
         }
         if review {
             self.open_proposals(None);

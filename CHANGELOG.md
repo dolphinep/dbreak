@@ -131,6 +131,20 @@ the status bar shows every open connection.
   `dbreak --mcp` from a tokio interval beside the stdio server
   (`server::spawn_idle_sweeper`). Tests: the pool at a later clock, the
   sweeper against a real SQLite session, the app's frame timer.
+- **Connections in the status bar (A4).** The status bar shows
+  "N connections" (sessions connected right now: consoles, explorer
+  sessions, databases of server sources, the Assistant's read-only sessions,
+  the in-app MCP server's). A click opens a popup listing each session,
+  idle-closed ones included: source, kind, state (connected, idle (closed),
+  transaction open), idle for, the last statement it ran, and a Disconnect
+  button (off for a console with an open transaction: commit or roll back
+  first; on an explorer row it disconnects the whole source as the explorer
+  menu does). Esc or a click outside closes it. Sessions report what the
+  popup shows through `DbHandle::info()` / `HandleInfo` and the MCP `Db`
+  trait's `open_sessions` / `close_session`. Tests go through egui frames
+  (status bar click, Disconnect in the popup). Demo `connections`
+  (→ `docs/screenshots/x15-connections.png`: a console with a result, the
+  explorer, a second console closed while idle; read-only).
 
 ## X14 (9 Dec 2026)
 

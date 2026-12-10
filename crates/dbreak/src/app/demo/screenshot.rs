@@ -121,6 +121,7 @@ impl DBreakApp {
                         "proposal-preview",
                         "narrow",
                         "narrow-table",
+                        "connections",
                     ]
                     .contains(&m) =>
             {
