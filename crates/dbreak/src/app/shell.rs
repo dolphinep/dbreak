@@ -113,6 +113,7 @@ fn palette_action(c: km::Cmd) -> Option<Action> {
         km::Cmd::ToggleHistory => Action::ToggleHistory,
         km::Cmd::ToggleOutput => Action::ToggleOutput,
         km::Cmd::ToggleSide => Action::ToggleSide,
+        km::Cmd::ExplorerToggle => Action::ToggleExplorer,
         km::Cmd::ToggleToolWindow => Action::ToggleToolWindow,
         km::Cmd::Assistant => Action::Ask(Ask::WriteQuery),
         km::Cmd::FindInFiles => Action::FindInFiles,
@@ -155,6 +156,9 @@ pub(super) struct RunBar {
     /// Explain analyze in the row (false: in the console's ⋯ menu).
     pub analyze_in_row: bool,
 }
+
+/// X15 (B2): width of the explorer folded to its rail.
+pub(super) const EXPLORER_RAIL_W: f32 = 36.0;
 
 /// X15: how long the status bar says "reconnected" after a reconnect.
 const RECONNECT_NOTE: std::time::Duration = std::time::Duration::from_secs(10);
@@ -878,7 +882,18 @@ impl DBreakApp {
                     .inner_margin(Margin::symmetric(0, S2 as i8)),
             )
             .show(ui, |ui| self.activity_bar(ui));
-        if let Some(view) = self.side {
+        if self.side == Some(SideView::Explorer) && self.tree.rail {
+            // X15 (B2): the explorer folded to a rail of its buttons.
+            egui::Panel::left("side_rail")
+                .exact_size(EXPLORER_RAIL_W)
+                .resizable(false)
+                .frame(
+                    Frame::new()
+                        .fill(p.surface)
+                        .inner_margin(Margin::symmetric(0, S1 as i8)),
+                )
+                .show(ui, |ui| self.explorer_rail(ui));
+        } else if let Some(view) = self.side {
             egui::Panel::left("side")
                 .resizable(true)
                 .default_size(270.0)
@@ -2151,6 +2166,7 @@ impl DBreakApp {
             km::Cmd::ExplorerCollapseAll,
         ));
         v.push(keyed(icon::ARROWS_CLOCKWISE, km::Cmd::ExplorerRefresh));
+        v.push(keyed(icon::CARET_DOUBLE_LEFT, km::Cmd::ExplorerToggle));
         // W4a editor commands (keys from the keymap registry).
         for c in editor::EDITOR_KEYS {
             let d = crate::keymap::def(*c);
@@ -2182,6 +2198,7 @@ impl DBreakApp {
         match a {
             Action::Run => self.execute_at_caret(),
             Action::LocateInExplorer => self.locate_active(),
+            Action::ToggleExplorer => self.toggle_explorer(),
             Action::CollapseExplorer => self.tree.collapse_all(),
             Action::RefreshExplorerSelection => {
                 if let Some(key) = self.tree.sel.clone() {
@@ -2371,6 +2388,8 @@ pub(super) enum Action {
     CollapseExplorer,
     /// X13: refresh the explorer's selected node.
     RefreshExplorerSelection,
+    /// X15 (B2): fold the explorer to its rail / unfold it (⌘1).
+    ToggleExplorer,
     /// X2: switch to a theme by id.
     SelectTheme(String),
     /// X2: import a VS Code / TextMate theme file.
@@ -3098,6 +3117,7 @@ mod tests {
             "Select opened table in explorer",
             "Collapse all in explorer",
             "Refresh selected in explorer",
+            "Collapse / expand the explorer",
         ];
         want.sort_unstable();
         assert_eq!(got, want);

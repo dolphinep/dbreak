@@ -199,6 +199,10 @@ pub(in crate::app) struct SavedTree {
     /// Collapse all was the last word on the nodes open by default.
     #[serde(default, skip_serializing_if = "is_false")]
     pub collapsed: bool,
+    /// X15 (B2): the explorer panel is folded to its rail (`collapsed`
+    /// above is the tree's Collapse all).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rail: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -312,6 +316,8 @@ pub(in crate::app) struct ExplorerTree {
     /// Bring this row into view when it is drawn (centred = true), for a
     /// few frames at most.
     scroll_to: Option<(NodeKey, bool, u8)>,
+    /// X15 (B2): the panel is folded to a rail of buttons (⌘1).
+    pub rail: bool,
 }
 
 impl ExplorerTree {
@@ -354,6 +360,7 @@ impl ExplorerTree {
         let mut out = SavedTree {
             locate: self.locate,
             collapsed: self.defaults_off,
+            rail: self.rail,
             selected: self.sel.clone().filter(|k| keep(k.root_source())),
             ..Default::default()
         };
@@ -384,6 +391,7 @@ impl ExplorerTree {
         self.sel = saved.selected;
         self.locate = saved.locate;
         self.defaults_off = saved.collapsed;
+        self.rail = saved.rail;
     }
 
     /// Index of the selected row among the rows drawn last.

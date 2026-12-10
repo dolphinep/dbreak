@@ -1152,6 +1152,9 @@ impl DBreakApp {
         if hit(Cmd::ToggleSide) {
             self.run_action(ctx, shell::Action::ToggleSide);
         }
+        if hit(Cmd::ExplorerToggle) {
+            self.toggle_explorer();
+        }
         if hit(Cmd::NewConsole) {
             self.new_console(ctx);
         }

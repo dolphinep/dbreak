@@ -37,7 +37,8 @@ selection stays, drawn in the dimmer colour).
 |---|---|---|---|
 | Refresh selected | `explorer.refresh` | cmd+R, F5 | source / database / schema → reload the schema; table → reload the schema and the page of every open tab of that table (tabs with staged edits or a running query are kept and named in a toast) |
 | Collapse all | `explorer.collapse_all` | cmd+shift+↑ | closes every node, also the ones open by default (`public`) |
-| Locate | `explorer.locate` | cmd+shift+L (global, Navigation) | selects the table of the active tab: opens its path, clears a filter that hides it, scrolls it into view |
+| Locate | `explorer.locate` | cmd+shift+L (global, Navigation) | selects the table of the active tab: opens its path, clears a filter that hides it, scrolls it into view; a folded explorer unfolds |
+| Collapse / expand the explorer (X15) | `explorer.toggle` | cmd+1 (global, Window) | folds the explorer panel to a 36 px rail (unfold, new data source, refresh) and back; with the side panel hidden or on Queries it shows the explorer unfolded |
 | Move (fixed) | `explorer.move` | ↑ ↓ ← → Home End | ↑ / ↓ move the selection over the visible rows; → opens a closed node or goes to its first child; ← closes an open node or goes to the parent; Home / End = first / last row |
 | Open (fixed) | `explorer.open` | Enter | table → opens it; source not connected → connects and opens; routine → its DDL; other nodes open / close |
 | Escape (fixed) | `explorer.escape` | Esc | clears the filter if it has text, else the selection |
@@ -45,9 +46,11 @@ selection stays, drawn in the dimmer colour).
 
 Every node's context menu has **Refresh** with the chord beside it. The header
 has two buttons for the same commands: **Collapse all** and the **Follow the
-active tab** toggle (crosshair). With Follow on, switching tabs selects the
+active tab** toggle (crosshair); the chevron at its right end folds the panel
+to its rail (`explorer.toggle`). With Follow on, switching tabs selects the
 table of the new tab; with it off the selection stays where it is. The toggle,
-the open nodes and the selection are kept in the workspace's `layout.json`.
+the open nodes, the selection and the fold (`explorer.rail`) are kept in the
+workspace's `layout.json`.
 
 ### F5: Grid and Explorer on purpose
 

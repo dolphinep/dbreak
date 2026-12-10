@@ -163,6 +163,8 @@ pub enum Cmd {
     FindInFiles,
     // Window
     ToggleSide,
+    /// X15 (B2): fold the explorer to its rail / unfold it.
+    ExplorerToggle,
     NewConsole,
     CloseResult,
     ToggleHistory,
@@ -740,6 +742,13 @@ pub static DEFS: &[Def] = &[
         "Toggle side panel",
         A::Window,
         &["cmd+B"],
+    ),
+    d(
+        Cmd::ExplorerToggle,
+        "explorer.toggle",
+        "Collapse / expand the explorer",
+        A::Window,
+        &["cmd+1"],
     ),
     d(
         Cmd::NewConsole,

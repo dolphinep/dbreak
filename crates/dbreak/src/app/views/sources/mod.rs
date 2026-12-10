@@ -1917,7 +1917,17 @@ impl DBreakApp {
                 crate::keymap::Cmd::ExplorerLocate,
             )
         );
+        let fold_tip = crate::keymap::hint(
+            ui.ctx(),
+            "Collapse the explorer",
+            crate::keymap::Cmd::ExplorerToggle,
+        );
+        let mut fold = false;
         w::panel_header(ui, "Explorer", |ui| {
+            // X15 (B2): fold to the rail (rightmost).
+            if w::icon_button(ui, icon::CARET_DOUBLE_LEFT, &fold_tip).clicked() {
+                fold = true;
+            }
             if w::icon_button(ui, icon::PLUS, "New data source").clicked() {
                 new_source = true;
             }
@@ -1941,6 +1951,9 @@ impl DBreakApp {
         });
         if collapse {
             self.tree.collapse_all();
+        }
+        if fold {
+            self.tree.rail = true;
         }
         if follow != self.tree.locate {
             self.tree.locate = follow;
@@ -2191,6 +2204,48 @@ impl DBreakApp {
         Some((t.source_id.clone(), schema.to_owned(), name.to_owned()))
     }
 
+    /// X15 (B2): ⌘1: show the explorer unfolded when it is hidden or
+    /// another side view is up; else fold it to its rail or unfold it.
+    pub(super) fn toggle_explorer(&mut self) {
+        if self.side == Some(SideView::Explorer) {
+            self.tree.rail = !self.tree.rail;
+        } else {
+            self.side = Some(SideView::Explorer);
+            self.tree.rail = false;
+        }
+    }
+
+    /// X15 (B2): the explorer folded to a 36 px rail: unfold, new data
+    /// source, refresh the selected node.
+    pub(super) fn explorer_rail(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let mut act = None;
+        ui.vertical_centered(|ui| {
+            let unfold = crate::keymap::hint(
+                &ctx,
+                "Expand the explorer",
+                crate::keymap::Cmd::ExplorerToggle,
+            );
+            if w::icon_button(ui, icon::CARET_DOUBLE_RIGHT, &unfold).clicked() {
+                act = Some(shell::Action::ToggleExplorer);
+            }
+            if w::icon_button(ui, icon::PLUS, "New data source").clicked() {
+                act = Some(shell::Action::NewSource);
+            }
+            let refresh = crate::keymap::hint(
+                &ctx,
+                "Refresh selected",
+                crate::keymap::Cmd::ExplorerRefresh,
+            );
+            if w::icon_button(ui, icon::ARROWS_CLOCKWISE, &refresh).clicked() {
+                act = Some(shell::Action::RefreshExplorerSelection);
+            }
+        });
+        if let Some(a) = act {
+            self.run_action(&ctx, a);
+        }
+    }
+
     /// X13: Locate: open the path to table `schema.name` of source
     /// `source` (server, database, schema), select it and scroll it into
     /// view; a filter that hides it is cleared.
@@ -2224,6 +2279,8 @@ impl DBreakApp {
             return;
         };
         self.side = Some(SideView::Explorer);
+        // X15 (B2): a folded explorer opens to show it.
+        self.tree.rail = false;
         self.locate_table(&src, &schema, &name);
     }
 
@@ -3387,5 +3444,124 @@ mod tests {
             SourceState::child_of(&parent, "other", &ctx).node_key(),
             stub
         );
+    }
+
+    fn rail_harness() -> egui_kittest::Harness<'static, Option<DBreakApp>> {
+        egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1400.0, 800.0))
+            // egui_dock's split handle has no accessible name (not ours).
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, app: &mut Option<DBreakApp>| {
+                    let a = app.get_or_insert_with(|| {
+                        let mut a = DBreakApp::new_with(ui.ctx(), "test".into(), true, false);
+                        a.side = Some(SideView::Explorer);
+                        a
+                    });
+                    a.shell(ui);
+                    a.keymap(ui.ctx());
+                },
+                None,
+            )
+    }
+
+    fn rail(h: &egui_kittest::Harness<'_, Option<DBreakApp>>) -> bool {
+        h.state().as_ref().is_some_and(|a| a.tree.rail)
+    }
+
+    /// X15 (B2) through frames: the header chevron folds the explorer to
+    /// its rail, the rail's button unfolds it, ⌘1 does both.
+    #[test]
+    fn the_explorer_folds_to_a_rail_and_back() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = rail_harness();
+        h.run_steps(3);
+        h.get_by_label(icon::CARET_DOUBLE_LEFT).click();
+        h.run_steps(3);
+        assert!(rail(&h));
+        assert!(h.query_by_label("Filter tables…").is_none(), "tree hidden");
+        h.get_by_label(icon::CARET_DOUBLE_RIGHT).click();
+        h.run_steps(3);
+        assert!(!rail(&h));
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Num1);
+        h.run_steps(3);
+        assert!(rail(&h));
+        assert!(h.query_by_label(icon::CARET_DOUBLE_RIGHT).is_some());
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Num1);
+        h.run_steps(3);
+        assert!(!rail(&h));
+        // Hidden side panel: ⌘1 brings the explorer back unfolded.
+        h.state_mut().as_mut().unwrap().side = None;
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Num1);
+        h.run_steps(2);
+        let a = h.state().as_ref().unwrap();
+        assert_eq!(a.side, Some(SideView::Explorer));
+        assert!(!a.tree.rail);
+    }
+
+    /// The fold is kept in `layout.json` (`explorer.rail`); a file from
+    /// before X15 has no such key and opens unfolded.
+    #[test]
+    fn the_fold_is_kept_in_the_layout_file() {
+        let mut t = ExplorerTree::default();
+        t.rail = true;
+        let saved = t.saved(|_| true);
+        assert!(saved.rail);
+        let d = shell::default_dock(1);
+        let text = shell::layout_json(&d, &saved, &[]).unwrap();
+        assert!(text.contains(r#""rail":true"#), "{text}");
+        let back = shell::parse_explorer(&text).unwrap();
+        let mut t2 = ExplorerTree::default();
+        t2.restore(back);
+        assert!(t2.rail);
+        let old = shell::parse_explorer(r#"{"explorer":{"locate":true}}"#).unwrap();
+        assert!(!old.rail);
+        // Unfolded with nothing else to keep: no explorer key at all.
+        let plain = shell::layout_json(&d, &ExplorerTree::default().saved(|_| true), &[]).unwrap();
+        assert!(!plain.contains("explorer"));
+    }
+
+    /// Locate (⌘⇧L) on a table tab unfolds a folded explorer.
+    #[test]
+    fn locate_unfolds_the_explorer() {
+        let mut h = rail_harness();
+        h.run_steps(2);
+        let uid = {
+            let a = h.state_mut().as_mut().unwrap();
+            a.tree.rail = true;
+            let uid = shell::new_uid();
+            a.consoles[0].tabs.push(ResultTab {
+                uid,
+                source_id: "src".into(),
+                title: "menu".into(),
+                source: Source::Table {
+                    schema: "public".into(),
+                    name: "menu".into(),
+                    from_console: false,
+                    order: Vec::new(),
+                    filter: String::new(),
+                },
+                ..Default::default()
+            });
+            a.consoles[0].active_tab = a.consoles[0].tabs.len() - 1;
+            a.focus_table = Some(uid);
+            uid
+        };
+        h.run_steps(3);
+        {
+            let a = h.state_mut().as_mut().unwrap();
+            let dock = a.dock.as_mut().unwrap();
+            let (n, _) = dock.main_surface().find_tab(&Tab::Table(uid)).unwrap();
+            dock.set_focused_node_and_surface(egui_dock::NodePath {
+                surface: egui_dock::SurfaceIndex::main(),
+                node: n,
+            });
+            assert!(a.active_table().is_some());
+        }
+        h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::L);
+        h.run_steps(2);
+        let a = h.state().as_ref().unwrap();
+        assert!(!a.tree.rail);
+        assert_eq!(a.side, Some(SideView::Explorer));
     }
 }

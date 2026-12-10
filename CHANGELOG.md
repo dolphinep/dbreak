@@ -167,6 +167,16 @@ Save as and more rebindable commands.
   skipped). Menu clicks queue a `TabOp` that `sync_dock` applies before
   the dock is drawn. Tests drive the menu through egui frames (pin, close
   others around the pin, colour, split, rename renaming the file).
+- **Explorer fold (B2).** A chevron at the right of the explorer header
+  and the new command `explorer.toggle` (⌘1, Ctrl+1 on Linux / Windows;
+  palette, rebindable) fold the explorer panel to a 36 px rail with
+  Expand, New data source and Refresh selected; ⌘1 again (or the rail's
+  chevron) unfolds it, and with the side panel hidden or on Queries it
+  shows the explorer unfolded. Locate (⌘⇧L) unfolds it. The fold is kept
+  in `layout.json` as `explorer.rail` (the existing `explorer.collapsed`
+  key is the tree's Collapse all, so the new key has its own name; files
+  without it open unfolded). Tests through frames: chevron, rail button,
+  ⌘1, Locate.
 
 ## X14 (9 Dec 2026)
 
