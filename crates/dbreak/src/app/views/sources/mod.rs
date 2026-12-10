@@ -1039,6 +1039,39 @@ impl DBreakApp {
         }
     }
 
+    /// X15 review R4: the name of a console bound to source `id` (or to a
+    /// database of it, when it is a server source) with an open
+    /// transaction: disconnecting the source would roll that work back.
+    pub(super) fn console_in_tx_of(&self, id: &str) -> Option<String> {
+        let ids: Vec<&str> = std::iter::once(id)
+            .chain(
+                self.sources
+                    .iter()
+                    .filter(|s| s.parent.as_deref() == Some(id))
+                    .map(|s| s.ds.id.as_str()),
+            )
+            .collect();
+        self.consoles
+            .iter()
+            .find(|c| c.in_tx && ids.contains(&c.source.as_str()))
+            .map(|c| c.name.clone())
+    }
+
+    /// X15 review R5 / R6: what closing console `ci` would lose: "open
+    /// transaction", "staged grid edits" (in any of its result or table
+    /// tabs), or both; `None` when nothing.
+    pub(in crate::app) fn console_unsaved(&self, ci: usize) -> Option<String> {
+        let c = self.consoles.get(ci)?;
+        let mut why = Vec::new();
+        if c.in_tx {
+            why.push("open transaction");
+        }
+        if c.tabs.iter().any(|t| !t.pending.is_empty()) {
+            why.push("staged grid edits");
+        }
+        (!why.is_empty()).then(|| why.join(", "))
+    }
+
     pub(super) fn disconnect_source(&mut self, si: usize) {
         let id = self.sources[si].ds.id.clone();
         self.sources[si].db.send(Request::Disconnect);

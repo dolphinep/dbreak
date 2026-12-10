@@ -296,6 +296,45 @@ impl DBreakApp {
         }
     }
 
+    /// X15 review R6: what closing `tab` would throw away ("open
+    /// transaction", "staged grid edits", "unsaved theme edit"); empty =
+    /// nothing. The bulk closes (Close others / to the right / all
+    /// unpinned) skip such tabs.
+    pub(super) fn tab_unsaved(&self, tab: &Tab) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        match tab {
+            Tab::Console(uid) => {
+                if let Some(c) = self.find_console(*uid).map(|ci| &self.consoles[ci]) {
+                    if c.in_tx {
+                        out.push("open transaction");
+                    }
+                    if c.tabs.iter().any(|t| !t.pending.is_empty()) {
+                        out.push("staged grid edits");
+                    }
+                }
+            }
+            // A table tab rides its console's session: only its own edits.
+            Tab::Table(uid)
+                if self
+                    .find_result(*uid)
+                    .is_some_and(|(ci, ti)| !self.consoles[ci].tabs[ti].pending.is_empty()) =>
+            {
+                out.push("staged grid edits");
+            }
+            Tab::Settings
+                if self
+                    .settings_page
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.work != e.original) =>
+            {
+                out.push("unsaved theme edit");
+            }
+            _ => {}
+        }
+        out
+    }
+
     /// Queue a dock change for the next `sync_dock`.
     pub(super) fn tab_op(&mut self, op: TabOp) {
         self.tabs.ops.push(op);
@@ -310,9 +349,18 @@ impl DBreakApp {
                     let tabs = &self.tabs;
                     let list =
                         tabs_to_close(tree, op, |t| self.tab_closeable(t) && !tabs.pinned(t));
+                    // R6: a bulk close never drops work; those tabs stay.
+                    let mut kept = 0usize;
+                    let mut why: BTreeSet<&'static str> = BTreeSet::new();
                     for t in list {
                         // The last console stays, whatever the menu says.
                         if !self.tab_closeable(&t) {
+                            continue;
+                        }
+                        let unsaved = self.tab_unsaved(&t);
+                        if !unsaved.is_empty() {
+                            kept += 1;
+                            why.extend(unsaved);
                             continue;
                         }
                         if self.on_tab_close(t) == OnCloseResponse::Close
@@ -320,6 +368,17 @@ impl DBreakApp {
                         {
                             tree.remove_tab(at);
                         }
+                    }
+                    if kept > 0 {
+                        let list: Vec<&str> = why.into_iter().collect();
+                        self.notify(
+                            ToastKind::Info,
+                            format!(
+                                "{kept} tab{} kept: {}",
+                                if kept == 1 { "" } else { "s" },
+                                list.join(" / ")
+                            ),
+                        );
                     }
                 }
                 TabOp::SplitRight(t) => {
@@ -990,6 +1049,37 @@ mod tests {
         assert_eq!(names, ["beta", "gamma"], "first closed, the pin stays");
         let tabs = leaf_tabs(a.dock.as_ref().unwrap().main_surface(), Tab::Console(beta));
         assert_eq!(tabs.len(), 2, "{tabs:?}");
+    }
+
+    /// X15 review R6, through real frames: Close others leaves a console in
+    /// a transaction and one with staged grid edits open and says so.
+    #[test]
+    fn close_others_keeps_tabs_with_unsaved_work() {
+        let mut h = harness(&["beta", "gamma", "delta"]);
+        h.run_steps(3);
+        {
+            let a = h.state_mut().as_mut().unwrap();
+            let ci = |a: &DBreakApp, n: &str| a.consoles.iter().position(|c| c.name == n).unwrap();
+            let b = ci(a, "beta");
+            a.consoles[b].in_tx = true;
+            let g = ci(a, "gamma");
+            let mut t = ResultTab::default();
+            t.pending.cells.insert((0, 0), Some("x".into()));
+            a.consoles[g].tabs.push(t);
+        }
+        h.run_steps(2);
+        tab_menu(&h, "first");
+        h.run_steps(2);
+        h.get_by_label("Close others").click();
+        h.run_steps(3);
+        let a = h.state().as_ref().unwrap();
+        let names: Vec<&str> = a.consoles.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["first", "beta", "gamma"], "delta closed, work kept");
+        h.get_by_label_contains("2 tabs kept: open transaction / staged grid edits");
+        // The tab strip still has them.
+        let tree = a.dock.as_ref().unwrap().main_surface();
+        let beta = a.consoles[1].uid;
+        assert!(tree.find_tab(&Tab::Console(beta)).is_some());
     }
 
     /// Colour from the menu; Move to new split puts the tab in its own pane.

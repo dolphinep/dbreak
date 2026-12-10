@@ -291,6 +291,16 @@ with a file of your own as an option.
   small list of aggregates and pure helpers. Tests: a table of SQL →
   retryable, `retry_copy` per request, a worker test that `nextval` is not
   sent again.
+- **No work dropped by a close (R4–R6).** The connections popup's
+  Disconnect on a data source row is off while a console of that source
+  (or of one of its databases) is in a transaction, with the console named
+  on hover. Saving a databases filter that hides an open database whose
+  console has a transaction or staged grid edits asks first
+  (`ConfirmWhat::HideDatabases`, "Hide and close" / Cancel back to the
+  picker). Close others / Close to the right / Close all unpinned skip a
+  console in a transaction, a tab with staged grid edits and the Settings
+  tab with an unsaved theme edit, and say "N tabs kept: …". Tests through
+  egui frames for each.
 
 ## X14 (9 Dec 2026)
 

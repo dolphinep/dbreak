@@ -6,6 +6,8 @@
 
 use std::collections::BTreeSet;
 
+use super::super::confirm::ConfirmWhat;
+
 use super::*;
 
 /// Lists longer than this get a search box.
@@ -25,6 +27,10 @@ pub(in crate::app) struct DbPicker {
     /// Under the badge.
     pub anchor: egui::Pos2,
     pub opened_at: f64,
+    /// X15 review R5: last frame time the picker waited behind its
+    /// "Hide databases?" confirmation (Esc / the click that closed that
+    /// dialog must not close the picker too).
+    resumed: f64,
 }
 
 impl DbPicker {
@@ -36,6 +42,7 @@ impl DbPicker {
             search: String::new(),
             anchor,
             opened_at: now,
+            resumed: f64::NEG_INFINITY,
         };
         p.merge(ds, listed);
         p
@@ -116,6 +123,75 @@ impl DBreakApp {
         }
     }
 
+    /// X15 review R5: the consoles that saving `checked` for server source
+    /// `source` would close with work in them: "console on shop: open
+    /// transaction", one line each.
+    pub(in crate::app) fn hide_risks(
+        &self,
+        source: &str,
+        checked: &BTreeSet<String>,
+    ) -> Vec<String> {
+        let Some(si) = self.src_index(source) else {
+            return Vec::new();
+        };
+        let Some(Ok(listed)) = &self.sources[si].databases else {
+            return Vec::new();
+        };
+        let mut ds = self.sources[si].ds.clone();
+        ds.set_shown_databases(listed.iter().map(|d| d.name.as_str()), |d| {
+            checked.contains(d)
+        });
+        let mut out = Vec::new();
+        for child in self.children_of(source) {
+            let db = &self.sources[child].ds.database;
+            if ds.shows_database(db) {
+                continue;
+            }
+            let id = &self.sources[child].ds.id;
+            for (ci, c) in self.consoles.iter().enumerate() {
+                if c.source == *id
+                    && let Some(why) = self.console_unsaved(ci)
+                {
+                    out.push(format!("{} on {db}: {why}", c.name));
+                }
+            }
+        }
+        out
+    }
+
+    /// X15 review R5: Save in the picker: apply at once, or first ask when
+    /// a database it hides has a console with work in it (the picker stays
+    /// open behind the dialog; Cancel returns to it). True = applied.
+    fn save_db_filter(&mut self, source: &str, checked: &BTreeSet<String>) -> bool {
+        let risks = self.hide_risks(source, checked);
+        if risks.is_empty() {
+            self.apply_db_filter(source, checked);
+            return true;
+        }
+        let Some(si) = self.src_index(source) else {
+            return true;
+        };
+        let name = self.sources[si].ds.name.clone();
+        self.dialogs.confirm = Some(Confirm {
+            what: ConfirmWhat::HideDatabases {
+                source: source.to_owned(),
+                checked: checked.clone(),
+            },
+            title: "Hide databases with unsaved work?".into(),
+            reason: format!(
+                "Hiding these databases of {name} closes their connections: an open \
+                 transaction is rolled back and staged grid edits can no longer be submitted."
+            ),
+            sql: risks.join("\n"),
+            rows: None,
+            source_id: source.to_owned(),
+            findings: Vec::new(),
+            offer_skip: false,
+            skip: false,
+        });
+        false
+    }
+
     /// Save the popup: the filter goes on the source (workspace.toml is
     /// written with the next layout save), opened databases it hides close.
     pub(in crate::app) fn apply_db_filter(&mut self, source: &str, checked: &BTreeSet<String>) {
@@ -167,6 +243,19 @@ impl DBreakApp {
             self.dialogs.db_picker = None;
             return;
         };
+        let now = ctx.input(|i| i.time);
+        // R5: waiting for the "Hide databases?" answer: keep it, hidden.
+        if matches!(
+            self.dialogs.confirm,
+            Some(Confirm {
+                what: ConfirmWhat::HideDatabases { .. },
+                ..
+            })
+        ) {
+            pick.resumed = now;
+            self.dialogs.db_picker = Some(pick);
+            return;
+        }
         let p = crate::ui::tokens::active();
         let s = &self.sources[si];
         if let Some(Ok(listed)) = &s.databases {
@@ -289,19 +378,20 @@ impl DBreakApp {
         if refresh {
             self.reload_schema(si);
         }
-        if save {
-            self.apply_db_filter(&pick.source.clone(), &pick.checked);
+        if save && self.save_db_filter(&pick.source.clone(), &pick.checked) {
             close = true;
         }
-        let now = ctx.input(|i| i.time);
+        // Just back from the confirmation: its Esc / click is not ours.
+        let fresh = now - pick.resumed <= 0.2;
         let clicked_outside = ctx.input(|i| i.pointer.any_pressed())
             && !ctx
                 .pointer_interact_pos()
                 .is_some_and(|pos| area.response.rect.contains(pos))
             && now - pick.opened_at > 0.2;
         if close
-            || ctx.input(|i| i.key_pressed(Key::Escape))
-            || (clicked_outside && self.demo.is_none())
+            || (!fresh
+                && (ctx.input(|i| i.key_pressed(Key::Escape))
+                    || (clicked_outside && self.demo.is_none())))
         {
             self.dialogs.db_picker = None;
         } else {
@@ -446,6 +536,79 @@ mod tests {
         h.run_steps(3);
         let a = h.state().as_ref().unwrap();
         assert_eq!(a.sources[a.src_index("srv").unwrap()].ds.databases, None);
+    }
+
+    /// X15 review R5, through real frames: hiding an open database whose
+    /// console is in a transaction asks first; Cancel returns to the
+    /// picker with nothing changed, "Hide and close" applies it.
+    #[test]
+    fn hiding_a_database_with_a_transaction_open_asks_first() {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1400.0, 800.0))
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, app: &mut Option<DBreakApp>| {
+                    let a = app.get_or_insert_with(|| {
+                        let mut a = app_with_server(ui.ctx());
+                        a.consoles[0].in_tx = true;
+                        a.open_db_picker(0, egui::pos2(20.0, 20.0));
+                        a
+                    });
+                    a.shell(ui);
+                    a.confirm_window(ui.ctx());
+                    a.db_picker_window(ui.ctx());
+                },
+                None,
+            );
+        h.run_steps(3);
+        let save = |h: &mut Harness<'_, Option<DBreakApp>>| {
+            h.get(
+                By::new()
+                    .label("shop")
+                    .role(egui::accesskit::Role::CheckBox),
+            )
+            .click();
+            h.run_steps(2);
+            h.get_by_label_contains("Save").click();
+            h.run_steps(3);
+        };
+        save(&mut h);
+        {
+            let a = h.state().as_ref().unwrap();
+            assert!(a.dialogs.confirm.is_some(), "asks first");
+            assert!(a.dialogs.db_picker.is_some(), "the picker waits");
+            assert_eq!(a.sources[0].ds.databases, None, "nothing saved yet");
+        }
+        h.get_by_label("Hide databases with unsaved work?");
+        h.get_by_label_contains("console on shop: open transaction");
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        {
+            let a = h.state().as_ref().unwrap();
+            assert!(a.dialogs.confirm.is_none());
+            assert!(
+                a.dialogs.db_picker.is_some(),
+                "Cancel keeps the picker open"
+            );
+            assert_eq!(a.sources[0].ds.databases, None);
+            assert!(a.src_index("srv/shop").is_some(), "still open");
+            assert!(a.consoles[0].in_tx);
+        }
+        h.get_by_label("Databases shown");
+        // `shop` is still unticked in the picker: Save asks again.
+        h.get_by_label_contains("Save").click();
+        h.run_steps(3);
+        h.get_by_label_contains("Hide and close").click();
+        h.run_steps(3);
+        let a = h.state().as_ref().unwrap();
+        assert!(a.dialogs.confirm.is_none());
+        assert!(a.dialogs.db_picker.is_none());
+        assert!(a.src_index("srv/shop").is_none(), "closed after the yes");
+        let srv = &a.sources[a.src_index("srv").unwrap()];
+        assert_eq!(
+            srv.ds.databases,
+            Some(vec!["sales".to_owned(), "staging".to_owned()])
+        );
     }
 
     /// Escape closes the popup without saving.

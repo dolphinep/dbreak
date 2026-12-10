@@ -336,7 +336,9 @@ idle limit in that demo only).
 **X15 tabs (`app/views/tabs.rs`):** `TabsUi` (pins / colours per `Tab`, queued `TabOp`s, last tab rects, the
 Rename / Save as `NameDlg`). Menu clicks and commands only queue a `TabOp`; `sync_dock` → `apply_tab_ops` applies it,
 then `sort_pinned` keeps pinned tabs first (stable, front tab kept). Pinned tabs are not closeable (egui_dock hides the
-×). `focused_pane` = the leaf holding the keyboard-focused widget, else egui_dock's focus, else `shell::editor_leaf`.
+×). Bulk closes skip `tab_unsaved` tabs (open transaction, staged grid edits, unsaved theme edit) with a "N tabs kept"
+toast; the connections popup's source Disconnect is off while `console_in_tx_of` names a console; the databases
+filter asks (`hide_risks` → `ConfirmWhat::HideDatabases`) before closing a database with work in its consoles. `focused_pane` = the leaf holding the keyboard-focused widget, else egui_dock's focus, else `shell::editor_leaf`.
 layout.json gains optional `tabs` (`SavedTab` rows) and `explorer.rail` (the explorer folded to the 36 px rail;
 `explorer.collapsed` already means Collapse all). Keys read before any widget (Ctrl+Tab, Ctrl+`) go in
 `DBreakApp::early_keys` at frame start, not in `keymap()`. Demos `tabs`, `tab-menu` (a real right-click injected

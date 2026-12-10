@@ -52,6 +52,13 @@ pub(super) enum ConfirmWhat {
     },
     /// X6: insert the open Generate data window's script.
     ApplyGenerated,
+    /// X15 review R5: save the databases filter of server source `source`
+    /// although it closes databases whose consoles hold a transaction or
+    /// staged edits (Cancel keeps the picker open).
+    HideDatabases {
+        source: String,
+        checked: BTreeSet<String>,
+    },
     /// X9 (4): apply the checked statements of an AI proposal.
     ApplyProposal {
         id: String,
@@ -388,6 +395,7 @@ impl DBreakApp {
                 }
                 let label = match c.what {
                     ConfirmWhat::DeleteSource { .. } => "Delete data source".to_owned(),
+                    ConfirmWhat::HideDatabases { .. } => "Hide and close".to_owned(),
                     ConfirmWhat::Submit { .. } => "Submit changes".to_owned(),
                     ConfirmWhat::Commit { .. } => "Commit".to_owned(),
                     ConfirmWhat::Import => "Import".to_owned(),
@@ -480,6 +488,10 @@ impl DBreakApp {
                 if let Some(si) = self.src_index(&id) {
                     self.delete_source(si);
                 }
+            }
+            ConfirmWhat::HideDatabases { source, checked } => {
+                self.apply_db_filter(&source, &checked);
+                self.dialogs.db_picker = None;
             }
         }
     }

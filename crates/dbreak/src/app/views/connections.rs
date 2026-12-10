@@ -33,6 +33,9 @@ pub(super) struct ConnRow {
     pub info: db::HandleInfo,
     /// A console with an open transaction (Disconnect would roll it back).
     pub in_tx: bool,
+    /// X15 review R4: why Disconnect is off (a console of this row, or of
+    /// this source and its databases, is in a transaction).
+    pub blocked: Option<String>,
 }
 
 /// "12 s", "3 min", "2 h 5 min"; "—" when never used.
@@ -66,6 +69,9 @@ impl DBreakApp {
                     .unwrap_or_else(|| info.target.clone()),
                 kind: format!("console · {}", c.name),
                 in_tx: c.in_tx,
+                blocked: c.in_tx.then(|| {
+                    "a transaction is open in this console: commit or roll back first".to_owned()
+                }),
                 info,
             });
         }
@@ -84,6 +90,9 @@ impl DBreakApp {
                 },
                 info,
                 in_tx: false,
+                blocked: self.console_in_tx_of(&s.ds.id).map(|name| {
+                    format!("a console is in a transaction ({name}): commit or roll back first")
+                }),
             });
         }
         let mut ro: Vec<_> = self.assistant.ro_dbs.iter().collect();
@@ -99,6 +108,7 @@ impl DBreakApp {
                     kind: "assistant (read-only)".into(),
                     info: s.info,
                     in_tx: false,
+                    blocked: None,
                 });
             }
         }
@@ -110,6 +120,7 @@ impl DBreakApp {
                     kind: "MCP server (read-only)".into(),
                     info: s.info,
                     in_tx: false,
+                    blocked: None,
                 });
             }
         }
@@ -141,6 +152,10 @@ impl DBreakApp {
                 self.log(format!("{name}: disconnected"), false);
             }
             Owner::Source(id) => {
+                // The button is off (R4); never roll back a console's work.
+                if self.console_in_tx_of(id).is_some() {
+                    return;
+                }
                 if let Some(si) = self.src_index(id) {
                     self.disconnect_source(si);
                 }
@@ -285,11 +300,12 @@ impl DBreakApp {
                                 if !sql.is_empty() {
                                     l.on_hover_text(sql);
                                 }
-                                let b = ui.add_enabled(!r.in_tx, egui::Button::new("Disconnect"));
-                                let b = if r.in_tx {
-                                    b.on_disabled_hover_text(
-                                        "a transaction is open in this console: commit or roll back first",
-                                    )
+                                let b = ui.add_enabled(
+                                    r.blocked.is_none(),
+                                    egui::Button::new("Disconnect"),
+                                );
+                                let b = if let Some(why) = &r.blocked {
+                                    b.on_disabled_hover_text(why)
                                 } else if matches!(r.owner, Owner::Source(_)) {
                                     b.on_hover_text(
                                         "disconnect the data source (its consoles and databases too)",
@@ -335,7 +351,7 @@ pub(super) struct ConnPopup {
 mod tests {
     use super::*;
     use egui_kittest::Harness;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use std::sync::Arc;
 
     #[test]
@@ -414,6 +430,83 @@ mod tests {
         let rows = app.session_rows();
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].owner, Owner::Source("shared".into()));
+    }
+
+    /// X15 review R4, through real frames: while a console of a source is
+    /// in a transaction, the source row's Disconnect is off too (with the
+    /// reason on hover) and a click does nothing; once the transaction
+    /// ends it disconnects the source.
+    #[test]
+    fn a_source_with_a_console_in_a_transaction_cannot_be_disconnected_from_the_popup() {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(900.0, 500.0))
+            .build_ui_state(
+                |ui, app: &mut Option<DBreakApp>| {
+                    let a = app.get_or_insert_with(|| {
+                        let ctx = ui.ctx().clone();
+                        let mut a = DBreakApp::new_with(&ctx, "test".into(), true, false);
+                        a.sources
+                            .push(SourceState::new(memory_source("shared"), false, &ctx));
+                        a.bind_console(0, "shared");
+                        a.dialogs.connections = Some(ConnPopup {
+                            anchor: egui::pos2(880.0, 480.0),
+                            opened_at: -10.0,
+                        });
+                        a
+                    });
+                    a.drain_responses();
+                    a.connections_popup(ui.ctx());
+                },
+                None,
+            );
+        for _ in 0..500 {
+            h.run_steps(1);
+            let a = h.state().as_ref().expect("built");
+            if a.consoles[0].connected && a.sources[0].connected.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        h.state_mut().as_mut().expect("built").consoles[0].in_tx = true;
+        h.run_steps(2);
+        h.get_by_label("explorer");
+        let buttons = h.get_all_by_label("Disconnect").collect::<Vec<_>>();
+        assert_eq!(buttons.len(), 2, "console row + explorer row");
+        assert!(
+            buttons.iter().all(|b| b.accesskit_node().is_disabled()),
+            "both off"
+        );
+        // The explorer row's button (the second): hover says why, a click
+        // changes nothing.
+        buttons[1].hover();
+        // Past egui's tooltip delay.
+        h.run_steps(60);
+        h.get_by_label_contains("a console is in a transaction (console)");
+        h.get_all_by_label("Disconnect")
+            .nth(1)
+            .expect("row")
+            .click();
+        h.run_steps(3);
+        let a = h.state().as_ref().expect("built");
+        assert!(a.sources[0].connected.is_some(), "still connected");
+        assert!(!a.log.iter().any(|l| l.text.contains("disconnected")));
+        // The transaction ends: the button works again.
+        h.state_mut().as_mut().expect("built").consoles[0].in_tx = false;
+        h.run_steps(2);
+        let buttons = h.get_all_by_label("Disconnect").collect::<Vec<_>>();
+        assert!(buttons.iter().all(|b| !b.accesskit_node().is_disabled()));
+        buttons[1].click();
+        for _ in 0..500 {
+            h.run_steps(1);
+            if h.state()
+                .as_ref()
+                .is_some_and(|a| a.sources[0].connected.is_none())
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the source did not disconnect");
     }
 
     /// A console with an open transaction is never disconnected from here.
