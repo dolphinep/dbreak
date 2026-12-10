@@ -1977,7 +1977,8 @@ impl DBreakApp {
             crate::keymap::Cmd::ExplorerToggle,
         );
         let mut fold = false;
-        w::panel_header(ui, "Explorer", |ui| {
+        // R7: the source count sits in the title, which shrinks first.
+        w::panel_header_count(ui, "Explorer", (total > 0).then_some(total), |ui| {
             // X15 (B2): fold to the rail (rightmost).
             if w::icon_button(ui, icon::CARET_DOUBLE_LEFT, &fold_tip).clicked() {
                 fold = true;
@@ -1999,9 +2000,6 @@ impl DBreakApp {
                 collapse = true;
             }
             w::icon_toggle(ui, &mut follow, icon::CROSSHAIR_SIMPLE, &locate_tip);
-            if total > 0 {
-                w::badge(ui, &total.to_string(), p.text_dim, p.surface2);
-            }
         });
         if collapse {
             self.tree.collapse_all();
@@ -2637,6 +2635,65 @@ impl DBreakApp {
         });
     }
 
+    /// X15 review R8: the right end of a source row, drawn first in a
+    /// right-to-left layout so it always fits: the connection state, then
+    /// the access mode, then where the source came from (env / files).
+    fn source_row_badges(&self, ui: &mut egui::Ui, si: usize) {
+        let p = pal(ui);
+        let s = &self.sources[si];
+        let child = s.parent.is_some();
+        if s.connecting {
+            ui.add(egui::Spinner::new().size(11.0));
+        } else if s.connected.is_some() && s.db.info().link == db::Link::Idle {
+            // X15 (A2): closed while idle, opens on the next request.
+            w::hollow_dot(ui, p.success)
+                .on_hover_text("idle: the connection is closed until it is used");
+        } else if s.connected.is_some() {
+            w::dot(ui, p.success);
+        } else if s.failed.is_some() {
+            ui.label(
+                RichText::new(icon::WARNING_CIRCLE)
+                    .color(p.danger)
+                    .size(12.0),
+            );
+        }
+        // X9: the access mode (full, the old default, shows nothing;
+        // X12: a database of a server source shows its server's).
+        match if child {
+            wsp::AccessMode::Full
+        } else {
+            s.effective_access()
+        } {
+            wsp::AccessMode::ReadOnly => {
+                w::badge(ui, "RO", p.danger, p.danger_bg)
+                    .on_hover_text(format!("read-only: {}", wsp::AccessMode::ReadOnly.help()));
+            }
+            wsp::AccessMode::ReadWrite => {
+                w::badge(ui, "RW", p.yolk_text, p.cell_modified)
+                    .on_hover_text(format!("read-write: {}", wsp::AccessMode::ReadWrite.help()));
+            }
+            wsp::AccessMode::Full if s.ds.access() != wsp::AccessMode::Full => {
+                ui.label(
+                    RichText::new(icon::LOCK_SIMPLE_OPEN)
+                        .color(p.yolk_text)
+                        .size(12.0),
+                )
+                .on_hover_text("writes allowed for a while");
+            }
+            wsp::AccessMode::Full => {}
+        }
+        if child {
+        } else if !s.saved && !s.ds.data_files.is_empty() {
+            w::badge(ui, "files", p.text_faint, p.surface2).on_hover_text(format!(
+                "data files opened as views (this session only):\n{}",
+                s.ds.data_files.join("\n")
+            ));
+        } else if !s.saved {
+            w::badge(ui, "env", p.text_faint, p.surface2)
+                .on_hover_text("from environment variables; Edit → Save to keep it");
+        }
+    }
+
     /// One data source root (X12: or an opened database of a server
     /// source): its row, then schemas → tables when open.
     fn source_node(
@@ -2674,104 +2731,96 @@ impl DBreakApp {
             let col = src_color(&s.ds);
             ui.label(RichText::new(glyph).color(col))
                 .on_hover_text(s.ds.kind.label());
-            ui.label(
-                RichText::new(s.tree_name())
-                    .family(crate::ui::tokens::semibold())
-                    .color(if active { p.text } else { p.text_dim }),
-            );
-            // X12: a database of a server source shows its state only
-            // (engine, group and access are its server's).
-            let child = s.parent.is_some();
-            if !child {
-                w::badge(ui, s.ds.kind.short(), p.text_faint, p.surface2)
-                    .on_hover_text(s.ds.kind.label());
-            }
-            if !child && s.ds.group != Group::None {
-                w::badge(ui, s.ds.group.label(), col, p.surface2);
-            }
-            if let Some(Ok(dbs)) = &s.databases {
-                // X15 (C1): the count is a button: choose the databases shown.
-                let hidden = pick_dbs::hidden_count(&s.ds, dbs);
-                let b = pick_dbs::count_button(ui, dbs.len() - hidden).on_hover_text(format!(
-                    "{} of {} databases on this server shown (the source has no database of \
-                     its own) · click: choose which · right-click → Refresh to list them again",
-                    dbs.len() - hidden,
-                    dbs.len()
-                ));
-                if b.clicked() {
-                    pick_at = Some(b.rect.left_bottom());
-                }
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(badge_id(&s.ds.id), b.rect));
-                if hidden > 0 {
-                    let h = ui
-                        .add(
-                            egui::Label::new(
-                                RichText::new(format!("({hidden} hidden)"))
-                                    .size(FS_SMALL)
-                                    .color(p.text_faint),
-                            )
-                            .sense(Sense::click()),
-                        )
-                        .on_hover_text("databases this source does not show · click: choose")
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if h.clicked() {
-                        pick_at = Some(h.rect.left_bottom());
-                    }
-                }
-            }
-            if child {
-            } else if !s.saved && !s.ds.data_files.is_empty() {
-                w::badge(ui, "files", p.text_faint, p.surface2).on_hover_text(format!(
-                    "data files opened as views (this session only):\n{}",
-                    s.ds.data_files.join("\n")
-                ));
-            } else if !s.saved {
-                w::badge(ui, "env", p.text_faint, p.surface2)
-                    .on_hover_text("from environment variables; Edit → Save to keep it");
-            }
-            // X9: the access mode (full, the old default, shows nothing;
-            // X12: a database of a server source shows its server's).
-            match if child {
-                wsp::AccessMode::Full
-            } else {
-                s.effective_access()
-            } {
-                wsp::AccessMode::ReadOnly => {
-                    w::badge(ui, "RO", p.danger, p.danger_bg)
-                        .on_hover_text(format!("read-only: {}", wsp::AccessMode::ReadOnly.help()));
-                }
-                wsp::AccessMode::ReadWrite => {
-                    w::badge(ui, "RW", p.yolk_text, p.cell_modified).on_hover_text(format!(
-                        "read-write: {}",
-                        wsp::AccessMode::ReadWrite.help()
-                    ));
-                }
-                wsp::AccessMode::Full if s.ds.access() != wsp::AccessMode::Full => {
-                    ui.label(
-                        RichText::new(icon::LOCK_SIMPLE_OPEN)
-                            .color(p.yolk_text)
-                            .size(12.0),
-                    )
-                    .on_hover_text("writes allowed for a while");
-                }
-                wsp::AccessMode::Full => {}
-            }
-            if s.connecting {
-                ui.add(egui::Spinner::new().size(11.0));
-            } else if s.connected.is_some() && s.db.info().link == db::Link::Idle {
-                // X15 (A2): closed while idle, opens on the next request.
-                w::hollow_dot(ui, p.success)
-                    .on_hover_text("idle: the connection is closed until it is used");
-            } else if s.connected.is_some() {
-                w::dot(ui, p.success);
-            } else if s.failed.is_some() {
-                ui.label(
-                    RichText::new(icon::WARNING_CIRCLE)
-                        .color(p.danger)
-                        .size(12.0),
+            // X15 review R8: right to left: the state, access and origin
+            // badges always fit; the "(N hidden)" hint gets what is left
+            // after the name's minimum, the kind / group badges and the
+            // count, and shrinks or goes; the name is cut last with "…".
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.source_row_badges(ui, si);
+                // X12: a database of a server source shows its state only
+                // (engine, group and access are its server's).
+                let child = s.parent.is_some();
+                let small = FontId::new(FS_SMALL, crate::ui::tokens::semibold());
+                let gap = ui.spacing().item_spacing.x;
+                let text_w = |ui: &egui::Ui, t: &str, f: &FontId| {
+                    ui.painter()
+                        .layout_no_wrap(t.to_owned(), f.clone(), p.text)
+                        .size()
+                        .x
+                };
+                // Badges and the count button: text + 2 × 6 px padding.
+                let pill = |ui: &egui::Ui, t: &str| text_w(ui, t, &small) + 12.0 + gap;
+                let name_font = FontId::new(
+                    ui.style().text_styles[&TextStyle::Body].size,
+                    crate::ui::tokens::semibold(),
                 );
-            }
+                let mut need = text_w(ui, s.tree_name(), &name_font).min(SOURCE_NAME_MIN) + gap;
+                if !child {
+                    need += pill(ui, s.ds.kind.short());
+                }
+                if !child && s.ds.group != Group::None {
+                    need += pill(ui, s.ds.group.label());
+                }
+                let listed = match &s.databases {
+                    Some(Ok(dbs)) => Some((dbs.len(), pick_dbs::hidden_count(&s.ds, dbs))),
+                    _ => None,
+                };
+                if let Some((n, hidden)) = listed {
+                    need += pill(ui, &format!("{} {}", n - hidden, icon::CARET_DOWN));
+                    let room = ui.available_width() - need;
+                    let hint = [format!("({hidden} hidden)"), format!("{hidden} hidden")]
+                        .into_iter()
+                        .find(|t| hidden > 0 && text_w(ui, t, &small) + gap <= room);
+                    if let Some(t) = hint {
+                        let h = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(t).size(FS_SMALL).color(p.text_faint),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_text("databases this source does not show · click: choose")
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if h.clicked() {
+                            pick_at = Some(h.rect.left_bottom());
+                        }
+                    }
+                    // X15 (C1): the count is a button: choose the databases shown.
+                    let b = pick_dbs::count_button(ui, n - hidden).on_hover_text(format!(
+                        "{} of {n} databases on this server shown{} (the source has no database \
+                         of its own) · click: choose which · right-click → Refresh to list them \
+                         again",
+                        n - hidden,
+                        if hidden > 0 {
+                            format!(", {hidden} hidden")
+                        } else {
+                            String::new()
+                        },
+                    ));
+                    if b.clicked() {
+                        pick_at = Some(b.rect.left_bottom());
+                    }
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(badge_id(&s.ds.id), b.rect));
+                }
+                if !child && s.ds.group != Group::None {
+                    w::badge(ui, s.ds.group.label(), col, p.surface2);
+                }
+                if !child {
+                    w::badge(ui, s.ds.kind.short(), p.text_faint, p.surface2)
+                        .on_hover_text(s.ds.kind.label());
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(s.tree_name())
+                                .family(crate::ui::tokens::semibold())
+                                .color(if active { p.text } else { p.text_dim }),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
         });
         if let Some(at) = pick_at {
             out.acts.push(ExplorerAct::PickDatabases(si, at));
@@ -3322,6 +3371,10 @@ enum Expand {
 
 /// X13: width of the chevron column of a tree row.
 const CHEVRON_W: f32 = 14.0;
+
+/// X15 review R8: the width a source row keeps for its name before the
+/// "(N hidden)" hint may take space (the name is cut with "…" below it).
+const SOURCE_NAME_MIN: f32 = 60.0;
 
 /// X13: the explorer tree as one focusable widget (keyboard focus).
 pub(super) fn tree_id() -> egui::Id {

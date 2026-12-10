@@ -301,6 +301,17 @@ with a file of your own as an option.
   console in a transaction, a tab with staged grid edits and the Settings
   tab with an unsaved theme edit, and say "N tabs kept: …". Tests through
   egui frames for each.
+- **Explorer header and server rows fit (R7, R8, R11).** The explorer
+  header lays its buttons out first (packed closer) and puts the table
+  count in the title ("EXPLORER 17"), which ends in "…" on a narrow panel
+  instead of being drawn over (`w::panel_header_count`). A source row
+  draws its state dot, access and env / files badges first from the right;
+  the "(N hidden)" hint of a server source shrinks to "N hidden" and then
+  goes when the row is narrow (the count's tooltip still says how many are
+  hidden), and the name is cut with "…" last. Test through frames in the
+  default 270 px explorer. Re-shot `x15-tabs.png`, `x15-tab-menu.png`,
+  `x15-explorer-rail.png`, `x15-connections.png` and `x15-databases.png`
+  (now with the workspace chip in the top bar).
 
 ## X14 (9 Dec 2026)
 

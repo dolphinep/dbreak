@@ -348,7 +348,9 @@ through `raw_input_hook` from `demo_input`), `explorer-rail` (→ `x15-tabs.png`
 `None` = all, never on a child: `child()` clears it; `shows_database` / `set_shown_databases`, every listed one
 ticked = `None`) + `app/views/sources/pick_dbs.rs` (`DbPicker` in `dialogs.db_picker`, the count badge / "(N
 hidden)" hint push `ExplorerAct::PickDatabases`; Save = `apply_db_filter`: filter, `close_databases` of the hidden
-open ones, their tree nodes closed). MCP `SourceInfo.shown`; `list_sources` drops hidden databases and adds
+open ones, their tree nodes closed; R8: the source row is right-to-left, `source_row_badges` first, the hint
+`(N hidden)` → `N hidden` → nothing by measured room, the name `truncate`d; R7: `w::panel_header_count` lays the actions
+out first and truncates the title + count). MCP `SourceInfo.shown`; `list_sources` drops hidden databases and adds
 `hidden`. Demo `databases` (→ `x15-databases.png`, the env source as a server source, filter in memory).
 C2 `app/views/workspaces.rs` (top bar chip → `workspace_menu` → `WsAct`; `RenameWs` window renames this window's
 workspace only; `window_title`, also used by `main.rs`) + `dbreak-config` `create_workspace` / `rename_workspace` /

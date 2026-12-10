@@ -230,17 +230,47 @@ pub fn hollow_dot(ui: &mut Ui, color: Color32) -> Response {
 
 /// Header of a side panel: small caps title left, actions right.
 pub fn panel_header(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
+    panel_header_count(ui, title, None, actions);
+}
+
+/// [`panel_header`] with a count after the title ("EXPLORER  17", the
+/// count fainter). X15 review R7: the actions are laid out first, from the
+/// right; the title and count take what is left and end in "…" when the
+/// panel is narrow, instead of being drawn over.
+pub fn panel_header_count(
+    ui: &mut Ui,
+    title: &str,
+    count: Option<usize>,
+    actions: impl FnOnce(&mut Ui),
+) {
     let p = pal(ui);
     ui.horizontal(|ui| {
         ui.set_min_height(28.0);
         ui.add_space(S1);
-        ui.label(
-            RichText::new(title.to_uppercase())
-                .size(FS_SMALL)
-                .family(semibold())
-                .color(p.text_dim),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), actions);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Icon buttons carry their own padding: packed closer, the
+            // title keeps more of the panel.
+            ui.spacing_mut().item_spacing.x = 2.0;
+            actions(ui);
+            ui.add_space(S1);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let font = egui::FontId::new(FS_SMALL, semibold());
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    &title.to_uppercase(),
+                    0.0,
+                    egui::TextFormat::simple(font.clone(), p.text_dim),
+                );
+                if let Some(n) = count {
+                    job.append(
+                        &n.to_string(),
+                        S1 + 2.0,
+                        egui::TextFormat::simple(font, p.text_faint),
+                    );
+                }
+                ui.add(egui::Label::new(job).truncate());
+            });
+        });
     });
 }
 

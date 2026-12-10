@@ -611,6 +611,71 @@ mod tests {
         );
     }
 
+    /// X15 review R7 / R8, through real frames in the default 270 px
+    /// explorer: a server source with a long name, a group, the env badge
+    /// and two hidden databases keeps its badges inside the panel (the
+    /// "(N hidden)" hint gives way first), and the header title is not
+    /// overdrawn by its buttons.
+    #[test]
+    fn a_crowded_server_row_keeps_its_badges_inside_the_panel() {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1400.0, 800.0))
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, app: &mut Option<DBreakApp>| {
+                    let a = app.get_or_insert_with(|| {
+                        let ctx = ui.ctx().clone();
+                        let mut a = DBreakApp::new_with(&ctx, "test".into(), true, false);
+                        let mut ds = server(Some(vec!["shop".into()]));
+                        ds.name = "a-rather-long-server-name".into();
+                        ds.group = Group::Prod;
+                        let mut s = SourceState::new(ds, false, &ctx);
+                        s.connected = Some("app@db:5432".into());
+                        s.databases = Some(Ok(vec![info("sales"), info("shop"), info("staging")]));
+                        a.sources.insert(0, s);
+                        a
+                    });
+                    a.shell(ui);
+                },
+                None,
+            );
+        h.run_steps(3);
+        // The explorer ends where the editor area's first tab begins.
+        let right = h
+            .get(
+                By::new()
+                    .label_contains("console")
+                    .role(egui::accesskit::Role::Tab),
+            )
+            .rect()
+            .left();
+        for badge in ["env", "prod", "pg"] {
+            let r = h.get_by_label(badge).rect();
+            assert!(
+                r.right() <= right + 4.0,
+                "{badge} at {r:?}, panel ends {right}"
+            );
+        }
+        assert!(
+            h.query_by_label("(2 hidden)").is_none(),
+            "the hint gave way"
+        );
+        // The name is cut with "…" rather than pushing the badges out.
+        let name = h.get_by_label_contains("a-rather").rect();
+        assert!(name.right() <= h.get_by_label("pg").rect().left());
+        // The header: title and buttons do not overlap.
+        let title = h.get_by_label_contains("EXPLORER").rect();
+        let leftmost = h
+            .get_all(By::new().role(egui::accesskit::Role::Button))
+            .map(|b| b.rect())
+            .filter(|r| {
+                (title.top()..title.bottom()).contains(&r.center().y) && r.left() > title.left()
+            })
+            .map(|r| r.left())
+            .fold(f32::INFINITY, f32::min);
+        assert!(title.right() <= leftmost + 1.0, "{title:?} vs {leftmost}");
+    }
+
     /// Escape closes the popup without saving.
     #[test]
     fn escape_leaves_the_filter_alone() {
