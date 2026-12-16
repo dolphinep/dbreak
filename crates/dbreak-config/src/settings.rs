@@ -287,14 +287,30 @@ impl ResultsPlacement {
 }
 
 /// Row density, frozen first column and per-table column preferences.
-#[derive(Serialize, Deserialize, PartialEq, Clone, Default, Debug)]
+#[derive(Serialize, Deserialize, PartialEq, Clone, Debug)]
 #[serde(default)]
 pub struct GridPrefs {
     pub compact: bool,
     pub freeze_first: bool,
+    /// Security audit #21: CSV / TSV exports and grid copies put a `'` before
+    /// text that a spreadsheet would run as a formula (`=`, `+`, `-`, `@`, tab,
+    /// CR; plain numbers are kept). On by default; `false` writes values as
+    /// they are.
+    pub formula_guard: bool,
     /// `schema.table` → widths and hidden columns. Console results use a
     /// `result:<uid>` key that is never written to disk.
     pub tables: BTreeMap<String, ColPrefs>,
+}
+
+impl Default for GridPrefs {
+    fn default() -> Self {
+        Self {
+            compact: false,
+            freeze_first: false,
+            formula_guard: true,
+            tables: BTreeMap::new(),
+        }
+    }
 }
 
 impl GridPrefs {
@@ -303,6 +319,7 @@ impl GridPrefs {
         Self {
             compact: self.compact,
             freeze_first: self.freeze_first,
+            formula_guard: self.formula_guard,
             tables: self
                 .tables
                 .iter()
@@ -373,6 +390,21 @@ impl Default for SshSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formula_guard_is_on_unless_the_file_turns_it_off() {
+        let s: Settings = serde_json::from_str(r#"{"theme":"dark","side":null}"#).unwrap();
+        assert!(s.grid.formula_guard);
+        let s: Settings =
+            serde_json::from_str(r#"{"theme":"dark","side":null,"grid":{"compact":true}}"#)
+                .unwrap();
+        assert!(s.grid.formula_guard);
+        let s: Settings =
+            serde_json::from_str(r#"{"theme":"dark","side":null,"grid":{"formula_guard":false}}"#)
+                .unwrap();
+        assert!(!s.grid.formula_guard);
+        assert!(!s.grid.persistent().formula_guard);
+    }
 
     #[test]
     fn results_placement_defaults_to_bottom_and_reads_old_settings() {

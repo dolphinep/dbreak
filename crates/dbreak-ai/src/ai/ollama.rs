@@ -180,16 +180,14 @@ impl AiProvider for Ollama {
                 ));
             }
             let client = super::http_client()?;
-            let mut resp = client
+            let rb = client
                 .post(format!("{}/api/chat", self.url.trim_end_matches('/')))
                 .header("content-type", "application/json")
-                .body(step_body(req, &self.model).to_string())
-                .send()
-                .await
-                .map_err(|e| format!("Ollama at {}: {e}", self.url))?;
+                .body(step_body(req, &self.model).to_string());
+            let mut resp = super::send(rb, cancel, &format!("Ollama at {}", self.url)).await?;
             let status = resp.status();
             if !status.is_success() {
-                let text = resp.text().await.unwrap_or_default();
+                let text = super::error_body(resp, cancel).await;
                 let msg = match parse_line(&text) {
                     Line::Error(e) => e,
                     _ => text.chars().take(200).collect(),
@@ -220,11 +218,8 @@ impl AiProvider for Ollama {
                 }
                 Ok(())
             };
-            while let Some(chunk) = resp
-                .chunk()
-                .await
-                .map_err(|e| format!("Ollama stream: {e}"))?
-            {
+            let mut read = super::StreamRead::new("Ollama stream");
+            while let Some(chunk) = read.next(resp.chunk(), cancel).await? {
                 if cancel.load(Ordering::Relaxed) {
                     break;
                 }
@@ -264,16 +259,14 @@ impl AiProvider for Ollama {
                 return Err("pick an Ollama model in Settings → Assistant".into());
             }
             let client = super::http_client()?;
-            let mut resp = client
+            let rb = client
                 .post(format!("{}/api/chat", self.url.trim_end_matches('/')))
                 .header("content-type", "application/json")
-                .body(request_body(req, &self.model).to_string())
-                .send()
-                .await
-                .map_err(|e| format!("Ollama at {}: {e}", self.url))?;
+                .body(request_body(req, &self.model).to_string());
+            let mut resp = super::send(rb, cancel, &format!("Ollama at {}", self.url)).await?;
             let status = resp.status();
             if !status.is_success() {
-                let text = resp.text().await.unwrap_or_default();
+                let text = super::error_body(resp, cancel).await;
                 let msg = match parse_line(&text) {
                     Line::Error(e) => e,
                     _ => text.chars().take(200).collect(),
@@ -291,11 +284,8 @@ impl AiProvider for Ollama {
                 }
                 Ok(())
             };
-            while let Some(chunk) = resp
-                .chunk()
-                .await
-                .map_err(|e| format!("Ollama stream: {e}"))?
-            {
+            let mut read = super::StreamRead::new("Ollama stream");
+            while let Some(chunk) = read.next(resp.chunk(), cancel).await? {
                 if cancel.load(Ordering::Relaxed) {
                     on(AiEvent::Note("stopped".into()));
                     return Ok(usage);

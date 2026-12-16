@@ -15,33 +15,96 @@ type Row = [Option<String>];
 #[cfg(test)]
 pub fn csv(page: &Page) -> String {
     let v = page.rows.to_vecs();
-    csv_rows(&page.columns, v.iter().map(|r| r.as_slice()))
+    csv_rows(&page.columns, v.iter().map(|r| r.as_slice()), true)
 }
 
-/// CSV of any rows (header included).
-pub fn csv_rows<'a>(columns: &[Column], rows: impl Iterator<Item = &'a Row>) -> String {
-    let mut out = csv_header(columns);
+/// CSV of any rows (header included). `guard` = [`formula_guard`] on every
+/// field, header names included.
+pub fn csv_rows<'a>(
+    columns: &[Column],
+    rows: impl Iterator<Item = &'a Row>,
+    guard: bool,
+) -> String {
+    let mut out = csv_header(columns, guard);
     for row in rows {
-        out.push_str(&csv_line(row));
+        out.push_str(&csv_line(row, guard));
     }
     out
 }
 
-fn csv_header(columns: &[Column]) -> String {
-    let header: Vec<String> = columns.iter().map(|c| quote(&c.name)).collect();
+fn csv_header(columns: &[Column], guard: bool) -> String {
+    let header: Vec<String> = columns
+        .iter()
+        .map(|c| quote(&guarded(&c.name, guard)))
+        .collect();
     header.join(",") + "\n"
 }
 
-fn csv_line(row: &Row) -> String {
+fn csv_line(row: &Row, guard: bool) -> String {
     let fields: Vec<String> = row
         .iter()
         .map(|c| match c {
             None => String::new(),
             Some(v) if v.is_empty() => "\"\"".into(),
-            Some(v) => quote(v),
+            Some(v) => quote(&guarded(v, guard)),
         })
         .collect();
     fields.join(",") + "\n"
+}
+
+/// Security audit #21: a spreadsheet that opens a CSV / TSV file (or gets a
+/// paste) runs a field that starts with `=`, `+`, `-`, `@`, a tab or a CR as
+/// a formula. Such a field gets a leading `'`, which spreadsheets read as
+/// "this is text". Leading spaces are looked through; a plain number (`-5`,
+/// `+3.2`, `-1e3`) is left as it is.
+pub fn formula_guard(v: &str) -> std::borrow::Cow<'_, str> {
+    let first = v.trim_start_matches(' ').chars().next();
+    let risky = matches!(first, Some('=' | '+' | '-' | '@' | '\t' | '\r'));
+    if risky && !plain_number(v) {
+        std::borrow::Cow::Owned(format!("'{v}"))
+    } else {
+        std::borrow::Cow::Borrowed(v)
+    }
+}
+
+fn guarded(v: &str, guard: bool) -> std::borrow::Cow<'_, str> {
+    if guard {
+        formula_guard(v)
+    } else {
+        std::borrow::Cow::Borrowed(v)
+    }
+}
+
+/// An optional sign, digits with an optional fraction, an optional exponent;
+/// nothing else (no spaces, `inf` or `NaN`).
+fn plain_number(v: &str) -> bool {
+    let b = v.as_bytes();
+    let mut i = usize::from(matches!(b.first(), Some(b'+' | b'-')));
+    let digits = |i: &mut usize| {
+        let start = *i;
+        while b.get(*i).is_some_and(u8::is_ascii_digit) {
+            *i += 1;
+        }
+        *i - start
+    };
+    let mut n = digits(&mut i);
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        n += digits(&mut i);
+    }
+    if n == 0 {
+        return false;
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        if matches!(b.get(i), Some(b'+' | b'-')) {
+            i += 1;
+        }
+        if digits(&mut i) == 0 {
+            return false;
+        }
+    }
+    i == b.len()
 }
 
 fn quote(v: &str) -> String {
@@ -54,16 +117,21 @@ fn quote(v: &str) -> String {
 
 /// Tab-separated, the format spreadsheets paste: no header, NULL as an empty
 /// field; values with a tab or newline (or a leading quote) wrapped in quotes.
-pub fn tsv<'a>(rows: impl Iterator<Item = &'a Row>) -> String {
+/// `guard` = [`formula_guard`] on every field.
+pub fn tsv<'a>(rows: impl Iterator<Item = &'a Row>, guard: bool) -> String {
     let lines: Vec<String> = rows
         .map(|row| {
             row.iter()
                 .map(|c| match c {
                     None => String::new(),
-                    Some(v) if v.contains(['\t', '\n', '\r']) || v.starts_with('"') => {
-                        format!("\"{}\"", v.replace('"', "\"\""))
+                    Some(v) => {
+                        let v = guarded(v, guard);
+                        if v.contains(['\t', '\n', '\r']) || v.starts_with('"') {
+                            format!("\"{}\"", v.replace('"', "\"\""))
+                        } else {
+                            v.into_owned()
+                        }
                     }
-                    Some(v) => v.clone(),
                 })
                 .collect::<Vec<_>>()
                 .join("\t")
@@ -371,7 +439,7 @@ impl Format {
 }
 
 /// Per-format options from the Export dialog. The defaults reproduce the
-/// pre-W1a output byte for byte.
+/// pre-W1a output byte for byte, apart from the formula guard (#21).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
     /// CSV field separator (TSV always uses a tab).
@@ -385,6 +453,9 @@ pub struct Options {
     pub null_as: String,
     /// Columns become rows (`column`, `#1`, `#2`, …). Buffers the rows.
     pub transpose: bool,
+    /// CSV / TSV: [`formula_guard`] on every field and column name (on by
+    /// default; settings.json `export_formula_guard`).
+    pub formula_guard: bool,
 }
 
 impl Default for Options {
@@ -395,6 +466,7 @@ impl Default for Options {
             quote_all: false,
             null_as: String::new(),
             transpose: false,
+            formula_guard: true,
         }
     }
 }
@@ -487,10 +559,14 @@ impl Writer {
             .map(|c| match c {
                 None => self.opts.null_as.clone(),
                 Some(v) if v.is_empty() => "\"\"".into(),
-                Some(v) if self.opts.quote_all || v.contains([sep, '"', '\n', '\r']) => {
-                    format!("\"{}\"", v.replace('"', "\"\""))
+                Some(v) => {
+                    let v = guarded(v, self.opts.formula_guard);
+                    if self.opts.quote_all || v.contains([sep, '"', '\n', '\r']) {
+                        format!("\"{}\"", v.replace('"', "\"\""))
+                    } else {
+                        v.into_owned()
+                    }
                 }
-                Some(v) => v.clone(),
             })
             .collect();
         fields.join(&sep.to_string()) + "\n"
@@ -764,11 +840,65 @@ mod tests {
     }
 
     #[test]
+    fn formula_guard_prefixes_formula_text_but_not_numbers() {
+        for v in [
+            "=1+1",
+            "+cmd",
+            "-x",
+            "@SUM(A1)",
+            "\tx",
+            "\rx",
+            "  =HYPERLINK(1)",
+            "-",
+            "+-1",
+        ] {
+            assert_eq!(formula_guard(v), format!("'{v}"), "{v:?}");
+        }
+        for v in [
+            "-5", "+3.2", "-1e3", "-.5", "1-2", "a=b", "", "'=x", "plain",
+        ] {
+            assert_eq!(formula_guard(v), v, "{v:?}");
+        }
+    }
+
+    #[test]
+    fn csv_tsv_and_copies_guard_formulas_unless_switched_off() {
+        let columns = vec![
+            Column::new("=name", "text", &crate::dialect::postgres::PG),
+            Column::new("n", "int4", &crate::dialect::postgres::PG),
+        ];
+        let rows = vec![vec![Some("=cmd|' /C calc'!A0".into()), Some("-5".into())]];
+        let out = |f: &Format, o: &Options| {
+            String::from_utf8(render(f, o, &columns, &rows).unwrap()).unwrap()
+        };
+        assert_eq!(
+            out(&Format::Csv, &Options::default()),
+            "'=name,n\n'=cmd|' /C calc'!A0,-5\n"
+        );
+        assert_eq!(
+            out(&Format::Tsv, &Options::default()),
+            "'=name\tn\n'=cmd|' /C calc'!A0\t-5\n"
+        );
+        let off = Options {
+            formula_guard: false,
+            ..Options::default()
+        };
+        assert_eq!(out(&Format::Csv, &off), "=name,n\n=cmd|' /C calc'!A0,-5\n");
+        let it = || rows.iter().map(Vec::as_slice);
+        assert_eq!(tsv(it(), true), "'=cmd|' /C calc'!A0\t-5");
+        assert_eq!(tsv(it(), false), "=cmd|' /C calc'!A0\t-5");
+        assert_eq!(
+            csv_rows(&columns, it(), true),
+            "'=name,n\n'=cmd|' /C calc'!A0,-5\n"
+        );
+    }
+
+    #[test]
     fn tsv_has_no_header_and_quotes_tabs() {
         let mut p = page();
         p.rows.set(0, 1, Some("a\tb".into()));
         assert_eq!(
-            tsv(rows(&p).iter().map(Vec::as_slice)),
+            tsv(rows(&p).iter().map(Vec::as_slice), true),
             "1\t\"a\tb\"\t{\"n\":1}\n2\t\t"
         );
     }

@@ -24,7 +24,10 @@
 //! denied (deny rules beat saved approvals). Names from GitHub's CLI command
 //! reference (docs.github.com, Dec 2026).
 //!
-//! The prompt goes on the command line (the CLI has no stdin prompt). The
+//! The prompt goes on the command line (the CLI has no stdin prompt), so it
+//! is visible in the process list while the run lasts (security audit #14,
+//! documented in `docs/ASSISTANT.md`; `read` is denied, so a prompt file is
+//! no way out either). The
 //! stream is read as JSONL session events (`assistant.message_delta`,
 //! `tool.execution_start` / `_complete`, `assistant.usage`, `session.error`);
 //! a line that is not JSON is taken as answer text, so a CLI that prints

@@ -52,6 +52,19 @@ pub const MAX_IMAGE_BYTES: usize = 64 * MIB as usize;
 /// Decoded pixels (width x height) of an image the cell viewer shows.
 pub const MAX_IMAGE_PIXELS: u64 = 40_000_000;
 
+/// Bytes of one streamed reply from an AI provider (Claude API, Ollama, an
+/// OpenAI-compatible server). It bounds everything built from that stream:
+/// the reply text, tool-call arguments and the line buffer (security audit
+/// #18). Over it the reply stops with an error.
+pub const MAX_AI_STREAM_BYTES: u64 = 32 * MIB;
+/// Bytes of an AI provider's error body that are read (only the start is
+/// shown anyway).
+pub const MAX_AI_ERROR_BODY_BYTES: u64 = 64 * 1024;
+/// Seconds an AI provider's stream may send nothing before the reply stops
+/// with an error (security audit #17; models that think long still send
+/// pings or partial text well within it).
+pub const AI_STREAM_IDLE_SECS: u64 = 120;
+
 /// A readable message for a file over its cap.
 pub fn too_big(what: &str, size: u64, cap: u64) -> String {
     format!(

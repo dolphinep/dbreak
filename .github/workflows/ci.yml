@@ -13,6 +13,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Security audit #12: every action is pinned to a commit (version in the
+# comment; bump the SHA and the comment together) and the token is read-only.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   # Live database / PTY tests are #[ignore]d and need DBREAK_TEST_* URLs;
@@ -30,15 +35,15 @@ jobs:
     # keep it informative until it is green.
     continue-on-error: ${{ matrix.os == 'windows-latest' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-12-17 (no version tags)
         with:
           toolchain: "1.99.1" # keep in sync with rust-toolchain.toml
           components: rustfmt, clippy
 
       # After the toolchain step: the cache key includes the rustc version.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Linux packages (eframe / glow / x11 / wayland, openssl, dbus, libpq)
         if: runner.os == 'Linux'
@@ -56,7 +61,9 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: install nextest
-        uses: taiki-e/install-action@nextest
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: nextest
         continue-on-error: true
 
       - name: test
@@ -79,12 +86,12 @@ jobs:
   app-no-demo:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-12-17 (no version tags)
         with:
           toolchain: "1.99.1" # keep in sync with rust-toolchain.toml
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Linux packages (eframe / glow / x11 / wayland, openssl, dbus)
         run: |
           sudo apt-get update
@@ -105,12 +112,12 @@ jobs:
       matrix:
         features: ["sqlite", "postgres", "mysql", "duckdb", "sqlite,ssh"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-12-17 (no version tags)
         with:
           toolchain: "1.99.1" # keep in sync with rust-toolchain.toml
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Linux packages (openssl)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
       - name: clippy (dbreak-driver, ${{ matrix.features }})
@@ -150,11 +157,11 @@ jobs:
       DBREAK_TEST_MYSQL: mysql://breakfast:breakfast@127.0.0.1:33069/breakfast
       DBREAK_NO_KEYCHAIN: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-12-17 (no version tags)
         with:
           toolchain: "1.99.1" # keep in sync with rust-toolchain.toml
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Linux packages (openssl, database clients)
         run: |
           sudo apt-get update
@@ -174,7 +181,7 @@ jobs:
   deny:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check

@@ -510,7 +510,10 @@ impl DBreakApp {
                 id,
                 sql,
                 format: export::Format::Csv,
-                opts: export::Options::default(),
+                opts: export::Options {
+                    formula_guard: self.grid_prefs.formula_guard,
+                    ..export::Options::default()
+                },
                 path: schema_export_file(&dir, schema, &t),
                 fetch: 1000,
                 cancel: Default::default(),

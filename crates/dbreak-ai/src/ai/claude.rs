@@ -410,23 +410,17 @@ impl AiProvider for Claude {
         Box::pin(async move {
             let client = super::http_client()?;
             let body = step_body(req, &self.model);
-            let mut resp = self
-                .post(&client, &body)
-                .send()
-                .await
-                .map_err(|e| format!("Claude API: {e}"))?;
+            let rb = self.post(&client, &body);
+            let mut resp = super::send(rb, cancel, "Claude API").await?;
             let status = resp.status();
             if !status.is_success() {
-                let text = resp.text().await.unwrap_or_default();
+                let text = super::error_body(resp, cancel).await;
                 return Err(StepError::Failed(http_error(status.as_u16(), &text)));
             }
             let mut parser = SseParser::default();
             let mut acc = StepAcc::default();
-            while let Some(chunk) = resp
-                .chunk()
-                .await
-                .map_err(|e| format!("Claude API stream: {e}"))?
-            {
+            let mut read = super::StreamRead::new("Claude API stream");
+            while let Some(chunk) = read.next(resp.chunk(), cancel).await? {
                 if cancel.load(Ordering::Relaxed) {
                     // Half a reply: no tool runs from it.
                     let mut out = acc.finish();
@@ -461,23 +455,17 @@ impl AiProvider for Claude {
             let client = super::http_client()?;
             let body = request_body(req, &self.model);
             // reqwest errors carry the URL, never the headers.
-            let mut resp = self
-                .post(&client, &body)
-                .send()
-                .await
-                .map_err(|e| format!("Claude API: {e}"))?;
+            let rb = self.post(&client, &body);
+            let mut resp = super::send(rb, cancel, "Claude API").await?;
             let status = resp.status();
             if !status.is_success() {
-                let text = resp.text().await.unwrap_or_default();
+                let text = super::error_body(resp, cancel).await;
                 return Err(http_error(status.as_u16(), &text).into());
             }
             let mut parser = SseParser::default();
             let mut usage = Usage::default();
-            while let Some(chunk) = resp
-                .chunk()
-                .await
-                .map_err(|e| format!("Claude API stream: {e}"))?
-            {
+            let mut read = super::StreamRead::new("Claude API stream");
+            while let Some(chunk) = read.next(resp.chunk(), cancel).await? {
                 if cancel.load(Ordering::Relaxed) {
                     on(AiEvent::Note("stopped".into()));
                     break;

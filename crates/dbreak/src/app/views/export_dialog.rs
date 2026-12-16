@@ -210,7 +210,9 @@ impl DBreakApp {
     }
 
     pub(super) fn open_export_dialog(&mut self, result: u64) {
-        self.dialogs.export_dlg = Some(ExportDialog::new(result));
+        let mut dlg = ExportDialog::new(result);
+        dlg.opts.formula_guard = self.grid_prefs.formula_guard;
+        self.dialogs.export_dlg = Some(dlg);
     }
 
     /// Native "save as" starting in the remembered export folder; the folder
@@ -334,6 +336,13 @@ impl DBreakApp {
                                 }
                                 if matches!(f, Format::Csv | Format::Tsv) {
                                     ui.checkbox(&mut dlg.opts.quote_all, "quote all");
+                                    // #21: `'` before text a spreadsheet would
+                                    // run as a formula; default from settings.
+                                    ui.checkbox(&mut dlg.opts.formula_guard, "guard formulas")
+                                        .on_hover_text(
+                                            "Put ' before text starting with = + - @ \
+                                             so a spreadsheet does not run it",
+                                        );
                                 }
                             });
                             ui.horizontal(|ui| {

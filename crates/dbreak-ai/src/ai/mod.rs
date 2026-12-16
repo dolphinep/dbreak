@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 
+use dbreak_core::limits;
 use serde::{Deserialize, Serialize};
 
 pub use error::{AiError, AiResult};
@@ -442,6 +443,150 @@ pub(crate) fn http_client() -> AiResult<reqwest::Client> {
         .map_err(|e| format!("http client: {e}").into())
 }
 
+/// How often a wait for the next chunk looks at the cancel flag.
+const CANCEL_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Reads a provider's response body chunk by chunk under three guards
+/// (security audit #17 / #18): Stop is noticed within [`CANCEL_POLL`] even
+/// while the server sends nothing, a gap longer than `idle` ends the reply
+/// with an error, and more than `cap` bytes in total ends it with an error.
+pub(crate) struct StreamRead {
+    what: &'static str,
+    read: u64,
+    cap: u64,
+    idle: std::time::Duration,
+}
+
+impl StreamRead {
+    /// A streamed reply; `what` names the provider in errors.
+    pub fn new(what: &'static str) -> Self {
+        Self::with(
+            what,
+            limits::MAX_AI_STREAM_BYTES,
+            std::time::Duration::from_secs(limits::AI_STREAM_IDLE_SECS),
+        )
+    }
+
+    pub fn with(what: &'static str, cap: u64, idle: std::time::Duration) -> Self {
+        Self {
+            what,
+            read: 0,
+            cap,
+            idle,
+        }
+    }
+
+    /// The next chunk of `next` (`resp.chunk()`); `None` at the end. When
+    /// `cancel` is set it returns an empty chunk at once, so the caller's
+    /// own cancel check (after each chunk) runs.
+    pub async fn next<T, E>(
+        &mut self,
+        next: impl Future<Output = Result<Option<T>, E>>,
+        cancel: &AtomicBool,
+    ) -> AiResult<Option<T>>
+    where
+        T: AsRef<[u8]> + Default,
+        E: std::fmt::Display,
+    {
+        let r = match race(next, cancel, self.idle).await {
+            Race::Done(r) => r,
+            Race::Stopped => return Ok(Some(T::default())),
+            Race::Idle => return Err(idle_error(self.what, self.idle)),
+        };
+        let chunk = r.map_err(|e| format!("{}: {e}", self.what))?;
+        if let Some(c) = &chunk {
+            self.read += c.as_ref().len() as u64;
+            if self.read > self.cap {
+                return Err(format!(
+                    "{}: the reply is over the {} MB limit; stopped",
+                    self.what,
+                    self.cap.div_ceil(limits::MIB)
+                )
+                .into());
+            }
+        }
+        Ok(chunk)
+    }
+}
+
+/// How a [`race`] ended.
+pub(crate) enum Race<T> {
+    Done(T),
+    /// The cancel flag was set first.
+    Stopped,
+    /// Nothing came within the idle limit.
+    Idle,
+}
+
+/// `fut`, unless `cancel` is set (looked at every [`CANCEL_POLL`]) or
+/// `idle` passes first.
+pub(crate) async fn race<F: Future>(
+    fut: F,
+    cancel: &AtomicBool,
+    idle: std::time::Duration,
+) -> Race<F::Output> {
+    let deadline = tokio::time::Instant::now() + idle;
+    tokio::pin!(fut);
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Race::Stopped;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Race::Idle;
+        }
+        tokio::select! {
+            r = &mut fut => return Race::Done(r),
+            () = tokio::time::sleep((deadline - now).min(CANCEL_POLL)) => {}
+        }
+    }
+}
+
+fn idle_error(what: &str, idle: std::time::Duration) -> AiError {
+    format!(
+        "{what}: no data for {} s; stopped waiting",
+        idle.as_secs_f32().round()
+    )
+    .into()
+}
+
+/// Send a provider request: Stop ends the wait for the response head at
+/// once, and a server that does not answer within the idle limit is an
+/// error (security audit #17). `what` names the provider in errors.
+pub(crate) async fn send(
+    rb: reqwest::RequestBuilder,
+    cancel: &AtomicBool,
+    what: &str,
+) -> AiResult<reqwest::Response> {
+    let idle = std::time::Duration::from_secs(limits::AI_STREAM_IDLE_SECS);
+    match race(rb.send(), cancel, idle).await {
+        // reqwest errors carry the URL, never the headers.
+        Race::Done(r) => r.map_err(|e| format!("{what}: {e}").into()),
+        Race::Stopped => Err(format!("{what}: stopped").into()),
+        Race::Idle => Err(idle_error(what, idle)),
+    }
+}
+
+/// The start of an error response's body (at most
+/// [`limits::MAX_AI_ERROR_BODY_BYTES`], same idle limit), as text. A body
+/// that fails or stalls gives what was read so far.
+pub(crate) async fn error_body(mut resp: reqwest::Response, cancel: &AtomicBool) -> String {
+    let cap = limits::MAX_AI_ERROR_BODY_BYTES as usize;
+    let mut read = StreamRead::with(
+        "error body",
+        u64::MAX,
+        std::time::Duration::from_secs(limits::AI_STREAM_IDLE_SECS),
+    );
+    let mut buf: Vec<u8> = Vec::new();
+    while buf.len() < cap && !cancel.load(Ordering::Relaxed) {
+        match read.next(resp.chunk(), cancel).await {
+            Ok(Some(c)) => buf.extend_from_slice(&c[..c.len().min(cap - buf.len())]),
+            Ok(None) | Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
 /// Splits a byte stream into complete lines (UTF-8 safe across chunks).
 #[derive(Default)]
 pub(crate) struct LineBuffer {
@@ -541,6 +686,113 @@ pub fn segments(text: &str) -> Vec<Segment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+    }
+
+    type ChunkFut = Pin<Box<dyn Future<Output = Result<Option<Vec<u8>>, String>>>>;
+
+    /// A chunk source that yields these chunks, then waits forever.
+    fn stalls_after(chunks: &[&[u8]]) -> impl FnMut() -> ChunkFut {
+        let mut left: Vec<Vec<u8>> = chunks.iter().map(|c| c.to_vec()).collect();
+        left.reverse();
+        move || match left.pop() {
+            Some(c) => Box::pin(std::future::ready(Ok(Some(c)))),
+            None => Box::pin(std::future::pending()),
+        }
+    }
+
+    #[test]
+    fn stream_read_stops_a_stalled_stream_when_cancelled() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let setter = std::thread::Builder::new()
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                flag.store(true, Ordering::Relaxed);
+            })
+            .expect("thread");
+        let mut next = stalls_after(&[b"ab"]);
+        let mut read = StreamRead::with("test", 1024, std::time::Duration::from_secs(60));
+        let started = Instant::now();
+        let got = rt().block_on(async {
+            let first = read.next(next(), &cancel).await;
+            let second = read.next(next(), &cancel).await;
+            (first, second)
+        });
+        setter.join().expect("join");
+        assert_eq!(got.0, Ok(Some(b"ab".to_vec())));
+        // Stop while nothing arrives: an empty chunk at once, not a hang.
+        assert_eq!(got.1, Ok(Some(Vec::new())));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn stream_read_ends_a_silent_stream_after_the_idle_limit() {
+        let cancel = AtomicBool::new(false);
+        let mut next = stalls_after(&[]);
+        let mut read = StreamRead::with("Test API", 1024, std::time::Duration::from_millis(200));
+        let err = rt().block_on(read.next(next(), &cancel)).unwrap_err();
+        assert!(err.to_string().contains("Test API: no data for"), "{err}");
+    }
+
+    #[test]
+    fn stream_read_refuses_a_reply_over_the_cap() {
+        let cancel = AtomicBool::new(false);
+        let mut next = stalls_after(&[&[b'x'; 600], &[b'y'; 600]]);
+        let mut read = StreamRead::with("Test API", 1024, std::time::Duration::from_secs(5));
+        let (a, b) = rt().block_on(async {
+            (
+                read.next(next(), &cancel).await,
+                read.next(next(), &cancel).await,
+            )
+        });
+        assert!(a.is_ok());
+        let err = b.unwrap_err().to_string();
+        assert!(err.contains("over the 1 MB limit"), "{err}");
+    }
+
+    /// A provider whose server accepts the connection and never answers:
+    /// Stop ends the request promptly (a local fake server, no real API).
+    #[test]
+    fn stop_ends_a_request_to_a_server_that_never_answers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let server = std::thread::Builder::new()
+            .spawn(move || {
+                // Hold the connection open without a reply until the test ends.
+                let conn = listener.accept();
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                drop(conn);
+            })
+            .expect("thread");
+        let provider = ollama::Ollama {
+            url,
+            model: "m".into(),
+        };
+        let req = ChatRequest {
+            system: "s".into(),
+            turns: Vec::new(),
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let setter = std::thread::Builder::new()
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                flag.store(true, Ordering::Relaxed);
+            })
+            .expect("thread");
+        let started = Instant::now();
+        let r = rt().block_on(provider.stream(&req, &|_| {}, &cancel));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(r.unwrap_err().to_string().contains("stopped"));
+        setter.join().expect("join");
+        server.join().expect("join");
+    }
 
     /// The job skeleton streams on the runtime it is handed and ends with
     /// `Done` (P1: no runtime of its own).

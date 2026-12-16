@@ -121,6 +121,18 @@ exactly what is done (review W1):
   (`--excluded-tools`) and every built-in permission kind is denied
   (`--deny-tool shell|write|read|url|memory`; deny beats saved
   approvals). Not tested against the real CLI.
+  **The prompt is visible to other local processes (security audit #14).**
+  The other three CLIs get the prompt on stdin; Copilot's documented
+  programmatic mode takes it only as `-p <prompt>`, with no stdin or
+  prompt-file form, and the run cannot read a file instead (`read` is
+  denied on purpose). So while a Copilot run is going, its command line —
+  DBreak's instructions, the schema summary, sample rows when "share sample
+  rows" is on, and the conversation — can be read by any process that can
+  list processes (`ps`, `/proc/<pid>/cmdline`), including other accounts on
+  a shared Linux host, and a very long conversation can exceed the OS
+  argument limit. On a shared machine use another CLI or provider, or turn
+  "share sample rows" off. DBreak switches to stdin as soon as the CLI
+  documents a way to read the prompt there.
 * **Gemini CLI**: `--allowed-mcp-server-names dbreak` and `tools.exclude`
   in the run's own settings file.
 

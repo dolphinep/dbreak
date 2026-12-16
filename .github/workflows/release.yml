@@ -20,6 +20,11 @@ name: Release (draft)
 on:
   workflow_dispatch:
 
+# Security audit #12: every action is pinned to a commit (version in the
+# comment; bump the SHA and the comment together) and the token is read-only.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -32,11 +37,11 @@ jobs:
         os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-12-17 (no version tags)
         with:
           toolchain: "1.99.1"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Linux packages
         if: runner.os == 'Linux'
         run: |
@@ -47,8 +52,10 @@ jobs:
             libssl-dev libdbus-1-dev
       - name: install cargo-packager
         run: cargo install cargo-packager --locked
+      # Security audit #44: no `demo` feature in a shipped binary (it is a
+      # default only for `cargo run` / `cargo xtask shots`).
       - name: build release
-        run: cargo build --release -p dbreak
+        run: cargo build --release -p dbreak --no-default-features
       # The stripped single binary (profile `dist`: fat LTO, one codegen
       # unit), next to the bundles.
       - name: dist binary
@@ -70,7 +77,7 @@ jobs:
                      tar -C target/dist -czf target/assets/DBreak-linux-x86_64.tar.gz "$(basename "$(pick target/dist/dbreak-*)")" ;;
             Windows) (cd target/dist && 7z a ../assets/DBreak-windows-x64.zip "$(basename "$(pick dbreak-*)")") ;;
           esac
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dbreak-${{ matrix.os }}
           path: |
@@ -84,7 +91,7 @@ jobs:
     needs: bundle
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
       - name: SHA256SUMS
@@ -93,7 +100,7 @@ jobs:
           find artifacts -path '*/assets/*' -type f -exec cp {} out/ \; || true
           find artifacts -name 'DBreak-*' -type f -exec cp {} out/ \;
           cd out && sha256sum DBreak-* > SHA256SUMS && cat SHA256SUMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dbreak-release-assets
           path: out/*

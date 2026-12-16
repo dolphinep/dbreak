@@ -47,6 +47,13 @@ long write-up of each phase with screenshots is in the git history of
   see `docs/DBML.md`), PlantUML export, the ERD's own queries (the splitter
   now skips backtick-quoted names), and data file names with glob characters
   (DuckDB reads exactly the picked file).
+- S5d: CSV / TSV exports and grid copies put `'` before text that a
+  spreadsheet would read as a formula (`grid.formula_guard`, on by default;
+  numbers untouched); AI provider streams stop on Stop within ~100 ms, end
+  after 120 s of silence and are capped in size; release builds no longer
+  carry demo code; CI actions are pinned by commit and run with read-only
+  permissions. The Copilot CLI still takes its prompt on the command line
+  (documented in `docs/ASSISTANT.md`).
 
 ### Fixed
 - Secrets: the query history file kept statements such as

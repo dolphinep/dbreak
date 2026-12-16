@@ -177,7 +177,8 @@ template waits in `packaging/homebrew/`, not published yet).
 Engines and the SSH tunnel are cargo features of `dbreak-driver` (PostgreSQL,
 MySQL, SQLite and ssh on by default; DuckDB is opt-in with `--features duckdb`
 because its bundled C++ doubles the binary and adds ~2 min to a cold build), and `cargo build -p dbreak --no-default-features` leaves out the
-demo / screenshot mode.
+demo / screenshot mode (`cargo xtask dist` and the release workflow always build that way, so
+`DBREAK_DEMO` does nothing in a shipped binary).
 
 Linux needs `libxkbcommon-dev libgl1-mesa-dev libssl-dev libdbus-1-dev`.
 macOS is the daily driver; Linux builds in CI; Windows builds in CI but the

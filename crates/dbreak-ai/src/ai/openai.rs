@@ -275,14 +275,11 @@ impl OpenAi {
         tools: bool,
     ) -> Result<StepOut, StepError> {
         let client = super::http_client()?;
-        let mut resp = self
-            .post(&client, &body)
-            .send()
-            .await
-            .map_err(|e| format!("OpenAI-compatible: {e}"))?;
+        let rb = self.post(&client, &body);
+        let mut resp = super::send(rb, cancel, "OpenAI-compatible").await?;
         let status = resp.status();
         if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
+            let text = super::error_body(resp, cancel).await;
             let msg = http_error(status.as_u16(), &text);
             return Err(if tools && is_no_tools(status.as_u16(), &text) {
                 StepError::NoTools(msg)
@@ -292,11 +289,8 @@ impl OpenAi {
         }
         let mut parser = SseParser::default();
         let mut acc = StreamAcc::default();
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| format!("OpenAI-compatible stream: {e}"))?
-        {
+        let mut read = super::StreamRead::new("OpenAI-compatible stream");
+        while let Some(chunk) = read.next(resp.chunk(), cancel).await? {
             if cancel.load(Ordering::Relaxed) {
                 let mut out = acc.finish();
                 out.stop = StopReason::Other("stopped".into());

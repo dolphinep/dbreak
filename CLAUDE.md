@@ -39,7 +39,8 @@ lazily). Read `README.md`, `CHANGELOG.md` (what each phase added), `ARCHITECTURE
   return `thiserror` errors (the driver: `DriverError` / `DbResult`, engine errors kept as variants for `describe`, `err!` / `bail!` for messages); `anyhow` only in binaries.
 - **Demo code** is behind the `demo` cargo feature of `dbreak` (default on): new `*_demo` helpers get
   `#[cfg(feature = "demo")]`, new modes go into `xtask/src/main.rs` and `app/demo/mod.rs` `MODES` (a test checks both).
-  CI builds `-p dbreak --no-default-features` too.
+  CI builds `-p dbreak --no-default-features` too. Shipped builds never carry it (audit #44): `cargo xtask dist`
+  and `release.yml` build with `--no-default-features` (tests in `xtask` check both); `cargo run` / `cargo xtask shots` keep it.
 - **Reply to the owner in Thai**; code, comments and commit messages in English.
 
 ## Running

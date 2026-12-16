@@ -61,6 +61,8 @@ pub(super) struct GridOpts<'a> {
     pub(super) keys: &'a [KeyMark],
     pub(super) prefs: &'a mut shell::ColPrefs,
     pub(super) freeze: bool,
+    /// #21: TSV / CSV copies guard spreadsheet formulas.
+    pub(super) formula_guard: bool,
     pub(super) compact: bool,
     /// The grid has the keyboard (its result is focused, no text field is).
     pub(super) has_keys: bool,
@@ -493,6 +495,7 @@ pub(super) fn copy_text(
     vis: &[usize],
     how: CopyAs,
     table: &str,
+    guard: bool,
 ) -> Option<(String, String)> {
     let (columns, rows) = selection_values(t, view, vis)?;
     let it = || rows.iter().map(|r| r.as_slice());
@@ -503,9 +506,9 @@ pub(super) fn copy_text(
         format!("{n} row{}", if n == 1 { "" } else { "s" })
     };
     let (text, label) = match how {
-        CopyAs::Tsv => (export::tsv(it()), format!("Copied {what}")),
+        CopyAs::Tsv => (export::tsv(it(), guard), format!("Copied {what}")),
         CopyAs::Csv => (
-            export::csv_rows(&columns, it()),
+            export::csv_rows(&columns, it(), guard),
             format!("Copied {what} as CSV"),
         ),
         CopyAs::Json => (
@@ -2416,7 +2419,9 @@ pub(super) fn grid(
             CellAction::CloneRow(r) => clone_row(t, r),
             CellAction::RevertRow(r) => revert_row(t, r),
             CellAction::Copy(how) => {
-                if let Some((text, label)) = copy_text(t, view, &vis, how, &table_name) {
+                if let Some((text, label)) =
+                    copy_text(t, view, &vis, how, &table_name, opts.formula_guard)
+                {
                     ui.ctx().copy_text(text);
                     out.copied = Some(label);
                 }
@@ -2457,7 +2462,7 @@ pub(super) fn grid(
         }
     }
     if opts.has_keys {
-        keyboard(ui, t, view, &vis, &table_name, &mut out);
+        keyboard(ui, t, view, &vis, &table_name, opts.formula_guard, &mut out);
         if opts.editable && t.editing.is_none() {
             paste_keys(ui, t, &mut out);
         }
@@ -2541,13 +2546,14 @@ fn keyboard(
     view: &[usize],
     vis: &[usize],
     table: &str,
+    guard: bool,
     out: &mut GridAction,
 ) {
     if t.editing.is_some() || view.is_empty() || vis.is_empty() {
         return;
     }
     let copy = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
-    if copy && let Some((text, label)) = copy_text(t, view, vis, CopyAs::Tsv, table) {
+    if copy && let Some((text, label)) = copy_text(t, view, vis, CopyAs::Tsv, table, guard) {
         ui.ctx().copy_text(text);
         out.copied = Some(label);
     }
@@ -2962,6 +2968,7 @@ mod kittest_tests {
                         keys: &[KeyMark::None; 3],
                         prefs: &mut s.prefs,
                         freeze: false,
+                        formula_guard: true,
                         compact: false,
                         has_keys: true,
                         sort: Vec::new(),
@@ -3014,6 +3021,7 @@ mod kittest_tests {
                         keys: &[KeyMark::None; 3],
                         prefs: &mut s.prefs,
                         freeze: false,
+                        formula_guard: true,
                         compact: false,
                         has_keys: true,
                         sort: Vec::new(),

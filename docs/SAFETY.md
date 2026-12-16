@@ -153,3 +153,13 @@ EXPLAIN is sent (an error would abort it). The file is written as
 `<name>.partial` and renamed when complete; Cancel or an error removes it.
 Progress (rows of ~estimate, %) and Cancel show in the status bar and above
 the result.
+
+**Spreadsheet formulas (security audit #21).** A CSV / TSV export (file,
+clipboard, Export schema) and a grid copy (⌘C, Copy as CSV) put a `'` before
+any value or column name that starts with `=`, `+`, `-`, `@`, a tab or a CR
+(leading spaces looked through), so a spreadsheet that opens the file or gets
+the paste shows it as text instead of running it (`=HYPERLINK(…)`, DDE). A
+plain number such as `-5`, `+3.2` or `-1e3` is left as it is. The guard is on
+by default: settings.json `grid.formula_guard: false` turns it off, and the
+Export window's "guard formulas" box overrides it for one export. JSON, SQL,
+Markdown and Excel are not changed (Excel cells are written as strings).

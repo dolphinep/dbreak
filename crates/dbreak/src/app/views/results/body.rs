@@ -18,6 +18,8 @@ pub(super) struct Cx<'a> {
     /// The result has keyboard focus (no text field has).
     pub has_keys: bool,
     pub freeze: bool,
+    /// #21: grid copies guard spreadsheet formulas (`GridPrefs::formula_guard`).
+    pub formula_guard: bool,
     pub page_size: usize,
     /// X6: the catalog row estimate of an explorer table (pager).
     pub estimate: Option<i64>,
@@ -392,6 +394,7 @@ fn data_area(
                     keys: cx.keys,
                     prefs: &mut *prefs,
                     freeze: cx.freeze,
+                    formula_guard: cx.formula_guard,
                     compact: *compact,
                     has_keys: cx.has_keys,
                     sort,

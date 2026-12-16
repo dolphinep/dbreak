@@ -527,6 +527,25 @@ fn sweep(args: &[String]) -> Result<(), String> {
     )
 }
 
+/// Arguments of the `dist` build. Security audit #44: `demo` is a default
+/// feature for `cargo run` and `cargo xtask shots`, but a shipped binary
+/// must not carry the demo / screenshot code (it writes and runs fake agent
+/// CLI scripts), so the release build turns the defaults off.
+fn dist_build_args(duckdb: bool) -> Vec<&'static str> {
+    let mut a = vec![
+        "build",
+        "--profile",
+        "dist",
+        "-p",
+        "dbreak",
+        "--no-default-features",
+    ];
+    if duckdb {
+        a.extend(["--features", "duckdb"]);
+    }
+    a
+}
+
 /// The release binary with the `dist` profile (fat LTO, one codegen unit,
 /// stripped), copied to `target/dist/` with its size. X8: on macOS also the
 /// layout `packaging/homebrew/dbreak.rb` expects — `DBreak.app`,
@@ -557,11 +576,11 @@ fn dist(args: &[String]) -> Result<(), String> {
         Some(b) => b,
         None => {
             let mut build = cargo();
-            build.args(["build", "--profile", "dist", "-p", "dbreak"]);
-            if duckdb {
-                build.args(["--features", "duckdb"]);
-            }
-            run(build, "cargo build --profile dist -p dbreak")?;
+            build.args(dist_build_args(duckdb));
+            run(
+                build,
+                "cargo build --profile dist -p dbreak --no-default-features",
+            )?;
             out.join(exe)
         }
     };
@@ -1053,6 +1072,30 @@ fn shoot(bin: &Path, x: &Shot, out: &Path, timeout: Duration) -> Result<(), Stri
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
             Err(e) => return Err(format!("{}: {e}", x.shot)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dist_builds_without_the_demo_feature() {
+        let a = dist_build_args(false);
+        assert!(a.contains(&"--no-default-features"), "{a:?}");
+        assert!(!a.iter().any(|x| x.contains("demo")), "{a:?}");
+        let a = dist_build_args(true);
+        assert!(a.contains(&"--no-default-features"), "{a:?}");
+        assert_eq!(a[a.len() - 2..], ["--features", "duckdb"]);
+    }
+
+    #[test]
+    fn release_workflow_builds_without_the_demo_feature() {
+        let wf = std::fs::read_to_string(root().join(".github/workflows/release.yml"))
+            .expect("release.yml");
+        for line in wf.lines().filter(|l| l.contains("cargo build")) {
+            assert!(line.contains("--no-default-features"), "{line}");
         }
     }
 }
