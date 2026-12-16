@@ -18,7 +18,8 @@ that builds or changes a statement:
 | Console Last page | user | the statement, read to the end | — |
 | Count (`# count`) | app wraps user | `select count(*) from (<sql>) t` (explorer table: `select count(*) from <table> t where …`) | logged `> …` |
 | Explain / Explain analyze | app wraps user | `explain (format json) <sql>` · `explain format=json <sql>` / `explain analyze` · `explain query plan <sql>` | plan tab, logged |
-| Column statistics | app wraps user | `select … from (select * from (<sql>) s0 limit 10000) s` (tables: `tablesample` or `limit`) | "first 10,000 rows" / "~x% sample" note |
+| Column statistics | app wraps user | `select … from (select * from (<sql>) s0 limit 10000) s` (tables: `tablesample` or `limit`); not sent inside an open transaction on PostgreSQL / DuckDB or in manual transaction mode (S5a: an error would roll the transaction back) | "first 10,000 rows" / "~x% sample" note; "not run inside the console's open transaction" |
+| Related rows counts, value picker (W4b, X1) | app | `select count(*) …` per referencing table / distinct values with counts, on the console session; same transaction rule as column statistics | counts in the popover / picker, or the same note |
 | Explorer table open, filter, sort, pager | app | `select t.* from s.t t [where …] [order by …] offset o limit n+1` (+ `ctid` / `rowid` when there is no PK) | **"LIMIT n added by DBreak"** (click = statement sent + Copy) + "OFFSET n" (tooltip: what it costs) |
 | Explorer table Fetch more, sorted by the PK (X9 (2)) | app | the select above with `and ((pk > last) or …)` after the last loaded row's key, `limit n+1`, no offset | "keyset" next to the LIMIT label |
 | `Dialect::paging` / `Dialect::keyset_after` | app | only the explorer table paths above | same labels |
@@ -31,8 +32,9 @@ that builds or changes a statement:
 | MCP `propose_change` (X9 (4)) | AI client | nothing: the statements are classified and queued in `<workspace>/proposals/` | `{proposal_id, status:"pending"}`; DBreak status bar "N proposed changes" |
 | Proposed changes: row estimate (X9 (4)) | app wraps AI client | `Dialect::explain(sql, false)` per proposed DML statement on a read-only session (planned, never executed) | "≈ N rows (EXPLAIN)" next to each statement |
 | Proposed changes: Apply (X9 (4)) | AI client, applied by the user | the checked statements as written, one `ApplyDdl` (one transaction for DML / transactional DDL), after the source's access mode is checked again | review window → confirm dialog → log line |
-| Data generator | app | INSERT script | preview, Open in console / Save .sql, Apply = confirm |
-| Structure tab / ERD Design Apply | app | DDL diff | Pending DDL pane, confirm |
+| Data generator | app | INSERT script, exactly as the confirmation showed it (S5a) | preview, Open in console / Save .sql, Apply = access mode + confirm |
+| Structure tab / ERD Design Apply | app | DDL diff, exactly as the confirmation showed it; a diff that changed while the dialog was open is not applied (S5a) | Pending DDL pane, access mode + confirm |
+| Import from CSV (W2c) | app | `CREATE TABLE` / `TRUNCATE` prelude + `COPY … FROM STDIN` (PostgreSQL) or 500-row INSERTs, the job the confirmation previewed (S5a) | access mode; confirm on prod / staging and whenever the mode asks (DML in read-write, TRUNCATE in full) |
 | DDL viewer | app | catalog queries | read-only tab |
 | Open data file (X9 (3), DuckDB) | app | per file, once when the in-memory source opens: `create or replace view <name> as select * from read_csv_auto('<path>')` (`read_parquet` / `read_json_auto` / `read_xlsx`; Excel first `load excel`, never `INSTALL`) — `dbreak_core::datafile::views` | each view's SQL in Output before connecting; the source's "files" badge lists the files |
 | DuckDB read-only session (X9 (3)) | — | nothing: DuckDB has no per-connection read-only switch, so the driver refuses a non-read statement (`Dialect::class_of`) before it runs | error "read-only session: DBreak refused this statement" |
@@ -109,7 +111,19 @@ Read-only is enforced twice: the server session is read-only where the
 engine allows it (PostgreSQL `default_transaction_read_only`, MySQL `SET
 SESSION TRANSACTION READ ONLY`, SQLite a read-only open / `PRAGMA query_only`) and DBreak refuses the statement before it
 is sent. "Allow writes" opens a temporary write window (full) on a guarded
-source. The mode shows in the status bar (READ-ONLY / READ-WRITE / FULL
+source; what was refused then runs with the confirmation it was refused
+with (an explorer Truncate / Drop still always asks, S5a).
+
+**Every write path, one gate (S5a).** Console runs, ERD Design Apply,
+Structure tab Apply, Generate data, CSV import and AI proposals all classify
+each statement with `Dialect::class_of` and check it against the source's
+access mode (`AccessMode::allows`; `apply_refusal` / `guard_check`): a
+read-write source refuses the DDL of a design, structure change, new-table
+import or TRUNCATE exactly as its console does. The statements sent after
+a confirmation are the ones the dialog showed (captured when it opened,
+never rebuilt on confirm). A dialog never takes the Enter that opened it:
+`ui::dialog::confirm_key` / `command_enter` ignore the first frame a dialog
+is drawn. The mode shows in the status bar (READ-ONLY / READ-WRITE / FULL
 ACCESS / writes open) and as an RO / RW badge in the explorer; change it in
 Settings → Data sources or the source editor.
 

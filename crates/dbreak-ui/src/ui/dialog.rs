@@ -43,6 +43,18 @@ pub fn modal(
             color: Color32::from_black_alpha(120),
         });
     let modal_id = egui::Id::unique(("dbreak_dialog", id));
+    // S5a (#68): the key that opened a dialog (an Enter a text field left
+    // in the frame's input) must not also answer it: `confirm_key` and
+    // `command_enter` ignore the first frame a dialog is drawn.
+    let now = ctx.cumulative_frame_nr();
+    let seen = modal_id.with("last_frame");
+    let fresh = ctx
+        .data(|d| d.get_temp::<u64>(seen))
+        .is_none_or(|last| last.saturating_add(1) < now);
+    ctx.data_mut(|d| {
+        d.insert_temp(seen, now);
+        d.insert_temp(fresh_id(), fresh);
+    });
     // No fade-in: dialogs appear at full opacity on the first frame.
     let r = egui::Modal::new(modal_id)
         .area(egui::Modal::default_area(modal_id).fade_in(false))
@@ -101,6 +113,7 @@ pub fn modal(
                     body(ui);
                 });
         });
+    ctx.data_mut(|d| d.remove_temp::<bool>(fresh_id()));
     let esc = r.is_top_modal
         && !r.any_popup_open
         && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
@@ -153,6 +166,9 @@ pub fn secondary(ui: &mut Ui, label: &str) -> Response {
 /// Enter confirms (plain Enter, or ⌘↵ for a destructive action). Call only
 /// when no multi-line text field of the dialog has focus.
 pub fn confirm_key(ui: &Ui, danger: bool) -> bool {
+    if opened_this_frame(ui) {
+        return false;
+    }
     ui.input(|i| {
         i.key_pressed(Key::Enter)
             && if danger {
@@ -163,8 +179,25 @@ pub fn confirm_key(ui: &Ui, danger: bool) -> bool {
     })
 }
 
+/// Where `modal` notes, while it draws a body, that the dialog was not on
+/// screen the frame before.
+fn fresh_id() -> egui::Id {
+    egui::Id::unique("dbreak_dialog_fresh")
+}
+
+/// Whether the dialog being drawn appeared this frame (its confirm keys are
+/// ignored then).
+fn opened_this_frame(ui: &Ui) -> bool {
+    ui.ctx()
+        .data(|d| d.get_temp::<bool>(fresh_id()))
+        .unwrap_or(false)
+}
+
 /// ⌘↵ only (dialogs whose body has a multi-line editor).
 pub fn command_enter(ui: &Ui) -> bool {
+    if opened_this_frame(ui) {
+        return false;
+    }
     ui.input(|i| i.key_pressed(Key::Enter) && i.modifiers.command)
 }
 
@@ -262,5 +295,59 @@ pub fn popover(
         });
     Popped {
         close: close_x || esc || outside,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn enter() -> egui::RawInput {
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// One frame: draw the test dialog when `open`, report `confirm_key`.
+    fn frame(ctx: &egui::Context, input: egui::RawInput, open: bool) -> bool {
+        let mut confirmed = false;
+        let mut out = ctx.run_ui(input, |ui| {
+            if open {
+                modal(ui.ctx(), "t", "", "Run?", W_S, true, |ui| {
+                    confirmed = confirm_key(ui, false);
+                });
+            }
+        });
+        out.textures_delta.clear();
+        confirmed
+    }
+
+    #[test]
+    fn enter_that_opens_a_dialog_does_not_answer_it() {
+        let ctx = egui::Context::default();
+        // The Enter of the frame the dialog first appears in is ignored.
+        assert!(!frame(&ctx, enter(), true));
+        // A later Enter confirms.
+        assert!(frame(&ctx, enter(), true));
+        // Closed for a frame, then opened again with Enter: ignored again.
+        assert!(!frame(&ctx, egui::RawInput::default(), false));
+        assert!(!frame(&ctx, enter(), true));
+        assert!(frame(&ctx, enter(), true));
+    }
+
+    #[test]
+    fn confirm_key_outside_a_dialog_is_unchanged() {
+        let ctx = egui::Context::default();
+        let mut pressed = false;
+        let mut out = ctx.run_ui(enter(), |ui| pressed = confirm_key(ui, false));
+        out.textures_delta.clear();
+        assert!(pressed);
     }
 }

@@ -484,22 +484,15 @@ impl DBreakApp {
         }
     }
 
-    /// Apply: prod guard → linter + confirmation → one transaction.
+    /// Apply: prod guard → access mode → linter + confirmation → one
+    /// transaction. `confirmed`: `statements` are the ones the dialog showed
+    /// (S5a: never rebuilt from the plan on confirm).
     pub(super) fn apply_generated(&mut self, statements: Vec<String>, confirmed: bool) {
         let Some(g) = self.dialogs.gen_win.as_ref() else {
             return;
         };
         let Some(si) = self.src_index(&g.source_id) else {
             return;
-        };
-        let statements = if statements.is_empty() {
-            // Confirmed from the dialog: build the script again.
-            datagen::script(&g.plan, db::dialect(self.sources[si].ds.kind))
-                .into_iter()
-                .map(|s| s.sql)
-                .collect()
-        } else {
-            statements
         };
         if statements.is_empty() {
             return;
@@ -524,6 +517,14 @@ impl DBreakApp {
             self.notify(ToastKind::Error, "refused: read-only data source");
             return;
         }
+        // S5a: the access mode's own rule, as in the console.
+        if let Some(msg) = self.apply_refusal(si, &statements) {
+            set_status(self, false, msg);
+            return;
+        }
+        let Some(g) = self.dialogs.gen_win.as_ref() else {
+            return;
+        };
         let rows: usize = g.stats.0;
         if !confirmed {
             let ci = self.console_for_source(si);
@@ -550,7 +551,9 @@ impl DBreakApp {
                 .collect::<Vec<_>>()
                 .join("\n");
             self.dialogs.confirm = Some(Confirm {
-                what: confirm::ConfirmWhat::ApplyGenerated,
+                what: confirm::ConfirmWhat::ApplyGenerated {
+                    statements: statements.clone(),
+                },
                 title: "Insert the generated data?".into(),
                 reason,
                 sql: shown,

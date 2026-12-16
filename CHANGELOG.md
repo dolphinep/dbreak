@@ -29,6 +29,12 @@ long write-up of each phase with screenshots is in the git history of
   verify-full (never a weaker mode), a `DBREAK_MYSQL` URL that does not parse
   is no longer quoted in the log, and PostgreSQL type casts and text values
   in generated SQL are quoted for every server setting.
+- S5a: every Apply path (ERD Design, Structure tab, Generate data, Import
+  from CSV) goes through the same access-mode gate as console runs and sends
+  exactly the statements its confirmation showed; Allow writes keeps the
+  original confirmation level; a dialog ignores the Enter that opened it;
+  side queries (related rows, column statistics, value picker) wait while a
+  PostgreSQL / DuckDB transaction is open.
 
 ### Fixed
 - Secrets: the query history file kept statements such as

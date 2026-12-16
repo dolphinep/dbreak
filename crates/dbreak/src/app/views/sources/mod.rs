@@ -152,6 +152,61 @@ impl SourceState {
     }
 }
 
+/// X9 / S5a: why `texts` may not run on source `name` (`group`) in `mode`,
+/// or `None` when every statement is allowed (`AccessMode::allows` of
+/// `Dialect::class_of`). Pure; the one gate for console runs and Apply.
+pub(super) fn access_refusal(
+    d: &dyn db::Dialect,
+    mode: wsp::AccessMode,
+    name: &str,
+    group: Group,
+    texts: &[&str],
+) -> Option<String> {
+    if mode == wsp::AccessMode::Full {
+        return None;
+    }
+    // Review #2: an unterminated dollar-quote hides the rest of the text
+    // from the classifier; a guarded source refuses it.
+    if let Some(t) = texts.iter().find(|t| sql::has_unterminated_dollar_quote(t)) {
+        let head: String = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        return Some(format!(
+            "Refused: {name} is {}: an unterminated dollar-quoted string ($…$) in: {}",
+            mode.label(),
+            dbreak_core::text::clip(&head, 60)
+        ));
+    }
+    let refused: Vec<(&str, sql::Class)> = texts
+        .iter()
+        .map(|t| (*t, d.class_of(t)))
+        .filter(|(_, c)| !mode.allows(*c))
+        .collect();
+    let (first, class) = refused.first()?;
+    let head: String = first.split_whitespace().collect::<Vec<_>>().join(" ");
+    let head: String = head.chars().take(60).collect();
+    let why = match mode {
+        wsp::AccessMode::ReadOnly if group == Group::Prod => {
+            "is a prod data source (read-only)".to_owned()
+        }
+        wsp::AccessMode::ReadOnly => "is read-only".to_owned(),
+        _ => format!("is read-write: {} needs full access", class.label()),
+    };
+    Some(format!(
+        "Refused: {name} {why}. {} statement{} would change {}: {head}{}",
+        refused.len(),
+        if refused.len() == 1 { "" } else { "s" },
+        if mode == wsp::AccessMode::ReadOnly {
+            "data or schema"
+        } else {
+            "the schema"
+        },
+        if first.chars().count() > 60 {
+            "…"
+        } else {
+            ""
+        },
+    ))
+}
+
 static NO_COLUMNS: LazyLock<HashMap<(String, String), Vec<ColumnInfo>>> =
     LazyLock::new(HashMap::new);
 
@@ -1412,58 +1467,34 @@ impl DBreakApp {
     /// guarded and closed; `None` when they may run.
     pub(super) fn guard_check(&self, ci: usize, statements: &[sql::Statement]) -> Option<String> {
         let si = self.console_source(ci)?;
+        let texts: Vec<&str> = statements.iter().map(|st| st.text.as_str()).collect();
+        self.access_refusal(si, &texts)
+    }
+
+    /// S5a: the X9 access-mode gate of source `si` for `texts`, shared by
+    /// console runs and every Apply path (ERD Design, Structure tab,
+    /// Generate data, CSV import): the refusal message, or `None`.
+    pub(super) fn access_refusal(&self, si: usize, texts: &[&str]) -> Option<String> {
         let s = &self.sources[si];
-        let mode = s.effective_access();
-        if mode == wsp::AccessMode::Full {
-            return None;
-        }
-        let d = db::dialect(s.ds.kind);
-        // Review #2: an unterminated dollar-quote hides the rest of the text
-        // from the classifier; a guarded source refuses it.
-        if let Some(st) = statements
-            .iter()
-            .find(|st| sql::has_unterminated_dollar_quote(&st.text))
-        {
-            let head: String = st.text.split_whitespace().collect::<Vec<_>>().join(" ");
-            return Some(format!(
-                "Refused: {} is {}: an unterminated dollar-quoted string ($…$) in: {}",
-                s.ds.name,
-                mode.label(),
-                dbreak_core::text::clip(&head, 60)
-            ));
-        }
-        // X9: refused = not allowed by the source's access mode.
-        let refused: Vec<(&sql::Statement, sql::Class)> = statements
-            .iter()
-            .map(|st| (st, d.class_of(&st.text)))
-            .filter(|(_, c)| !mode.allows(*c))
-            .collect();
-        let (first, class) = refused.first()?;
-        let head: String = first.text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let head: String = head.chars().take(60).collect();
-        let why = match mode {
-            wsp::AccessMode::ReadOnly if s.ds.group == Group::Prod => {
-                "is a prod data source (read-only)".to_owned()
-            }
-            wsp::AccessMode::ReadOnly => "is read-only".to_owned(),
-            _ => format!("is read-write: {} needs full access", class.label()),
-        };
-        Some(format!(
-            "Refused: {} {why}. {} statement{} would change {}: {head}{}",
-            s.ds.name,
-            refused.len(),
-            if refused.len() == 1 { "" } else { "s" },
-            if mode == wsp::AccessMode::ReadOnly {
-                "data or schema"
-            } else {
-                "the schema"
-            },
-            if first.text.chars().count() > 60 {
-                "…"
-            } else {
-                ""
-            },
-        ))
+        access_refusal(
+            db::dialect(s.ds.kind),
+            s.effective_access(),
+            &s.ds.name,
+            s.ds.group,
+            texts,
+        )
+    }
+
+    /// S5a: an Apply path's gate on source `si`: the refusal of
+    /// [`Self::access_refusal`] with the way out appended, logged and
+    /// toasted; `None` when `statements` may be sent.
+    pub(super) fn apply_refusal(&mut self, si: usize, statements: &[String]) -> Option<String> {
+        let texts: Vec<&str> = statements.iter().map(String::as_str).collect();
+        let msg = self.access_refusal(si, &texts)?;
+        let msg = format!("{msg} · Allow writes first (palette: Allow writes for 10 minutes…).");
+        self.log(msg.clone(), false);
+        self.notify(ToastKind::Error, "refused by the access mode");
+        Some(msg)
     }
 
     /// Open the write window on source `si` for every console bound to it.
@@ -1691,14 +1722,21 @@ impl DBreakApp {
         if !yes {
             return;
         }
+        self.allow_writes_and_rerun(si, console_uid);
+    }
+
+    /// "Allow writes" answered yes: open the write window on source `si`,
+    /// then run what was refused in the console it came from, with the
+    /// confirmation level it was refused with (S5a #71: an explorer
+    /// Truncate / Drop still always asks).
+    pub(super) fn allow_writes_and_rerun(&mut self, si: usize, console_uid: Option<u64>) {
         self.allow_writes(si);
-        // Run what was refused, in the console it came from.
         if let Some(ci) = console_uid.and_then(|u| self.find_console(u))
             && let Some(block) = self.consoles[ci].guard_block.take()
         {
             let prev = self.active;
             self.active = ci;
-            self.run_bound(block.statements);
+            self.run_checked(block.statements, block.check);
             self.active = if prev < self.consoles.len() { prev } else { ci };
         }
     }
@@ -3438,6 +3476,86 @@ fn item_key(source: &str, schema: &str, table: &str, folder: &str, name: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S5a (#47, #53, #50): the gate every Apply path shares is the
+    /// console's: read-write refuses DDL (CREATE, ALTER, DROP, TRUNCATE)
+    /// and lets DML through; full lets everything through; read-only
+    /// refuses any write.
+    #[test]
+    fn the_apply_gate_refuses_ddl_on_a_read_write_source() {
+        let d = db::dialect(wsp::Kind::Postgres);
+        let rw = wsp::AccessMode::ReadWrite;
+        for ddl in [
+            "create table public.t (id int)",
+            "alter table public.t drop column a",
+            "create index i on public.t (a)",
+            "truncate table public.t",
+        ] {
+            let msg = access_refusal(d, rw, "dev", Group::Dev, &["select 1", ddl])
+                .unwrap_or_else(|| panic!("{ddl} must be refused"));
+            assert!(msg.contains("is read-write"), "{msg}");
+            assert!(msg.contains("1 statement would"), "{msg}");
+        }
+        assert_eq!(
+            access_refusal(d, rw, "dev", Group::Dev, &["insert into t values (1)"]),
+            None
+        );
+        assert_eq!(
+            access_refusal(
+                d,
+                wsp::AccessMode::Full,
+                "dev",
+                Group::Dev,
+                &["drop table t"]
+            ),
+            None
+        );
+        let ro = access_refusal(
+            d,
+            wsp::AccessMode::ReadOnly,
+            "prod",
+            Group::Prod,
+            &["insert into t values (1)"],
+        )
+        .unwrap_or_default();
+        assert!(ro.contains("prod data source (read-only)"), "{ro}");
+    }
+
+    /// S5a (#71): an explorer Drop refused by the guard on a read-only
+    /// source with "don't ask again" set still opens the confirmation after
+    /// "Allow writes" (it keeps `Check::Always`) instead of running at once.
+    #[test]
+    fn rerun_after_allow_writes_keeps_the_always_confirm() {
+        let ctx = egui::Context::default();
+        let mut app = DBreakApp::new_with(&ctx, "test".into(), true, false);
+        let ds = DataSource {
+            id: "dev".into(),
+            name: "dev".into(),
+            kind: wsp::Kind::Postgres,
+            group: Group::Dev,
+            access: Some(wsp::AccessMode::ReadOnly),
+            no_confirm: true,
+            ..Default::default()
+        };
+        app.sources.insert(0, SourceState::new(ds, false, &ctx));
+        app.consoles[0].source = "dev".into();
+        app.active = 0;
+        let text = "drop table public.t".to_owned();
+        let st = sql::Statement {
+            range: 0..text.len(),
+            text,
+        };
+        app.run_checked(vec![st], Check::Always);
+        let block = app.consoles[0].guard_block.as_ref().expect("refused");
+        assert!(block.check == Check::Always);
+        assert!(app.dialogs.confirm.is_none());
+        let uid = app.consoles[0].uid;
+        app.allow_writes_and_rerun(0, Some(uid));
+        assert!(app.consoles[0].guard_block.is_none());
+        let c = app.dialogs.confirm.as_ref().expect("asks before the drop");
+        assert!(c.sql.contains("drop table public.t"), "{}", c.sql);
+        assert!(app.consoles[0].queue.is_empty(), "nothing sent yet");
+    }
 
     /// The Assistant's read-only sessions close with their source:
     /// disconnect (a server takes its databases along), delete of a

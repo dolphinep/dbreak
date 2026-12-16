@@ -1040,7 +1040,7 @@ impl DBreakApp {
             {
                 self.notify(ToastKind::Info, "go back to HEAD on the timeline to apply");
             }
-            DesignAct::Apply => self.apply_design(vi, false),
+            DesignAct::Apply => self.apply_design(vi, None),
             DesignAct::FromSql(path) => self.design_from_sql_file(vi, path),
             DesignAct::Migrations => self.open_migrations(vi, None),
             DesignAct::ExportMigration => self.open_export_migration(vi),
@@ -1209,8 +1209,10 @@ impl DBreakApp {
         }
     }
 
-    /// Apply pressed (or confirmed): prod guard, confirmation, then the request.
-    pub(super) fn apply_design(&mut self, vi: usize, confirmed: bool) {
+    /// Apply pressed (`confirmed` = `None`) or confirmed (`Some`: the
+    /// statements the dialog showed): prod guard, access mode, confirmation,
+    /// then the request.
+    pub(super) fn apply_design(&mut self, vi: usize, confirmed: Option<Vec<String>>) {
         let source = self.erd.views[vi].source.clone();
         let Some(si) = self.src_index(&source) else {
             return;
@@ -1218,11 +1220,27 @@ impl DBreakApp {
         let Some(ds) = self.erd.views[vi].design.as_ref() else {
             return;
         };
-        let statements = ds.runnable();
-        let notes = ds.stmts.len() - statements.len();
-        if statements.is_empty() || ds.applying.is_some() {
+        let current = ds.runnable();
+        let notes = ds.stmts.len() - current.len();
+        if current.is_empty() || ds.applying.is_some() {
             return;
         }
+        // S5a (#69): send exactly what the dialog showed; a design that
+        // changed meanwhile (debounced code-pane edit, schema reload) is
+        // not applied.
+        let shown = confirmed;
+        let confirmed = shown.is_some();
+        let statements = match confirm::confirmed_statements(shown, current) {
+            Ok(s) => s,
+            Err(msg) => {
+                if let Some(ds) = self.erd.views[vi].design.as_mut() {
+                    ds.error = Some(msg.clone());
+                }
+                self.log(msg.clone(), false);
+                self.notify(ToastKind::Error, msg);
+                return;
+            }
+        };
         let src = &self.sources[si];
         if src.connected.is_none() {
             self.notify(ToastKind::Error, "connect the data source first");
@@ -1245,6 +1263,15 @@ impl DBreakApp {
             self.notify(ToastKind::Error, "refused: read-only data source");
             return;
         }
+        // S5a (#47): the access mode's own rule, as in the console
+        // (read-write refuses DDL).
+        if let Some(msg) = self.apply_refusal(si, &statements) {
+            if let Some(ds) = self.erd.views[vi].design.as_mut() {
+                ds.error = Some(msg);
+            }
+            return;
+        }
+        let src = &self.sources[si];
         let d = db::dialect(src.ds.kind);
         if !confirmed {
             let how = if d.transactional_ddl() {
@@ -1273,6 +1300,7 @@ impl DBreakApp {
             self.dialogs.confirm = Some(Confirm {
                 what: confirm::ConfirmWhat::ApplyDesign {
                     erd: self.erd.views[vi].uid,
+                    statements: statements.clone(),
                 },
                 title: "Apply the design?".into(),
                 reason,

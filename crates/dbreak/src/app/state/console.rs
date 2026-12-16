@@ -179,6 +179,10 @@ impl Console {
 pub(super) struct GuardBlock {
     pub(super) statements: Vec<sql::Statement>,
     pub(super) message: String,
+    /// S5a (#71): the confirmation level the refused run asked for; the
+    /// rerun after "Allow writes" keeps it (an explorer Truncate / Drop
+    /// still always asks).
+    pub(super) check: Check,
 }
 
 #[cfg(test)]

@@ -37,6 +37,15 @@ pub(super) enum Aux {
     },
 }
 
+/// S5a (#52): side queries share the console's session. Inside a
+/// transaction (or in manual transaction mode, where the first statement
+/// opens one) on an engine where an error aborts the transaction, a failing
+/// side query would roll back the user's work, so it is not sent.
+pub(super) fn side_query_blocked(in_tx: bool, manual: bool, aborts: bool) -> Option<&'static str> {
+    (aborts && (in_tx || manual))
+        .then_some("not run inside the console's open transaction (an error would roll it back)")
+}
+
 /// One referencing table in the Related rows popover.
 pub(super) struct RelatedEntry {
     pub fk: FkIn,
@@ -223,6 +232,7 @@ impl DBreakApp {
                 count: None,
             })
             .collect();
+        let blocked = self.side_query_blocked(ci);
         let id = self.next_id;
         self.next_id += 1;
         let d = self.dialect();
@@ -240,17 +250,34 @@ impl DBreakApp {
             opened_at: now,
         });
         for (k, sql) in sqls.into_iter().enumerate() {
-            match sql {
-                Some(sql) => {
+            match (sql, blocked) {
+                (Some(_), Some(why)) => {
+                    if let Some(p) = &mut self.dialogs.related {
+                        p.entries[k].count = Some(Err(why.to_owned()));
+                    }
+                }
+                (Some(sql), None) => {
                     self.send_aux(ci, sql, Aux::RelatedCount { popup: id, k });
                 }
-                None => {
+                (None, _) => {
                     if let Some(p) = &mut self.dialogs.related {
                         p.entries[k].count = Some(Ok(0));
                     }
                 }
             }
         }
+    }
+
+    /// S5a (#52): why a side query (Related rows counts, column statistics,
+    /// the value picker) may not run on console `ci`'s session now: an error
+    /// would roll back the user's open transaction there.
+    pub(super) fn side_query_blocked(&self, ci: usize) -> Option<&'static str> {
+        let c = &self.consoles[ci];
+        side_query_blocked(
+            c.in_tx,
+            self.tx_mode == TxMode::Manual,
+            self.dialect_of(ci).error_aborts_tx(),
+        )
     }
 
     /// Send a one-off query on console `ci`'s session (not a result tab).
@@ -478,16 +505,19 @@ impl DBreakApp {
         let plan = dn::stats_plan(d, from, &c.name, c.kind);
         let uid = t.uid;
         let agg = plan.agg.clone();
+        let blocked = self.side_query_blocked(ci);
         self.consoles[ci].tabs[tab].col_stats = Some(StatsState {
             col: c.name,
-            running: true,
+            running: blocked.is_none(),
             plan,
             stats: ColStats::default(),
-            error: None,
+            error: blocked.map(str::to_owned),
             started: Instant::now(),
             ms: None,
         });
-        self.send_aux(ci, agg, Aux::StatsAgg { uid });
+        if blocked.is_none() {
+            self.send_aux(ci, agg, Aux::StatsAgg { uid });
+        }
     }
 
     /// Cancel in the statistics pane.
@@ -990,4 +1020,31 @@ pub(super) fn stats_pane(ui: &mut egui::Ui, t: &ResultTab) -> StatsAct {
             }
         });
     act
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// S5a (#52): Related rows counts, column statistics and the value
+    /// picker are not sent inside a transaction an error would abort.
+    #[test]
+    fn side_queries_stay_out_of_an_aborting_transaction() {
+        assert!(
+            side_query_blocked(true, false, true).is_some(),
+            "PG in a transaction"
+        );
+        assert!(
+            side_query_blocked(false, true, true).is_some(),
+            "PG, manual mode"
+        );
+        assert!(
+            side_query_blocked(false, false, true).is_none(),
+            "PG, auto-commit"
+        );
+        assert!(
+            side_query_blocked(true, true, false).is_none(),
+            "MySQL: an error keeps the transaction"
+        );
+    }
 }

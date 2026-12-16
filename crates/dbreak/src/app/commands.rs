@@ -66,6 +66,7 @@ impl DBreakApp {
             self.consoles[self.active].guard_block = Some(GuardBlock {
                 statements,
                 message,
+                check,
             });
             return;
         }
@@ -715,7 +716,22 @@ impl DBreakApp {
         }
         self.want_values(o.value_target.take());
         if let Some((uid, sql)) = o.value_pick_sql.take() {
-            self.send_aux(self.active, sql, navigate::Aux::ValuePick { uid });
+            // S5a (#52): never a side query inside the open transaction.
+            match self.side_query_blocked(self.active) {
+                Some(why) => {
+                    if let Some(vp) = self.consoles[self.active]
+                        .tabs
+                        .iter_mut()
+                        .find(|t| t.uid == uid)
+                        .and_then(|t| t.value_pick.as_mut())
+                    {
+                        vp.error = Some(why.to_owned());
+                    }
+                }
+                None => {
+                    self.send_aux(self.active, sql, navigate::Aux::ValuePick { uid });
+                }
+            }
         }
         match o.nav {
             Some(Nav::Offset(off)) => self.reload_page(active, off),

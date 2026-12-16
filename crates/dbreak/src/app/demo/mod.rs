@@ -1091,12 +1091,7 @@ impl DBreakApp {
             } else if self.demo_state == DemoStep::Step(2) && self.guard_confirm.is_some() {
                 // Press the dialog's button: same path as a click.
                 let (si, uid) = self.guard_confirm.take().unwrap_or((0, None));
-                self.allow_writes(si);
-                if let Some(ci) = uid.and_then(|u| self.find_console(u))
-                    && let Some(b) = self.consoles[ci].guard_block.take()
-                {
-                    self.run_bound(b.statements);
-                }
+                self.allow_writes_and_rerun(si, uid);
             } else if self.demo_state == DemoStep::Step(2)
                 && self.consoles[self.active]
                     .tabs

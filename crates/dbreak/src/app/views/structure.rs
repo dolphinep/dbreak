@@ -417,13 +417,14 @@ impl DBreakApp {
             c.editor = text;
         }
         if out.apply {
-            self.apply_structure(uid, false);
+            self.apply_structure(uid, None);
         }
     }
 
-    /// Apply pressed (or confirmed): prod guard, linter, confirmation, then
-    /// the request on the source's console session.
-    pub(super) fn apply_structure(&mut self, uid: u64, confirmed: bool) {
+    /// Apply pressed (`confirmed` = `None`) or confirmed (`Some`: the
+    /// statements the dialog showed): prod guard, access mode, linter,
+    /// confirmation, then the request on the source's console session.
+    pub(super) fn apply_structure(&mut self, uid: u64, confirmed: Option<Vec<String>>) {
         let Some((ci, ti)) = self.find_result(uid) else {
             return;
         };
@@ -438,15 +439,30 @@ impl DBreakApp {
         if v.applying.is_some() {
             return;
         }
-        let statements: Vec<String> =
+        let current: Vec<String> =
             v.s.pending(d)
                 .into_iter()
                 .filter(|s| s.runnable)
                 .map(|s| s.sql)
                 .collect();
-        if statements.is_empty() {
+        if current.is_empty() {
             return;
         }
+        // S5a (#69): send exactly what the dialog showed.
+        let shown = confirmed;
+        let confirmed = shown.is_some();
+        let statements = match confirm::confirmed_statements(shown, current) {
+            Ok(s) => s,
+            Err(msg) => {
+                if let Some(v) = self.consoles[ci].tabs[ti].structure.as_mut() {
+                    v.error = Some(msg.clone());
+                }
+                self.log(msg.clone(), false);
+                self.notify(ToastKind::Error, msg);
+                return;
+            }
+        };
+        let src = &self.sources[si];
         if src.connected.is_none() {
             self.notify(ToastKind::Error, "connect the data source first");
             return;
@@ -463,6 +479,15 @@ impl DBreakApp {
             self.notify(ToastKind::Error, "refused: read-only data source");
             return;
         }
+        // S5a (#53): the access mode's own rule, as in the console
+        // (read-write refuses DDL).
+        if let Some(msg) = self.apply_refusal(si, &statements) {
+            if let Some(v) = self.consoles[ci].tabs[ti].structure.as_mut() {
+                v.error = Some(msg);
+            }
+            return;
+        }
+        let src = &self.sources[si];
         if !confirmed {
             let stmts: Vec<sql::Statement> = statements
                 .iter()
@@ -489,7 +514,10 @@ impl DBreakApp {
                 if statements.len() == 1 { "" } else { "s" }
             );
             self.dialogs.confirm = Some(Confirm {
-                what: confirm::ConfirmWhat::ApplyStructure { tab: uid },
+                what: confirm::ConfirmWhat::ApplyStructure {
+                    tab: uid,
+                    statements: statements.clone(),
+                },
                 title: "Apply the structure changes?".into(),
                 reason,
                 sql: statements

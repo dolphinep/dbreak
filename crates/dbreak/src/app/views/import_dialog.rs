@@ -297,6 +297,33 @@ impl ImportDialog {
     }
 }
 
+/// S5a (#50): the statements an import job stands for, for the access-mode
+/// gate: its prelude (CREATE TABLE / TRUNCATE) and one INSERT standing in
+/// for the row writes (INSERT batches or COPY, both DML).
+fn import_statements(job: &imp::Job) -> Vec<String> {
+    let mut out = job.prelude.clone();
+    out.push(format!("insert into {} default values", job.table));
+    out
+}
+
+/// S5a (#50): whether an import asks first, and whether the dialog offers
+/// "don't ask again". Prod always asks; staging asks unless silenced; the
+/// access mode's own rule (`by_mode` statements it `confirms`) asks too,
+/// and in read-write "don't ask again" does not silence it (as in
+/// `confirm_for_run`).
+fn import_asks(
+    group: Group,
+    no_confirm: bool,
+    mode: wsp::AccessMode,
+    by_mode: usize,
+) -> (bool, bool) {
+    let skip = no_confirm && group != Group::Prod;
+    let mode_hard = by_mode > 0 && mode == wsp::AccessMode::ReadWrite;
+    let ask =
+        group == Group::Prod || mode_hard || (!skip && (group == Group::Staging || by_mode > 0));
+    (ask, group != Group::Prod && !mode_hard)
+}
+
 /// What the window decided this frame.
 enum Go {
     Pick,
@@ -349,8 +376,10 @@ impl DBreakApp {
         self.open_import(si, ImportInto::NewIn(schema), Some(path));
     }
 
-    /// Import pressed (or confirmed): guard, confirmation, then the request.
-    pub(super) fn start_import(&mut self, confirmed: bool) {
+    /// Import pressed (`confirmed` = `None`) or confirmed (`Some`: the job
+    /// the dialog previewed): guard, access mode, confirmation, then the
+    /// request.
+    pub(super) fn start_import(&mut self, confirmed: Option<imp::Job>) {
         let Some(dlg) = self.dialogs.import_dlg.as_mut() else {
             return;
         };
@@ -358,12 +387,18 @@ impl DBreakApp {
             return;
         };
         let engine = self.sources[si].ds.kind;
-        let job = match dlg.job(engine) {
-            Ok(j) => j,
-            Err(e) => {
-                dlg.error = Some(e);
-                return;
-            }
+        let is_confirmed = confirmed.is_some();
+        // S5a: a confirmed import runs the job the dialog showed, never one
+        // rebuilt from the window.
+        let job = match confirmed {
+            Some(j) => j,
+            None => match dlg.job(engine) {
+                Ok(j) => j,
+                Err(e) => {
+                    dlg.error = Some(e);
+                    return;
+                }
+            },
         };
         let rows = dlg.total.unwrap_or(0);
         let ds = &self.sources[si].ds;
@@ -382,27 +417,54 @@ impl DBreakApp {
             self.notify(ToastKind::Error, "refused: read-only data source");
             return;
         }
-        let ask = ds.group == Group::Prod || (ds.group == Group::Staging && !ds.no_confirm);
-        if ask && !confirmed {
-            let d = db::dialect(engine);
+        // S5a (#50): the access mode classifies the prelude (CREATE TABLE /
+        // TRUNCATE) and the row writes like console statements.
+        let texts = import_statements(&job);
+        if let Some(msg) = self.apply_refusal(si, &texts) {
+            if let Some(dlg) = self.dialogs.import_dlg.as_mut() {
+                dlg.error = Some(msg);
+            }
+            return;
+        }
+        let src = &self.sources[si];
+        let ds = &src.ds;
+        let mode = src.effective_access();
+        let d = db::dialect(engine);
+        let by_mode = texts
+            .iter()
+            .filter(|t| mode.confirms(d.class_of(t)))
+            .count();
+        let (ask, offer_skip) = import_asks(ds.group, ds.no_confirm, mode, by_mode);
+        if ask && !is_confirmed {
+            let Some(dlg) = self.dialogs.import_dlg.as_ref() else {
+                return;
+            };
             let rows_text = match dlg.total {
                 Some(n) => format!("{n} rows"),
                 None => "every row of the file".into(),
             };
+            let what = if mode == wsp::AccessMode::ReadWrite {
+                "read-write".to_owned()
+            } else {
+                format!("a {}", ds.group.label().to_lowercase())
+            };
+            let first = if job.prelude.iter().any(|p| d.class_of(p).destructive) {
+                format!(" empties {} first, then", job.table)
+            } else {
+                String::new()
+            };
             self.dialogs.confirm = Some(Confirm {
-                what: confirm::ConfirmWhat::Import,
-                title: "Import into this source?".into(),
                 reason: format!(
-                    "{} is a {} data source: the import writes {rows_text} into {}.",
-                    ds.name,
-                    ds.group.label().to_lowercase(),
-                    job.table
+                    "{} is {what} data source: the import{first} writes {rows_text} into {}.",
+                    ds.name, job.table
                 ),
                 sql: imp::preview_sql(d, &job, rows),
                 rows: dlg.total.map(|n| n as u64),
+                what: confirm::ConfirmWhat::Import { job: Box::new(job) },
+                title: "Import into this source?".into(),
                 source_id: ds.id.clone(),
                 findings: Vec::new(),
-                offer_skip: ds.group != Group::Prod,
+                offer_skip,
                 skip: false,
             });
             return;
@@ -795,7 +857,7 @@ impl DBreakApp {
                     d.pick = true;
                 }
             }
-            Some(Go::Import) => self.start_import(false),
+            Some(Go::Import) => self.start_import(None),
             Some(Go::Cancel) => {
                 if let Some(run) = self
                     .dialogs
@@ -995,6 +1057,76 @@ fn preview_grid(ui: &mut egui::Ui, dlg: &ImportDialog, p: &Palette) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn job(prelude: Vec<String>) -> imp::Job {
+        imp::Job {
+            path: PathBuf::from("x.csv"),
+            csv: CsvOptions::default(),
+            engine: Kind::Postgres,
+            table: "public.menu".into(),
+            columns: Vec::new(),
+            prelude,
+            copy: true,
+            batch_rows: 500,
+        }
+    }
+
+    /// S5a (#50): an import is gated like the console: a new table or
+    /// TRUNCATE is DDL (refused in read-write), the rows are DML (asked in
+    /// read-write, even with "don't ask again").
+    #[test]
+    fn an_import_goes_through_the_access_mode() {
+        let d = db::dialect(Kind::Postgres);
+        let rw = wsp::AccessMode::ReadWrite;
+        let new_table = import_statements(&job(vec!["create table public.menu (id int)".into()]));
+        assert!(
+            sources::access_refusal(
+                d,
+                rw,
+                "dev",
+                Group::Dev,
+                &new_table.iter().map(String::as_str).collect::<Vec<_>>()
+            )
+            .is_some()
+        );
+        let truncate = import_statements(&job(vec!["truncate table public.menu".into()]));
+        let texts: Vec<&str> = truncate.iter().map(String::as_str).collect();
+        assert!(sources::access_refusal(d, rw, "dev", Group::Dev, &texts).is_some());
+        assert!(
+            sources::access_refusal(d, wsp::AccessMode::Full, "dev", Group::Dev, &texts).is_none()
+        );
+        let rows = import_statements(&job(Vec::new()));
+        let texts: Vec<&str> = rows.iter().map(String::as_str).collect();
+        assert!(sources::access_refusal(d, rw, "dev", Group::Dev, &texts).is_none());
+        let count = |mode: wsp::AccessMode, texts: &[&str]| {
+            texts
+                .iter()
+                .filter(|t| mode.confirms(d.class_of(t)))
+                .count()
+        };
+        // Read-write: the rows ask, "don't ask again" cannot silence it.
+        assert_eq!(
+            import_asks(Group::Dev, true, rw, count(rw, &texts)),
+            (true, false)
+        );
+        // Full on dev: plain rows run; a TRUNCATE asks unless silenced.
+        let full = wsp::AccessMode::Full;
+        assert_eq!(
+            import_asks(Group::Dev, false, full, count(full, &texts)),
+            (false, true)
+        );
+        let trunc: Vec<&str> = truncate.iter().map(String::as_str).collect();
+        assert_eq!(
+            import_asks(Group::Dev, false, full, count(full, &trunc)),
+            (true, true)
+        );
+        assert_eq!(
+            import_asks(Group::Dev, true, full, count(full, &trunc)),
+            (false, true)
+        );
+        // Prod always asks, never offers "don't ask again".
+        assert_eq!(import_asks(Group::Prod, true, full, 0), (true, false));
+    }
 
     fn table() -> TableInfo {
         let col = |n: &str, t: &str| ColumnInfo {

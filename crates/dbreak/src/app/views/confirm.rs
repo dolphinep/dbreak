@@ -40,18 +40,27 @@ pub(super) enum ConfirmWhat {
     DeleteSource {
         id: String,
     },
-    /// W2c: start the import of the open Import window.
-    Import,
-    /// W3a: apply the pending DDL of the design in ERD view `erd`.
+    /// W2c: start the import of the open Import window. S5a: the job the
+    /// dialog previewed, not one rebuilt from the window on confirm.
+    Import {
+        job: Box<crate::import::Job>,
+    },
+    /// W3a: apply the pending DDL of the design in ERD view `erd`. S5a:
+    /// `statements` = exactly what the dialog showed.
     ApplyDesign {
         erd: u64,
+        statements: Vec<String>,
     },
-    /// X6: apply the pending DDL of the Structure tab of result tab `tab`.
+    /// X6: apply the pending DDL of the Structure tab of result tab `tab`
+    /// (`statements` as shown).
     ApplyStructure {
         tab: u64,
+        statements: Vec<String>,
     },
-    /// X6: insert the open Generate data window's script.
-    ApplyGenerated,
+    /// X6: insert the open Generate data window's script (as shown).
+    ApplyGenerated {
+        statements: Vec<String>,
+    },
     /// X15 review R5: save the databases filter of server source `source`
     /// although it closes databases whose consoles hold a transaction or
     /// staged edits (Cancel keeps the picker open).
@@ -81,6 +90,23 @@ pub(super) struct Confirm {
     /// Show the "don't ask again" checkbox.
     pub offer_skip: bool,
     pub skip: bool,
+}
+
+/// S5a (#69): the statements a confirmed Apply sends: `shown` (what the
+/// dialog displayed) when it still equals `current` (what the editor would
+/// send now), else an error; on the first press (`shown` = `None`) `current`.
+pub(super) fn confirmed_statements(
+    shown: Option<Vec<String>>,
+    current: Vec<String>,
+) -> Result<Vec<String>, String> {
+    match shown {
+        None => Ok(current),
+        Some(shown) if shown == current => Ok(shown),
+        Some(_) => Err(
+            "Not applied: the pending DDL changed after the confirmation opened. Check it and press Apply again."
+                .to_owned(),
+        ),
+    }
 }
 
 /// Lines of SQL shown in the dialog.
@@ -398,11 +424,11 @@ impl DBreakApp {
                     ConfirmWhat::HideDatabases { .. } => "Hide and close".to_owned(),
                     ConfirmWhat::Submit { .. } => "Submit changes".to_owned(),
                     ConfirmWhat::Commit { .. } => "Commit".to_owned(),
-                    ConfirmWhat::Import => "Import".to_owned(),
+                    ConfirmWhat::Import { .. } => "Import".to_owned(),
                     ConfirmWhat::ApplyDesign { .. } | ConfirmWhat::ApplyStructure { .. } => {
                         "Apply DDL".to_owned()
                     }
-                    ConfirmWhat::ApplyGenerated => "Insert rows".to_owned(),
+                    ConfirmWhat::ApplyGenerated { .. } => "Insert rows".to_owned(),
                     ConfirmWhat::ApplyProposal { .. } => "Apply changes".to_owned(),
                     ConfirmWhat::Run { .. } => "Run".to_owned(),
                 };
@@ -471,14 +497,16 @@ impl DBreakApp {
                     self.consoles[ci].db.send(Request::Commit);
                 }
             }
-            ConfirmWhat::Import => self.start_import(true),
-            ConfirmWhat::ApplyDesign { erd } => {
+            ConfirmWhat::Import { job } => self.start_import(Some(*job)),
+            ConfirmWhat::ApplyDesign { erd, statements } => {
                 if let Some(vi) = self.find_erd(erd) {
-                    self.apply_design(vi, true);
+                    self.apply_design(vi, Some(statements));
                 }
             }
-            ConfirmWhat::ApplyStructure { tab } => self.apply_structure(tab, true),
-            ConfirmWhat::ApplyGenerated => self.apply_generated(Vec::new(), true),
+            ConfirmWhat::ApplyStructure { tab, statements } => {
+                self.apply_structure(tab, Some(statements));
+            }
+            ConfirmWhat::ApplyGenerated { statements } => self.apply_generated(statements, true),
             ConfirmWhat::ApplyProposal {
                 id,
                 idx,
@@ -500,6 +528,25 @@ impl DBreakApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S5a (#69): a confirmed Apply sends what the dialog showed, and
+    /// nothing when the pending DDL changed after the dialog opened.
+    #[test]
+    fn confirmed_apply_sends_exactly_what_was_shown() {
+        let shown = vec!["create table a (id int)".to_owned()];
+        assert_eq!(
+            confirmed_statements(None, shown.clone()),
+            Ok(shown.clone()),
+            "first press: what the editor has now"
+        );
+        assert_eq!(
+            confirmed_statements(Some(shown.clone()), shown.clone()),
+            Ok(shown.clone())
+        );
+        let mut grown = shown.clone();
+        grown.push("drop table b".into());
+        assert!(confirmed_statements(Some(shown), grown).is_err());
+    }
 
     #[test]
     fn preview_keeps_twenty_lines() {
