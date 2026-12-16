@@ -223,8 +223,9 @@ support". Engines are never separate crates (the workspace stays ≤ 10 crates).
 
 ## Invariants
 
-* **Clean-room.** DBreak studies how DataGrip behaves. No decompiled or
-  copied JetBrains code, text, icons or marks, ever.
+* **Independent code.** DBreak reimplements how DataGrip behaves. No
+  decompiled or copied JetBrains code, text, icons or marks are ever
+  committed; new work is written from behaviour and public docs.
 * **No keychain in tests or demos.** Passwords stay in memory there; a
   keychain prompt would block unattended runs.
 * **Layers hold** (`cargo xtask crate-graph`): core has no egui / tokio /

@@ -1,7 +1,7 @@
 # DBreak — notes for AI agents working in this repo
 
-A database IDE in Rust (eframe/egui 0.38), built for the breakfastz channel as a
-clean-room study of how DataGrip behaves. **DBreak** ("ดีเบรก", DB + breakfast)
+A database IDE in Rust (eframe/egui 0.38), built for the breakfastz channel as an
+independent reimplementation of how DataGrip behaves. **DBreak** ("ดีเบรก", DB + breakfast)
 was called DataFastz until 5 Dec 2026: the binary is `dbreak`, switches are
 `DBREAK_*` (old `DATAFASTZ_*` names are a deprecated fallback in `crates/dbreak-config/src/env.rs`,
 remove them next release), config is `~/.config/dbreak` (moved once from
@@ -10,7 +10,7 @@ lazily). Read `README.md`, `CHANGELOG.md` (what each phase added), `ARCHITECTURE
 (v2 roadmap + the v3 / v4 rows; the v4 plan is in the channel repo) before changing anything.
 
 ## Rules
-- **Clean-room.** Never open, copy, quote or commit decompiled JetBrains code; use
+- **Independent code.** Never open, copy, quote or commit decompiled JetBrains code; use
   behaviour, names and numbers only. No JetBrains icons, names or marks in the UI.
   Never touch licensing or activation of any product.
 - **Identity.** Commit as `dolphinep <42509012+dolphinep@users.noreply.github.com>`

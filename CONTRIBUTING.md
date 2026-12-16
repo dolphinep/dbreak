@@ -97,8 +97,9 @@ X9 (2): `DBREAK_BENCH_ORDER=column` sorts the bench table (by the primary key â†
 * No `unwrap()` outside tests and checked spots; log best-effort failures
   with `logging::LogErr` instead of `let _ =`.
 * New shortcuts are a `Cmd` in `keymap.rs`.
-* Clean-room: never look at, copy or describe decompiled JetBrains code;
-  no JetBrains icons, names or marks.
+* Independent code: never look at, copy or describe decompiled JetBrains
+  code; work from behaviour and public docs only; no JetBrains icons, names
+  or marks.
 
 ## Commits
 

@@ -3,10 +3,13 @@
 # DBreak
 
 A database IDE written in Rust (eframe / egui), built as a learning project
-for the breakfastz channel: a clean-room rebuild of how DataGrip behaves,
-worked out from using it as a user and from its public documentation. No
-JetBrains code or bytecode was read or copied; we rebuilt the parts we like
-one release at a time.
+for the breakfastz channel: an independent reimplementation of how DataGrip
+behaves. In the first episode (R0) we decompiled DataGrip's database plugin
+on our own machine to study *how it behaves* — that study is part of the
+video. None of that decompiled code, its names or its text went into this
+repository: every line here is new Rust, written from what we observed, from
+using the product and from its public documentation. We rebuilt the parts we
+like one release at a time.
 
 > DBreak is not affiliated with or endorsed by JetBrains. DataGrip is a
 > trademark of JetBrains s.r.o. No JetBrains code, assets or text are included.

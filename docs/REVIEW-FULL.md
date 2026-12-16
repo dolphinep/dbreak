@@ -80,7 +80,7 @@ Standards totals: 9 hard, 14 smells. Worst: S1.
 | W2 | "sample rows go only when *share sample rows* is on" is not true: the switch gates only the chat context (`assistant.rs:246`); with the agent loop on (default) and privacy `schema_and_samples` (default for non-prod), `run_query` rows reach the model, and through X10 the CLI vendor | `SECURITY.md:20-21`; `ASSISTANT.md:141,196` | `ai/mod.rs:97` | fixed a02b5f4 |
 | W3 | Default password mode: new sources start as `ask` (`workspace.rs:206`); keychain is only the value for a missing field | `SECRETS.md:16` "Save (keychain, default)" | | fixed a02b5f4 |
 | W4 | `read_file(App::DBeaver, path)` reads any file the picker hands it; only the default paths avoid `credentials-config.json` | `SECRETS.md:135-136` "never opens it" | `connimport/mod.rs:246-268` | fixed a02b5f4 |
-| W5 | README wording "reading its shipped bytecode for *behaviour*" sits badly next to the clean-room rule in `CLAUDE.md` | `README.md:6-8` | | fixed c1c8fa0 |
+| W5 | README wording "reading its shipped bytecode for *behaviour*" sits badly next to the clean-room rule in `CLAUDE.md` | `README.md:6-8` | | fixed c1c8fa0; reverted 16 Dec: README now states the R0 study openly |
 
 Spec totals: 4 missing/partial, 3 unasked, 5 wrong. Worst: W1.
 
