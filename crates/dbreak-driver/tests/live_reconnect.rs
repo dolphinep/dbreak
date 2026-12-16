@@ -94,13 +94,17 @@ fn pg_live_reconnects_after_its_backend_is_terminated() {
     };
     let h = open(&info);
     let pid = first_cell(&run(&h, 1, "select pg_backend_pid()"));
-    // The session ends its own backend: that statement fails (a read, so it
-    // is tried once more on a new session, which it ends too) …
+    // The session ends its own backend: that statement fails and is not
+    // run again (it calls a function outside `RETRY_SAFE_FUNCTIONS`), but
+    // the worker opens a new session right away …
     let rs = run(&h, 2, "select pg_terminate_backend(pg_backend_pid())");
-    assert!(matches!(rs.last(), Some(Response::Error { .. })), "{rs:?}");
-    // … and the next statement runs on a fresh connection.
-    let rs = run(&h, 3, "select pg_backend_pid()");
     assert!(reconnected(&rs), "{rs:?}");
+    assert!(
+        matches!(rs.last(), Some(Response::Error { message, .. }) if message.contains(LOST_NOT_RETRIED)),
+        "{rs:?}"
+    );
+    // … so the next statement runs on the fresh connection.
+    let rs = run(&h, 3, "select pg_backend_pid()");
     let pid2 = first_cell(&rs);
     assert_ne!(pid, pid2, "a new backend");
     // Another session ends this one: the next read still just works.
@@ -152,7 +156,10 @@ fn mysql_live_reconnects_after_its_connection_is_killed() {
     let other = open(&info);
     run(&other, 1, &format!("kill connection {id}"));
     std::thread::sleep(Duration::from_millis(200));
-    let rs = run(&h, 2, "select connection_id()");
+    // A plain read is run again on the new connection …
+    let rs = run(&h, 2, "select 41 + 1");
     assert!(reconnected(&rs), "{rs:?}");
-    assert_ne!(first_cell(&rs), id);
+    assert_eq!(first_cell(&rs), "42");
+    // … which is another server thread.
+    assert_ne!(first_cell(&run(&h, 3, "select connection_id()")), id);
 }
