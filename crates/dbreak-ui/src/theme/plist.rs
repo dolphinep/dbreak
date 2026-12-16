@@ -39,6 +39,8 @@ impl Value {
 struct Parser<'a> {
     s: &'a str,
     at: usize,
+    /// Open `dict` / `array` levels (S5b #42: capped at `MAX_NESTING`).
+    depth: usize,
 }
 
 /// One markup token.
@@ -64,6 +66,16 @@ impl<'a> Parser<'a> {
             }
             if rest.starts_with("<?") || rest.starts_with("<!") {
                 let end = rest.find('>').ok_or("unterminated declaration")?;
+                // A DOCTYPE with an internal subset or an ENTITY declaration
+                // is refused: entities are never expanded here.
+                if rest.starts_with("<!")
+                    && (rest[..end].contains('[') || rest.starts_with("<!ENTITY"))
+                {
+                    return Err(
+                        "property list with a DTD internal subset or ENTITY is not supported"
+                            .into(),
+                    );
+                }
                 self.at += end + 1;
                 continue;
             }
@@ -102,6 +114,19 @@ impl<'a> Parser<'a> {
     }
 
     fn value(&mut self, tok: Tok<'a>) -> UiResult<Value> {
+        if matches!(tok, Tok::Open("dict" | "array")) {
+            if self.depth >= dbreak_core::limits::MAX_NESTING {
+                return Err("property list nested too deep".into());
+            }
+            self.depth += 1;
+            let v = self.nested(tok);
+            self.depth -= 1;
+            return v;
+        }
+        self.nested(tok)
+    }
+
+    fn nested(&mut self, tok: Tok<'a>) -> UiResult<Value> {
         match tok {
             Tok::Open("dict") => {
                 let mut v = Vec::new();
@@ -179,7 +204,11 @@ fn unescape(s: &str) -> String {
 
 /// Parse a property list; returns the root value (inside `<plist>`).
 pub fn parse(text: &str) -> UiResult<Value> {
-    let mut p = Parser { s: text, at: 0 };
+    let mut p = Parser {
+        s: text,
+        at: 0,
+        depth: 0,
+    };
     loop {
         match p.next()? {
             Tok::Open("plist") => continue,
@@ -192,6 +221,21 @@ pub fn parse(text: &str) -> UiResult<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deep_nesting_is_an_error_not_a_stack_overflow() {
+        let x = format!("<plist>{}", "<array>".repeat(200_000));
+        let e = parse(&x).unwrap_err().to_string();
+        assert!(e.contains("too deep"), "{e}");
+        let ok = format!("{}{}", "<array>".repeat(10), "</array>".repeat(10));
+        assert!(parse(&ok).is_ok());
+    }
+
+    #[test]
+    fn dtd_internal_subset_and_entities_are_refused() {
+        let x = r#"<!DOCTYPE plist [<!ENTITY a "aaaa">]><plist><string>&a;</string></plist>"#;
+        assert!(parse(x).is_err());
+    }
 
     #[test]
     fn reads_nested_dicts_and_arrays() {

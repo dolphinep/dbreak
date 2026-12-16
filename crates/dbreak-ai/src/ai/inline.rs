@@ -46,38 +46,64 @@ pub enum DiffLine {
     Added(String),
 }
 
-/// Line diff of `a` → `b` (longest common subsequence; small inputs).
+/// Line diff of `a` → `b`: the common first and last lines are kept, the
+/// middle is a longest-common-subsequence diff when its table stays within
+/// [`MAX_LCS_CELLS`](dbreak_core::limits::MAX_LCS_CELLS), else a plain
+/// replacement (S5b #16: the reply can be any size and this runs per frame).
 pub fn line_diff(a: &str, b: &str) -> Vec<DiffLine> {
     let a: Vec<&str> = a.trim_end().lines().collect();
     let b: Vec<&str> = b.trim_end().lines().collect();
-    let (n, m) = (a.len(), b.len());
-    // lcs[i][j] = LCS length of a[i..], b[j..].
-    let mut lcs = vec![vec![0usize; m + 1]; n + 1];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            lcs[i][j] = if a[i] == b[j] {
-                lcs[i + 1][j + 1] + 1
+    let pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let suf = a[pre..]
+        .iter()
+        .rev()
+        .zip(b[pre..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let (am, bm) = (&a[pre..a.len() - suf], &b[pre..b.len() - suf]);
+    let mut out: Vec<DiffLine> = a[..pre]
+        .iter()
+        .map(|l| DiffLine::Same((*l).to_owned()))
+        .collect();
+    let (n, m) = (am.len(), bm.len());
+    let cells = (n + 1).saturating_mul(m + 1);
+    if cells > dbreak_core::limits::MAX_LCS_CELLS {
+        out.extend(am.iter().map(|l| DiffLine::Removed((*l).to_owned())));
+        out.extend(bm.iter().map(|l| DiffLine::Added((*l).to_owned())));
+    } else {
+        // lcs[i * w + j] = LCS length of am[i..], bm[j..].
+        let w = m + 1;
+        let mut lcs = vec![0u32; cells];
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                lcs[i * w + j] = if am[i] == bm[j] {
+                    lcs[(i + 1) * w + j + 1] + 1
+                } else {
+                    lcs[(i + 1) * w + j].max(lcs[i * w + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < n || j < m {
+            if i < n && j < m && am[i] == bm[j] {
+                out.push(DiffLine::Same(am[i].to_owned()));
+                i += 1;
+                j += 1;
+            } else if i < n && (j == m || lcs[(i + 1) * w + j] >= lcs[i * w + j + 1]) {
+                // Removals first, then what replaces them.
+                out.push(DiffLine::Removed(am[i].to_owned()));
+                i += 1;
             } else {
-                lcs[i + 1][j].max(lcs[i][j + 1])
-            };
+                out.push(DiffLine::Added(bm[j].to_owned()));
+                j += 1;
+            }
         }
     }
-    let (mut i, mut j) = (0, 0);
-    let mut out = Vec::new();
-    while i < n || j < m {
-        if i < n && j < m && a[i] == b[j] {
-            out.push(DiffLine::Same(a[i].to_owned()));
-            i += 1;
-            j += 1;
-        } else if i < n && (j == m || lcs[i + 1][j] >= lcs[i][j + 1]) {
-            // Removals first, then what replaces them.
-            out.push(DiffLine::Removed(a[i].to_owned()));
-            i += 1;
-        } else {
-            out.push(DiffLine::Added(b[j].to_owned()));
-            j += 1;
-        }
-    }
+    out.extend(
+        a[a.len() - suf..]
+            .iter()
+            .map(|l| DiffLine::Same((*l).to_owned())),
+    );
     out
 }
 
@@ -104,6 +130,18 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn huge_diffs_fall_back_to_a_plain_replacement_quickly() {
+        let a: String = (0..20_000).map(|i| format!("a{i}\n")).collect();
+        let b: String = (0..20_000).map(|i| format!("b{i}\n")).collect();
+        let t = std::time::Instant::now();
+        let d = line_diff(&a, &b);
+        assert!(t.elapsed().as_secs() < 1);
+        assert_eq!(d.len(), 40_000);
+        assert_eq!(d[0], DiffLine::Removed("a0".into()));
+        assert_eq!(d[20_000], DiffLine::Added("b0".into()));
+    }
 
     #[test]
     fn diff_marks_changed_lines() {

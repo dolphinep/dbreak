@@ -114,7 +114,9 @@ pub fn parse_time(v: &str) -> Option<f64> {
         return None;
     }
     // Time of day, maybe with an offset: "10:54:50.7103+07".
-    if v.len() >= 5 && v.as_bytes()[2] == b':' {
+    // The first two bytes must be ASCII so slicing at byte 1 stays on a char
+    // boundary (S5b #25: text such as `é:00` in a time column).
+    if v.len() >= 5 && v.as_bytes()[2] == b':' && v.as_bytes()[..2].is_ascii() {
         let split = v[1..].find(['+', '-']).map(|i| i + 1);
         return match split {
             Some(i) => Some(parse_clock(&v[..i])? - parse_offset(&v[i..])?),
@@ -801,6 +803,13 @@ fn fmt_num(x: f64, int: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_time_rejects_a_multibyte_lead_without_panicking() {
+        assert_eq!(parse_time("é:00"), None);
+        assert_eq!(parse_time("éé:00:00"), None);
+        assert!(parse_time("10:54:50").is_some());
+    }
 
     #[test]
     fn clipboard_grid_parses_tabs_lines_and_quotes() {

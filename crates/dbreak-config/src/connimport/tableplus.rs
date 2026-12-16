@@ -39,10 +39,32 @@ impl V {
 
 type Rec = BTreeMap<String, V>;
 
+/// True when a `<!DOCTYPE …>` declaration carries `[ … ]` or the text holds
+/// an `<!ENTITY`.
+fn has_internal_subset(text: &str) -> bool {
+    if text.contains("<!ENTITY") {
+        return true;
+    }
+    let Some(at) = text.find("<!DOCTYPE") else {
+        return false;
+    };
+    let decl = &text[at..];
+    let end = decl.find('>').unwrap_or(decl.len());
+    decl[..end].contains('[')
+}
+
 fn from_plist(text: &str) -> Result<Vec<Rec>, ImportError> {
-    // Property lists carry Apple's DOCTYPE; no entities are expanded.
+    // Property lists carry Apple's DOCTYPE, so the DTD is allowed, but only
+    // without an internal subset: no ENTITY can be declared, so roxmltree
+    // has nothing to expand (S5b #55). The node count is capped as well.
+    if has_internal_subset(text) {
+        return Err(ImportError::Parse(
+            "plist: a DOCTYPE with an internal subset (ENTITY declarations) is not accepted".into(),
+        ));
+    }
     let opt = roxmltree::ParsingOptions {
         allow_dtd: true,
+        nodes_limit: 1_000_000,
         ..Default::default()
     };
     let d = roxmltree::Document::parse_with_options(text, opt)
@@ -199,6 +221,17 @@ mod tests {
 
     const PLIST: &str = include_str!("../../tests/fixtures/tableplus/Connections.plist");
     const JSON: &str = include_str!("../../tests/fixtures/tableplus/connections.json");
+
+    #[test]
+    fn plist_with_entity_declarations_is_refused() {
+        let x = r#"<?xml version="1.0"?>
+<!DOCTYPE plist [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;">]>
+<plist version="1.0"><array><dict><key>ConnectionName</key><string>&b;</string></dict></array></plist>"#;
+        let e = parse(x).unwrap_err().to_string();
+        assert!(e.contains("internal subset"), "{e}");
+        // Apple's plain DOCTYPE still parses.
+        assert!(parse(PLIST).is_ok());
+    }
 
     #[test]
     fn reads_the_xml_plist() {

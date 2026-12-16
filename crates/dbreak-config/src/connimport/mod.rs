@@ -235,6 +235,16 @@ pub enum ImportError {
 }
 
 fn read(path: &Path) -> Result<String, ImportError> {
+    use dbreak_core::limits;
+    if let Ok(m) = std::fs::metadata(path)
+        && m.len() > limits::MAX_CONN_IMPORT_BYTES
+    {
+        return Err(ImportError::Parse(limits::too_big(
+            "Connection file",
+            m.len(),
+            limits::MAX_CONN_IMPORT_BYTES,
+        )));
+    }
     std::fs::read_to_string(path).map_err(|source| ImportError::Io {
         path: path.display().to_string(),
         source,

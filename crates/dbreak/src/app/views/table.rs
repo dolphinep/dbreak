@@ -1176,12 +1176,55 @@ pub(super) fn viewer_text_ids(uid: u64) -> [egui::Id; 2] {
 pub(super) fn value_bytes(v: &str, kind: TypeKind) -> Vec<u8> {
     if kind == TypeKind::Bytes
         && let Some(hex) = v.strip_prefix("\\x")
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
     {
-        return (0..hex.len() / 2)
-            .filter_map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok())
+        // Only pure ASCII hex is decoded, by byte pairs (S5b #72: text such
+        // as `\\xaé` used to be sliced inside a char); anything else is
+        // shown as its own UTF-8 below.
+        let digit = |b: u8| char::from(b).to_digit(16);
+        return hex
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter_map(|&[h, l]| Some((digit(h)? * 16 + digit(l)?) as u8))
             .collect();
     }
     v.as_bytes().to_vec()
+}
+
+/// Decode a cell's PNG / JPEG for the viewer, refusing it before the decode
+/// when the bytes or the pixel count from the header are over the caps in
+/// `dbreak_core::limits` (S5b #73: a small file can declare a huge image).
+pub(super) fn decode_image(bytes: &[u8]) -> Result<image::DynamicImage, String> {
+    use dbreak_core::limits::{MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS};
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(format!(
+            "Image is {} bytes, over the {} MB preview limit",
+            bytes.len(),
+            MAX_IMAGE_BYTES >> 20
+        ));
+    }
+    let reader = || {
+        image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|e| e.to_string())
+    };
+    let (w, h) = reader()?.into_dimensions().map_err(|e| e.to_string())?;
+    let pixels = u64::from(w) * u64::from(h);
+    if pixels > MAX_IMAGE_PIXELS {
+        return Err(format!(
+            "Image is {w} × {h} px, over the {} megapixel preview limit",
+            MAX_IMAGE_PIXELS / 1_000_000
+        ));
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(w);
+    limits.max_image_height = Some(h);
+    limits.max_alloc = Some(MAX_IMAGE_PIXELS * 8);
+    let mut r = reader()?;
+    r.limits(limits);
+    r.decode().map_err(|e| e.to_string())
 }
 
 /// Classic hex dump: offset, 16 bytes, ASCII.
@@ -1535,32 +1578,28 @@ pub(super) fn viewer_window(ctx: &egui::Context, t: &mut ResultTab, editable: bo
                 }
                 VTab::Image => {
                     if v.texture.is_none() {
-                        v.texture = Some(
-                            image::load_from_memory(&v.bytes)
-                                .map(|img| {
-                                    // Over egui's texture limit (the GPU's,
-                                    // capped at MAX_TEXTURE_SIDE): show a
-                                    // downscaled copy.
-                                    let max = ui.ctx().input(|i| i.max_texture_side) as u32;
-                                    let img = if img.width() > max || img.height() > max {
-                                        img.thumbnail(max, max)
-                                    } else {
-                                        img
-                                    };
-                                    let img = img.into_rgba8();
-                                    let (w, h) = img.dimensions();
-                                    let ci = egui::ColorImage::from_rgba_unmultiplied(
-                                        [w as usize, h as usize],
-                                        img.as_raw(),
-                                    );
-                                    ui.ctx().load_texture(
-                                        format!("cell_img_{}_{}", v.row, v.col),
-                                        ci,
-                                        egui::TextureOptions::LINEAR,
-                                    )
-                                })
-                                .map_err(|e| e.to_string()),
-                        );
+                        v.texture = Some(decode_image(&v.bytes).map(|img| {
+                            // Over egui's texture limit (the GPU's,
+                            // capped at MAX_TEXTURE_SIDE): show a
+                            // downscaled copy.
+                            let max = ui.ctx().input(|i| i.max_texture_side) as u32;
+                            let img = if img.width() > max || img.height() > max {
+                                img.thumbnail(max, max)
+                            } else {
+                                img
+                            };
+                            let img = img.into_rgba8();
+                            let (w, h) = img.dimensions();
+                            let ci = egui::ColorImage::from_rgba_unmultiplied(
+                                [w as usize, h as usize],
+                                img.as_raw(),
+                            );
+                            ui.ctx().load_texture(
+                                format!("cell_img_{}_{}", v.row, v.col),
+                                ci,
+                                egui::TextureOptions::LINEAR,
+                            )
+                        }));
                     }
                     match v.texture.as_ref().expect("set") {
                         Ok(tex) => {
@@ -2342,6 +2381,49 @@ mod tests {
             vec![0x89, 0x50, 0x4e, 0x47]
         );
         assert_eq!(value_bytes("\\x89", TypeKind::Text), b"\\x89".to_vec());
+    }
+
+    #[test]
+    fn bytea_text_with_multibyte_chars_does_not_panic() {
+        let v = "\\xaé";
+        assert_eq!(value_bytes(v, TypeKind::Bytes), v.as_bytes().to_vec());
+        assert_eq!(value_bytes("\\x0", TypeKind::Bytes), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn image_declaring_huge_dimensions_is_refused_before_decoding() {
+        // A minimal PNG header (signature + IHDR) declaring 60000 x 60000 px.
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = b"IHDR".to_vec();
+        ihdr.extend_from_slice(&60_000u32.to_be_bytes());
+        ihdr.extend_from_slice(&60_000u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        // IHDR, then an empty IDAT and IEND: the header is read up to the
+        // first image data chunk.
+        for (len, chunk) in [(13u32, ihdr), (0, b"IDAT".to_vec()), (0, b"IEND".to_vec())] {
+            png.extend_from_slice(&len.to_be_bytes());
+            png.extend_from_slice(&chunk);
+            png.extend_from_slice(&crc32(&chunk).to_be_bytes());
+        }
+        let t = std::time::Instant::now();
+        let e = decode_image(&png).unwrap_err();
+        assert!(e.contains("megapixel"), "{e}");
+        assert!(t.elapsed().as_secs() < 1);
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut c = 0xffff_ffffu32;
+        for &b in data {
+            c ^= u32::from(b);
+            for _ in 0..8 {
+                c = if c & 1 == 1 {
+                    (c >> 1) ^ 0xedb8_8320
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
     }
 
     #[test]

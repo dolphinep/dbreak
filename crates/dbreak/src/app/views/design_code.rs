@@ -251,7 +251,7 @@ pub(super) fn code_pane(
     let goto = cp.goto.take();
     if let Some((g, focus)) = &goto {
         let mut state = egui::text_edit::TextEditState::load(&ctx, id).unwrap_or_default();
-        let ch = |x: usize| cp.text[..x.min(cp.text.len())].chars().count();
+        let ch = |x: usize| cp.text[..cp.text.floor_char_boundary(x)].chars().count();
         state
             .cursor
             .set_char_range(Some(egui::text::CCursorRange::one(
@@ -295,7 +295,10 @@ pub(super) fn code_pane(
                 })
                 .inner;
             let text = &cp.text;
-            let char_of = |b: usize| text[..b.min(text.len())].chars().count();
+            // Spans in `cp.problems`, `cp.map` and `hl` come from the last
+            // parse and may be stale after this frame's edit: every offset is
+            // snapped down to a char boundary of the current text (S5b #49).
+            let char_of = |b: usize| text[..text.floor_char_boundary(b)].chars().count();
             let row_rect = |b: usize| {
                 o.galley
                     .pos_from_cursor(egui::text::CCursor::new(char_of(b)))
@@ -365,17 +368,18 @@ pub(super) fn code_pane(
             let mut said: Vec<usize> = Vec::new();
             for x in &cp.problems {
                 let col = if x.error { p.danger } else { p.yolk_text };
-                let end = if x.span.end > x.span.start {
-                    x.span.end
+                let start = text.floor_char_boundary(x.span.start);
+                let end = if x.span.end > start {
+                    text.floor_char_boundary(x.span.end)
                 } else {
                     // An empty span marks the next char (or the line end).
-                    text[x.span.start.min(text.len())..]
+                    text[start..]
                         .chars()
                         .next()
                         .filter(|c| *c != '\n')
-                        .map_or(x.span.start, |c| x.span.start + c.len_utf8())
+                        .map_or(start, |c| start + c.len_utf8())
                 };
-                let a = row_rect(x.span.start);
+                let a = row_rect(start);
                 let b = row_rect(end);
                 let x1 = if (b.center().y - a.center().y).abs() < 1.0 {
                     b.left().max(a.left() + 6.0)
@@ -383,14 +387,12 @@ pub(super) fn code_pane(
                     a.left() + 60.0
                 };
                 squiggle(painter, a.left(), x1, a.bottom() - 1.0, col);
-                let ln = dbml::line_col(text, x.span.start).0;
+                let ln = dbml::line_col(text, start).0;
                 if said.contains(&ln) {
                     continue;
                 }
                 said.push(ln);
-                let line_end = text[x.span.start.min(text.len())..]
-                    .find('\n')
-                    .map_or(text.len(), |i| x.span.start + i);
+                let line_end = text[start..].find('\n').map_or(text.len(), |i| start + i);
                 let e = row_rect(line_end);
                 painter.text(
                     egui::pos2(e.right() + S3, e.center().y),

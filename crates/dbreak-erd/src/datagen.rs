@@ -217,8 +217,10 @@ impl Rng {
         if hi <= lo {
             return lo;
         }
-        let span = (hi - lo) as u64 + 1;
-        lo + (self.next_u64() % span) as i64
+        // In i128 so `i64::MIN..=i64::MAX` (from a hostile CHECK) neither
+        // overflows nor wraps the span to zero (S5b #61).
+        let span = (i128::from(hi) - i128::from(lo) + 1) as u128;
+        (i128::from(lo) + (u128::from(self.next_u64()) % span) as i128) as i64
     }
     pub fn pick<'a>(&mut self, list: &'a [&'a str]) -> &'a str {
         list[(self.next_u64() % list.len() as u64) as usize]
@@ -959,6 +961,18 @@ mod tests {
     use super::*;
     use crate::model::{ColumnInfo, ConstraintInfo, TableInfo};
     use dbreak_core::model::ConstraintKind;
+
+    #[test]
+    fn rng_range_over_the_whole_i64_span_does_not_panic() {
+        let mut r = Rng(7);
+        let mut seen_negative = false;
+        for _ in 0..100 {
+            seen_negative |= r.range(i64::MIN, i64::MAX) < 0;
+            assert!((-3..=3).contains(&r.range(-3, 3)));
+            assert!(r.range(i64::MAX - 1, i64::MAX) >= i64::MAX - 1);
+        }
+        assert!(seen_negative);
+    }
 
     fn col(name: &str, ty: &str, pk: bool, nullable: bool) -> ColumnInfo {
         ColumnInfo {

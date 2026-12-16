@@ -1166,7 +1166,12 @@ impl DBreakApp {
                 None => return,
             },
         };
-        let text = match std::fs::read_to_string(&path) {
+        // Capped (S5b #48): the parse below runs on the UI thread.
+        let text = match dbreak_core::limits::read_text_capped(
+            &path,
+            "DBML file",
+            dbreak_core::limits::MAX_DBML_FILE_BYTES,
+        ) {
             Ok(t) => t,
             Err(e) => {
                 self.notify(ToastKind::Error, format!("not read: {e}"));

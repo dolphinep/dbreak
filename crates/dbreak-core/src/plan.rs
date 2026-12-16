@@ -179,17 +179,44 @@ pub fn parse_sqlite(rows: &[(i64, i64, String)]) -> Option<Plan> {
     if rows.is_empty() {
         return None;
     }
-    fn build(parent: i64, rows: &[(i64, i64, String)]) -> Vec<PlanNode> {
-        rows.iter()
-            .filter(|(id, p, _)| *p == parent && *id != parent)
-            .map(|(id, _, d)| {
-                let mut n = step(d);
-                n.children = build(*id, rows);
-                n
-            })
-            .collect()
+    // Children by parent id. Every row is placed at most once, so a parent
+    // cycle or repeated (id, parent) pairs cannot recurse forever or blow up;
+    // a tree deeper than `MAX_NESTING` or larger than `MAX_PLAN_NODES` is not
+    // a plan (S5b #23: rows come from any server or SQLite file).
+    use crate::limits::{MAX_NESTING, MAX_PLAN_NODES};
+    if rows.len() > MAX_PLAN_NODES {
+        return None;
     }
-    let mut top = build(0, rows);
+    let mut kids: std::collections::HashMap<i64, Vec<usize>> = std::collections::HashMap::new();
+    for (i, (id, p, _)) in rows.iter().enumerate() {
+        if id != p {
+            kids.entry(*p).or_default().push(i);
+        }
+    }
+    fn build(
+        parent: i64,
+        depth: usize,
+        rows: &[(i64, i64, String)],
+        kids: &std::collections::HashMap<i64, Vec<usize>>,
+        used: &mut [bool],
+    ) -> Option<Vec<PlanNode>> {
+        if depth > MAX_NESTING {
+            return None;
+        }
+        let mut out = Vec::new();
+        for &i in kids.get(&parent).map_or(&[][..], Vec::as_slice) {
+            if std::mem::replace(&mut used[i], true) {
+                continue;
+            }
+            let (id, _, d) = &rows[i];
+            let mut n = step(d);
+            n.children = build(*id, depth + 1, rows, kids, used)?;
+            out.push(n);
+        }
+        Some(out)
+    }
+    let mut used = vec![false; rows.len()];
+    let mut top = build(0, 0, rows, &kids, &mut used)?;
     let root = if top.len() == 1 {
         top.remove(0)
     } else {
@@ -729,6 +756,26 @@ impl PlanNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sqlite_plan_rows_with_a_parent_cycle_end_quickly() {
+        let r = |id, p| (id, p, "SCAN t".to_owned());
+        // 1 -> 2 -> 1 used to recurse until the stack overflowed.
+        let plan = parse_sqlite(&[r(1, 0), r(2, 1), r(1, 2)]).expect("plan");
+        assert_eq!(plan.root.children.len(), 1);
+        // Repeated (id, parent) pairs used to double the tree per level.
+        let mut rows = vec![r(1, 0)];
+        for k in 1..40 {
+            rows.push(r(k + 1, k));
+            rows.push(r(k + 1, k));
+        }
+        let t = std::time::Instant::now();
+        assert!(parse_sqlite(&rows).is_some());
+        assert!(t.elapsed().as_secs() < 1);
+        // A chain deeper than the cap is not a plan.
+        let deep: Vec<_> = (1..200).map(|k| r(k, k - 1)).collect();
+        assert!(parse_sqlite(&deep).is_none());
+    }
 
     const SAMPLE: &str = r#"[{"Plan":{"Node Type":"Hash Join","Join Type":"Inner","Startup Cost":80.5,"Total Cost":420.0,"Plan Rows":12000,"Plan Width":40,"Hash Cond":"(o.menu_id = m.id)","Plans":[{"Node Type":"Seq Scan","Relation Name":"orders","Alias":"o","Startup Cost":0.0,"Total Cost":200.0,"Plan Rows":12000,"Plan Width":24,"Filter":"(qty > 1)","Rows Removed by Filter":30},{"Node Type":"Hash","Startup Cost":60.0,"Total Cost":60.0,"Plan Rows":2500,"Plan Width":20,"Plans":[{"Node Type":"Index Scan","Relation Name":"menu","Alias":"m","Index Name":"menu_pkey","Startup Cost":0.0,"Total Cost":60.0,"Plan Rows":2500,"Plan Width":20}]}]},"Planning Time":0.3,"Execution Time":5.1}]"#;
 

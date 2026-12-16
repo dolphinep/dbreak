@@ -51,6 +51,20 @@ pub fn read_text(path: &Path, limit: Option<usize>) -> std::io::Result<(String, 
     Ok((text, lossy, cut))
 }
 
+/// The whole file for an import run, refused when it is over `cap` bytes
+/// (S5b #22 / #26: the run holds the text, its records and the COPY chunks
+/// in memory at once). Callers pass
+/// [`MAX_CSV_IMPORT_BYTES`](crate::limits::MAX_CSV_IMPORT_BYTES).
+pub fn read_for_import(path: &Path, cap: u64) -> Result<String, String> {
+    crate::limits::check_file_size(path, "CSV file", cap)?;
+    let limit = usize::try_from(cap).unwrap_or(usize::MAX);
+    let (text, _, cut) = read_text(path, Some(limit)).map_err(|e| e.to_string())?;
+    if cut {
+        return Err(crate::limits::too_big("CSV file", cap + 1, cap));
+    }
+    Ok(text)
+}
+
 // ------------------------------------------------------------------ parse
 
 /// How the file is split into fields.
@@ -713,6 +727,18 @@ pub fn preview_sql(d: &dyn Dialect, job: &Job, rows: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_run_refuses_a_file_over_the_cap() {
+        let dir = std::env::temp_dir().join(format!("dbreak-s5b-csv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("big.csv");
+        std::fs::write(&p, "a,b\n1,2\n".repeat(1000)).unwrap();
+        let e = read_for_import(&p, 1024).unwrap_err();
+        assert!(e.contains("limit"), "{e}");
+        assert!(read_for_import(&p, 1 << 20).unwrap().starts_with("a,b\n"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
     use crate::dialect::dialect;
 
     const SAMPLE: &str = "id,name,price,in_stock,added\n\

@@ -35,6 +35,12 @@ long write-up of each phase with screenshots is in the git history of
   original confirmation level; a dialog ignores the Enter that opened it;
   side queries (related rows, column statistics, value picker) wait while a
   PostgreSQL / DuckDB transaction is open.
+- S5b: robustness: one set of limits (`dbreak-core` `limits.rs`) for file
+  sizes (CSV / SQL / DBML / theme / connection import), nesting depth, diff,
+  suggestions, plans, images and migration timelines; files over a limit are
+  refused with a message, never cut. Several panics on unusual text (multibyte
+  characters, colours, theme escapes, stale editor spans) and an overflow in
+  the data generator are fixed; folder import no longer follows links.
 
 ### Fixed
 - Secrets: the query history file kept statements such as

@@ -118,8 +118,11 @@ pub fn strip_jsonc(text: &str) -> String {
         let c = ob[k];
         if in_str {
             if c == b'\\' && k + 1 < ob.len() {
-                res.push_str(&out[k..k + 2]);
-                k += 2;
+                // Copy the backslash and the whole next char (S5b #43: it may
+                // be multi-byte, so `k + 2` is not always a char boundary).
+                let n = out[k + 1..].chars().next().map_or(1, char::len_utf8);
+                res.push_str(&out[k..k + 1 + n]);
+                k += 1 + n;
                 continue;
             }
             if c == b'"' {
@@ -271,7 +274,8 @@ fn resolve_include(theme: &std::path::Path, include: &str) -> Result<std::path::
 /// missing or unreadable include is noted and the import goes on without
 /// it. Nothing is fetched from the network.
 pub fn import_file(path: &std::path::Path) -> UiResult<(Theme, Vec<String>)> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{e}"))?;
+    use dbreak_core::limits;
+    let text = limits::read_text_capped(path, "Theme file", limits::MAX_THEME_FILE_BYTES)?;
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -284,7 +288,9 @@ pub fn import_file(path: &std::path::Path) -> UiResult<(Theme, Vec<String>)> {
     let src = match include {
         None => top,
         Some(inc) => match resolve_include(path, &inc)
-            .and_then(|p| std::fs::read_to_string(&p).map_err(|e| format!("{e}")))
+            .and_then(|p| {
+                limits::read_text_capped(&p, "Included theme", limits::MAX_THEME_FILE_BYTES)
+            })
             .and_then(|t| from_json_with_include(&t).map_err(|e| e.to_string()))
         {
             Ok((base, nested)) => {
@@ -713,6 +719,13 @@ mod tests {
 
     fn c(s: &str) -> Color32 {
         parse_color(s).unwrap()
+    }
+
+    #[test]
+    fn strip_jsonc_keeps_a_multibyte_char_after_a_backslash() {
+        let s = strip_jsonc("{\"a\": \"x\\é\", \"b\": [1,],}");
+        assert_eq!(s, "{\"a\": \"x\\é\", \"b\": [1]}");
+        assert_eq!(strip_jsonc("\"\\é"), "\"\\é");
     }
 
     #[test]

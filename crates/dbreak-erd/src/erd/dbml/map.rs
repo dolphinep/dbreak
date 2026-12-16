@@ -125,8 +125,20 @@ fn distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// A close name for an unknown one. Names longer than
+/// [`MAX_EDIT_DISTANCE_LEN`](dbreak_core::limits::MAX_EDIT_DISTANCE_LEN)
+/// bytes, and candidates whose length alone rules them out, are never
+/// compared (S5b #28: the distance is quadratic in the name lengths).
 fn did_you_mean<'a>(name: &str, options: impl Iterator<Item = &'a str>) -> String {
+    use dbreak_core::limits::MAX_EDIT_DISTANCE_LEN;
+    if name.len() > MAX_EDIT_DISTANCE_LEN {
+        return String::new();
+    }
+    let n = name.chars().count();
     options
+        .filter(|o| {
+            o.len() <= MAX_EDIT_DISTANCE_LEN && n.abs_diff(o.chars().count()) <= 2.max(o.len() / 3)
+        })
         .map(|o| (distance(name, o), o))
         .filter(|(d, o)| *d <= 2.max(o.len() / 3))
         .min()
@@ -180,17 +192,44 @@ struct Flat<'a> {
     settings: Vec<&'a Setting>,
 }
 
-fn flatten<'a>(t: &'a Table, item: Span, partials: &HashMap<String, &'a Table>) -> Flat<'a> {
-    let mut cols: Vec<(&Column, bool)> = Vec::new();
+/// `~partial` injection for one table. Linear: a later partial's column
+/// replaces an earlier one's through a name map. What partials add (columns,
+/// indexes, one per use) is charged to a per-table cap and to the design's
+/// `budget`; past either the remaining partials are skipped and `true` comes
+/// back so the caller reports it (S5b #29: a small file could expand into
+/// millions of columns).
+fn flatten<'a>(
+    t: &'a Table,
+    item: Span,
+    partials: &HashMap<String, &'a Table>,
+    budget: &mut usize,
+) -> (Flat<'a>, bool) {
+    use dbreak_core::limits::MAX_PARTIAL_COLUMNS;
+    let mut cols: Vec<Option<(&Column, bool)>> = Vec::new();
     let mut indexes: Vec<&Index> = Vec::new();
     let mut settings: Vec<&Setting> = t.settings.iter().collect();
+    let mut injected: HashMap<&str, usize> = HashMap::new();
+    let mut used = 0usize;
+    let mut capped = false;
     let mut k = 0;
-    let mut push_partial = |name: &str, cols: &mut Vec<(&'a Column, bool)>| {
+    let mut push_partial = |name: &str, cols: &mut Vec<Option<(&'a Column, bool)>>| {
+        if capped {
+            return;
+        }
         if let Some(p) = partials.get(name) {
+            let cost = 1 + p.columns.len() + p.indexes.len();
+            if used + cost > MAX_PARTIAL_COLUMNS || cost > *budget {
+                capped = true;
+                return;
+            }
+            used += cost;
+            *budget -= cost;
             for c in &p.columns {
                 // Later partials win over earlier ones.
-                cols.retain(|(x, local)| *local || x.name != c.name);
-                cols.push((c, false));
+                if let Some(old) = injected.insert(c.name.as_str(), cols.len()) {
+                    cols[old] = None;
+                }
+                cols.push(Some((c, false)));
             }
             indexes.extend(p.indexes.iter());
             for s in &p.settings {
@@ -202,26 +241,30 @@ fn flatten<'a>(t: &'a Table, item: Span, partials: &HashMap<String, &'a Table>) 
     };
     for (name, at, _) in &t.partials {
         while k < *at {
-            cols.push((&t.columns[k], true));
+            cols.push(Some((&t.columns[k], true)));
             k += 1;
         }
         push_partial(name, &mut cols);
     }
     while k < t.columns.len() {
-        cols.push((&t.columns[k], true));
+        cols.push(Some((&t.columns[k], true)));
         k += 1;
     }
+    let mut cols: Vec<(&Column, bool)> = cols.into_iter().flatten().collect();
     // Local definitions override the partials'.
     let local: BTreeSet<&str> = t.columns.iter().map(|c| c.name.as_str()).collect();
     cols.retain(|(c, l)| *l || !local.contains(c.name.as_str()));
     indexes.extend(t.indexes.iter());
-    Flat {
-        ast: t,
-        item,
-        columns: cols,
-        indexes,
-        settings,
-    }
+    (
+        Flat {
+            ast: t,
+            item,
+            columns: cols,
+            indexes,
+            settings,
+        },
+        capped,
+    )
 }
 
 /// One relation to make, collected from inline and standalone refs.
@@ -266,6 +309,7 @@ pub fn to_design(doc: &Document, prev: &Design) -> Mapped {
         })
         .collect();
     let mut flats: Vec<Flat> = Vec::new();
+    let mut partial_budget = dbreak_core::limits::MAX_INJECTED_COLUMNS;
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for it in &doc.items {
         if let ItemKind::Table(t) = &it.kind {
@@ -285,7 +329,18 @@ pub fn to_design(doc: &Document, prev: &Design) -> Mapped {
                     ));
                 }
             }
-            flats.push(flatten(t, it.span.clone(), &partials));
+            let (flat, capped) = flatten(t, it.span.clone(), &partials, &mut partial_budget);
+            if capped {
+                problems.push(Problem::error(
+                    t.name.span.clone(),
+                    format!(
+                        "table `{}`: TablePartials add more than {} columns and indexes; the rest are skipped",
+                        t.name.text(),
+                        dbreak_core::limits::MAX_PARTIAL_COLUMNS
+                    ),
+                ));
+            }
+            flats.push(flat);
         }
     }
 
@@ -1025,4 +1080,22 @@ pub(super) fn nm_pair(t: &DTable) -> Option<(&DFk, &DFk)> {
     let own: BTreeMap<u32, ()> = t.columns.iter().map(|c| (c.id, ())).collect();
     let covered: BTreeSet<u32> = a.columns.iter().chain(&b.columns).copied().collect();
     (covered.len() == own.len()).then_some((a, b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn did_you_mean_skips_huge_names_quickly() {
+        let big = "a".repeat(500_000);
+        let other = format!("{big}b");
+        let t = std::time::Instant::now();
+        assert_eq!(did_you_mean(&big, [other.as_str()].into_iter()), "");
+        assert_eq!(
+            did_you_mean("ordrs", ["orders", other.as_str()].into_iter()),
+            " — did you mean `orders`?"
+        );
+        assert!(t.elapsed().as_secs() < 1);
+    }
 }

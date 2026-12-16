@@ -32,9 +32,10 @@ pub fn problems(doc: &Document, mapped: &Mapped) -> Vec<Problem> {
     v
 }
 
-/// 1-based line and column (in chars) of byte `at`.
+/// 1-based line and column (in chars) of byte `at` (snapped down to a char
+/// boundary: a stale span may point inside a char, S5b #49).
 pub fn line_col(text: &str, at: usize) -> (usize, usize) {
-    let at = at.min(text.len());
+    let at = text.floor_char_boundary(at);
     let before = &text[..at];
     let line = before.matches('\n').count() + 1;
     let col = before
@@ -51,6 +52,38 @@ mod tests {
     use crate::erd::design::{Change, diff, tests::shop};
     use crate::erd::model::Cardinality;
     use crate::model::Engine;
+
+    #[test]
+    fn line_col_of_an_offset_inside_a_char_does_not_panic() {
+        assert_eq!(line_col("ab\né", 4), (2, 1));
+        assert_eq!(line_col("é", 99), (1, 2));
+    }
+
+    #[test]
+    fn partial_injection_past_the_cap_is_reported_and_bounded() {
+        use std::fmt::Write as _;
+        let mut src = String::new();
+        for p in 0..50 {
+            src.push_str(&format!("TablePartial p{p} {{\n"));
+            for c in 0..100 {
+                writeln!(src, "  c{p}_{c} int").expect("write");
+            }
+            src.push_str("}\n");
+        }
+        src.push_str("Table t {\n  id int\n");
+        for p in 0..50 {
+            writeln!(src, "  ~p{p}").expect("write");
+        }
+        src.push_str("}\n");
+        let (_, m) = load(&src, &blank());
+        assert!(
+            m.problems
+                .iter()
+                .any(|p| p.message.contains("TablePartials add more"))
+        );
+        let cols: usize = m.design.tables.iter().map(|t| t.columns.len()).sum();
+        assert!(cols <= dbreak_core::limits::MAX_PARTIAL_COLUMNS);
+    }
 
     const FIXTURES: &[(&str, &str)] = &[
         ("project", include_str!("fixtures/project.dbml")),

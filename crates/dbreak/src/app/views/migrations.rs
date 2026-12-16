@@ -583,8 +583,13 @@ impl DBreakApp {
                 None => return,
             },
         };
-        let text = match std::fs::read(&path) {
-            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        // Capped (S5b #51): the parse below runs on the UI thread.
+        let text = match dbreak_core::limits::read_text_capped(
+            &path,
+            "SQL file",
+            dbreak_core::limits::MAX_SQL_FILE_BYTES,
+        ) {
+            Ok(t) => t,
             Err(e) => {
                 self.notify(ToastKind::Error, format!("not read: {e}"));
                 return;

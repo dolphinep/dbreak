@@ -1075,6 +1075,22 @@ fn name_conditions(new: &Ref, new_label: &str, other: &Ref) -> Vec<String> {
     out
 }
 
+/// The deepest parenthesis nesting of `toks` (unclosed groups count).
+fn paren_depth(toks: &[T]) -> usize {
+    let (mut depth, mut max) = (0usize, 0usize);
+    for t in toks {
+        match t.kind {
+            format::Kind::Open => {
+                depth += 1;
+                max = max.max(depth);
+            }
+            format::Kind::Close => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    max
+}
+
 /// Suggestions for the caret, or `None` when there is nothing sensible
 /// (inside a comment or string, or an empty word that was not forced in a
 /// context that does not suggest on its own).
@@ -1112,6 +1128,14 @@ pub fn suggest(text: &str, caret: usize, cat: &Catalog, forced: bool) -> Option<
         .filter(|t| !matches!(t.0, format::Kind::LineComment | format::Kind::BlockComment))
         .map(|&t| to_t(text, t))
         .collect();
+    // The scope walk below rescans the statement per open paren and recurses
+    // per derived table: a statement over the token or nesting cap gets no
+    // suggestions (S5b #24).
+    if toks.len() > crate::limits::MAX_SUGGEST_TOKENS
+        || paren_depth(&toks) > crate::limits::MAX_NESTING
+    {
+        return None;
+    }
 
     // The word being typed and an optional `qualifier.` before it.
     let bytes = text.as_bytes();
@@ -1991,6 +2015,16 @@ fn qualified_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crafted_nesting_gets_no_suggestions_and_ends_quickly() {
+        let t = std::time::Instant::now();
+        let deep = format!("{}|", "select * from (".repeat(20_000));
+        assert!(run_with(&deep, true, &[], KEYWORDS).is_none());
+        let long = format!("select {}|", "a, ".repeat(30_000));
+        assert!(run_with(&long, true, &[], KEYWORDS).is_none());
+        assert!(t.elapsed().as_secs() < 1);
+    }
     use crate::model::ConstraintKind;
     use crate::model::{ColumnInfo, ConstraintInfo};
 

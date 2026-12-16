@@ -19,6 +19,9 @@
 //! two migrations with one version are an error.
 
 use crate::erd::ErdResult;
+use dbreak_core::limits::{
+    self, MAX_CHANGESETS_PER_FILE, MAX_SQL_FILE_BYTES, MAX_SQL_FOLDER_BYTES,
+};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -319,8 +322,23 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     parts(a).cmp(&parts(b))
 }
 
-/// The migrations of `files` as `tool` runs them.
+/// The migrations of `files` as `tool` runs them. More than
+/// [`MAX_TIMELINE_STEPS`](dbreak_core::limits::MAX_TIMELINE_STEPS) is an
+/// error: the timeline keeps a design snapshot per step (S5b #36).
 pub fn collect(tool: Tool, files: &[SourceFile]) -> ErdResult<Vec<Migration>> {
+    use dbreak_core::limits::MAX_TIMELINE_STEPS;
+    let out = collect_all(tool, files)?;
+    if out.len() > MAX_TIMELINE_STEPS {
+        return Err(format!(
+            "{} migrations, over the timeline limit of {MAX_TIMELINE_STEPS}",
+            out.len()
+        )
+        .into());
+    }
+    Ok(out)
+}
+
+fn collect_all(tool: Tool, files: &[SourceFile]) -> ErdResult<Vec<Migration>> {
     let sql: Vec<&SourceFile> = files
         .iter()
         .filter(|f| f.name().ends_with(".sql"))
@@ -418,7 +436,16 @@ pub fn collect(tool: Tool, files: &[SourceFile]) -> ErdResult<Vec<Migration>> {
             files.sort_by(|a, b| natural_cmp(&a.path, &b.path));
             let mut n = 0u64;
             for f in files {
-                for cs in liquibase_changesets(&f.text) {
+                let sets = liquibase_changesets(&f.text);
+                if sets.len() > MAX_CHANGESETS_PER_FILE {
+                    return Err(format!(
+                        "{}: {} changesets, over the limit of {MAX_CHANGESETS_PER_FILE} per file",
+                        f.path,
+                        sets.len()
+                    )
+                    .into());
+                }
+                for cs in sets {
                     n += 1;
                     out.push(Migration {
                         version: cs.id.clone(),
@@ -546,8 +573,15 @@ struct Changeset {
 }
 
 /// `--changeset author:id` blocks; `--rollback` lines collect the down.
+///
+/// Each changeset's `up` starts with blank lines so parse reports keep the
+/// file's line numbers. That padding is charged to a budget of twice the
+/// file's size (S5b #33: `"\n".repeat(i + 1)` per changeset was quadratic);
+/// past it the remaining changesets are not padded, so their reported lines
+/// count from the changeset instead of the file.
 fn liquibase_changesets(text: &str) -> Vec<Changeset> {
     let mut out: Vec<Changeset> = Vec::new();
+    let mut pad_budget = text.len().saturating_mul(2);
     for (i, line) in text.split_inclusive('\n').enumerate() {
         let t = line.trim();
         let directive = t
@@ -556,11 +590,18 @@ fn liquibase_changesets(text: &str) -> Vec<Changeset> {
             .unwrap_or("");
         if let Some(rest) = directive.strip_prefix("changeset ") {
             let id = rest.split_whitespace().next().unwrap_or("").to_owned();
+            // Blank lines up to here keep the file's line numbers.
+            let pad = if i < pad_budget {
+                pad_budget -= i + 1;
+                i + 1
+            } else {
+                pad_budget = 0;
+                1
+            };
             out.push(Changeset {
                 id,
                 comment: None,
-                // Blank lines up to here keep the file's line numbers.
-                up: "\n".repeat(i + 1),
+                up: "\n".repeat(pad),
                 down: None,
             });
             continue;
@@ -640,11 +681,17 @@ pub fn load(files: &[SourceFile], tool: Option<Tool>) -> ErdResult<Folder> {
 
 /// The `.sql` files (and `migration_lock.toml`) under `root`, up to six
 /// levels deep, skipping hidden folders, `node_modules` and `target`.
+///
+/// S5b #34 / #35: symbolic links and anything but regular files and folders
+/// are skipped (never followed, so the walk stays inside `root`), and a file
+/// over [`MAX_SQL_FILE_BYTES`] or a folder over [`MAX_SQL_FOLDER_BYTES`] in
+/// total is refused with an error naming it.
 pub fn read_folder(root: &Path) -> std::io::Result<Vec<SourceFile>> {
     fn walk(
         root: &Path,
         dir: &Path,
         depth: usize,
+        total: &mut u64,
         out: &mut Vec<SourceFile>,
     ) -> std::io::Result<()> {
         if depth > 6 || out.len() > 20_000 {
@@ -655,12 +702,17 @@ pub fn read_folder(root: &Path) -> std::io::Result<Vec<SourceFile>> {
         for e in entries {
             let p = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
-            if p.is_dir() {
+            // `DirEntry::file_type` does not follow links.
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
                 if name.starts_with('.') || name == "node_modules" || name == "target" {
                     continue;
                 }
-                walk(root, &p, depth + 1, out)?;
-            } else if name.ends_with(".sql") || name == "migration_lock.toml" {
+                walk(root, &p, depth + 1, total, out)?;
+            } else if ft.is_file() && (name.ends_with(".sql") || name == "migration_lock.toml") {
                 let rel = p
                     .strip_prefix(root)
                     .unwrap_or(&p)
@@ -668,17 +720,29 @@ pub fn read_folder(root: &Path) -> std::io::Result<Vec<SourceFile>> {
                     .map(|c| c.as_os_str().to_string_lossy().into_owned())
                     .collect::<Vec<_>>()
                     .join("/");
-                let bytes = std::fs::read(&p)?;
+                let bytes = limits::read_capped(&p, &rel, MAX_SQL_FILE_BYTES)
+                    .map_err(std::io::Error::other)?;
+                *total += bytes.len() as u64;
+                if *total > MAX_SQL_FOLDER_BYTES {
+                    return Err(std::io::Error::other(format!(
+                        "the .sql files under this folder are over the {} MB limit together; not opened",
+                        MAX_SQL_FOLDER_BYTES / limits::MIB
+                    )));
+                }
                 out.push(SourceFile {
                     path: rel,
-                    text: String::from_utf8_lossy(&bytes).into_owned(),
+                    text: match String::from_utf8(bytes) {
+                        Ok(s) => s,
+                        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+                    },
                 });
             }
         }
         Ok(())
     }
     let mut out = Vec::new();
-    walk(root, root, 0, &mut out)?;
+    let mut total = 0u64;
+    walk(root, root, 0, &mut total, &mut out)?;
     Ok(out)
 }
 
@@ -812,6 +876,58 @@ mod tests {
             ["20240101000000 init", "20240105000000 add_tags"]
         );
         assert!(folder.migrations[0].down.is_none());
+    }
+
+    #[test]
+    fn liquibase_padding_stays_linear_and_too_many_changesets_are_refused() {
+        let mut text = String::from("--liquibase formatted sql\n");
+        for k in 0..9_000 {
+            text.push_str(&format!("--changeset a:{k}\n"));
+        }
+        let t = std::time::Instant::now();
+        let sets = liquibase_changesets(&text);
+        assert_eq!(sets.len(), 9_000);
+        let padded: usize = sets.iter().map(|c| c.up.len()).sum();
+        assert!(padded <= 3 * text.len(), "{padded}");
+        assert!(t.elapsed().as_secs() < 1);
+        for k in 9_000..10_001 {
+            text.push_str(&format!("--changeset a:{k}\n"));
+        }
+        let files = [f("changelog.sql", &text)];
+        let e = collect(Tool::Liquibase, &files).unwrap_err().to_string();
+        assert!(e.contains("over the limit"), "{e}");
+    }
+
+    #[test]
+    fn more_migrations_than_the_timeline_limit_are_refused() {
+        let files: Vec<SourceFile> = (0..=limits::MAX_TIMELINE_STEPS)
+            .map(|k| f(&format!("{k:06}_m.up.sql"), ""))
+            .collect();
+        let e = collect(detect(&files), &files).unwrap_err().to_string();
+        assert!(e.contains("timeline limit"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_folder_skips_symlinks_and_refuses_big_files() {
+        let dir = std::env::temp_dir().join(format!("dbreak-s5b-folder-{}", std::process::id()));
+        let outside = dir.join("outside");
+        let root = dir.join("root");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(outside.join("secret.sql"), "select 'secret';").unwrap();
+        std::fs::write(root.join("001_a.sql"), "create table a (id int);").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("linked")).unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.sql"), root.join("002_b.sql")).unwrap();
+        let files = read_folder(&root).unwrap();
+        let names: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(names, ["001_a.sql"]);
+        // A file over the per-file cap is refused, not truncated.
+        let big = std::fs::File::create(root.join("003_big.sql")).unwrap();
+        big.set_len(MAX_SQL_FILE_BYTES + 1).unwrap();
+        let e = read_folder(&root).unwrap_err().to_string();
+        assert!(e.contains("limit"), "{e}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

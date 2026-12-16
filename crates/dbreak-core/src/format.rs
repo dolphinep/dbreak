@@ -505,6 +505,22 @@ fn prepare<'a>(text: &'a str, toks: &[Token]) -> Vec<T<'a>> {
     v
 }
 
+/// The deepest parenthesis nesting (unclosed groups count).
+fn paren_depth(toks: &[T]) -> usize {
+    let (mut depth, mut max) = (0usize, 0usize);
+    for t in toks {
+        match t.kind {
+            Kind::Open => {
+                depth += 1;
+                max = max.max(depth);
+            }
+            Kind::Close => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    max
+}
+
 /// Index of the `)` matching the `(` at `open` (or `toks.len()`).
 fn matching(toks: &[T], open: usize) -> usize {
     let mut depth = 0usize;
@@ -1136,9 +1152,16 @@ impl Fmt<'_> {
 
 /// Format a script (one or more statements). The result has no leading or
 /// trailing blank lines; callers keep the whitespace around the range.
+///
+/// Text whose parentheses nest deeper than
+/// [`MAX_NESTING`](crate::limits::MAX_NESTING) comes back unchanged: the
+/// formatter recurses once per level (S5b #60).
 pub fn format(text: &str, opts: &Options) -> String {
     let tokens = tokenize(text, opts.flavor);
     let toks = prepare(text, &tokens);
+    if paren_depth(&toks) > crate::limits::MAX_NESTING {
+        return text.to_owned();
+    }
     let mut f = Fmt {
         opts,
         out: Out::new(opts.indent),
@@ -1223,6 +1246,16 @@ pub fn format_range(text: &str, range: Range<usize>, opts: &Options) -> (String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deeply_nested_selects_come_back_unchanged_quickly() {
+        let text = "select * from (".repeat(50_000);
+        let t = std::time::Instant::now();
+        assert_eq!(format(&text, &Options::default()), text);
+        let closed = format!("{}1{}", "(select ".repeat(5_000), ")".repeat(5_000));
+        assert_eq!(format(&closed, &Options::default()), closed);
+        assert!(t.elapsed().as_secs() < 1);
+    }
 
     fn pg() -> Options {
         Options::default()

@@ -2084,8 +2084,11 @@ fn run_import(
             method,
         );
     }
-    let text = match crate::import::read_text(&job.path, None) {
-        Ok((t, _, _)) => t,
+    let text = match crate::import::read_for_import(
+        &job.path,
+        dbreak_core::limits::MAX_CSV_IMPORT_BYTES,
+    ) {
+        Ok(t) => t,
         Err(e) => return (0, false, Some(format!("cannot read the file: {e}")), method),
     };
     let recs = crate::import::data_records(&text, &job.csv);

@@ -87,9 +87,13 @@ impl Extras {
     }
 }
 
-/// `#rgb` / `#rrggbb` → colour.
+/// `#rgb` / `#rrggbb` → colour. Anything but ASCII hex digits is `None`
+/// (S5b #31: a byte-length check alone let `#aaaéa` slice inside a char).
 pub fn hex(s: &str) -> Option<Color32> {
     let h = s.trim().strip_prefix('#')?;
+    if !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     let v = |a: &str| u8::from_str_radix(a, 16).ok();
     match h.len() {
         6 => Some(Color32::from_rgb(v(&h[0..2])?, v(&h[2..4])?, v(&h[4..6])?)),
@@ -107,24 +111,33 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
-/// Greedy word wrap at `n` chars (long words are cut).
+/// Greedy word wrap at `n` chars (long words are cut). Only the first
+/// [`MAX_NOTE_CHARS`](dbreak_core::limits::MAX_NOTE_CHARS) characters are
+/// wrapped, in one pass (S5b #32: a long word used to be re-collected on
+/// every cut).
 pub fn wrap(text: &str, n: usize) -> Vec<String> {
+    let n = n.max(1);
+    let text = dbreak_core::text::clip_chars(text, dbreak_core::limits::MAX_NOTE_CHARS);
     let mut out = Vec::new();
     for para in text.lines() {
         let mut line = String::new();
+        let mut len = 0usize;
         for word in para.split_whitespace() {
-            let len = line.chars().count();
             if len > 0 && len + 1 + word.chars().count() > n {
                 out.push(std::mem::take(&mut line));
+                len = 0;
             }
-            if !line.is_empty() {
+            if len > 0 {
                 line.push(' ');
+                len += 1;
             }
-            line.push_str(word);
-            while line.chars().count() > n {
-                let cut: String = line.chars().take(n).collect();
-                line = line.chars().skip(n).collect();
-                out.push(cut);
+            for c in word.chars() {
+                if len == n {
+                    out.push(std::mem::take(&mut line));
+                    len = 0;
+                }
+                line.push(c);
+                len += 1;
             }
         }
         out.push(line);
@@ -327,5 +340,24 @@ mod tests {
             mix(Color32::BLACK, Color32::WHITE, 0.5),
             Color32::from_gray(128)
         );
+    }
+
+    #[test]
+    fn hex_refuses_multibyte_colours_without_panicking() {
+        assert_eq!(hex("#aaaéa"), None);
+        assert_eq!(hex("#éa"), None);
+        assert_eq!(hex("#+ff"), None);
+    }
+
+    #[test]
+    fn wrap_of_a_huge_word_is_linear_and_capped() {
+        let word = "x".repeat(2_000_000);
+        let t = std::time::Instant::now();
+        let lines = wrap(&word, 32);
+        assert!(t.elapsed().as_secs() < 1);
+        let total: usize = lines.iter().map(|l| l.chars().count()).sum();
+        assert_eq!(total, dbreak_core::limits::MAX_NOTE_CHARS);
+        assert!(lines.iter().all(|l| l.chars().count() <= 32));
+        assert_eq!(wrap("ab cdefgh", 3), ["ab", "cde", "fgh"]);
     }
 }
