@@ -619,12 +619,13 @@ impl AgentCli {
         ));
         private_base(&base).map_err(|e| format!("agent CLI: scratch folder: {e}"))?;
         let mut b = std::fs::DirBuilder::new();
+        // Not recursive: a fresh folder, never one that is already there.
+        b.recursive(false);
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
             b.mode(0o700);
         }
-        // Not recursive: a fresh folder, never one that is already there.
         b.create(&dir)
             .map_err(|e| format!("agent CLI: scratch folder: {e}"))?;
         Ok(RunDir(dir))
