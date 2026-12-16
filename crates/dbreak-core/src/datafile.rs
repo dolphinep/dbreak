@@ -56,9 +56,40 @@ fn lit(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-/// The table function call that reads `path`.
+/// `path` as a DuckDB file pattern that matches only that file. DuckDB
+/// globs every path with `*`, `?` or `[` in it (no literal-name check
+/// first), so a picked file `report*.csv` would also read its siblings
+/// (security audit S5c #58). In each path segment that has one of those,
+/// every `*`, `?`, `[` and (outside Windows, where it is a separator) `\`
+/// becomes a one-character bracket class (`[*]`, `[?]`, `[[]`, `[\]`),
+/// which DuckDB's glob matches literally; other segments stay as they are
+/// (DuckDB uses them without matching).
+pub fn glob_literal(path: &str) -> String {
+    let is_sep = |c: char| c == '/' || (cfg!(windows) && c == '\\');
+    let mut out = String::with_capacity(path.len() + 8);
+    for seg in path.split_inclusive(is_sep) {
+        if !seg.contains(['*', '?', '[']) {
+            out.push_str(seg);
+            continue;
+        }
+        for c in seg.chars() {
+            match c {
+                '*' | '?' | '[' => {
+                    out.push('[');
+                    out.push(c);
+                    out.push(']');
+                }
+                '\\' if !is_sep(c) => out.push_str("[\\]"),
+                c => out.push(c),
+            }
+        }
+    }
+    out
+}
+
+/// The table function call that reads exactly the file at `path`.
 pub fn reader(kind: FileKind, path: &str) -> String {
-    let p = lit(path);
+    let p = lit(&glob_literal(path));
     match kind {
         FileKind::Csv => format!("read_csv_auto({p})"),
         FileKind::Tsv => format!("read_csv_auto({p}, delim = '\\t')"),
@@ -177,6 +208,29 @@ mod tests {
         assert_eq!(view_name("ข้อมูล.csv", &[]), "data");
         let taken = vec!["sales".to_owned(), "sales_2".to_owned()];
         assert_eq!(view_name("x/sales.json", &taken), "sales_3");
+    }
+
+    #[test]
+    fn glob_characters_in_a_file_name_match_only_that_file() {
+        assert_eq!(glob_literal("/d/sales.csv"), "/d/sales.csv");
+        assert_eq!(
+            reader(FileKind::Csv, "/d/report*[1]?.csv"),
+            "read_csv_auto('/d/report[*][[]1][?].csv')"
+        );
+        // A directory with glob characters is escaped too; a plain one is not.
+        assert_eq!(glob_literal("/a*b/x[y/c.csv"), "/a[*]b/x[[]y/c.csv");
+        if !cfg!(windows) {
+            // A backslash is a name character here: kept in a plain segment,
+            // a bracket class (not DuckDB's glob escape) in a glob segment.
+            assert_eq!(glob_literal("/a\\b/c*.csv"), "/a\\b/c[*].csv");
+            assert_eq!(glob_literal("/d/x\\*.csv"), "/d/x[\\][*].csv");
+        }
+        let (v, _) = views(&["/d/it's*.parquet".to_owned()]);
+        assert!(
+            v[0].sql.ends_with("read_parquet('/d/it''s[*].parquet')"),
+            "{}",
+            v[0].sql
+        );
     }
 
     #[test]

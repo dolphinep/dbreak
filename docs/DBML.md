@@ -52,6 +52,8 @@ file on the ERD tab imports it.
 | `TablePartial name { … }` and `~partial` in a table | yes | columns, indexes and settings merged; local columns win |
 | `records { … }` / `Records t(cols) { … }` | parsed, kept | sample data is not part of the design |
 | `---` front matter | skipped | |
+| ``` `a``b` ``` (doubled backtick inside an expression) | yes, **DBreak extension** | one literal backtick (for example MySQL defaults like ``(`a` + 1)``); DBML itself has no escape there, so dbdiagram.io may reject such a line |
+| `'…'` escapes `\\` `\'` `\n` `\t`; `"…"` names with the same escapes | yes | the printer writes a comment as `'''…'''` only when that form reads back exactly (no `'''` inside, nothing the indentation rule would change), else as `'…'` with `\n`; `\'''` inside `'''…'''` is not an escape |
 | anything else at statement level | warning | kept as text, not mapped |
 
 Names: a reference to an unknown table or column is an error with a

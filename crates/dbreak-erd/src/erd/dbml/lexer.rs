@@ -26,8 +26,8 @@ pub enum Tok {
     /// `'''multi-line text'''`.
     #[token("'''", triple)]
     TripleStr,
-    /// `` `expression` ``.
-    #[regex(r"`[^`]*`")]
+    /// `` `expression` ``; a doubled backtick inside stands for one.
+    #[regex(r"`([^`]|``)*`")]
     Expr,
     #[regex(r"-?[0-9]+(\.[0-9]+)?")]
     Number,
@@ -149,14 +149,47 @@ fn dedent(s: &str) -> String {
         .join("\n")
 }
 
-/// A DBML string for `text`: `'…'` (escaped), or `'''…'''` when it has
-/// line breaks.
+/// A DBML string for `text` that [`unquote`] reads back unchanged:
+/// `'''…'''` when it has line breaks and the multi-line form keeps it
+/// exactly (no `'''` inside, nothing the dedent rule would change), else
+/// `'…'` with `\\`, `\'` and `\n` escapes. Text from a database (a comment)
+/// can never end the string early and turn into DBML statements.
 pub fn quote(text: &str) -> String {
-    if text.contains('\n') {
-        format!("'''\n{}\n'''", text.replace("'''", "\\'''"))
+    if text.contains('\n') && !text.contains("'''") && dedent(&format!("\n{text}\n")) == text {
+        format!("'''\n{text}\n'''")
     } else {
-        format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+        format!(
+            "'{}'",
+            text.replace('\\', "\\\\")
+                .replace('\'', "\\'")
+                .replace('\n', "\\n")
+        )
     }
+}
+
+/// `text` as a DBML `` `expression` `` that [`unexpr`] reads back: every
+/// backtick inside is doubled (a DBreak extension, DBML has no escape there).
+pub fn expr(text: &str) -> String {
+    format!("`{}`", text.replace('`', "``"))
+}
+
+/// The text of a [`Tok::Expr`] token: outer backticks stripped, doubled
+/// ones made single.
+pub fn unexpr(raw: &str) -> String {
+    raw.get(1..raw.len().saturating_sub(1))
+        .unwrap_or_default()
+        .replace("``", "`")
+}
+
+/// `"…"` for a name or a type: `\\`, `\"` and `\n` escaped, so a line break
+/// in a catalog name never ends the token.
+pub fn quote_name(name: &str) -> String {
+    format!(
+        "\"{}\"",
+        name.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+    )
 }
 
 /// A name as DBML wants it: bare when it is a plain identifier, else `"…"`.
@@ -169,7 +202,7 @@ pub fn ident(name: &str) -> String {
     if plain {
         name.to_owned()
     } else {
-        format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+        quote_name(name)
     }
 }
 
@@ -231,5 +264,46 @@ mod tests {
     #[test]
     fn thai_names_are_identifiers() {
         assert_eq!(kinds("Table เมนู {}")[1], Tok::Ident);
+    }
+
+    #[test]
+    fn printed_strings_names_and_expressions_lex_back_unchanged() {
+        let samples = [
+            "plain",
+            "it's",
+            "a\nb",
+            "line one\n'''\nTable evil {\n id int\n}\n'''",
+            "back\\slash\n\\'''x",
+            "ends with backslash \\",
+            "`tick` and ``double``",
+            "  indented\n  lines",
+            "trailing newline\n",
+            "\n leading newline",
+            "crlf\r\nline",
+            "lone\rcr",
+            "\\n is not a newline",
+            "",
+        ];
+        for text in samples {
+            let q = quote(text);
+            let toks = lex(&q);
+            assert_eq!(toks.len(), 1, "{q:?} lexed as {toks:?}");
+            assert!(matches!(toks[0].kind, Tok::Str | Tok::TripleStr), "{q:?}");
+            assert_eq!(unquote(&q), text, "{q:?}");
+
+            let n = quote_name(text);
+            let toks = lex(&n);
+            assert_eq!(toks.len(), 1, "{n:?} lexed as {toks:?}");
+            assert_eq!(toks[0].kind, Tok::QuotedIdent, "{n:?}");
+            assert_eq!(unquote(&n), text, "{n:?}");
+
+            let e = expr(text);
+            let toks = lex(&e);
+            assert_eq!(toks.len(), 1, "{e:?} lexed as {toks:?}");
+            assert_eq!(toks[0].kind, Tok::Expr, "{e:?}");
+            assert_eq!(unexpr(&e), text, "{e:?}");
+        }
+        // A multi-line comment without traps still prints as '''…'''.
+        assert!(quote("first\nsecond").starts_with("'''"));
     }
 }

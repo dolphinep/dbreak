@@ -21,6 +21,7 @@ use super::ddl_gen::{self, Statement};
 use super::design::{self, Change, DColumn, DTable, Design, IndexDef, PType, TableRef};
 
 use crate::model::{Engine, TableInfo};
+use dbreak_core::text;
 
 /// What the user ticked in the Compare window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1017,9 +1018,10 @@ fn notes(s: &Design, t: &Design, opt: &Options) -> Vec<Statement> {
     out
 }
 
+/// One comment line; a line break in a catalog name never ends it.
 fn note(line: String) -> Statement {
     Statement {
-        sql: format!("-- {line}"),
+        sql: text::sql_comment(&line),
         runnable: false,
     }
 }
@@ -1034,18 +1036,18 @@ fn header(c: &Comparison, generated: &str) -> String {
     let n = c.count();
     let runnable = c.runnable();
     let mut lines = vec![
-        "-- DBreak schema compare: migration script".to_owned(),
-        format!("-- A: {} ({})", c.left.label(), c.left.engine.label()),
-        format!("-- B: {} ({})", c.right.label(), c.right.engine.label()),
+        "DBreak schema compare: migration script".to_owned(),
+        format!("A: {} ({})", c.left.label(), c.left.engine.label()),
+        format!("B: {} ({})", c.right.label(), c.right.engine.label()),
         format!(
-            "-- direction: {from} → {to}: makes {} match {}; run it on {}",
+            "direction: {from} → {to}: makes {} match {}; run it on {}",
             tgt.label(),
             src.label(),
             tgt.source
         ),
-        format!("-- generated: {generated}"),
+        format!("generated: {generated}"),
         format!(
-            "-- {n} difference{} in {} table{}, {runnable} statement{} ({} dialect)",
+            "{n} difference{} in {} table{}, {runnable} statement{} ({} dialect)",
             plural(n),
             c.tables.len(),
             plural(c.tables.len()),
@@ -1055,12 +1057,19 @@ fn header(c: &Comparison, generated: &str) -> String {
     ];
     if c.drops_left_out > 0 {
         lines.push(format!(
-            "-- {} drop{} left out (tick \"include drops\" to add them)",
+            "{} drop{} left out (tick \"include drops\" to add them)",
             c.drops_left_out,
             plural(c.drops_left_out)
         ));
     }
-    lines.join("\n") + "\n"
+    // Labels and source names come from the catalog / workspace: each line
+    // goes through `sql_comment` so a line break in one stays commented.
+    lines
+        .iter()
+        .map(|l| text::sql_comment(l))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
 }
 
 fn body(c: &Comparison) -> String {
@@ -1680,6 +1689,35 @@ mod tests {
             c.script
                 .contains("-- t.id: auto-increment differs (source yes, target no)")
         );
+    }
+
+    #[test]
+    fn hostile_catalog_names_stay_inside_comments() {
+        let evil = "t\ndelete from users;\r\u{2028}x";
+        let left = vec![table(
+            "a\ndrop table s;",
+            evil,
+            vec![c("id", "integer").pk().auto()],
+        )];
+        let right = vec![table(
+            "b\rdrop table s;",
+            evil,
+            vec![c("id", "integer").pk()],
+        )];
+        let c = run(
+            ("a\ndrop table s;", Engine::Postgres, left),
+            ("b\rdrop table s;", Engine::Postgres, right),
+            &opts(),
+        );
+        assert!(sql(&c).is_empty());
+        assert!(
+            c.script
+                .lines()
+                .all(|l| l.is_empty() || l.starts_with("-- ")),
+            "{:?}",
+            c.script
+        );
+        assert!(!c.script.contains('\r') && !c.script.contains('\u{2028}'));
     }
 
     // ------------------------------------------------------------ acceptance

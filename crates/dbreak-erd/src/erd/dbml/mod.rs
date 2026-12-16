@@ -277,6 +277,33 @@ mod tests {
     }
 
     #[test]
+    fn hostile_catalog_text_round_trips_through_dbml() {
+        let mut live = Design::from_schema("shop", Engine::Postgres, "shop", &shop());
+        let n_tables = live.tables.len();
+        let t = &mut live.tables[0];
+        t.comment = Some("note\n'''\n}\nTable evil {\n  id int\n}\nNote: '''x".into());
+        t.columns[0].comment = Some("a \\''' b\nback\\slash `tick`".into());
+        t.columns[1].default = Some("(`a` + 1)`]\n}\nTable evil2 {\n id int\n//".into());
+        t.checks.push(crate::erd::design::DCheck {
+            name: Some("c\nTable evil3 {}".into()),
+            expr: "`x` > 0`\n}\nTable evil4 {\n id int\n}\n//".into(),
+        });
+        let text = print::print(&live);
+        let (doc, m) = load(&text, &Design::new("shop", Engine::Postgres, "shop"));
+        assert!(
+            errors(&doc, &m).is_empty(),
+            "{text}\n{:#?}",
+            errors(&doc, &m)
+        );
+        assert_eq!(m.design.tables.len(), n_tables, "{text}");
+        let (a, b) = (&live.tables[0], &m.design.tables[0]);
+        assert_eq!(b.comment, a.comment);
+        assert_eq!(b.columns[0].comment, a.columns[0].comment);
+        assert_eq!(b.columns[1].default, a.columns[1].default);
+        assert_eq!(b.checks, a.checks);
+    }
+
+    #[test]
     fn renaming_a_table_in_the_code_is_a_rename() {
         let live = Design::from_schema("shop", Engine::Postgres, "shop", &shop());
         let text = print::print(&live);

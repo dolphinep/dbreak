@@ -4,7 +4,7 @@
 //! still loads. Grammar from the public DBML docs (dbml.dbdiagram.io).
 
 use super::ast::*;
-use super::lexer::{Tok, Token, lex, unquote};
+use super::lexer::{Tok, Token, lex, unexpr, unquote};
 
 /// Parse a whole file. Never fails: problems are in `Document::errors`.
 pub fn parse(src: &str) -> Document {
@@ -423,7 +423,7 @@ impl<'a> Parser<'a> {
             Tok::Number => Value::Number(self.text(&t).to_owned()),
             Tok::Expr => {
                 let s = self.text(&t);
-                Value::Expr(s[1..s.len() - 1].to_owned())
+                Value::Expr(unexpr(s))
             }
             Tok::Color => Value::Color(self.text(&t).to_owned()),
             Tok::Ident => {
@@ -765,7 +765,7 @@ impl<'a> Parser<'a> {
             Some(Tok::Expr) => {
                 let t = self.bump().expect("peeked");
                 let s = self.text(&t);
-                IndexPart::Expr(s[1..s.len() - 1].to_owned())
+                IndexPart::Expr(unexpr(s))
             }
             _ => IndexPart::Column(self.name_tok("a column")?.0),
         };
@@ -796,7 +796,7 @@ impl<'a> Parser<'a> {
                 Some(Tok::Expr) => {
                     let t = self.bump().expect("peeked");
                     let s = self.text(&t);
-                    IndexPart::Expr(s[1..s.len() - 1].to_owned())
+                    IndexPart::Expr(unexpr(s))
                 }
                 _ => IndexPart::Column(self.name_tok("an index column")?.0),
             };
@@ -835,7 +835,7 @@ impl<'a> Parser<'a> {
             let r = (|| {
                 let e = self.expect(Tok::Expr, "a `expression`")?;
                 let s = self.text(&e);
-                let expr = s[1..s.len() - 1].to_owned();
+                let expr = unexpr(s);
                 let settings = if self.peek_kind() == Some(Tok::LBracket) {
                     self.settings(None)?
                 } else {

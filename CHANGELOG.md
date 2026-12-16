@@ -41,6 +41,12 @@ long write-up of each phase with screenshots is in the git history of
   refused with a message, never cut. Several panics on unusual text (multibyte
   characters, colours, theme escapes, stale editor spans) and an overflow in
   the data generator are fixed; folder import no longer follows links.
+- S5c: names and text that come from a database or a file stay data in what
+  DBreak writes: `--` comments in generated DDL and migration scripts, DBML
+  strings and backtick expressions (a doubled backtick is a literal backtick;
+  see `docs/DBML.md`), PlantUML export, the ERD's own queries (the splitter
+  now skips backtick-quoted names), and data file names with glob characters
+  (DuckDB reads exactly the picked file).
 
 ### Fixed
 - Secrets: the query history file kept statements such as

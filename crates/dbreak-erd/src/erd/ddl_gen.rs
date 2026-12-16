@@ -10,6 +10,7 @@
 use super::design::{Change, DColumn, FkAction, FkDef, NewTable, TableRef};
 use crate::dialect::Dialect;
 use crate::model::Engine;
+use dbreak_core::text;
 
 /// One statement of the pending DDL.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,11 +29,13 @@ impl Statement {
         }
     }
 
+    /// Comment lines; a line break inside an element (a hostile object
+    /// name) starts another `-- ` line, never a live SQL line.
     fn note(lines: &[String]) -> Self {
         Self {
             sql: lines
                 .iter()
-                .map(|l| format!("-- {l}"))
+                .map(|l| text::sql_comment(l))
                 .collect::<Vec<_>>()
                 .join("\n"),
             runnable: false,
@@ -874,6 +877,17 @@ mod tests {
         assert!(my[0].contains("drop foreign key orders_customer_id_fkey"));
         let lite = ddl_for(&ch, &SQLITE);
         assert!(lite.iter().all(|s| !s.runnable));
+    }
+
+    #[test]
+    fn hostile_name_never_leaves_a_note_comment() {
+        let t = TableRef {
+            schema: String::new(),
+            name: "t\ndrop table users;\r--\u{2028}x".into(),
+        };
+        let out = script(&[rebuild(&t, "alter column order")]);
+        assert!(out.lines().all(|l| l.starts_with("-- ")), "{out:?}");
+        assert!(!out.contains('\r') && !out.contains('\u{2028}'), "{out:?}");
     }
 
     #[test]

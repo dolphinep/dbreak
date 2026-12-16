@@ -1,5 +1,8 @@
-//! Small text helpers shared by every crate: Thai-safe clipping and
-//! thousands separators (review S10: one copy instead of eight).
+//! Small text helpers shared by every crate: Thai-safe clipping,
+//! thousands separators (review S10: one copy instead of eight) and SQL
+//! `--` comment text (security audit S5c).
+
+use std::borrow::Cow;
 
 /// Thai marks that sit on the previous character (no advance of their own).
 pub fn is_thai_mark(c: char) -> bool {
@@ -46,6 +49,41 @@ pub fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A character that ends a line for a SQL engine, an editor or a renderer:
+/// LF, CR, vertical tab, form feed, NEL and the Unicode line / paragraph
+/// separators.
+pub fn is_line_break(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// `s` made safe for the inside of one SQL `--` comment line: every line
+/// break and every other control character (tab kept) becomes a space, so
+/// a name from a database or a file can never end the comment and start a
+/// live SQL line.
+pub fn comment_text(s: &str) -> Cow<'_, str> {
+    let bad = |c: char| is_line_break(c) || (c != '\t' && c.is_control());
+    if s.chars().any(bad) {
+        Cow::Owned(s.chars().map(|c| if bad(c) { ' ' } else { c }).collect())
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
+/// `s` as SQL `--` comment lines: `s` is split at every line break (`\r\n`
+/// counts once) and each piece is written as `-- {piece}` with
+/// [`comment_text`] applied, joined with `\n`. Every line of the result
+/// starts with `-- `.
+pub fn sql_comment(s: &str) -> String {
+    s.replace("\r\n", "\n")
+        .split(is_line_break)
+        .map(|l| format!("-- {}", comment_text(l)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// An integer with `,` every three digits (`-1234567` → `-1,234,567`).
 pub fn with_commas(n: impl std::fmt::Display) -> String {
     let s = n.to_string();
@@ -87,6 +125,23 @@ mod tests {
         // Only marks after the cut: nothing visible is lost, no mark added.
         assert_eq!(clip("ปั้", 1), "ปั้");
         assert_eq!(one_line("  a\n  b\tc "), "a b c");
+    }
+
+    #[test]
+    fn sql_comment_prefixes_every_line_break() {
+        let hostile =
+            "t\ndrop table users;\r\nx\rdelete from a;\u{2028}y\u{2029}z\u{85}w\u{0B}v\u{0C}u";
+        let c = sql_comment(hostile);
+        assert!(c.lines().all(|l| l.starts_with("-- ")), "{c:?}");
+        // Nothing but `\n` separates the lines, so no engine sees code.
+        assert!(
+            !c.chars().any(|ch| ch != '\n' && is_line_break(ch)),
+            "{c:?}"
+        );
+        assert_eq!(c.lines().count(), 9);
+        assert_eq!(sql_comment("plain"), "-- plain");
+        assert_eq!(comment_text("a\nb\u{2028}c\u{0}d\te"), "a b c d\te");
+        assert!(matches!(comment_text("ok"), Cow::Borrowed(_)));
     }
 
     #[test]

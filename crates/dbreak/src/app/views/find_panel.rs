@@ -432,13 +432,14 @@ impl DBreakApp {
         self.active = ci;
         let (source_id, source_name) = self.tab_source(ci);
         let text = if r.definition.trim().is_empty() {
-            format!(
-                "-- {} {}.{}({}): no definition available",
+            // Catalog names: a line break in one must stay commented.
+            dbreak_core::text::sql_comment(&format!(
+                "{} {}.{}({}): no definition available",
                 r.kind.name().to_lowercase(),
                 r.schema,
                 r.name,
                 r.args
-            )
+            ))
         } else {
             r.definition.trim().to_owned()
         };

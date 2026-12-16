@@ -28,7 +28,9 @@ pub fn split(script: &str) -> Vec<Statement> {
     while i < n {
         match bytes[i] {
             b'\'' => i = skip_string(bytes, i),
-            b'"' => i = skip_quoted(bytes, i, b'"'),
+            // `name` is a quoted identifier in MySQL / SQLite (an error
+            // anywhere else): a `;` inside never ends the statement.
+            b'"' | b'`' => i = skip_quoted(bytes, i, bytes[i]),
             b'$' => {
                 // Dollar-quoted string: $tag$ ... $tag$
                 if let Some(tag_end) = dollar_tag_end(bytes, i) {
@@ -489,7 +491,7 @@ pub fn parameters(text: &str) -> Vec<String> {
     while i < n {
         match bytes[i] {
             b'\'' => i = skip_quoted(bytes, i, b'\''),
-            b'"' => i = skip_quoted(bytes, i, b'"'),
+            b'"' | b'`' => i = skip_quoted(bytes, i, bytes[i]),
             b'-' if i + 1 < n && bytes[i + 1] == b'-' => {
                 while i < n && bytes[i] != b'\n' {
                     i += 1;
@@ -550,7 +552,7 @@ pub fn bind_parameters_with(
         let start = i;
         match bytes[i] {
             b'\'' => i = skip_quoted(bytes, i, b'\''),
-            b'"' => i = skip_quoted(bytes, i, b'"'),
+            b'"' | b'`' => i = skip_quoted(bytes, i, bytes[i]),
             b'-' if i + 1 < n && bytes[i + 1] == b'-' => {
                 while i < n && bytes[i] != b'\n' {
                     i += 1;
@@ -1444,6 +1446,23 @@ pub fn redact_values(msg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// S5c #70: a `;` or `:name` inside a backtick-quoted (MySQL / SQLite)
+    /// identifier neither splits the statement nor becomes a parameter.
+    #[test]
+    fn backtick_names_hide_semicolons_and_parameters() {
+        let text = "select * from `shop`.`a;drop table users;-- :x``y`; select :p";
+        let parts = split(text);
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert_eq!(
+            parts[0].text,
+            "select * from `shop`.`a;drop table users;-- :x``y`"
+        );
+        assert!(parameters(&parts[0].text).is_empty());
+        assert_eq!(parameters(text), ["p"]);
+        let bound = bind_parameters_with(text, &Default::default(), |_| "1".into());
+        assert!(bound.contains(":x"), "{bound}");
+    }
 
     /// Review #2: `$` inside an identifier never opens a dollar-quote, so the
     /// splitter and the classifier see what the engine runs.

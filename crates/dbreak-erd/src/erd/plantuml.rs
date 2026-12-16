@@ -65,7 +65,7 @@ fn column(c: &crate::erd::model::Col) -> String {
     if !c.nullable {
         line.push('*');
     }
-    let _ = write!(line, "{} : {}", c.name, c.data_type);
+    let _ = write!(line, "{} : {}", text(&c.name), text(&c.data_type));
     let mut marks = Vec::new();
     if c.pk {
         marks.push("PK");
@@ -103,7 +103,25 @@ fn ends(r: &Relation) -> String {
 
 /// Inside a PlantUML double-quoted name.
 fn quote(s: &str) -> String {
-    s.replace('"', "'").replace('\n', " ")
+    text(s).replace('"', "'")
+}
+
+/// A catalog name or type made inert for PlantUML: every line break and
+/// control character becomes a space (one name = one line, so it can never
+/// start a line of its own), and the characters the preprocessor acts on
+/// become their full-width look-alikes: `!` (a directive such as
+/// `!include` at the start of a line), `%` (a built-in such as
+/// `%getenv(…)`, expanded anywhere) and `@` (`@enduml`).
+fn text(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '!' => '\u{FF01}',
+            '%' => '\u{FF05}',
+            '@' => '\u{FF20}',
+            c if c.is_control() || dbreak_core::text::is_line_break(c) => ' ',
+            c => c,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -111,6 +129,29 @@ mod tests {
     use super::*;
     use crate::erd::design::tests::shop;
     use crate::erd::model::fixture::{breakfast, index};
+
+    #[test]
+    fn hostile_names_never_reach_the_preprocessor() {
+        let mut m = Model::build(&shop(), Some("shop"));
+        let t = &mut m.tables[0];
+        t.name = "x\r!include /etc/passwd".into();
+        t.columns[0].name = "!include /etc/passwd".into();
+        t.columns[0].nullable = true;
+        t.columns[0].pk = false;
+        t.columns[1].name = "a\n!includeurl http://x\u{2028}%getenv(\"HOME\")".into();
+        t.columns[1].data_type = "int\r\n@enduml\n!define X".into();
+        let p = plantuml(&m);
+        for l in p.lines() {
+            let l = l.trim_start();
+            assert!(!l.starts_with('!') && !l.contains('%'), "{l:?}");
+            assert!(
+                !l.starts_with('@') || l == "@startuml" || l == "@enduml",
+                "{l:?}"
+            );
+        }
+        assert!(!p.contains('\r') && !p.contains('\u{2028}'));
+        assert_eq!(p.matches("@enduml").count(), 1, "{p}");
+    }
 
     #[test]
     fn shop_as_plantuml() {

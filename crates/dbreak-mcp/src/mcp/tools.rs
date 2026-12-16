@@ -556,7 +556,8 @@ fn main_schema(tables: &[TableInfo]) -> Option<String> {
 
 /// A short DDL-like summary of a source (the `schema://<source>` resource).
 pub fn schema_text(source: &str, tables: &[TableInfo]) -> String {
-    let mut out = format!("-- {source}: {} tables\n", tables.len());
+    let mut out =
+        dbreak_core::text::sql_comment(&format!("{source}: {} tables", tables.len())) + "\n";
     for t in tables {
         out.push_str(&crate::ai::context::table_line(t, false));
         out.push('\n');

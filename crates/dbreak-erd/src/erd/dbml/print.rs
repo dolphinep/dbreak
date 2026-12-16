@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use super::ast::Span;
-use super::lexer::{ident, quote};
+use super::lexer::{expr, ident, quote, quote_name};
 use super::map::{RefAt, SourceMap, default_fk_name, names, nm_pair};
 use crate::erd::design::{DColumn, DEnum, DFk, DGroup, DNote, DTable, Design, FkAction, PType};
 use crate::model::Engine;
@@ -56,7 +56,7 @@ fn default_value(v: &str) -> String {
             return quote(&inner.replace("''", "'"));
         }
     }
-    format!("`{t}`")
+    expr(t)
 }
 
 /// The column type as DBML text (`"double precision"` quoted).
@@ -76,7 +76,7 @@ fn type_text(engine: Engine, c: &DColumn) -> String {
         depth == 0 && ch.is_whitespace()
     });
     if spaced || t.is_empty() {
-        format!("\"{}\"", t.replace('"', "\\\""))
+        quote_name(&t)
     } else {
         t
     }
@@ -211,7 +211,7 @@ pub fn checks_block(t: &DTable, ind: &str) -> Option<String> {
                 .as_ref()
                 .map(|n| format!(" [name: {}]", quote(n)))
                 .unwrap_or_default();
-            let _ = writeln!(out, "{ind}{IND}`{}`{name}", c.expr);
+            let _ = writeln!(out, "{ind}{IND}{}{name}", expr(&c.expr));
         }
         out.push_str(ind);
         out.push('}');

@@ -786,7 +786,7 @@ impl DBreakApp {
                         d.quote_ident(&n)
                     );
                     self.push_console(name, text.clone(), id);
-                    self.run_statements(sql::split(&text));
+                    self.run_statements(vec![built_statement(&text, 0)]);
                 }
                 ErdAct::Sample(si, s, n) => self.erd_open_sample(si, &s, &n),
                 ErdAct::Ddl(si, s, n) => {
@@ -1216,6 +1216,17 @@ fn home_label(path: &std::path::Path) -> String {
     }
 }
 
+/// One statement DBreak built itself from quoted catalog names, placed at
+/// byte `at` of the console: never re-split, so a `;` inside a quoted name
+/// cannot turn it into two statements.
+fn built_statement(text: &str, at: usize) -> sql::Statement {
+    let body = text.trim_end().trim_end_matches(';').trim_end();
+    sql::Statement {
+        range: at..at + body.len(),
+        text: body.to_owned(),
+    }
+}
+
 /// Rows "Open with sample" fetches.
 pub(super) const SAMPLE_LIMIT: usize = 50;
 
@@ -1231,11 +1242,7 @@ impl DBreakApp {
             d.quote_ident(name)
         );
         let at = self.ai_insert(&sql, assistant::InsertMode::End);
-        let mut statements = sql::split(&sql);
-        for st in &mut statements {
-            st.range = st.range.start + at..st.range.end + at;
-        }
-        self.run_statements(statements);
+        self.run_statements(vec![built_statement(&sql, at)]);
         self.focus_tool = Some(Tab::Results);
         self.tool_collapse = Some(Some(false));
     }
@@ -2572,6 +2579,24 @@ fn design_tools(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn erd_select_with_hostile_mysql_names_is_one_statement() {
+        let d = dbreak_core::dialect::dialect(dbreak_core::model::Engine::Mysql);
+        let text = format!(
+            "select * from {}.{} limit {SAMPLE_LIMIT};",
+            d.quote_ident("shop"),
+            d.quote_ident("a;drop table users;-- :x`")
+        );
+        let st = built_statement(&text, 7);
+        assert_eq!(format!("{};", st.text), text);
+        assert_eq!(st.range, 7..7 + st.text.len());
+        // The splitter and the parameter scan agree with what was built.
+        let parts = sql::split(&text);
+        assert_eq!(parts.len(), 1, "{parts:?}");
+        assert_eq!(parts[0].text, st.text);
+        assert!(sql::parameters(&st.text).is_empty());
+    }
 
     #[test]
     fn erd_bar_gives_up_one_thing_per_level() {
