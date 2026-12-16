@@ -128,6 +128,9 @@ pub(super) struct NameDlg {
     /// Under this point (the tab), else centred.
     pub at: Option<egui::Pos2>,
     pub focus: bool,
+    /// Why the last Rename / Save was refused (a taken name …): shown
+    /// under the field; the popup stays open with what was typed.
+    pub error: Option<String>,
 }
 
 /// Tab state of the app.
@@ -708,6 +711,7 @@ impl DBreakApp {
             save_as,
             at,
             focus: true,
+            error: None,
         });
     }
 
@@ -806,6 +810,12 @@ impl DBreakApp {
                     .hint_text(w::hint("console name"))
                     .desired_width(260.0),
             );
+            if r.changed() {
+                dlg.error = None;
+            }
+            if let Some(e) = &dlg.error {
+                ui.label(RichText::new(e).size(FS_SMALL).color(p.danger));
+            }
             if dlg.focus {
                 r.request_focus();
                 dlg.focus = false;
@@ -841,13 +851,21 @@ impl DBreakApp {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             go = Some(false);
         }
-        let Some(yes) = go else {
-            return;
-        };
+        match go {
+            Some(true) => self.submit_name_dlg(),
+            Some(false) => self.tabs.name_dlg = None,
+            None => {}
+        }
+    }
+
+    /// Rename / Save as with what the popup holds. A refusal (a taken or
+    /// empty name, a write error) keeps the popup open with the typed name
+    /// and the reason under the field.
+    pub(super) fn submit_name_dlg(&mut self) {
         let Some(dlg) = self.tabs.name_dlg.take() else {
             return;
         };
-        let Some(ci) = self.find_console(dlg.uid).filter(|_| yes) else {
+        let Some(ci) = self.find_console(dlg.uid) else {
             return;
         };
         let res = if dlg.save_as {
@@ -859,7 +877,13 @@ impl DBreakApp {
         };
         match res {
             Ok(note) => self.notify(ToastKind::Success, note),
-            Err(e) => self.notify(ToastKind::Error, e),
+            Err(e) => {
+                self.tabs.name_dlg = Some(NameDlg {
+                    error: Some(e),
+                    focus: true,
+                    ..dlg
+                });
+            }
         }
     }
 }
@@ -1180,6 +1204,30 @@ mod tests {
         assert_eq!(a.consoles[ci].name, "renamed");
         assert!(a.rename_console(ci, "  ").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A refused rename (the name of another open console) keeps the popup
+    /// open with the typed name and says why; a new name then goes through.
+    #[test]
+    fn a_refused_rename_keeps_the_popup_and_the_typed_name() {
+        let ctx = egui::Context::default();
+        let mut a = DBreakApp::new_with(&ctx, "test".into(), true, false);
+        a.push_console("alpha".into(), String::new(), String::new());
+        a.push_console("beta".into(), String::new(), String::new());
+        let ci = a.active;
+        let uid = a.consoles[ci].uid;
+        a.open_name_dlg(uid, false);
+        a.tabs.name_dlg.as_mut().unwrap().buf = "alpha".into();
+        a.submit_name_dlg();
+        let dlg = a.tabs.name_dlg.as_ref().expect("the popup stays open");
+        assert_eq!(dlg.buf, "alpha");
+        let err = dlg.error.as_deref().expect("the reason");
+        assert!(err.contains("alpha"), "{err}");
+        assert_eq!(a.consoles[ci].name, "beta");
+        a.tabs.name_dlg.as_mut().unwrap().buf = "gamma".into();
+        a.submit_name_dlg();
+        assert!(a.tabs.name_dlg.is_none());
+        assert_eq!(a.consoles[ci].name, "gamma");
     }
 
     /// Save as writes a new file the console then owns; the old one stays.
