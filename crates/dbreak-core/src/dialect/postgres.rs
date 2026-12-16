@@ -83,8 +83,15 @@ impl Dialect for Postgres {
     fn quote_ident(&self, s: &str) -> String {
         crate::sql::quote_ident(s)
     }
+    /// A value with a backslash becomes `E'…'` with the backslash doubled
+    /// (review #5): read the same whatever `standard_conforming_strings` is.
     fn literal(&self, v: Option<&str>) -> String {
-        crate::sql::literal(v)
+        match v {
+            Some(s) if s.contains('\\') => {
+                format!("E'{}'", s.replace('\\', "\\\\").replace('\'', "''"))
+            }
+            v => crate::sql::literal(v),
+        }
     }
     fn placeholder(&self, n: usize) -> String {
         format!("${n}")
@@ -93,9 +100,11 @@ impl Dialect for Postgres {
         if type_name.is_empty() {
             return String::new();
         }
+        // Review #59: the catalog name is an identifier, quoted when it
+        // needs it (`"char"`, a name with spaces or quotes).
         let ty = match type_name.strip_prefix('_') {
-            Some(inner) => format!("{inner}[]"),
-            None => type_name.to_owned(),
+            Some(inner) => format!("{}[]", crate::sql::quote_ident(inner)),
+            None => crate::sql::quote_ident(type_name),
         };
         format!("::{ty}")
     }

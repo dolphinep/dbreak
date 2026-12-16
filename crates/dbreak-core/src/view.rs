@@ -1038,7 +1038,7 @@ mod tests {
         assert_eq!(
             where_clause("tags ? 'spicy'", &chips),
             "(tags ? 'spicy') and price > '50' and calories is null and \
-             name::text ilike '%50\\%\\_off''s%' and \"Id\" in ('1', '2', '3')"
+             name::text ilike E'%50\\\\%\\\\_off''s%' and \"Id\" in ('1', '2', '3')"
         );
         assert_eq!(where_clause("  ", &[]), "");
         assert_eq!(where_clause("a = 1", &[]), "a = 1");

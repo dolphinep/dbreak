@@ -245,6 +245,15 @@ mod tests {
         assert_eq!(d.placeholder(2), "$2");
         assert_eq!(d.param_cast("int4"), "::int4");
         assert_eq!(d.param_cast("_text"), "::text[]");
+        // Review #59: a catalog name never becomes SQL of its own.
+        assert_eq!(
+            d.param_cast("evil; drop table t --"),
+            "::\"evil; drop table t --\""
+        );
+        assert_eq!(d.param_cast("_My\"T"), "::\"My\"\"T\"[]");
+        // Review #5: a backslash is never an escape the server could read.
+        assert_eq!(d.literal(Some("\\' or 1=1 --")), "E'\\\\'' or 1=1 --'");
+        assert_eq!(d.literal(Some("it's")), "'it''s'");
         assert_eq!(d.paging(500, 501), " offset 500 limit 501");
         assert_eq!(d.kind_of("int8"), TypeKind::Number);
         assert_eq!(d.kind_of("timestamptz"), TypeKind::Date);

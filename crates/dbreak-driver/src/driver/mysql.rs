@@ -220,6 +220,17 @@ async fn open(opts: Opts) -> DbResult<Conn> {
     }
 }
 
+/// TLS options for verify-full: the chain and the host name are checked;
+/// through a tunnel the name checked is the source's host, not 127.0.0.1.
+fn verify_full_tls(info: &ConnectionInfo, tunnelled: bool) -> SslOpts {
+    let tls = SslOpts::default();
+    if tunnelled {
+        tls.with_danger_tls_hostname_override(Some(info.host.clone()))
+    } else {
+        tls
+    }
+}
+
 async fn connect(info: &ConnectionInfo) -> DbResult<(Conn, Option<Tunnel>, Opts)> {
     // The tunnel is engine-agnostic: a local port forward to host:port.
     let tunnel = match &info.ssh {
@@ -243,8 +254,9 @@ async fn connect(info: &ConnectionInfo) -> DbResult<(Conn, Option<Tunnel>, Opts)
             (open(o.clone()).await?, o)
         }
         SslMode::VerifyFull => {
-            // Through a tunnel the TLS peer is 127.0.0.1; check the chain only.
-            let tls = SslOpts::default().with_danger_skip_domain_validation(tunnel.is_some());
+            // Through a tunnel the socket goes to 127.0.0.1; TLS still checks
+            // the chain and the real server's name (review #4).
+            let tls = verify_full_tls(info, tunnel.is_some());
             let o = options(info, &host, port, Some(tls));
             (open(o.clone()).await?, o)
         }
@@ -1048,6 +1060,22 @@ pub fn describe(e: &DriverError) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review #4: verify-full through a tunnel checks the real host name.
+    #[test]
+    fn verify_full_checks_the_server_name_through_a_tunnel() {
+        let info = ConnectionInfo {
+            host: "db.example.com".into(),
+            ..Default::default()
+        };
+        let direct = verify_full_tls(&info, false);
+        assert!(!direct.skip_domain_validation());
+        assert_eq!(direct.tls_hostname_override(), None);
+        let tunnelled = verify_full_tls(&info, true);
+        assert!(!tunnelled.skip_domain_validation());
+        assert!(!tunnelled.accept_invalid_certs());
+        assert_eq!(tunnelled.tls_hostname_override(), Some("db.example.com"));
+    }
 
     #[test]
     fn mysql_values_format_like_the_text_protocol() {

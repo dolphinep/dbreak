@@ -1343,7 +1343,8 @@ fn decode(s: &str) -> ConfigResult<String> {
 // ------------------------------------------------------- environment sources
 
 /// libpq-style `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`,
-/// `PGSSLMODE` (missing or empty = libpq's defaults). The driver's
+/// `PGSSLMODE` (missing or empty = libpq's defaults; an unknown mode =
+/// verify-full, never weaker). The driver's
 /// `ConnectionInfo::from_env` and [`env_sources`] both read this.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PgEnv {
@@ -1371,9 +1372,15 @@ impl PgEnv {
             user: var("PGUSER").unwrap_or(d.user),
             password: var("PGPASSWORD").unwrap_or_default(),
             database: var("PGDATABASE").unwrap_or(d.database),
-            ssl: var("PGSSLMODE")
-                .and_then(|m| SslMode::parse(&m))
-                .unwrap_or(d.ssl),
+            ssl: match var("PGSSLMODE") {
+                None => d.ssl,
+                Some(m) => SslMode::parse(&m).unwrap_or_else(|| {
+                    // Review #19: libpq refuses an unknown mode; never fall
+                    // back to a weaker one.
+                    tracing::warn!("PGSSLMODE {m:?} is not a known mode; using verify-full");
+                    SslMode::VerifyFull
+                }),
+            },
         }
     }
 }
@@ -1456,7 +1463,11 @@ pub fn env_sources_from(
                     password: u.password.unwrap_or_default(),
                 });
             }
-            Err(e) => tracing::warn!("DBREAK_MYSQL ignored: {e}"),
+            // Review #20: the parse error can quote part of the URL (the
+            // password, when the `@` is missing): never logged.
+            Err(_) => tracing::warn!(
+                "DBREAK_MYSQL ignored: not a valid mysql://user:password@host:port/db URL"
+            ),
         }
     }
     out
@@ -1527,6 +1538,17 @@ mod tests {
                 .find(|(n, _)| *n == k)
                 .map(|(_, v)| (*v).to_owned())
         }
+    }
+
+    /// Review #19: an unknown PGSSLMODE never weakens TLS.
+    #[test]
+    fn an_unknown_pgsslmode_is_verify_full() {
+        let pg =
+            |mode: String| PgEnv::from_vars(&move |k| (k == "PGSSLMODE").then(|| mode.clone())).ssl;
+        assert_eq!(pg("verify_full".into()), SslMode::VerifyFull);
+        assert_eq!(pg("requre".into()), SslMode::VerifyFull);
+        assert_eq!(pg("disable".into()), SslMode::Disable);
+        assert_eq!(pg(String::new()), DataSource::default().ssl);
     }
 
     #[test]

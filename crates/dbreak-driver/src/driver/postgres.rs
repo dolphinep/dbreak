@@ -440,8 +440,16 @@ async fn login(
     tunnelled: bool,
 ) -> DbResult<(Client, Option<postgres_native_tls::MakeTlsConnector>)> {
     let mut config = tokio_postgres::Config::new();
+    if tunnelled {
+        // Review #4: the socket goes to the tunnel's local end (`hostaddr`),
+        // TLS checks the name of the real server (`host`).
+        config
+            .host(&info.host)
+            .hostaddr(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    } else {
+        config.host(host);
+    }
     config
-        .host(host)
         .port(port)
         .user(&info.user)
         .password(&info.password)
@@ -469,10 +477,6 @@ async fn login(
                 // libpq semantics: prefer / require encrypt but do not verify.
                 b.danger_accept_invalid_certs(true)
                     .danger_accept_invalid_hostnames(true);
-            } else if tunnelled {
-                // Through a tunnel the TLS peer is 127.0.0.1; check the chain
-                // but not the name.
-                b.danger_accept_invalid_hostnames(true);
             }
             let tls = postgres_native_tls::MakeTlsConnector::new(b.build()?);
             let (client, connection) = config.connect(tls.clone()).await?;

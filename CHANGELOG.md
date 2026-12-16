@@ -24,6 +24,11 @@ long write-up of each phase with screenshots is in the git history of
   new files each time, values in Windows `cmd` scripts and password commands
   are escaped or refused, the system-ssh tunnel waits for ssh's own listener,
   and export `.partial` files are always created new.
+- S4: connections: verify-full through an SSH tunnel now checks the real
+  server's host name on PostgreSQL and MySQL, an unknown `PGSSLMODE` means
+  verify-full (never a weaker mode), a `DBREAK_MYSQL` URL that does not parse
+  is no longer quoted in the log, and PostgreSQL type casts and text values
+  in generated SQL are quoted for every server setting.
 
 ### Fixed
 - Secrets: the query history file kept statements such as
