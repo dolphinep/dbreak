@@ -90,6 +90,16 @@ X9 (2): `DBREAK_BENCH_ORDER=column` sorts the bench table (by the primary key â†
 4. Shoot it: `DBREAK_DEMO=<mode> DBREAK_SCREENSHOT=docs/screenshots/<shot>.png cargo run --release`
    (or `cargo xtask shots --run <mode>`). Never hand-crop a screenshot.
 
+## Website
+
+`site/` is the landing page (dbreak.breakfastz.dev): one static Astro page,
+its own `package.json`, never part of the Rust build (CI skips `site/**`).
+`cd site && npm install && npm run dev`; `npm run build` also checks that the
+page loads nothing from other sites, stays under 300 KB and keeps the
+JetBrains disclaimer word for word. Every feature on the page must point at a
+shipped line in the README or `docs/`. Screenshots come from
+`docs/screenshots/` (demo modes), never new hand-made ones.
+
 ## Code style
 
 * Pure logic in its own module with unit tests; `app/` only wires it up.

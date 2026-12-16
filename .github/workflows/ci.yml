@@ -3,7 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ['site/**']
   pull_request:
+    paths-ignore: ['site/**']
 
 # Several pushes in a row only need the newest one checked: cancel the
 # older runs of the same branch (macOS runners queue for a long time).

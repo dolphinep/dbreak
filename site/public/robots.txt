@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://dbreak.breakfastz.dev/sitemap.xml

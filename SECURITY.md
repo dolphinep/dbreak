@@ -8,6 +8,10 @@ Do not open a public issue. We aim to answer within a week.
 
 ## Threat notes
 
+* **No telemetry.** DBreak only talks to your databases (directly or
+  through the SSH tunnel you set up) and the AI provider you configure.
+  It sends no usage data, crash reports or update checks anywhere.
+
 * **Passwords** are stored in the OS keychain (service `dbreak`) or, when
   the keychain is unavailable or you choose it, in `~/.config/dbreak/secrets.enc`
   (Argon2id + XChaCha20-Poly1305 under a master password that is never
