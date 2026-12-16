@@ -595,3 +595,15 @@ fn specs_follow_kind_order_and_mcp_shapes() {
         r#"{"dbreak":{"httpUrl":"u","headers":{"Authorization":"Bearer b"},"trust":true,"timeout":60000}}"#
     );
 }
+
+/// Review #54: run folders never default to the shared temp folder.
+#[cfg(unix)]
+#[test]
+fn run_folders_default_to_a_per_user_base() {
+    let base = default_scratch();
+    assert!(
+        !base.starts_with(std::env::temp_dir()),
+        "{}",
+        base.display()
+    );
+}

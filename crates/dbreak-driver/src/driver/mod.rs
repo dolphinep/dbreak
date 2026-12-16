@@ -216,6 +216,15 @@ pub fn partial_path(path: &std::path::Path) -> std::path::PathBuf {
     std::path::PathBuf::from(p)
 }
 
+/// Open an export's `.partial` file (review #27): always a new file, so a
+/// link or file someone placed at that name is never followed or reused.
+pub fn create_export_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
 /// Open a session for `info` on its engine.
 async fn connect(info: &ConnectionInfo) -> DbResult<Box<dyn Driver>> {
     match info.engine {
@@ -1495,6 +1504,11 @@ impl<R: Fn()> Worker<R> {
                     // cancel or an error removes it, never leaving a file
                     // that looks whole but is not.
                     let partial = partial_path(&path);
+                    // A leftover from a crashed export (or a link) goes
+                    // first; the file itself is then created new.
+                    if std::fs::symlink_metadata(&partial).is_ok() {
+                        std::fs::remove_file(&partial).log_warn("remove a leftover partial export");
+                    }
                     let job = ExportJob {
                         sql,
                         format,
@@ -1515,7 +1529,7 @@ impl<R: Fn()> Worker<R> {
                             }
                             Ok((rows, cancelled))
                         });
-                    if result.is_err() && partial.exists() {
+                    if result.is_err() && std::fs::symlink_metadata(&partial).is_ok() {
                         std::fs::remove_file(&partial)
                             .log_warn("remove the partial export after an error");
                     }
@@ -2199,5 +2213,34 @@ fn not_connected(id: Option<u64>) -> Response {
         message: "not connected".into(),
         elapsed_ms: 0,
         statement: None,
+    }
+}
+
+#[cfg(test)]
+mod export_file_tests {
+    use super::*;
+
+    /// Review #27: the `.partial` file is always new; an existing file or a
+    /// link at that name is refused, never written through.
+    #[test]
+    fn the_partial_export_file_is_always_new() {
+        let dir = std::env::temp_dir().join(format!("dbreak-partial-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let target = dir.join("victim.txt");
+        std::fs::write(&target, "keep").expect("victim");
+        let partial = partial_path(&dir.join("out.csv"));
+        assert!(create_export_file(&partial).is_ok());
+        assert!(create_export_file(&partial).is_err(), "an existing file");
+        std::fs::remove_file(&partial).expect("remove");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target, &partial).expect("link");
+            assert!(create_export_file(&partial).is_err(), "a link");
+            assert_eq!(
+                std::fs::read_to_string(&target).ok().as_deref(),
+                Some("keep")
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

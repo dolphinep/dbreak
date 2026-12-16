@@ -161,23 +161,65 @@ pub(super) fn unix_script(ds: &DataSource, dir: &Path) -> String {
     s
 }
 
-/// The same for Windows `cmd.exe` (run with `cmd /K`).
+/// A value inside `set "K=…"` / `cd /d "…"` of a batch file (review #1):
+/// no quote, no line break, `%` doubled (a batch file expands `%x%`), no
+/// `!` (delayed expansion).
+fn cmd_quoted(v: &str) -> String {
+    v.chars()
+        .filter(|c| !matches!(c, '"' | '!' | '\r' | '\n'))
+        .collect::<String>()
+        .replace('%', "%%")
+}
+
+/// Text for `echo(` in a batch file (review #1): cmd's metacharacters
+/// escaped with `^`, `%` doubled, `!` and line breaks dropped.
+fn cmd_echo(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for c in v.chars() {
+        match c {
+            '\r' | '\n' => out.push(' '),
+            '!' | '"' => {}
+            '%' => out.push_str("%%"),
+            '^' | '&' | '|' | '<' | '>' | '(' | ')' => {
+                out.push('^');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The same for Windows `cmd.exe` (run with `cmd /K`). Every value from the
+/// data source is quoted or escaped: an imported name or host never becomes
+/// a command (review #1). The pre-connect command is the user's own command
+/// and runs as written.
 pub(super) fn windows_script(ds: &DataSource, dir: &Path) -> String {
     let mut s = String::from("@echo off\r\n");
     s.push_str("rem DBreak terminal (no password in here)\r\n");
     for k in SECRET_VARS {
         s.push_str(&format!("set \"{k}=\"\r\n"));
     }
-    s.push_str(&format!("cd /d \"{}\"\r\n", dir.to_string_lossy()));
+    s.push_str(&format!(
+        "cd /d \"{}\"\r\n",
+        cmd_quoted(&dir.to_string_lossy())
+    ));
     for (k, v) in env_vars(ds) {
-        s.push_str(&format!("set \"{k}={}\"\r\n", v.replace('"', "")));
+        s.push_str(&format!("set \"{k}={}\"\r\n", cmd_quoted(&v)));
     }
     let pre = ds.pre_connect.trim();
     if !pre.is_empty() {
-        s.push_str(&format!("echo starting in the background: {pre}\r\n"));
+        s.push_str(&format!(
+            "echo(starting in the background: {}\r\n",
+            cmd_echo(pre)
+        ));
         s.push_str(&format!("start \"pre-connect\" /b cmd /c {pre}\r\n"));
     }
-    s.push_str(&format!("echo DBreak - {} - {}\r\n", ds.name, ds.label()));
+    s.push_str(&format!(
+        "echo(DBreak - {} - {}\r\n",
+        cmd_echo(&ds.name),
+        cmd_echo(&ds.label())
+    ));
     s
 }
 
@@ -212,16 +254,25 @@ pub(super) fn terminal_choices() -> &'static [(&'static str, &'static str)] {
 /// Write the script to the scratch dir and open the terminal on it.
 /// `app`: preferred terminal ("" = default; macOS app name, or a command).
 pub(super) fn launch(ds: &DataSource, dir: &Path, app: &str) -> Result<PathBuf, String> {
-    let scratch = std::env::temp_dir().join("dbreak");
-    std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    // Review #10: an owner-only folder under the config root and a new file
+    // each time (never the shared temp folder, never a planted file).
+    let scratch = crate::workspace::private_dir("run").map_err(|e| format!("run folder: {e}"))?;
+    clean_old_scripts(&scratch);
     let stem: String = ds
         .id
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let stem = format!("terminal-{stem}-{}-{stamp}", std::process::id());
+    let write = |name: String, body: String| {
+        crate::workspace::write_new_private(&scratch, &name, &body).map_err(|e| e.to_string())
+    };
     if cfg!(windows) {
-        let path = scratch.join(format!("terminal-{stem}.cmd"));
-        std::fs::write(&path, windows_script(ds, dir)).map_err(|e| e.to_string())?;
+        let path = write(format!("{stem}.cmd"), windows_script(ds, dir))?;
         let script = path.to_string_lossy().into_owned();
         let wt = if app.is_empty() { "wt" } else { app };
         let mut c = std::process::Command::new(wt);
@@ -235,16 +286,7 @@ pub(super) fn launch(ds: &DataSource, dir: &Path, app: &str) -> Result<PathBuf, 
         }
         return Ok(path);
     }
-    let path = scratch.join(format!("terminal-{stem}.command"));
-    std::fs::write(&path, unix_script(ds, dir)).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        use crate::logging::LogErr;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
-            .log_warn("make the terminal script executable");
-    }
+    let path = write(format!("{stem}.command"), unix_script(ds, dir))?;
     if cfg!(target_os = "macos") {
         let name = if app.is_empty() { "Terminal" } else { app };
         let mut c = std::process::Command::new("open");
@@ -266,6 +308,26 @@ pub(super) fn launch(ds: &DataSource, dir: &Path, app: &str) -> Result<PathBuf, 
         c.spawn().map_err(|e| format!("{term}: {e}"))?;
     }
     Ok(path)
+}
+
+/// Terminal scripts older than a day are removed (each launch writes a new
+/// one; the terminal may still be reading a recent one).
+fn clean_old_scripts(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let day = std::time::Duration::from_secs(24 * 3600);
+    for e in entries.flatten() {
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > day);
+        if old && e.file_name().to_string_lossy().starts_with("terminal-") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 fn clean_env(c: &mut std::process::Command) {
@@ -572,6 +634,26 @@ mod tests {
         let w = windows_script(&ds, Path::new("C:\\ws"));
         assert!(!w.contains("s3cret-pw"));
         assert!(w.contains("set \"PGPASSWORD=\""));
+    }
+
+    #[test]
+    fn windows_script_values_never_become_commands() {
+        let mut ds = pg();
+        ds.name = "x & calc.exe\r\nshutdown /s %PATH% !x!".into();
+        ds.host = "h\" & del *".into();
+        ds.pre_connect = String::new();
+        let w = windows_script(&ds, Path::new("C:\\ws%TEMP%"));
+        // Exactly the lines we wrote: no injected line from a value.
+        let lines: Vec<&str> = w.split("\r\n").filter(|l| !l.is_empty()).collect();
+        assert!(lines.iter().all(|l| l.starts_with("@echo off")
+            || l.starts_with("rem ")
+            || l.starts_with("set \"")
+            || l.starts_with("cd /d \"")
+            || l.starts_with("echo(")));
+        assert!(w.contains("echo(DBreak - x ^& calc.exe  shutdown /s %%PATH%% x - "));
+        assert!(w.contains("cd /d \"C:\\ws%%TEMP%%\"\r\n"));
+        assert!(w.contains("set \"PGHOST=h & del *\"\r\n"));
+        assert!(!w.contains('!'));
     }
 
     #[test]

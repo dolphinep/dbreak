@@ -623,7 +623,7 @@ fn export_blocking(
     if let Some(dir) = job.path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut file = std::io::BufWriter::new(std::fs::File::create(&job.path)?);
+    let mut file = std::io::BufWriter::new(create_export_file(&job.path)?);
     let mut writer: Option<crate::export::Writer> = None;
     let mut batch: Vec<Vec<Option<String>>> = Vec::new();
     let mut cancelled = false;

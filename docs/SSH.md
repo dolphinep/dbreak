@@ -19,15 +19,18 @@ DBreak runs the `ssh` program of the OS:
 ssh -N -L 127.0.0.1:<free port>:<db host>:<db port>
     -o ExitOnForwardFailure=yes -o BatchMode=yes
     -o ConnectTimeout=10 -o ServerAliveInterval=30
-    -o ControlMaster=no [-o ControlPath=none, when ssh.use_control_master = false]
+    -o ControlMaster=no -v [-o ControlPath=none, when ssh.use_control_master = false]
     [-p <port, when not 22>] [-i <key file>] -- <user@host | host alias>
 ```
 
 When a port is taken between DBreak's probe and ssh's bind, ssh exits
 (`ExitOnForwardFailure`) and DBreak tries a new free port, 3 attempts in all.
 
-It waits up to 20 s until the local port accepts a connection, then connects
-the engine to it. The child process lives as long as the session. DBreak kills
+It waits up to 20 s until ssh reports its own listener (the `-v` line
+`Local forwarding listening on 127.0.0.1 port N`) and the local port accepts a
+connection, then connects the engine to it. Another program listening on that
+port first is never taken for the tunnel. The `-v` lines stay out of error
+messages. The child process lives as long as the session. DBreak kills
 it when the session disconnects, when the session's worker ends or unwinds from
 a panic, and when the app exits. DBreak kills only the ssh processes it started.
 

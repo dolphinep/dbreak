@@ -109,6 +109,20 @@ fn placeholder_in_single_quotes(template: &str) -> Option<&'static str> {
     None
 }
 
+/// A value `cmd /C` could read as more than one literal word: its
+/// metacharacters, `!` (delayed expansion), parentheses, blanks (a new
+/// argument) and control characters. Such values are refused, not escaped.
+fn cmd_unsafe(value: &str) -> bool {
+    value.chars().any(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(
+                c,
+                '&' | '|' | '<' | '>' | '^' | '%' | '"' | '!' | '(' | ')' | ',' | ';' | '='
+            )
+    })
+}
+
 /// The command text with the placeholders replaced (Unix: by quoted
 /// environment references). Pure.
 pub fn expand(template: &str, vars: &Vars) -> Result<String, CommandError> {
@@ -126,10 +140,7 @@ pub fn expand(template: &str, vars: &Vars) -> Result<String, CommandError> {
             continue;
         }
         let with = if cfg!(windows) {
-            if value
-                .chars()
-                .any(|c| matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '"' | '\n' | '\r'))
-            {
+            if cmd_unsafe(&value) {
                 return Err(CommandError::Unsafe(format!(
                     "{name} contains characters cmd would interpret"
                 )));
@@ -382,6 +393,25 @@ pub fn run(template: &str, vars: &Vars, timeout: Duration) -> Result<String, Com
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cmd_refuses_values_that_split_or_expand() {
+        for ok in [
+            "db.example.com",
+            "app_user",
+            "shop-1",
+            "10.0.0.5",
+            "user@corp",
+        ] {
+            assert!(!cmd_unsafe(ok), "{ok}");
+        }
+        for bad in [
+            "a b", "a\tb", "x&y", "x|y", "%PATH%", "!x!", "(x)", "a\"b", "a^b", "a\r\nb", "a,b",
+            "a;b", "a=b", "a\u{1}b",
+        ] {
+            assert!(cmd_unsafe(bad), "{bad:?}");
+        }
+    }
 
     // Every caller runs a shell command and is unix-only.
     #[cfg(unix)]

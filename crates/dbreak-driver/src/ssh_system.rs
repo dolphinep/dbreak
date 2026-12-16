@@ -3,8 +3,11 @@
 //!
 //! DBreak runs
 //! `ssh -N -L 127.0.0.1:<free port>:<db host>:<db port> -o ExitOnForwardFailure=yes
-//! -o BatchMode=yes … [-p port] [-i key] -- <user@host | alias>`, waits until the
-//! local port accepts a connection and hands that port to the engine. The
+//! -o BatchMode=yes -v … [-p port] [-i key] -- <user@host | alias>`, waits until
+//! ssh itself reports its listener (`Local forwarding listening on 127.0.0.1
+//! port N`, a `-v` line) and the local port accepts a connection, and hands
+//! that port to the engine. A listener another local program put on the port
+//! first is never taken for the tunnel (review #7). The
 //! child lives as long as the session's [`SystemTunnel`]: dropping it (the
 //! session disconnects, its worker ends or unwinds from a panic) kills the
 //! child, and [`shutdown`] kills every child that is still running when the
@@ -37,6 +40,13 @@ use std::time::{Duration, Instant};
 use crate::{DbResult, DriverError};
 
 use crate::workspace::SshTunnel;
+
+/// The `-v` line ssh writes once its own `-L` listener is bound.
+fn listening_line(line: &str, local_port: u16) -> bool {
+    line.contains(&format!(
+        "Local forwarding listening on 127.0.0.1 port {local_port}."
+    ))
+}
 
 /// How long ssh gets to log in and open the forward.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
@@ -148,6 +158,8 @@ pub fn args(
     let spec = checked_spec(local_port, db_host, db_port)?;
     let mut a: Vec<String> = vec![
         "-N".into(),
+        // Review #7: the `debug1` line naming ssh's own listener.
+        "-v".into(),
         "-L".into(),
         spec,
         "-o".into(),
@@ -488,13 +500,23 @@ async fn open_once(
     let stderr_buf = Arc::new(Mutex::new(String::new()));
     // Set when ssh's stderr is closed (all of it is in the buffer).
     let done = Arc::new(AtomicBool::new(child.stderr.is_none()));
+    // Set when ssh says its own listener is up (review #7).
+    let listening = Arc::new(AtomicBool::new(false));
     if let Some(err) = child.stderr.take() {
         let buf = stderr_buf.clone();
         let done = done.clone();
+        let listening = listening.clone();
         crate::logging::spawn("ssh-stderr", move || {
             for line in BufReader::new(err).lines() {
                 let Ok(line) = line else { break };
                 tracing::debug!("ssh: {line}");
+                if listening_line(&line, local_port) {
+                    listening.store(true, Ordering::Release);
+                }
+                // `-v` chatter stays out of the text that explains a failure.
+                if line.starts_with("debug") {
+                    continue;
+                }
                 if let Ok(mut b) = buf.lock()
                     && b.len() < STDERR_CAP
                 {
@@ -533,7 +555,9 @@ async fn open_once(
                 }
                 // With a ControlMaster already running (and stdin closed)
                 // ssh hands the forward to the master and exits 0: the
-                // tunnel is up, held by the master. The master may open the
+                // tunnel is up, held by the master. (Exit 0 with
+                // ExitOnForwardFailure means the master bound the port
+                // itself: a foreign listener would have failed that bind.) The master may open the
                 // listener a moment after the client exits: probe for up to
                 // a second (one probe lost that race under load).
                 if status.success() && accepts_within(local_port, Duration::from_secs(1)).await {
@@ -557,7 +581,7 @@ async fn open_once(
             }
             Some(Ok(None)) => {}
         }
-        if accepts(local_port).await {
+        if listening.load(Ordering::Acquire) && accepts(local_port).await {
             arm_cancel(id, program, cancel.take());
             return Ok(tunnel);
         }
@@ -619,6 +643,7 @@ mod tests {
             a,
             [
                 "-N",
+                "-v",
                 "-L",
                 "127.0.0.1:40001:db.internal:5432",
                 "-o",
@@ -645,13 +670,13 @@ mod tests {
         let off = args(&t("b", 2222, "ops", "/k/id"), 40003, "db", 5432, false).unwrap();
         assert_eq!(
             on.join(" "),
-            "-N -L 127.0.0.1:40003:db:5432 -o ExitOnForwardFailure=yes -o BatchMode=yes \
+            "-N -v -L 127.0.0.1:40003:db:5432 -o ExitOnForwardFailure=yes -o BatchMode=yes \
              -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ControlMaster=no \
              -p 2222 -i /k/id -- ops@b"
         );
         assert_eq!(
             off.join(" "),
-            "-N -L 127.0.0.1:40003:db:5432 -o ExitOnForwardFailure=yes -o BatchMode=yes \
+            "-N -v -L 127.0.0.1:40003:db:5432 -o ExitOnForwardFailure=yes -o BatchMode=yes \
              -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ControlMaster=no \
              -o ControlPath=none -p 2222 -i /k/id -- ops@b"
         );
@@ -692,7 +717,7 @@ mod tests {
     #[test]
     fn ipv6_db_host_is_bracketed() {
         let a = args(&t("b", 22, "", ""), 1, "::1", 5432, true).unwrap();
-        assert_eq!(a[2], "127.0.0.1:1:[::1]:5432");
+        assert_eq!(a[3], "127.0.0.1:1:[::1]:5432");
     }
 
     #[test]
@@ -809,6 +834,12 @@ case '{mode}' in
   handoff) echo "$port" > "$d/listen.tmp" && mv "$d/listen.tmp" "$d/listen"; exit 0;;
   bind-always) fail=1;;
   bind-once) if [ $n -eq 1 ]; then fail=1; else fail=0; fi;;
+  squat-once) if [ $n -eq 1 ]; then
+      echo "$port" > "$d/squat.tmp" && mv "$d/squat.tmp" "$d/squat"; sleep 1
+      echo "bind [127.0.0.1]:$port: Address already in use" >&2
+      echo "Could not request local forwarding." >&2
+      exit 255
+    fi; fail=0;;
 esac
 if [ $fail -eq 1 ]; then
   echo "bind [127.0.0.1]:$port: Address already in use" >&2
@@ -817,6 +848,7 @@ if [ $fail -eq 1 ]; then
   exit 255
 fi
 echo "$port" > "$d/listen.tmp" && mv "$d/listen.tmp" "$d/listen"
+echo "debug1: Local forwarding listening on 127.0.0.1 port $port." >&2
 exec sleep 30
 "#,
                 dir = dir.display()
@@ -962,6 +994,71 @@ exec sleep 30
             cancel.starts_with(&format!("-O cancel -L 127.0.0.1:{port}:db:5432")),
             "{cancel}"
         );
+    }
+
+    /// Review #7: another program listening on the probed port before ssh
+    /// binds it is never taken for the tunnel; ssh's bind then fails and
+    /// the next port is used.
+    #[cfg(unix)]
+    #[test]
+    fn a_foreign_listener_on_the_port_is_not_the_tunnel() {
+        let _serial = serial();
+        let fake = FakeSsh::new("squat-once");
+        // A foreign program binds the port ssh was given and holds it (the
+        // kernel completes the probe's handshake from its backlog).
+        let squat_file = fake.dir.join("squat");
+        let (tx, squatter) = std::sync::mpsc::channel();
+        crate::logging::spawn("fake-squatter", move || {
+            let until = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < until {
+                if let Ok(s) = std::fs::read_to_string(&squat_file)
+                    && let Ok(port) = s.trim().parse::<u16>()
+                    && let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", port))
+                {
+                    let _ = tx.send(Some(port));
+                    std::thread::sleep(Duration::from_secs(3));
+                    drop(l);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = tx.send(None);
+        });
+        let listener = fake.listen_when_asked();
+        let t = crate::runtime()
+            .block_on(open_with(
+                &fake.program,
+                &t("b", 22, "", ""),
+                "db",
+                5432,
+                false,
+            ))
+            .expect("the second port is ssh's own");
+        let squatted = squatter
+            .recv_timeout(Duration::from_secs(10))
+            .ok()
+            .flatten()
+            .expect("the squatter answered");
+        assert_eq!(fake.attempts(), 2);
+        assert_ne!(t.local_port, squatted);
+        let port = listener
+            .recv_timeout(Duration::from_secs(10))
+            .ok()
+            .flatten();
+        assert_eq!(port, Some(t.local_port));
+    }
+
+    #[test]
+    fn only_ssh_s_own_listening_line_counts() {
+        assert!(listening_line(
+            "debug1: Local forwarding listening on 127.0.0.1 port 41234.",
+            41234
+        ));
+        assert!(!listening_line(
+            "debug1: Local forwarding listening on 127.0.0.1 port 412345.",
+            41234
+        ));
+        assert!(!listening_line("debug1: Connecting to b port 22.", 41234));
     }
 
     #[cfg(unix)]

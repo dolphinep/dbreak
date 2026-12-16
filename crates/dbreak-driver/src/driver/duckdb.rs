@@ -673,7 +673,7 @@ fn export_blocking(
     if let Some(dir) = job.path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut file = std::io::BufWriter::new(std::fs::File::create(&job.path)?);
+    let mut file = std::io::BufWriter::new(create_export_file(&job.path)?);
     let (mut w, head) = crate::export::Writer::start_with(
         job.format.clone(),
         job.opts.clone(),

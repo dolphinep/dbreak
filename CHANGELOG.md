@@ -19,6 +19,11 @@ long write-up of each phase with screenshots is in the git history of
   model (plans, errors, proposals, Ask about this result), the HTTP MCP
   server checks `Host` / `Origin` itself, and limits on tool calls per reply
   and on proposal size / pending count.
+- S3: files and processes DBreak starts: terminal scripts and agent run
+  folders live in owner-only folders (no longer the shared temp folder) with
+  new files each time, values in Windows `cmd` scripts and password commands
+  are escaped or refused, the system-ssh tunnel waits for ssh's own listener,
+  and export `.partial` files are always created new.
 
 ### Fixed
 - Secrets: the query history file kept statements such as

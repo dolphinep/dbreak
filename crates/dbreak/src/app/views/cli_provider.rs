@@ -113,6 +113,13 @@ impl DBreakApp {
         let mut c = AgentCli::new(kind, program);
         c.max_turns = self.ai.max_rounds.clamp(1, 20);
         c.timeout = std::time::Duration::from_secs(self.ai.cli_timeout_s.clamp(30, 3600));
+        if self.persist {
+            // Review #54: run folders under the owner-only config root.
+            c.scratch = Some(
+                crate::workspace::private_dir("agent")
+                    .map_err(|e| format!("agent CLI: scratch folder: {e}"))?,
+            );
+        }
         Ok(c)
     }
 

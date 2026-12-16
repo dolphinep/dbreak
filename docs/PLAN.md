@@ -143,7 +143,7 @@ Crate ที่ตรง egui 0.38 แล้ว: `egui_dock 0.23`, `egui-phospho
 - `.csv` ที่ลากมาตอนมี source ต่ออยู่ = Import (W2c) ไม่ใช่ Open data file → อาจถามว่าจะเอาแบบไหน
 - Test connection ขั้น auth / read-only session เปิด tunnel ของตัวเองใหม่ (เวลา auth รวม tunnel อีกรอบ)
 - CI job `live` ยังไม่เคยรันบน GitHub จริง (`act` crash ที่ service health check) และยังไม่มี system-ssh ใน CI (`ssh_system_tunnel_live` / `ssh_control_master_live` รันมือกับ sshd container ทิ้งเท่านั้น)
-- #22 ที่เหลือ: ถ้าโปรแกรมอื่นแย่งพอร์ตได้ *และ* ตอบ probe ก่อน ssh จะ exit ยังถูกนับว่าต่อได้ → ยืนยันว่า listener เป็น ssh (`-v` "Local forwarding listening on … port N") หรือ forward ไป Unix socket ใน dir 0700
+- ~~#22 ที่เหลือ: ถ้าโปรแกรมอื่นแย่งพอร์ตได้ *และ* ตอบ probe ก่อน ssh จะ exit ยังถูกนับว่าต่อได้~~ → S3: รอบรรทัด `-v` "Local forwarding listening on 127.0.0.1 port N" ของ ssh เองก่อน probe
 - #23: `ssh -O cancel` ตอน disconnect บล็อก thread ที่ drop tunnel ได้สูงสุด 5 วิ (ปกติ ~20–30 ms); ~~`dbreak --mcp` แบบ headless ไม่อ่าน settings.json~~ → รอบเก็บงาน: อ่าน `ssh.use_control_master` แล้ว
 - SQL Server: ทำตามแผนใน `docs/ENGINES.md` เมื่อมีคนต้องใช้จริง
 

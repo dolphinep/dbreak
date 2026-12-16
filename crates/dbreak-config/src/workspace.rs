@@ -799,6 +799,62 @@ pub fn config_root() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".config").join("dbreak"))
 }
 
+/// S3 (reviews #10, #54): a folder only this user can use, under the config
+/// root (`~/.config/dbreak/<sub>`), for files DBreak writes and then runs
+/// or hands to another program. Created 0700; an existing one must be a
+/// real folder (not a link) owned by the same user as the config root, and
+/// is tightened to 0700. Never the shared system temp folder.
+pub fn private_dir(sub: &str) -> std::io::Result<PathBuf> {
+    let base = config_root().ok_or_else(|| std::io::Error::other("no home folder"))?;
+    let dir = base.join(sub);
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(&dir)?;
+    let meta = std::fs::symlink_metadata(&dir)?;
+    if !meta.is_dir() {
+        return Err(std::io::Error::other(format!(
+            "{} is not a folder",
+            dir.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let owner = std::fs::metadata(&base)?.uid();
+        if meta.uid() != owner {
+            return Err(std::io::Error::other(format!(
+                "{} belongs to another user",
+                dir.display()
+            )));
+        }
+        if meta.mode() & 0o777 != 0o700 {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(dir)
+}
+
+/// Write `body` to a new file `name` in `dir` (never an existing file or a
+/// link someone placed there), owner-only (0700 on Unix: scripts run).
+pub fn write_new_private(dir: &Path, name: &str, body: &str) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let path = dir.join(name);
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o700);
+    }
+    o.open(&path)?.write_all(body.as_bytes())?;
+    Ok(path)
+}
+
 /// Workspace names become directory names: keep them boring.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()

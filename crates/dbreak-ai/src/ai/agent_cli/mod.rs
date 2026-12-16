@@ -505,8 +505,67 @@ pub struct AgentCli {
     /// Lives as long as the run (the per-run MCP server): dropped when the
     /// job thread ends, so no listener outlives the answer.
     pub keep_alive: Mutex<Option<Box<dyn Any + Send>>>,
-    /// Where run folders go (default: the system temp folder).
+    /// Where run folders go (default: [`default_scratch`]; the app passes
+    /// an owner-only folder under its config root).
     pub scratch: Option<PathBuf>,
+}
+
+/// A per-user base for run folders when none is given (review #54): never
+/// the shared temp folder, whose parents another local user can fill with
+/// instruction files a CLI reads (`CLAUDE.md`, `GEMINI.md`). Unix:
+/// `$XDG_RUNTIME_DIR/dbreak-agent`, else `~/.cache/dbreak/agent`; Windows:
+/// the temp folder is already per user.
+pub fn default_scratch() -> PathBuf {
+    #[cfg(unix)]
+    {
+        if let Some(run) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+            return PathBuf::from(run).join("dbreak-agent");
+        }
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home)
+                .join(".cache")
+                .join("dbreak")
+                .join("agent");
+        }
+    }
+    std::env::temp_dir().join("dbreak-agent")
+}
+
+/// Create `base` (owner-only on Unix) and check it is a real folder this
+/// user owns, not a link or someone else's folder.
+fn private_base(base: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(base)?;
+    let meta = std::fs::symlink_metadata(base)?;
+    if !meta.is_dir() {
+        return Err(std::io::Error::other(format!(
+            "{} is not a folder",
+            base.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let me = std::fs::symlink_metadata(std::env::var_os("HOME").unwrap_or_default())
+            .map(|m| m.uid())
+            .ok();
+        if me.is_some_and(|uid| uid != meta.uid()) {
+            return Err(std::io::Error::other(format!(
+                "{} belongs to another user",
+                base.display()
+            )));
+        }
+        if meta.permissions().mode() & 0o077 != 0 {
+            std::fs::set_permissions(base, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
 }
 
 impl AgentCli {
@@ -548,7 +607,7 @@ impl AgentCli {
     /// A fresh, private run folder.
     fn run_dir(&self) -> AiResult<RunDir> {
         static N: AtomicU64 = AtomicU64::new(0);
-        let base = self.scratch.clone().unwrap_or_else(std::env::temp_dir);
+        let base = self.scratch.clone().unwrap_or_else(default_scratch);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -558,13 +617,14 @@ impl AgentCli {
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
+        private_base(&base).map_err(|e| format!("agent CLI: scratch folder: {e}"))?;
         let mut b = std::fs::DirBuilder::new();
-        b.recursive(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
             b.mode(0o700);
         }
+        // Not recursive: a fresh folder, never one that is already there.
         b.create(&dir)
             .map_err(|e| format!("agent CLI: scratch folder: {e}"))?;
         Ok(RunDir(dir))
