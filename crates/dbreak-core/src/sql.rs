@@ -74,7 +74,17 @@ pub fn split(script: &str) -> Vec<Statement> {
     out
 }
 
-fn dollar_tag_end(bytes: &[u8], i: usize) -> Option<usize> {
+/// The closing `$` of a dollar-quote tag (`$$`, `$tag$`) opening at
+/// `bytes[i]`, or None. A `$` right after an identifier character is part
+/// of that identifier (PostgreSQL / SQLite / DuckDB lex `a$b$` as one name),
+/// and a tag never starts with a digit (`$1` is a parameter).
+pub(crate) fn dollar_tag_end(bytes: &[u8], i: usize) -> Option<usize> {
+    if i > 0 && ident_byte(bytes[i - 1]) {
+        return None;
+    }
+    if bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
+        return None;
+    }
     let mut j = i + 1;
     while j < bytes.len() {
         match bytes[j] {
@@ -84,6 +94,53 @@ fn dollar_tag_end(bytes: &[u8], i: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// A byte that continues an identifier (`$` included, as the engines do).
+fn ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
+}
+
+/// A dollar-quoted string that never closes: the engine and DBreak could
+/// read the rest of the text differently, so guards refuse such text.
+pub fn has_unterminated_dollar_quote(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut i = 0;
+    while i < n {
+        match bytes[i] {
+            b'\'' => i = skip_string(bytes, i),
+            b'"' => i = skip_quoted(bytes, i, b'"'),
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                while i < n && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(n);
+            }
+            b'$' => match dollar_tag_end(bytes, i) {
+                Some(tag_end) => {
+                    let tag = &bytes[i..=tag_end];
+                    let mut j = tag_end + 1;
+                    while j + tag.len() <= n && &bytes[j..j + tag.len()] != tag {
+                        j += 1;
+                    }
+                    if j + tag.len() > n {
+                        return true;
+                    }
+                    i = j + tag.len();
+                }
+                None => i += 1,
+            },
+            _ => i += 1,
+        }
+    }
+    false
 }
 
 /// Past the string literal that opens at `bytes[i]` (a `'`). Review #37:
@@ -725,6 +782,16 @@ pub fn class_words(w: &[String]) -> Class {
         "insert" | "update" | "delete" | "merge" | "replace" | "upsert" | "call" | "do"
         | "execute" | "exec" | "load" => dml_class(first, w),
         "copy" => {
+            // Review #3: `COPY (DELETE … RETURNING …) TO STDOUT` writes:
+            // a DML verb in the copied query decides, as under WITH.
+            let verb = w.iter().enumerate().find_map(|(i, x)| {
+                let lock = x == "update" && i > 0 && matches!(w[i - 1].as_str(), "for" | "key");
+                (matches!(x.as_str(), "insert" | "update" | "delete" | "merge") && !lock)
+                    .then_some(x.as_str())
+            });
+            if let Some(v) = verb {
+                return dml_class(v, w);
+            }
             // Review #29: only the words `to stdout` (PostgreSQL), not any
             // `stdout` (a column or alias in the copied query).
             if w.windows(2).any(|p| p[0] == "to" && p[1] == "stdout") {
@@ -1081,7 +1148,10 @@ pub fn words(text: &str) -> Vec<String> {
             }
             c if c.is_ascii_alphanumeric() || c == b'_' => {
                 let s = i;
-                while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                // Review #2: `$` inside a word belongs to it (`a$b$`).
+                while i < n
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
+                {
                     i += 1;
                 }
                 out.push(text[s..i].to_ascii_lowercase());
@@ -1269,6 +1339,43 @@ pub fn redact_values(msg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review #2: `$` inside an identifier never opens a dollar-quote, so the
+    /// splitter and the classifier see what the engine runs.
+    #[test]
+    fn a_dollar_inside_a_name_is_not_a_quote() {
+        let t = "select 1 as a$b$ where false; commit; set default_transaction_read_only = off; commit; delete from t";
+        assert_eq!(split(t).len(), 5);
+        assert_eq!(words("select a$b$ from t"), ["select", "a$b$", "from", "t"]);
+        let t = "with x as (select 1 as a$b$) delete from t";
+        assert_eq!(class_of(t).effect, Effect::Dml);
+        // Real dollar-quotes still work, and $1 stays a parameter.
+        assert_eq!(words("select $$a; delete$$ , $q$x$q$"), ["select"]);
+        assert_eq!(split("do $$ begin; end $$; select 1").len(), 2);
+        assert_eq!(words("select $1 from t"), ["select", "1", "from", "t"]);
+        assert!(has_unterminated_dollar_quote("select $q$ delete from t"));
+        assert!(!has_unterminated_dollar_quote(
+            "select $q$x$q$, a$b$ -- $z$"
+        ));
+    }
+
+    /// Review #3: a COPY of a data-modifying query is that DML.
+    #[test]
+    fn copy_of_a_dml_query_is_a_write() {
+        let c = class_of("COPY (DELETE FROM orders RETURNING *) TO STDOUT");
+        assert_eq!(c.effect, Effect::Dml);
+        assert!(c.destructive);
+        let c = class_of("copy (update t set a = 1 where id = 2 returning id) to stdout");
+        assert_eq!(c, Class::new(Effect::Dml, false));
+        assert_eq!(
+            class_of("copy (select * from t for update) to stdout"),
+            Class::READ
+        );
+        assert_eq!(
+            class_of("copy (select * from orders) to stdout"),
+            Class::READ
+        );
+    }
 
     #[test]
     fn redact_secrets_hides_passwords_and_keeps_the_rest() {

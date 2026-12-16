@@ -359,11 +359,17 @@ pub fn check_read_only(d: &dyn Dialect, sql: &str) -> McpResult<String> {
             "refused: a quoted file path in FROM reads a file; DBreak MCP only reads tables".into(),
         );
     }
-    if st.contains("/*!") {
+    // Review #6 / #66: MariaDB runs `/*M! … */` the same way.
+    if dbreak_core::dialect::mysql::has_exec_comment(&st) {
         return Err(
-            "refused: `/*! … */` comments are executed by MySQL; DBreak MCP does not run them"
+            "refused: `/*! … */` / `/*M! … */` comments are executed by MySQL / MariaDB; DBreak MCP does not run them"
                 .into(),
         );
+    }
+    // Review #2: a dollar-quote that never closes could hide the rest of
+    // the text from the checks above.
+    if crate::sql::has_unterminated_dollar_quote(&st) {
+        return Err("refused: an unterminated dollar-quoted string".into());
     }
     if !d.is_read(&st) {
         return Err("refused: not a read-only statement".into());
@@ -883,7 +889,8 @@ fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<T
             let store = db
                 .proposals()
                 .ok_or("this server has no proposal inbox: run DBreak and turn on Settings → MCP → HTTP server")?;
-            let classified = super::proposals::classify(info.mode, &statements)?;
+            let d = db.dialect(source)?;
+            let classified = super::proposals::classify(d, info.mode, &statements)?;
             let p = store.submit(&info.name, classified, reason, "mcp")?;
             let (ddl, dml) = (
                 p.count(super::proposals::StmtKind::Ddl),
@@ -1034,7 +1041,7 @@ mod tests {
             // Like the backend: names match ignoring ASCII case.
             if matches!(
                 source.to_ascii_lowercase().as_str(),
-                "shop" | "prod" | "secret"
+                "shop" | "prod" | "secret" | "dev"
             ) {
                 Ok(crate::driver::dialect(crate::workspace::Kind::Postgres))
             } else {
@@ -1282,6 +1289,13 @@ mod tests {
             "select \"set_config\"('default_transaction_read_only', 'off', false)",
             "select pg_catalog.SET_CONFIG('transaction_read_only', 'off', true)",
             "select 1 /*!50000 into outfile '/tmp/x' */",
+            // Review #6 / #66: MariaDB executable comments.
+            "select 1 /*M!100000 into outfile '/tmp/x' */",
+            "select 1 /*m! into dumpfile '/tmp/x' */",
+            // Review #2: `$` inside a name, an unterminated dollar-quote.
+            "select 1 as a$b$ where false; commit; set default_transaction_read_only = off; commit; delete from t",
+            "with x as (select 1 as a$b$) delete from t",
+            "select $q$ ; delete from t",
             // Review #6: file readers.
             "select * from read_text('/home/u/.ssh/id_rsa')",
             "select load_file('/etc/passwd')",

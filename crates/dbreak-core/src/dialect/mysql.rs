@@ -236,17 +236,40 @@ impl Mysql {
     }
 }
 
-/// Other readings of `sql` as MySQL runs it: with `/*!NNNNN` / `*/` markers
-/// removed (the comment body is code), and with backslash escapes inside
-/// strings removed (`'\''` is one string to MySQL).
+/// Where the next executable comment opens in `s` and how long its marker
+/// is: MySQL `/*!`, MariaDB `/*M!` (review #6).
+fn exec_comment(s: &str) -> Option<(usize, usize)> {
+    let mut from = 0;
+    while let Some(k) = s[from..].find("/*") {
+        let at = from + k;
+        let rest = &s[at + 2..];
+        if rest.starts_with('!') {
+            return Some((at, 3));
+        }
+        if rest.starts_with("M!") || rest.starts_with("m!") {
+            return Some((at, 4));
+        }
+        from = at + 2;
+    }
+    None
+}
+
+/// Does `sql` hold a MySQL / MariaDB executable comment (`/*!`, `/*M!`)?
+pub fn has_exec_comment(sql: &str) -> bool {
+    exec_comment(sql).is_some()
+}
+
+/// Other readings of `sql` as MySQL runs it: with `/*!NNNNN` (MariaDB also
+/// `/*M!NNNNNN`) / `*/` markers removed (the comment body is code), and with
+/// backslash escapes inside strings removed (`'\''` is one string to MySQL).
 fn mysql_readings(sql: &str) -> Vec<String> {
     let mut out = Vec::new();
-    if sql.contains("/*!") {
+    if has_exec_comment(sql) {
         let mut t = String::with_capacity(sql.len());
         let mut rest = sql;
-        while let Some(i) = rest.find("/*!") {
+        while let Some((i, len)) = exec_comment(rest) {
             t.push_str(&rest[..i]);
-            let after = rest[i + 3..].trim_start_matches(|c: char| c.is_ascii_digit());
+            let after = rest[i + len..].trim_start_matches(|c: char| c.is_ascii_digit());
             match after.find("*/") {
                 Some(j) => {
                     t.push(' ');
@@ -446,6 +469,9 @@ mod tests {
             ("set session transaction read write", Effect::Dml),
             ("select 'it\\'s fine' from t", Effect::Read),
             ("select 1 /* plain comment */", Effect::Read),
+            // Review #6: MariaDB runs `/*M! … */` too.
+            ("select 1 /*M!100000 into outfile '/tmp/x' */", Effect::Dml),
+            ("/*M! drop table orders */", Effect::Ddl),
         ] {
             assert_eq!(d.class_of(q).effect, want, "{q}");
         }

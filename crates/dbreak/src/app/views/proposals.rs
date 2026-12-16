@@ -509,7 +509,11 @@ impl DBreakApp {
             return;
         }
         // The access mode may have changed since the proposal came in.
-        if let Err(e) = crate::mcp::proposals::classify(src.effective_access(), &statements) {
+        if let Err(e) = crate::mcp::proposals::classify(
+            db::dialect(src.ds.kind),
+            src.effective_access(),
+            &statements,
+        ) {
             let msg = format!("Refused: {e}");
             self.log(msg.clone(), true);
             self.proposals

@@ -316,13 +316,10 @@ pub fn tokenize(text: &str, flavor: Flavor) -> Vec<Token> {
     out
 }
 
-/// End index (the closing `$`) of a `$tag$` opener at `i`.
+/// End index (the closing `$`) of a `$tag$` opener at `i` (the rule of
+/// [`crate::sql`]: never right after an identifier character).
 fn dollar_tag_end(b: &[u8], i: usize) -> Option<usize> {
-    let mut j = i + 1;
-    while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
-        j += 1;
-    }
-    (j < b.len() && b[j] == b'$' && !b.get(i + 1).is_some_and(|d| d.is_ascii_digit())).then_some(j)
+    crate::sql::dollar_tag_end(b, i)
 }
 
 /// Words cased as keywords (only when not qualified with a `.`).

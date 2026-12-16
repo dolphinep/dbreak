@@ -173,6 +173,68 @@ mod tests {
     use super::*;
     use crate::model::TypeKind;
 
+    /// S1: a corpus of statements that write, each in several disguises
+    /// (case, comments, a `$` inside names, CTE / COPY wrappers): no dialect
+    /// may call any of them a plain read.
+    #[test]
+    fn writes_never_classify_as_reads_in_any_dialect() {
+        use crate::sql::Effect;
+        let writes = [
+            "delete from t",
+            "update t set a = 1 where id = 2",
+            "insert into t values (1)",
+            "drop table t",
+            "truncate t",
+            "alter table t add column c int",
+            "create table t (a int)",
+            "merge into t using s on t.id = s.id when matched then delete",
+            "select * into t2 from t",
+        ];
+        let disguises: [fn(&str) -> String; 7] = [
+            |w| w.to_owned(),
+            |w| w.to_uppercase(),
+            |w| format!("/* select */ {w}"),
+            |w| format!("-- select\n{w}"),
+            |w| format!("with a$b$ as (select 1) {w}"),
+            |w| format!("with x as (select 1 as a$q$) {w}"),
+            |w| format!("  \n\t{w}  "),
+        ];
+        for engine in [
+            Engine::Postgres,
+            Engine::Sqlite,
+            Engine::Mysql,
+            Engine::Duckdb,
+        ] {
+            let d = dialect(engine);
+            for w in writes {
+                // MySQL: `SELECT … INTO name` fills variables, no table.
+                if engine == Engine::Mysql && w.starts_with("select") {
+                    continue;
+                }
+                // A CTE only stands before DML (engines reject `WITH … DROP`).
+                let dml = ["delete", "update", "insert", "merge"]
+                    .iter()
+                    .any(|v| w.starts_with(v));
+                for (k, f) in disguises.iter().enumerate() {
+                    if matches!(k, 4 | 5) && !dml {
+                        continue;
+                    }
+                    let q = f(w);
+                    let c = d.class_of(&q);
+                    assert_ne!(c.effect, Effect::Read, "{engine:?}: {q:?} read as a read");
+                    assert_ne!(c.effect, Effect::Lock, "{engine:?}: {q:?} read as a lock");
+                }
+            }
+        }
+        let pg = dialect(Engine::Postgres);
+        for q in [
+            "copy (delete from t returning *) to stdout",
+            "COPY (WITH x AS (SELECT 1) UPDATE t SET a = 1 RETURNING a) TO STDOUT",
+        ] {
+            assert_eq!(pg.class_of(q).effect, Effect::Dml, "{q}");
+        }
+    }
+
     #[test]
     fn postgres_dialect() {
         let d = dialect(Engine::Postgres);

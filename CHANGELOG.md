@@ -9,6 +9,12 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### Security
+- S1: the SQL statement classifier (prod guard, read-only sources, MCP
+  read-only checks, proposals) was hardened and now uses each source's own
+  dialect everywhere; a corpus test checks that writes never classify as
+  reads in any dialect. Details follow once the whole audit round is fixed.
+
 ### Fixed
 - Secrets: the query history file kept statements such as
   `ALTER USER … PASSWORD '…'` with the password in plain text. Passwords in

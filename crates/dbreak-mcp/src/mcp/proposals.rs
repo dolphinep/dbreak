@@ -116,7 +116,11 @@ impl Proposal {
 
 /// Check and classify `statements` for a source in `access` mode. Nothing
 /// is ever executed here. Errors are what the caller sees.
-pub fn classify(access: AccessMode, statements: &[String]) -> McpResult<Vec<ProposedStatement>> {
+pub fn classify(
+    d: &dyn crate::driver::Dialect,
+    access: AccessMode,
+    statements: &[String],
+) -> McpResult<Vec<ProposedStatement>> {
     if access == AccessMode::ReadOnly {
         return Err(
             "refused: this data source is read-only in DBreak; proposals need read-write or full access (the user changes that in the source settings)"
@@ -129,7 +133,8 @@ pub fn classify(access: AccessMode, statements: &[String]) -> McpResult<Vec<Prop
             if sql::words(&st.text).is_empty() {
                 continue;
             }
-            let c = sql::class_of(&st.text);
+            // Review #39: the source's own classifier, as in its consoles.
+            let c = d.class_of(&st.text);
             let kind = match c.effect {
                 Effect::Read | Effect::Lock => {
                     return Err(format!(
@@ -499,6 +504,29 @@ impl ProposalStore {
 mod tests {
     use super::*;
 
+    fn pg() -> &'static dyn crate::driver::Dialect {
+        crate::driver::dialect(crate::workspace::Kind::Postgres)
+    }
+
+    /// Review #39: the source's dialect decides (DuckDB `LOAD` is DDL, a
+    /// MySQL / MariaDB executable comment is read as code).
+    #[test]
+    fn the_source_dialect_classifies() {
+        let duck = crate::driver::dialect(crate::workspace::Kind::Duckdb);
+        let e = classify(duck, AccessMode::ReadWrite, &stmts(&["load httpfs"]))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("DDL"), "{e}");
+        let my = crate::driver::dialect(crate::workspace::Kind::Mysql);
+        let hidden = "/*M!100000 drop table t; */ update t set a = 1 where id = 1";
+        let e = classify(my, AccessMode::ReadWrite, &stmts(&[hidden]))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("DDL"), "{e}");
+        // The generic reading alone would have let it through as DML.
+        assert!(classify(pg(), AccessMode::ReadWrite, &stmts(&[hidden])).is_ok());
+    }
+
     fn stmts(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| (*s).to_owned()).collect()
     }
@@ -506,6 +534,7 @@ mod tests {
     #[test]
     fn read_only_sources_refuse_at_submit() {
         let e = classify(
+            pg(),
             AccessMode::ReadOnly,
             &stmts(&["update t set a = 1 where id = 2"]),
         )
@@ -517,6 +546,7 @@ mod tests {
     #[test]
     fn ddl_and_dml_are_routed_and_reads_refused() {
         let v = classify(
+            pg(),
             AccessMode::Full,
             &stmts(&[
                 "create index orders_status_idx on shop.orders (status);",
@@ -531,29 +561,44 @@ mod tests {
             "update shop.orders set status = 'paid' where id = 7"
         );
         assert!(
-            classify(AccessMode::Full, &stmts(&["select 1"]))
+            classify(pg(), AccessMode::Full, &stmts(&["select 1"]))
                 .unwrap_err()
                 .to_string()
                 .contains("run_query")
         );
-        assert!(classify(AccessMode::Full, &stmts(&["select * from t for update"])).is_err());
-        assert!(classify(AccessMode::Full, &stmts(&["  ;  "])).is_err());
+        assert!(
+            classify(
+                pg(),
+                AccessMode::Full,
+                &stmts(&["select * from t for update"])
+            )
+            .is_err()
+        );
+        assert!(classify(pg(), AccessMode::Full, &stmts(&["  ;  "])).is_err());
         // Read-write takes DML, refuses DDL.
-        assert!(classify(AccessMode::ReadWrite, &stmts(&["insert into t values (1)"])).is_ok());
-        let e = classify(AccessMode::ReadWrite, &stmts(&["drop table t"]))
+        assert!(
+            classify(
+                pg(),
+                AccessMode::ReadWrite,
+                &stmts(&["insert into t values (1)"])
+            )
+            .is_ok()
+        );
+        let e = classify(pg(), AccessMode::ReadWrite, &stmts(&["drop table t"]))
             .unwrap_err()
             .to_string();
         assert!(e.contains("DDL"), "{e}");
         let many: Vec<String> = (0..=MAX_STATEMENTS)
             .map(|i| format!("delete from t where id = {i}"))
             .collect();
-        assert!(classify(AccessMode::Full, &many).is_err());
+        assert!(classify(pg(), AccessMode::Full, &many).is_err());
     }
 
     #[test]
     fn status_transitions() {
         let s = ProposalStore::memory();
         let st = classify(
+            pg(),
             AccessMode::Full,
             &stmts(&[
                 "update t set a = 1 where id = 1",
@@ -578,7 +623,12 @@ mod tests {
         let q = s
             .submit(
                 "shop",
-                classify(AccessMode::Full, &stmts(&["delete from t where id = 3"])).unwrap(),
+                classify(
+                    pg(),
+                    AccessMode::Full,
+                    &stmts(&["delete from t where id = 3"]),
+                )
+                .unwrap(),
                 "",
                 "assistant",
             )
@@ -697,7 +747,12 @@ mod tests {
         server
             .submit(
                 "shop",
-                classify(AccessMode::Full, &stmts(&["delete from t where id = 3"])).unwrap(),
+                classify(
+                    pg(),
+                    AccessMode::Full,
+                    &stmts(&["delete from t where id = 3"]),
+                )
+                .unwrap(),
                 "",
                 "mcp",
             )
@@ -723,7 +778,12 @@ mod tests {
         let p = server
             .submit(
                 "shop",
-                classify(AccessMode::Full, &stmts(&["delete from t where id = 3"])).unwrap(),
+                classify(
+                    pg(),
+                    AccessMode::Full,
+                    &stmts(&["delete from t where id = 3"]),
+                )
+                .unwrap(),
                 "cleanup",
                 "mcp",
             )

@@ -1689,7 +1689,12 @@ impl DBreakApp {
                     "update shop.orders set status = 'cancelled' where status = 'new' and placed_at < now() - interval '30 days'"
                         .to_owned(),
                 ];
-                let r = crate::mcp::proposals::classify(src.ds.access(), &stmts).and_then(|st| {
+                let r = crate::mcp::proposals::classify(
+                    db::dialect(src.ds.kind),
+                    src.ds.access(),
+                    &stmts,
+                )
+                .and_then(|st| {
                     self.proposals.submit(
                         &src.ds.name,
                         st,

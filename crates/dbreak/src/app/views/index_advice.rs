@@ -300,10 +300,11 @@ impl DBreakApp {
                 };
                 let ds = &self.sources[si].ds;
                 let stmts = vec![s.create_sql.clone()];
-                let r = crate::mcp::proposals::classify(ds.access(), &stmts).and_then(|st| {
-                    self.proposals
-                        .submit(&ds.name, st, &s.why, "assistant (index advice)")
-                });
+                let r = crate::mcp::proposals::classify(db::dialect(ds.kind), ds.access(), &stmts)
+                    .and_then(|st| {
+                        self.proposals
+                            .submit(&ds.name, st, &s.why, "assistant (index advice)")
+                    });
                 match r {
                     Ok(_) => {
                         if let Some(a) = self.index_advice.as_mut()

@@ -1418,6 +1418,20 @@ impl DBreakApp {
             return None;
         }
         let d = db::dialect(s.ds.kind);
+        // Review #2: an unterminated dollar-quote hides the rest of the text
+        // from the classifier; a guarded source refuses it.
+        if let Some(st) = statements
+            .iter()
+            .find(|st| sql::has_unterminated_dollar_quote(&st.text))
+        {
+            let head: String = st.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            return Some(format!(
+                "Refused: {} is {}: an unterminated dollar-quoted string ($…$) in: {}",
+                s.ds.name,
+                mode.label(),
+                dbreak_core::text::clip(&head, 60)
+            ));
+        }
         // X9: refused = not allowed by the source's access mode.
         let refused: Vec<(&sql::Statement, sql::Class)> = statements
             .iter()
