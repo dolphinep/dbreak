@@ -2,6 +2,10 @@
 
 # DBreak
 
+**An open-source database IDE with an MCP server you can trust with real databases.**
+Agents read what you allow and only propose changes. You click Apply
+([MCP](docs/MCP.md), [safety](docs/SAFETY.md)). No telemetry ([SECURITY.md](SECURITY.md)).
+
 A database IDE written in Rust (eframe / egui), built as a learning project
 for the breakfastz channel: an independent reimplementation of how DataGrip
 behaves. In the first episode (R0) we decompiled DataGrip's database plugin

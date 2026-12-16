@@ -9,7 +9,11 @@
 #      xcrun notarytool submit --wait, xcrun stapler staple; certificate and
 #      app-specific password in GitHub Secrets;
 #   3. switch the trigger to tags `v*` and attach the files to a GitHub
-#      release.
+#      release;
+#   4. macOS universal (decision D7): build both targets and `lipo` them
+#      before bundling.
+# Asset names are fixed, without a version (decision D15): the landing page
+# (site/) links to releases/latest/download/<name>, so never rename them.
 # Until then unsigned macOS builds need `xattr -d com.apple.quarantine`.
 name: Release (draft)
 
@@ -52,10 +56,44 @@ jobs:
       - name: bundle
         working-directory: crates/dbreak
         run: cargo packager --release
+      # Fixed public names (D15); site/README.md lists the same ones.
+      - name: fixed asset names
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/assets
+          shopt -s nullglob
+          pick() { local f=("$@"); [ ${#f[@]} -ge 1 ] || { echo "missing: $*" >&2; exit 1; }; echo "${f[0]}"; }
+          case "${{ runner.os }}" in
+            macOS)   cp "$(pick target/release/packager/*.dmg)" target/assets/DBreak-macos-universal.dmg ;;
+            Linux)   cp "$(pick target/release/packager/*.AppImage)" target/assets/DBreak-linux-x86_64.AppImage
+                     tar -C target/dist -czf target/assets/DBreak-linux-x86_64.tar.gz "$(basename "$(pick target/dist/dbreak-*)")" ;;
+            Windows) (cd target/dist && 7z a ../assets/DBreak-windows-x64.zip "$(basename "$(pick dbreak-*)")") ;;
+          esac
       - uses: actions/upload-artifact@v4
         with:
           name: dbreak-${{ matrix.os }}
           path: |
+            target/assets/*
             target/release/packager/*
             target/dist/dbreak-*
           if-no-files-found: warn
+
+  # One SHA256SUMS over every fixed-name asset, attached next to them.
+  sums:
+    needs: bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: SHA256SUMS
+        run: |
+          mkdir -p out
+          find artifacts -path '*/assets/*' -type f -exec cp {} out/ \; || true
+          find artifacts -name 'DBreak-*' -type f -exec cp {} out/ \;
+          cd out && sha256sum DBreak-* > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dbreak-release-assets
+          path: out/*

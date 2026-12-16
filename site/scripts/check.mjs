@@ -34,6 +34,10 @@ const readme = readFileSync("../README.md", "utf8").replace(/\s+/g, " ");
 const disclaimer = "DBreak is not affiliated with or endorsed by JetBrains. DataGrip is a trademark of JetBrains s.r.o. No JetBrains code, assets or text are included.";
 if (!readme.replace(/> /g, "").includes(disclaimer)) fail("JetBrains disclaimer drifted from README.md");
 if (!html.replace(/\s+/g, " ").includes(disclaimer)) fail("JetBrains disclaimer missing from the page");
+const pitch = "An open-source database IDE with an MCP server you can trust with real databases.";
+const sub = "Agents read what you allow and only propose changes. You click Apply";
+if (!readme.includes(pitch) || !readme.includes(sub)) fail("one-liner drifted from README.md");
+if (!html.includes(pitch) || !html.includes(sub)) fail("one-liner missing from the page");
 
 // CSP: allow exactly the inline JSON-LD block.
 const ld = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
