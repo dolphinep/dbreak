@@ -10,6 +10,11 @@ long write-up of each phase with screenshots is in the git history of
 ## [Unreleased]
 
 ### Fixed
+- Secrets: the query history file kept statements such as
+  `ALTER USER … PASSWORD '…'` with the password in plain text. Passwords in
+  statements (and in connection strings / URLs inside literals) are now
+  written as `'***'` (`sql::redact_secrets`), and `history.jsonl` is
+  owner-only (0600). See `docs/SECRETS.md`.
 - Settings: a `settings.json` written by a newer build (a font face, a
   placement or any value this build does not know) reset every setting,
   Appearance included, and the next save wrote the defaults over the file.

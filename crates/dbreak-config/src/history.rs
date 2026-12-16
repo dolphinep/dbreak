@@ -38,6 +38,7 @@ pub struct HistoryEntry {
 /// The last [`LIMIT`] entries of the file, numbered from 1; empty when the
 /// file is missing or unreadable. Lines that do not parse are skipped.
 pub fn load(path: &Path) -> Vec<HistoryEntry> {
+    make_private(path);
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
@@ -60,8 +61,15 @@ fn parse(text: &str) -> Vec<HistoryEntry> {
     h
 }
 
+/// One file line. Secrets in the statement (`PASSWORD '…'`, connection
+/// strings …) are hidden first: the file is never a place for a password
+/// (`dbreak_core::sql::redact_secrets`); the panel keeps the text as typed.
 fn line(e: &HistoryEntry) -> Option<String> {
-    serde_json::to_string(e)
+    let e = HistoryEntry {
+        sql: dbreak_core::sql::redact_secrets(&e.sql),
+        ..e.clone()
+    };
+    serde_json::to_string(&e)
         .log_warn("serialise a history entry")
         .map(|l| l + "\n")
 }
@@ -74,8 +82,7 @@ pub fn append(path: &Path, e: &HistoryEntry) {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).log_warn("create the history dir");
     }
-    let written = std::fs::OpenOptions::new()
-        .create(true)
+    let written = private_options()
         .append(true)
         .open(path)
         .and_then(|mut f| f.write_all(l.as_bytes()));
@@ -90,9 +97,39 @@ pub fn rewrite(path: &Path, h: &[HistoryEntry]) {
         std::fs::create_dir_all(dir).log_warn("create the history dir");
     }
     let body: String = h.iter().filter_map(line).collect();
-    if let Err(e) = std::fs::write(path, body) {
+    let written = private_options()
+        .truncate(true)
+        .write(true)
+        .open(path)
+        .and_then(|mut f| f.write_all(body.as_bytes()));
+    if let Err(e) = written {
         tracing::warn!("history not saved: {e}");
     }
+}
+
+/// Create-or-open with owner-only permissions (0600 on Unix), also for a
+/// file an older build created with the default mode.
+fn private_options() -> std::fs::OpenOptions {
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    o
+}
+
+/// Tighten an existing history file to 0600 (files from older builds).
+pub fn make_private(path: &Path) {
+    #[cfg(unix)]
+    if path.exists() {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .log_warn("make the history file private");
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 #[cfg(test)]
@@ -158,5 +195,26 @@ mod tests {
         let h = parse("{\"when\":\"w\",\"console\":\"c\",\"sql\":\"x\"}\nnot json\n");
         assert_eq!(h.len(), 1);
         assert_eq!(h[0].source, "");
+    }
+
+    /// Passwords never reach the file, and the file is owner-only.
+    #[test]
+    fn the_file_hides_secrets_and_is_private() {
+        let p = temp_file("secret");
+        let mut e = entry(1, Some(true));
+        e.sql = "alter user bob with password 'hunter2'".into();
+        append(&p, &e);
+        rewrite(&p, &[e.clone(), e.clone()]);
+        append(&p, &e);
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(!text.contains("hunter2"), "{text}");
+        assert_eq!(text.matches("password '***'").count(), 3);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 }

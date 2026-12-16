@@ -180,6 +180,17 @@ dropped); it is never written anywhere.
 * A test writes several passwords and then greps every file in the config
   folder for each of them (and for the master password).
 
+## Statements that carry a password
+
+The query history (`history.jsonl`) keeps what you ran, but never a password
+in it: before a line is written, a string literal after a password / secret
+keyword (`PASSWORD '…'`, `IDENTIFIED BY '…'`, `MASTER_PASSWORD = '…'`, DuckDB
+`SECRET '…'`) becomes `'***'`, and so do the password in a connection string
+(`password=…`, `pwd=…`) or URL (`user:…@`) inside any literal
+(`dbreak_core::sql::redact_secrets`). The History panel of the running app
+still shows the text as you typed it. The file is owner-only (0600 on Unix;
+older files are tightened when read).
+
 ## Compared with other tools
 
 How some database tools keep passwords, as their public documentation

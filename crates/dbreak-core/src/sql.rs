@@ -1092,6 +1092,137 @@ pub fn words(text: &str) -> Vec<String> {
     out
 }
 
+/// The statement with its secrets hidden, for text DBreak writes to disk
+/// (query history, the MCP audit log): a string literal that follows a
+/// password / secret keyword within a few words (`PASSWORD '…'`,
+/// `IDENTIFIED BY '…'`, `IDENTIFIED WITH plugin AS '…'`,
+/// `MASTER_PASSWORD = '…'`, DuckDB `SECRET '…'`) becomes `'***'`, and inside
+/// any other literal a connection string's `password=…` / `pwd=…` value and
+/// a URL's `user:…@` password are hidden. Over-hiding is fine; nothing else
+/// changes (comments, identifiers, other literals).
+pub fn redact_secrets(sql: &str) -> String {
+    let bytes = sql.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut recent: Vec<String> = Vec::new();
+    let mut last = 0;
+    let mut i = 0;
+    let keyword = |w: &str| {
+        w.ends_with("password")
+            || matches!(
+                w,
+                "identified" | "secret" | "passwd" | "pwd" | "password_secret"
+            )
+    };
+    while i < n {
+        match bytes[i] {
+            b'\'' => {
+                // To the closing quote; '' and \' do not close it (MySQL
+                // escapes with a backslash: hiding too much is fine).
+                let mut j = i + 1;
+                while j < n {
+                    match bytes[j] {
+                        b'\\' => j += 2,
+                        b'\'' if bytes.get(j + 1) == Some(&b'\'') => j += 2,
+                        b'\'' => break,
+                        _ => j += 1,
+                    }
+                }
+                let end = j.min(n);
+                let body = &sql[i + 1..end];
+                out.push_str(&sql[last..=i]);
+                if recent.iter().rev().take(4).any(|w| keyword(w)) {
+                    out.push_str("***");
+                } else {
+                    out.push_str(&redact_conn_secrets(body));
+                }
+                last = end;
+                i = end + 1;
+                recent.clear();
+            }
+            b'"' | b'`' => i = skip_quoted(bytes, i, bytes[i]),
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                while i < n && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(n);
+            }
+            c if c.is_ascii_alphanumeric() || c == b'_' => {
+                let s = i;
+                while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                recent.push(sql[s..i].to_ascii_lowercase());
+            }
+            b';' => {
+                recent.clear();
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&sql[last.min(n)..]);
+    out
+}
+
+/// Inside one literal: `password=…` / `pwd=…` (libpq / ODBC style, up to a
+/// space or `;`) and a URL's `scheme://user:…@` password become `***`.
+fn redact_conn_secrets(s: &str) -> String {
+    let lower = s.to_ascii_lowercase();
+    let mut hide: Vec<(usize, usize)> = Vec::new();
+    for key in ["password=", "pwd=", "passwd="] {
+        let mut from = 0;
+        while let Some(k) = lower[from..].find(key) {
+            let start = from + k + key.len();
+            let before = from + k;
+            let word_start = before == 0 || !lower.as_bytes()[before - 1].is_ascii_alphanumeric();
+            let end = lower[start..]
+                .find(|c: char| c.is_whitespace() || c == ';' || c == '&')
+                .map_or(lower.len(), |e| start + e);
+            if word_start && end > start {
+                hide.push((start, end));
+            }
+            from = end.max(start);
+        }
+    }
+    let mut from = 0;
+    while let Some(k) = lower[from..].find("://") {
+        let auth = from + k + 3;
+        let host_end = lower[auth..]
+            .find(|c: char| c == '/' || c.is_whitespace())
+            .map_or(lower.len(), |e| auth + e);
+        if let Some(at) = lower[auth..host_end].rfind('@')
+            && let Some(colon) = lower[auth..auth + at].find(':')
+            && colon + 1 < at
+        {
+            hide.push((auth + colon + 1, auth + at));
+        }
+        from = host_end.max(auth);
+    }
+    if hide.is_empty() {
+        return s.to_owned();
+    }
+    hide.sort_unstable();
+    let mut out = String::with_capacity(s.len());
+    let mut pos = 0;
+    for (a, b) in hide {
+        if a < pos {
+            continue;
+        }
+        out.push_str(&s[pos..a]);
+        out.push_str("***");
+        pos = b;
+    }
+    out.push_str(&s[pos..]);
+    out
+}
+
 /// A database error message with the values it quotes hidden: the text
 /// between `'…'` / `"…"` quotes and in `=(…)` (PostgreSQL's `Key (x)=(v)`)
 /// becomes `…`. For AI privacy `schema_only` (review #5): errors such as
@@ -1138,6 +1269,60 @@ pub fn redact_values(msg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redact_secrets_hides_passwords_and_keeps_the_rest() {
+        let cases = [
+            (
+                "alter user bob with password 'hunter2'",
+                "alter user bob with password '***'",
+            ),
+            (
+                "CREATE ROLE a LOGIN ENCRYPTED PASSWORD 'md5abc' VALID UNTIL '2027-01-01'",
+                "CREATE ROLE a LOGIN ENCRYPTED PASSWORD '***' VALID UNTIL '2027-01-01'",
+            ),
+            (
+                "create user 'u'@'%' identified by 'p@ss''word'",
+                "create user 'u'@'%' identified by '***'",
+            ),
+            (
+                "alter user u identified with caching_sha2_password by 's3cret'",
+                "alter user u identified with caching_sha2_password by '***'",
+            ),
+            (
+                "CHANGE REPLICATION SOURCE TO SOURCE_PASSWORD = 'x\\'y'",
+                "CHANGE REPLICATION SOURCE TO SOURCE_PASSWORD = '***'",
+            ),
+            (
+                "create secret s (type s3, key_id 'AKIA', secret 'abc')",
+                "create secret s (type s3, key_id 'AKIA', secret '***')",
+            ),
+            (
+                "select * from dblink('host=db user=me password=topsecret dbname=x', 'select 1')",
+                "select * from dblink('host=db user=me password=*** dbname=x', 'select 1')",
+            ),
+            (
+                "attach 'postgres://me:pw@db:5432/app' as pg",
+                "attach 'postgres://me:***@db:5432/app' as pg",
+            ),
+        ];
+        for (sql, want) in cases {
+            assert_eq!(redact_secrets(sql), want, "{sql}");
+        }
+        // Nothing secret: unchanged, Thai text and comments included.
+        for sql in [
+            "select 'ไข่ดาว', \"password\" from users where id = 1 -- password 'x'",
+            "select password_hash from users where name = 'bob'",
+            "",
+        ] {
+            assert_eq!(redact_secrets(sql), sql);
+        }
+        // An unterminated literal is hidden to the end.
+        assert_eq!(
+            redact_secrets("alter user a password 'abc"),
+            "alter user a password '***"
+        );
+    }
 
     #[test]
     fn reserved_words_list_is_sorted_and_found() {
