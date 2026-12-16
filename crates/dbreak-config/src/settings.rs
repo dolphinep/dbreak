@@ -115,12 +115,122 @@ impl Settings {
 }
 
 /// `settings.json` under `dir` as `T` (the app passes its own struct that
-/// flattens [`Settings`]); missing or unreadable = `T::default()`.
-pub fn load<T: DeserializeOwned + Default>(dir: &Path) -> T {
-    std::fs::read_to_string(dir.join(SETTINGS_FILE))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+/// flattens [`Settings`]); missing or not JSON = `T::default()`. A value
+/// this build cannot read (written by a newer build: a font, theme mode …
+/// it does not know) falls back to its default alone; every other setting
+/// is kept (see [`lenient`]).
+pub fn load<T: Serialize + DeserializeOwned + Default>(dir: &Path) -> T {
+    let Ok(text) = std::fs::read_to_string(dir.join(SETTINGS_FILE)) else {
+        return T::default();
+    };
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(v) => lenient(v),
+        Err(e) => {
+            tracing::warn!("{SETTINGS_FILE} is not JSON ({e}); using the defaults");
+            T::default()
+        }
+    }
+}
+
+/// `v` as `T`, keeping what can be read: on a failure, start from
+/// `T::default()` and lay the keys of `v` over it one by one (objects key by
+/// key, two levels down); a key that does not fit keeps its default and is
+/// logged. A newer build's file read by an older build so loses only the
+/// values the older build cannot know.
+pub fn lenient<T: Serialize + DeserializeOwned + Default>(v: serde_json::Value) -> T {
+    use serde_json::Value;
+    if let Ok(t) = serde_json::from_value::<T>(v.clone()) {
+        return t;
+    }
+    let Ok(mut base) = serde_json::to_value(T::default()) else {
+        return T::default();
+    };
+    let fits = |doc: &Value| serde_json::from_value::<T>(doc.clone()).is_ok();
+    if !fits(&base) || !v.is_object() {
+        return T::default();
+    }
+    let mut dropped = Vec::new();
+    overlay(&mut base, &v, &[], 2, &fits, &mut dropped);
+    if !dropped.is_empty() {
+        tracing::warn!(
+            "{SETTINGS_FILE}: not understood by this build, defaults used for {}",
+            dropped.join(", ")
+        );
+    }
+    serde_json::from_value(base).unwrap_or_default()
+}
+
+/// Lay each key of `src` into the object at `path` in `doc` when the whole
+/// document still reads (`fits`); an object that does not fit as a whole is
+/// laid key by key (`depth` levels).
+fn overlay(
+    doc: &mut serde_json::Value,
+    src: &serde_json::Value,
+    path: &[String],
+    depth: usize,
+    fits: &dyn Fn(&serde_json::Value) -> bool,
+    dropped: &mut Vec<String>,
+) {
+    use serde_json::Value;
+    let Value::Object(keys) = src else {
+        return;
+    };
+    for (k, val) in keys {
+        let mut at: Vec<String> = path.to_vec();
+        at.push(k.clone());
+        let old = get_at(doc, &at).cloned();
+        set_at(doc, &at, val.clone());
+        if fits(doc) {
+            continue;
+        }
+        match old {
+            Some(prev) => set_at(doc, &at, prev),
+            None => remove_at(doc, &at),
+        }
+        let into = matches!(get_at(doc, &at), Some(Value::Object(_)) | None);
+        if depth > 0 && val.is_object() && into {
+            if get_at(doc, &at).is_none() {
+                set_at(doc, &at, Value::Object(Default::default()));
+                if !fits(doc) {
+                    remove_at(doc, &at);
+                    dropped.push(at.join("."));
+                    continue;
+                }
+            }
+            overlay(doc, val, &at, depth - 1, fits, dropped);
+        } else {
+            dropped.push(at.join("."));
+        }
+    }
+}
+
+fn get_at<'a>(doc: &'a serde_json::Value, path: &[String]) -> Option<&'a serde_json::Value> {
+    path.iter().try_fold(doc, |d, k| d.get(k))
+}
+
+fn set_at(doc: &mut serde_json::Value, path: &[String], val: serde_json::Value) {
+    let Some((last, parents)) = path.split_last() else {
+        return;
+    };
+    if let Some(o) = get_at_mut(doc, parents).and_then(|d| d.as_object_mut()) {
+        o.insert(last.clone(), val);
+    }
+}
+
+fn remove_at(doc: &mut serde_json::Value, path: &[String]) {
+    let Some((last, parents)) = path.split_last() else {
+        return;
+    };
+    if let Some(o) = get_at_mut(doc, parents).and_then(|d| d.as_object_mut()) {
+        o.remove(last);
+    }
+}
+
+fn get_at_mut<'a>(
+    doc: &'a mut serde_json::Value,
+    path: &[String],
+) -> Option<&'a mut serde_json::Value> {
+    path.iter().try_fold(doc, |d, k| d.get_mut(k))
 }
 
 /// Write `settings` as pretty JSON to `settings.json` under `dir` (creating
@@ -310,5 +420,31 @@ mod tests {
         assert_eq!(Settings::load(&dir), s);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(Settings::load(&dir).ssh.use_control_master);
+    }
+
+    /// A file from a newer build: values this build cannot read keep their
+    /// defaults, everything else (siblings in the same object too) is kept.
+    #[test]
+    fn values_this_build_cannot_read_fall_back_one_by_one() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"theme":"nord","side":"Queries","results_placement":"floating",
+                "code_pane_w":320.0,
+                "connections":{"idle_close_min":"soon","later":1},
+                "ssh":{"use_control_master":false}}"#,
+        )
+        .unwrap();
+        let s: Settings = lenient(v);
+        assert_eq!(s.theme, "nord");
+        assert_eq!(s.side, Some(SideView::Queries));
+        assert_eq!(s.results_placement, ResultsPlacement::Bottom);
+        assert_eq!(s.code_pane_w, 320.0);
+        assert_eq!(
+            s.connections.idle_close_min,
+            ConnectionSettings::default().idle_close_min
+        );
+        assert!(!s.ssh.use_control_master);
+        // Not an object at all: the defaults.
+        let s: Settings = lenient(serde_json::json!([1, 2]));
+        assert_eq!(s, Settings::default());
     }
 }

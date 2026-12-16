@@ -2834,6 +2834,29 @@ impl TabViewer for Viewer<'_> {
 mod tests {
     use super::*;
 
+    /// A settings.json from a newer build with a font face this build does
+    /// not know: only that face falls back, the rest of Appearance (and the
+    /// theme) is kept.
+    #[test]
+    fn an_unknown_font_face_keeps_the_rest_of_appearance() {
+        let dir = std::env::temp_dir().join(format!("dbreak-face-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"theme":"nord","appearance":{"density":"compact","ui_face":"fancy-new",
+                "mono_face":"jetbrains-mono","ui_font":15.0}}"#,
+        )
+        .unwrap();
+        let s = load_settings(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(s.base.theme, "nord");
+        let a = s.appearance;
+        assert_eq!(a.ui_face, crate::ui::fonts::UiFace::default());
+        assert_eq!(a.mono_face, crate::ui::fonts::MonoFace::JetbrainsMono);
+        assert_eq!(a.density, tokens::Density::Compact);
+        assert_eq!(a.ui_font, 15.0);
+    }
+
     /// A console result with columns a, b and some egui input state.
     fn result_with_state(ctx: &egui::Context, uid: u64) -> (ResultTab, egui::Id) {
         use egui::text_edit::TextEditState;

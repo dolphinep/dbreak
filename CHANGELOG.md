@@ -10,6 +10,20 @@ long write-up of each phase with screenshots is in the git history of
 ## [Unreleased]
 
 ### Fixed
+- Settings: a `settings.json` written by a newer build (a font face, a
+  placement or any value this build does not know) reset every setting,
+  Appearance included, and the next save wrote the defaults over the file.
+  Now only the values that cannot be read fall back to their defaults
+  (key by key, two levels into objects such as `appearance`); the rest is
+  kept and the dropped keys are logged.
+- Tabs: Rename / Save as with a name that is taken (another open console
+  or an existing `queries/<name>.sql`) closed the popup and lost what was
+  typed. The popup now stays open with the typed name and the reason under
+  the field.
+- Live tests: the PostgreSQL / MySQL reconnect tests follow the stricter X15
+  retry rule (a statement calling a function outside the retry-safe list is
+  not run again; the worker reconnects at once and the next statement uses
+  the new session).
 - Memory: a day-long session with canvas zooming grew to 2.5 GB. egui's
   font atlas was allowed to reach the GPU's 16384² texture limit (1 GB on
   the heap and again on the GPU) before resetting. DBreak now caps the
