@@ -14,6 +14,11 @@ long write-up of each phase with screenshots is in the git history of
   read-only checks, proposals) was hardened and now uses each source's own
   dialect everywhere; a corpus test checks that writes never classify as
   reads in any dialect. Details follow once the whole audit round is fixed.
+- S2: the MCP / AI boundary was tightened: more checks before a read-only
+  query runs, AI privacy applied on every path that sends database text to a
+  model (plans, errors, proposals, Ask about this result), the HTTP MCP
+  server checks `Host` / `Origin` itself, and limits on tool calls per reply
+  and on proposal size / pending count.
 
 ### Fixed
 - Secrets: the query history file kept statements such as

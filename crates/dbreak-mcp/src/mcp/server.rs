@@ -395,6 +395,11 @@ impl HttpServer {
                         let svc = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
                             let (service, bearer) = (service.clone(), bearer.clone());
                             async move {
+                                // Review #11: our own Host / Origin check,
+                                // not only rmcp's (DNS rebinding).
+                                if !loopback_request(req.headers(), port) {
+                                    return Ok::<_, Infallible>(forbidden());
+                                }
                                 if let Some(b) = bearer.as_deref()
                                     && !authorized(req.headers(), b)
                                 {
@@ -462,6 +467,41 @@ fn authorized(h: &hyper::HeaderMap, secret: &str) -> bool {
     };
     let (a, b) = (got.as_bytes(), secret.as_bytes());
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// A request meant for this loopback server: `Host` is `127.0.0.1`,
+/// `localhost` or `[::1]` with our port, and an `Origin`, when a browser
+/// sends one, is the same loopback address (a page elsewhere, or a
+/// rebinding DNS name, is refused).
+fn loopback_request(h: &hyper::HeaderMap, port: u16) -> bool {
+    let ours = |v: &str| {
+        let v = v.trim().to_ascii_lowercase();
+        ["127.0.0.1", "localhost", "[::1]"]
+            .iter()
+            .any(|host| v == format!("{host}:{port}"))
+    };
+    let host_ok = h
+        .get(hyper::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(ours);
+    let origin_ok = match h.get(hyper::header::ORIGIN) {
+        None => true,
+        Some(v) => v.to_str().ok().is_some_and(|o| {
+            o.strip_prefix("http://")
+                .or_else(|| o.strip_prefix("https://"))
+                .is_some_and(ours)
+        }),
+    };
+    host_ok && origin_ok
+}
+
+fn forbidden() -> hyper::Response<http_body_util::combinators::BoxBody<bytes::Bytes, Infallible>> {
+    use http_body_util::BodyExt;
+    let mut r = hyper::Response::new(
+        http_body_util::Full::new(bytes::Bytes::from_static(b"forbidden host or origin\n")).boxed(),
+    );
+    *r.status_mut() = hyper::StatusCode::FORBIDDEN;
+    r
 }
 
 fn unauthorized() -> hyper::Response<http_body_util::combinators::BoxBody<bytes::Bytes, Infallible>>
@@ -618,6 +658,33 @@ mod tests {
         });
         let (srv, bearer) = HttpServer::start_agent(tools, tx, Arc::new(|_| {})).unwrap();
         assert_eq!(bearer.len(), 64);
+        // Review #11: another Host (DNS rebinding) or a page's Origin: 403,
+        // even with the bearer.
+        let raw = |extra: &str| {
+            use std::io::{Read, Write};
+            let mut s = std::net::TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+            s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .unwrap();
+            let body = "{}";
+            write!(
+                s,
+                "POST /mcp HTTP/1.1\r\n{extra}Authorization: Bearer {bearer}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).ok();
+            out
+        };
+        let port = srv.port;
+        assert!(raw(&format!("Host: evil.example:{port}\r\n")).starts_with("HTTP/1.1 403"));
+        assert!(
+            raw(&format!(
+                "Host: 127.0.0.1:{port}\r\nOrigin: http://evil.example\r\n"
+            ))
+            .starts_with("HTTP/1.1 403")
+        );
+        assert!(raw("Host: 127.0.0.1:1\r\n").starts_with("HTTP/1.1 403"));
         assert!(srv.url().starts_with("http://127.0.0.1:"));
         let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#;
         // No bearer, a wrong one: 401, nothing runs.

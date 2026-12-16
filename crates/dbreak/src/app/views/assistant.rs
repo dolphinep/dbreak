@@ -323,15 +323,7 @@ impl DBreakApp {
         // none under `nothing`, values hidden under `schema_only`.
         let err = self
             .last_error()
-            .map(|(e, _)| e)
-            .filter(|_| privacy.schema())
-            .map(|e| {
-                if privacy.rows() {
-                    e.to_string()
-                } else {
-                    sql::redact_values(&e)
-                }
-            });
+            .and_then(|(e, _)| private_error(privacy, &e));
         let descriptions = self.ai_descriptions();
         let (cols, rows): (Vec<String>, Vec<Vec<Option<String>>>) =
             if self.ai.share_sample_rows && privacy.rows() {
@@ -698,6 +690,15 @@ impl DBreakApp {
                     self.notify(ToastKind::Info, "no error in this console");
                     return;
                 };
+                // Review #45: the same privacy as the context (no error under
+                // `nothing`, values hidden under `schema_only`).
+                let Some(err) = private_error(self.ai_privacy(), &err) else {
+                    self.notify(
+                        ToastKind::Info,
+                        "this data source shares nothing with AI (privacy `nothing`)",
+                    );
+                    return;
+                };
                 let first = err.lines().next().unwrap_or("").to_owned();
                 let shown = if matches!(a, Ask::ExplainError) {
                     format!("Explain this error: {}", clip(&first, 120))
@@ -727,6 +728,15 @@ impl DBreakApp {
                     .and_then(|t| t.plan.as_ref().map(|p| (p.raw.clone(), t.sql.clone())))
                 else {
                     self.notify(ToastKind::Info, "open a plan first (Explain)");
+                    return;
+                };
+                // Review #45: no plan under `nothing`; under `schema_only`
+                // without the row estimates (an oracle on row values).
+                let Some(raw) = private_plan(self.ai_privacy(), &raw) else {
+                    self.notify(
+                        ToastKind::Info,
+                        "this data source shares nothing with AI (privacy `nothing`)",
+                    );
                     return;
                 };
                 self.ai_send_as(format!(
@@ -1922,5 +1932,56 @@ mod tests {
         assert!(run_blocked(&ds, false, "select 1; delete from orders;").is_some());
         // Writes allowed for a while (the guard's "allow writes"): not blocked.
         assert!(run_blocked(&ds, true, "delete from orders;").is_none());
+    }
+}
+
+/// A database error as AI privacy allows: none under `nothing`, quoted
+/// values hidden under `schema_only` (reviews #5, #45).
+pub(super) fn private_error(privacy: wsp::AiPrivacy, err: &str) -> Option<String> {
+    if !privacy.schema() {
+        return None;
+    }
+    Some(if privacy.rows() {
+        err.to_owned()
+    } else {
+        sql::redact_values(err)
+    })
+}
+
+/// A query plan as AI privacy allows: none under `nothing`, the planner's
+/// row / cost estimates hidden under `schema_only` (review #45).
+pub(super) fn private_plan(privacy: wsp::AiPrivacy, raw: &str) -> Option<String> {
+    if !privacy.schema() {
+        return None;
+    }
+    Some(if privacy.rows() {
+        raw.to_owned()
+    } else {
+        sql::strip_estimates(raw)
+    })
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::*;
+
+    #[test]
+    fn quick_asks_follow_ai_privacy() {
+        let err = r#"invalid input syntax for type integer: "123-45-6789""#;
+        assert_eq!(private_error(wsp::AiPrivacy::Nothing, err), None);
+        let e = private_error(wsp::AiPrivacy::SchemaOnly, err).unwrap();
+        assert!(!e.contains("6789"), "{e}");
+        assert_eq!(
+            private_error(wsp::AiPrivacy::SchemaAndSamples, err).unwrap(),
+            err
+        );
+        let plan = "Index Scan using users_email on users  (cost=0.29..8.30 rows=1 width=40)";
+        assert_eq!(private_plan(wsp::AiPrivacy::Nothing, plan), None);
+        let p = private_plan(wsp::AiPrivacy::SchemaOnly, plan).unwrap();
+        assert!(p.contains("rows=?") && !p.contains("rows=1"), "{p}");
+        assert_eq!(
+            private_plan(wsp::AiPrivacy::SchemaAndSamples, plan).unwrap(),
+            plan
+        );
     }
 }

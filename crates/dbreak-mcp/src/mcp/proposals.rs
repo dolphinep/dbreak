@@ -26,6 +26,10 @@ use crate::workspace::AccessMode;
 
 /// Statements per proposal.
 pub const MAX_STATEMENTS: usize = 50;
+/// Reviews #38 / #41: the most bytes of SQL + reason in one proposal.
+pub const MAX_PROPOSAL_BYTES: usize = 64 * 1024;
+/// Reviews #38 / #41: new proposals are refused while this many wait.
+pub const MAX_PENDING: usize = 100;
 
 /// A decided proposal is deleted this long after its last change.
 pub const KEEP_DECIDED: Duration = Duration::from_secs(7 * 24 * 3600);
@@ -413,6 +417,20 @@ impl ProposalStore {
         reason: &str,
         from: &str,
     ) -> McpResult<Proposal> {
+        let bytes = reason.len() + statements.iter().map(|s| s.sql.len()).sum::<usize>();
+        if bytes > MAX_PROPOSAL_BYTES {
+            return Err(format!(
+                "refused: the proposal is {bytes} bytes; at most {MAX_PROPOSAL_BYTES} (SQL + reason)"
+            )
+            .into());
+        }
+        self.refresh();
+        if self.pending().len() >= MAX_PENDING {
+            return Err(format!(
+                "refused: {MAX_PENDING} proposals already wait for the user; ask them to review those first"
+            )
+            .into());
+        }
         let n = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let created = now();
         let p = Proposal {
@@ -592,6 +610,41 @@ mod tests {
             .map(|i| format!("delete from t where id = {i}"))
             .collect();
         assert!(classify(pg(), AccessMode::Full, &many).is_err());
+    }
+
+    /// Reviews #38 / #41: size and pending-count caps.
+    #[test]
+    fn big_proposals_and_a_full_inbox_are_refused() {
+        let s = ProposalStore::memory();
+        let huge = format!(
+            "update t set a = '{}' where id = 1",
+            "x".repeat(MAX_PROPOSAL_BYTES)
+        );
+        let st = classify(pg(), AccessMode::Full, &stmts(&[&huge])).unwrap();
+        assert!(s.submit("shop", st, "why", "mcp").is_err());
+        let st = classify(
+            pg(),
+            AccessMode::Full,
+            &stmts(&["delete from t where id = 1"]),
+        )
+        .unwrap();
+        assert!(
+            s.submit(
+                "shop",
+                st.clone(),
+                &"r".repeat(MAX_PROPOSAL_BYTES + 1),
+                "mcp"
+            )
+            .is_err()
+        );
+        for _ in 0..MAX_PENDING {
+            s.submit("shop", st.clone(), "ok", "mcp").unwrap();
+        }
+        let e = s
+            .submit("shop", st, "one more", "mcp")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("already wait"), "{e}");
     }
 
     #[test]

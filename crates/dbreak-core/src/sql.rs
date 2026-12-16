@@ -101,6 +101,56 @@ fn ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
 }
 
+/// `text` with every comment (`-- …`, `/* … */`) replaced by one space;
+/// strings, quoted names and dollar-quotes are kept as they are. For checks
+/// that look for text an engine would see (S2 review #8: a comment between
+/// `FROM` and a path).
+pub fn without_comments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut last = 0;
+    let mut i = 0;
+    while i < n {
+        match bytes[i] {
+            b'\'' => i = skip_string(bytes, i),
+            b'"' | b'`' => i = skip_quoted(bytes, i, bytes[i]),
+            b'$' => match dollar_tag_end(bytes, i) {
+                Some(tag_end) => {
+                    let tag = &bytes[i..=tag_end];
+                    let mut j = tag_end + 1;
+                    while j + tag.len() <= n && &bytes[j..j + tag.len()] != tag {
+                        j += 1;
+                    }
+                    i = (j + tag.len()).min(n);
+                }
+                None => i += 1,
+            },
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                out.push_str(&text[last..i]);
+                while i < n && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                out.push(' ');
+                last = i;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                out.push_str(&text[last..i]);
+                i += 2;
+                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(n);
+                out.push(' ');
+                last = i;
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&text[last.min(n)..]);
+    out
+}
+
 /// A dollar-quoted string that never closes: the engine and DBreak could
 /// read the rest of the text differently, so guards refuse such text.
 pub fn has_unterminated_dollar_quote(text: &str) -> bool {
@@ -1290,6 +1340,61 @@ fn redact_conn_secrets(s: &str) -> String {
         pos = b;
     }
     out.push_str(&s[pos..]);
+    out
+}
+
+/// A query plan with the planner's estimates hidden (`rows=`, `cost=`,
+/// `width=`, MySQL JSON `rows_examined_per_scan` / `filtered` / `*_cost`,
+/// DuckDB `~123` / `EC:` cardinalities). For AI privacy `schema_only`
+/// (review #67): estimates for `where email = 'x'` come from the column's
+/// most-common-value statistics, a yes / no oracle on row values.
+pub fn strip_estimates(plan: &str) -> String {
+    const KEYS: &[&str] = &[
+        "rows=",
+        "cost=",
+        "width=",
+        "\"rows_examined_per_scan\"",
+        "\"rows_produced_per_join\"",
+        "\"filtered\"",
+        "\"read_cost\"",
+        "\"eval_cost\"",
+        "\"prefix_cost\"",
+        "\"query_cost\"",
+        "\"data_read_per_join\"",
+        "\"rows\"",
+        "ec:",
+        "estimated cardinality:",
+        "~",
+    ];
+    let lower = plan.to_ascii_lowercase();
+    let b = plan.as_bytes();
+    let mut out = String::with_capacity(plan.len());
+    let mut i = 0;
+    let mut last = 0;
+    while i < b.len() {
+        let Some(k) = KEYS.iter().find(|k| lower[i..].starts_with(*k)) else {
+            i += 1;
+            continue;
+        };
+        let mut j = i + k.len();
+        while j < b.len() && matches!(b[j], b' ' | b':' | b'"') {
+            j += 1;
+        }
+        let num = j;
+        while j < b.len()
+            && (b[j].is_ascii_digit()
+                || matches!(b[j], b'.' | b'e' | b'E' | b'+' | b'-' | b'K' | b'M' | b'G'))
+        {
+            j += 1;
+        }
+        if j > num && b[num].is_ascii_digit() {
+            out.push_str(&plan[last..num]);
+            out.push('?');
+            last = j;
+        }
+        i = j.max(i + 1);
+    }
+    out.push_str(&plan[last..]);
     out
 }
 

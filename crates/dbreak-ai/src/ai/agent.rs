@@ -22,6 +22,9 @@ use super::{
 
 /// Default round limit (model calls) per question.
 pub const MAX_ROUNDS: usize = 8;
+/// Review #13: the most tool calls run from one model reply; the rest get
+/// an error result without running.
+pub const MAX_TOOLS_PER_ROUND: usize = 16;
 /// Default token budget per question (input + output, all rounds).
 pub const TOKEN_BUDGET: u64 = 80_000;
 /// Review #8: the most characters of one tool result sent to the model
@@ -230,7 +233,18 @@ pub async fn run(
             return Ok(out);
         }
         let mut results = Vec::new();
-        for (id, name, input, invalid) in uses {
+        for (k, (id, name, input, invalid)) in uses.into_iter().enumerate() {
+            if k >= MAX_TOOLS_PER_ROUND {
+                // Every tool_use needs a result; these never run.
+                results.push(Block::ToolResult {
+                    id,
+                    content: format!(
+                        "TOO_MANY_TOOL_CALLS: at most {MAX_TOOLS_PER_ROUND} tool calls run per reply; this one did not run"
+                    ),
+                    is_error: true,
+                });
+                continue;
+            }
             if cancel.load(Ordering::Relaxed) {
                 // Every tool_use needs a result before the next call.
                 results.push(Block::ToolResult {
@@ -439,6 +453,41 @@ mod tests {
             .collect();
         assert_eq!(results.len(), 2);
         assert_eq!(last.messages.len(), 3);
+    }
+
+    /// Review #13: one reply asking for many tools runs the first
+    /// MAX_TOOLS_PER_ROUND; the others get an error result and never run.
+    #[test]
+    fn one_reply_runs_at_most_the_per_round_cap() {
+        let names = vec!["list_tables"; MAX_TOOLS_PER_ROUND + 5];
+        let p = FakeProvider::scripted(vec![Scripted::tools(&names), Scripted::text("done")]);
+        let t = Tools::new();
+        let (r, _) = drive(&p, &t, Limits::default(), &AtomicBool::new(false));
+        let o = r.unwrap();
+        assert_eq!(o.tool_calls, MAX_TOOLS_PER_ROUND);
+        assert_eq!(t.calls.lock().unwrap().len(), MAX_TOOLS_PER_ROUND);
+        let seen = p.seen();
+        let results: Vec<_> = seen
+            .last()
+            .unwrap()
+            .messages
+            .last()
+            .unwrap()
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::ToolResult {
+                    content, is_error, ..
+                } => Some((content.clone(), *is_error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results.len(), MAX_TOOLS_PER_ROUND + 5);
+        assert!(
+            results[MAX_TOOLS_PER_ROUND..]
+                .iter()
+                .all(|(c, e)| *e && c.starts_with("TOO_MANY"))
+        );
     }
 
     #[test]

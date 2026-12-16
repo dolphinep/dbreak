@@ -306,18 +306,18 @@ impl DBreakApp {
             "Analyse this result: what stands out, anything that looks wrong, and one chart that would show it best. \
              If a chart fits, add a fenced json block like {\"chart\":\"bar\",\"x\":\"<column>\",\"y\":[\"<column>\"],\"agg\":\"none|sum|count|avg\"}.\n\n",
         );
-        prompt.push_str(&format!(
-            "Columns ({} rows loaded{}):\n",
+        let cols: Vec<(&str, &str)> = page
+            .columns
+            .iter()
+            .map(|c| (c.name.as_str(), c.type_name.as_str()))
+            .collect();
+        prompt.push_str(&columns_for_ai(
+            self.ai_privacy(),
+            &t.sql,
             page.rows.len(),
-            if page.precise {
-                ""
-            } else {
-                ", more on the server"
-            }
+            page.precise,
+            &cols,
         ));
-        for col in &page.columns {
-            prompt.push_str(&format!("- {} {}\n", col.name, col.type_name));
-        }
         if !t.sql.trim().is_empty() {
             prompt.push_str(&format!("\nStatement:\n```sql\n{}\n```\n", t.sql.trim()));
         }
@@ -462,5 +462,67 @@ impl DBreakApp {
             _ => {}
         }
         self.ctx.request_repaint();
+    }
+}
+
+/// The "Columns" part of an Ask-about-this-result prompt. Review #46: under
+/// `schema_only` no row count (a yes / no oracle) and, for a PIVOT, no
+/// column names (they are row values), as MCP's `privacy_filter` does.
+pub(super) fn columns_for_ai(
+    privacy: wsp::AiPrivacy,
+    sql_text: &str,
+    rows: usize,
+    precise: bool,
+    cols: &[(&str, &str)],
+) -> String {
+    if !privacy.rows() {
+        let pivot = sql::words(sql_text)
+            .iter()
+            .any(|w| w == "pivot" || w == "pivot_wider");
+        if pivot {
+            return format!(
+                "Columns: {} (names withheld: AI privacy schema_only)\n",
+                cols.len()
+            );
+        }
+        let mut out = String::from("Columns:\n");
+        for (name, ty) in cols {
+            out.push_str(&format!("- {name} {ty}\n"));
+        }
+        return out;
+    }
+    let mut out = format!(
+        "Columns ({rows} rows loaded{}):\n",
+        if precise { "" } else { ", more on the server" }
+    );
+    for (name, ty) in cols {
+        out.push_str(&format!("- {name} {ty}\n"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod ask_privacy_tests {
+    use super::*;
+
+    #[test]
+    fn ask_about_result_hides_counts_and_pivot_names_under_schema_only() {
+        let cols = [("alice", "int"), ("bob", "int")];
+        let pivot = "select * from pay pivot (sum(amount) for who in ('alice', 'bob'))";
+        let s = columns_for_ai(wsp::AiPrivacy::SchemaOnly, pivot, 1, true, &cols);
+        assert!(!s.contains("alice") && s.contains('2'), "{s}");
+        let s = columns_for_ai(
+            wsp::AiPrivacy::SchemaOnly,
+            "select alice from t where x = 'y'",
+            0,
+            true,
+            &cols,
+        );
+        assert!(s.contains("alice") && !s.contains("rows loaded"), "{s}");
+        let s = columns_for_ai(wsp::AiPrivacy::SchemaAndSamples, pivot, 1, false, &cols);
+        assert!(
+            s.contains("1 rows loaded, more on the server") && s.contains("alice"),
+            "{s}"
+        );
     }
 }

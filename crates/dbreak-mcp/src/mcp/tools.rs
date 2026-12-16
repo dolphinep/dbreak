@@ -275,6 +275,11 @@ const FILE_READERS: &[&str] = &[
     "read_ndjson",
     "read_xlsx",
     "sniff_csv",
+    // Review #40: parquet metadata functions open the file too.
+    "parquet_metadata",
+    "parquet_schema",
+    "parquet_kv_metadata",
+    "parquet_file_metadata",
     "glob(",
     "load_file",
     "pg_read_file",
@@ -285,10 +290,52 @@ const FILE_READERS: &[&str] = &[
     "lo_export",
 ];
 
-/// DuckDB reads a file for `FROM 'data.csv'` (and a quoted name that looks
-/// like a path): a quote after FROM / JOIN whose text has `.`, `/`, `\` or `~`.
+/// A call of `name` in `text` (lower case, comments removed): the name as a
+/// whole word, quoted or not, then optional spaces and `(` (review #40:
+/// `glob ('~/**')`).
+fn calls_fn(text: &str, name: &str) -> bool {
+    let b = text.as_bytes();
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
+    let mut at = 0;
+    while let Some(i) = text[at..].find(name) {
+        let s = at + i;
+        let mut e = s + name.len();
+        at = e;
+        if s > 0 && ident(b[s - 1]) {
+            continue;
+        }
+        if b.get(e).is_some_and(|c| *c == b'"' || *c == b'`') {
+            e += 1;
+        }
+        while b.get(e).is_some_and(u8::is_ascii_whitespace) {
+            e += 1;
+        }
+        if b.get(e) == Some(&b'(') {
+            return true;
+        }
+    }
+    false
+}
+
+/// DuckDB reads a file for `FROM 'data.csv'`: any single-quoted string
+/// right after FROM / JOIN (review #8: also with a comment in between; the
+/// caller passes comment-free text), a double-quoted name there that looks
+/// like a path (`.`, `/`, `\`, `~`), and a path-like quoted string after a
+/// comma (`FROM t, 'x.csv'`).
 fn duckdb_file_scan(lower: &str) -> bool {
     let b = lower.as_bytes();
+    let pathy = |s: &str| s.contains(['.', '/', '\\', '~']);
+    let mut at = 0;
+    while let Some(i) = lower[at..].find(',') {
+        let rest = lower[at + i + 1..].trim_start();
+        at += i + 1;
+        if let Some(q) = rest.chars().next().filter(|c| *c == '\'' || *c == '"') {
+            let body = &rest[1..];
+            if pathy(body.split(q).next().unwrap_or(body)) {
+                return true;
+            }
+        }
+    }
     for kw in ["from", "join"] {
         let mut at = 0;
         while let Some(i) = lower[at..].find(kw) {
@@ -305,7 +352,7 @@ fn duckdb_file_scan(lower: &str) -> bool {
             };
             let body = &rest[1..];
             let name = body.split(q).next().unwrap_or(body);
-            if name.contains(['.', '/', '\\', '~']) {
+            if q == '\'' || pathy(name) {
                 return true;
             }
         }
@@ -347,6 +394,7 @@ pub fn check_read_only(d: &dyn Dialect, sql: &str) -> McpResult<String> {
     }
     // Review #6: functions that read files on the client (DuckDB) or the
     // database server; with rows allowed the content would reach the model.
+    let bare = crate::sql::without_comments(&st).to_ascii_lowercase();
     if let Some(f) = FILE_READERS.iter().find(|f| lower.contains(*f)) {
         return Err(format!(
             "refused: `{}` reads files; DBreak MCP only reads tables",
@@ -354,7 +402,10 @@ pub fn check_read_only(d: &dyn Dialect, sql: &str) -> McpResult<String> {
         )
         .into());
     }
-    if d.name() == "DuckDB" && duckdb_file_scan(&lower) {
+    if calls_fn(&bare, "glob") {
+        return Err("refused: `glob` lists files; DBreak MCP only reads tables".into());
+    }
+    if d.name() == "DuckDB" && duckdb_file_scan(&bare) {
         return Err(
             "refused: a quoted file path in FROM reads a file; DBreak MCP only reads tables".into(),
         );
@@ -574,13 +625,26 @@ pub fn privacy_filter(
     sql: Option<&str>,
     mut out: ToolOut,
 ) -> ToolOut {
-    if tool != "run_query" || privacy.is_none_or(AiPrivacy::rows) {
+    if privacy.is_none_or(AiPrivacy::rows) {
+        return out;
+    }
+    if tool == "explain" {
+        // Review #67: the planner's estimates are an oracle on row values.
+        out.text = crate::sql::strip_estimates(&out.text);
+        return out;
+    }
+    if tool != "run_query" {
         return out;
     }
     // Review #31: the row count turns `select 1 from t where secret = 'x'`
     // into a yes / no oracle, and PIVOT makes row values into column
     // names, so under schema_only neither reaches the model.
-    let pivot = sql.is_some_and(|q| crate::sql::words(q).iter().any(|w| w == "pivot"));
+    // Review #9: DuckDB's `PIVOT_WIDER` is the same PIVOT.
+    let pivot = sql.is_some_and(|q| {
+        crate::sql::words(q)
+            .iter()
+            .any(|w| w == "pivot" || w == "pivot_wider")
+    });
     let mut v: Value = serde_json::from_str(&out.text).unwrap_or(Value::Null);
     if let Some(o) = v.as_object_mut() {
         o.remove("rows");
@@ -912,8 +976,25 @@ fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<T
             let id = arg(args, "proposal_id")?;
             let store = db.proposals().ok_or("this server has no proposal inbox")?;
             let p = store.get(id).ok_or_else(|| format!("no proposal `{id}`"))?;
+            // Review #37: the failed-Apply error is a database message and
+            // follows the source's AI privacy like every other tool.
+            let privacy = db.source_info(&p.source).map(|i| i.privacy);
+            if privacy == Some(AiPrivacy::Nothing) {
+                return Err(format!(
+                    "refused: `{}` shares nothing with AI (privacy `nothing`)",
+                    p.source
+                )
+                .into());
+            }
+            let mut v = p.status_json();
+            if privacy.is_none_or(|pr| !pr.rows())
+                && let Some(e) = v.get_mut("error")
+                && let Some(t) = e.as_str()
+            {
+                *e = Value::String(crate::sql::redact_values(t));
+            }
             Ok(ToolOut::new(
-                pretty(p.status_json()),
+                pretty(v),
                 format!("proposal {}: {}", p.id, p.status.label()),
             ))
         }
@@ -1186,11 +1267,19 @@ mod tests {
             serde_json::from_str(&call(&db, "list_sources", &Map::new()).unwrap()).unwrap();
         assert_eq!(list[2]["ai_privacy"], "schema_only");
         assert_eq!(list[3]["ai_privacy"], "nothing");
-        // The filter leaves other tools alone.
-        let out = ToolOut::new("plan".into(), "plan".into());
+        // Review #67: plans keep their shape, not the planner's estimates.
+        let plan =
+            "Seq Scan on users  (cost=0.00..35.50 rows=1 width=4)\n  Filter: (email = 'x'::text)";
+        let out = ToolOut::new(plan.into(), "plan".into());
+        let text = privacy_filter(Some(AiPrivacy::SchemaOnly), "explain", None, out).text;
         assert_eq!(
-            privacy_filter(Some(AiPrivacy::SchemaOnly), "explain", None, out).text,
-            "plan"
+            text,
+            "Seq Scan on users  (cost=? rows=? width=?)\n  Filter: (email = 'x'::text)"
+        );
+        let out = ToolOut::new(plan.into(), "plan".into());
+        assert_eq!(
+            privacy_filter(Some(AiPrivacy::SchemaAndSamples), "explain", None, out).text,
+            plan
         );
     }
 
@@ -1215,6 +1304,14 @@ mod tests {
         assert_eq!(v["column_count"], 2);
         assert_eq!(v["columns_withheld"], true);
         assert!(v.get("row_count").is_none());
+        // Review #9: DuckDB's PIVOT_WIDER alias.
+        let out = privacy_filter(
+            Some(AiPrivacy::SchemaOnly),
+            "run_query",
+            Some("select * from (pivot_wider pay on who using sum(amount))"),
+            ToolOut::new(text.clone(), String::new()),
+        );
+        assert!(!out.text.contains("alice"), "{}", out.text);
         // Without PIVOT the column names stay.
         let plain = privacy_filter(
             Some(AiPrivacy::SchemaOnly),
@@ -1319,6 +1416,16 @@ mod tests {
             "select * from \"~/secrets.csv\"",
             "from 'data.parquet'",
             "select * from t join 'x.csv' using (id)",
+            // Review #8: a comment between FROM and the path.
+            "select * from /**/ '~/.claude.json'",
+            "select * from -- x\n'~/x.csv'",
+            "select * from 'creds'",
+            "select * from t, '~/x.csv'",
+            // Review #40.
+            "select * from glob ('~/**')",
+            "select * from \"glob\"('*')",
+            "select * from parquet_metadata('~/x.parquet')",
+            "select * from parquet_schema('x.parquet')",
         ] {
             assert!(
                 check_read_only(d, bad).is_err(),
@@ -1329,6 +1436,8 @@ mod tests {
             "select * from cafe_sales",
             "select * from \"main\".\"Cafe Sales\"",
             "select 'from a.csv' as note",
+            "select * from t where name glob 'a*'",
+            "select 'a', 'b' from t -- from 'x.csv'",
         ] {
             assert!(check_read_only(d, ok).is_ok(), "{ok:?}");
         }
@@ -1506,6 +1615,31 @@ mod tests {
         assert!(o.is_error && o.for_model.starts_with("refused"));
         assert!(t.call("list_sources", &json!({})).is_error);
         assert_eq!(db.ran.lock().unwrap().len(), 1);
+    }
+
+    /// Review #37: get_proposal follows the source's AI privacy.
+    #[test]
+    fn get_proposal_error_follows_privacy() {
+        let db = fake();
+        let st = crate::mcp::proposals::classify(
+            crate::driver::dialect(crate::workspace::Kind::Postgres),
+            crate::workspace::AccessMode::Full,
+            &["delete from users where id = 1".to_owned()],
+        )
+        .unwrap();
+        let err =
+            "duplicate key value violates unique constraint: Key (email)=(alice@corp.example)"
+                .to_owned();
+        for (source, refused) in [("prod", false), ("secret", true), ("dev", false)] {
+            let p = db.store.submit(source, st.clone(), "why", "mcp").unwrap();
+            db.store.fail(&p.id, err.clone()).unwrap();
+            let r = call(&db, "get_proposal", &args(json!({"proposal_id": p.id})));
+            match (source, r) {
+                (_, Err(e)) => assert!(refused, "{source}: {e}"),
+                ("prod", Ok(t)) => assert!(!t.contains("alice@"), "{t}"),
+                (_, Ok(t)) => assert!(t.contains("alice@"), "{t}"),
+            }
+        }
     }
 
     #[test]
