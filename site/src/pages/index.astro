@@ -39,9 +39,11 @@ const pick = rows
 // at 50 %.
 const script = `const d=document;d.documentElement.classList.add("js");
 d.addEventListener("input",e=>{const t=e.target;if(t.matches&&t.matches(".cmp input[type=range]"))t.closest(".cmp").style.setProperty("--x",t.value+"%")});
-const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add("in");io.unobserve(e.target)}}),{threshold:.3});
+const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){const t=e.target;t.classList.add("in");io.unobserve(t);if(t.matches(".results")){const v=[...t.querySelectorAll(".pv")].find(f=>getComputedStyle(f).display!="none");v&&v.querySelector(".cmp").classList.add("hint")}}}),{threshold:.3});
+d.addEventListener("animationend",e=>{if(e.animationName=="sweep")e.target.classList.remove("hint")});
 d.querySelectorAll("[data-in]").forEach(el=>io.observe(el));
-d.querySelectorAll("pre").forEach(p=>{const b=d.createElement("button");b.type="button";b.className="copy";b.textContent="Copy";b.onclick=()=>navigator.clipboard.writeText(p.querySelector("code").innerText).then(()=>{b.textContent="Copied";b.classList.add("ok");setTimeout(()=>{b.textContent="Copy";b.classList.remove("ok")},1600)},()=>{});p.append(b)});`;
+const ic='<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg>',ok='<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+d.querySelectorAll(".codebox").forEach(x=>{const b=d.createElement("button");b.type="button";b.className="copy";b.title="Copy";b.setAttribute("aria-label","Copy command");b.innerHTML=ic;b.onclick=()=>navigator.clipboard.writeText(x.querySelector("code").innerText).then(()=>{b.innerHTML=ok;b.classList.add("ok");b.setAttribute("aria-label","Copied");setTimeout(()=>{b.innerHTML=ic;b.classList.remove("ok");b.setAttribute("aria-label","Copy command")},1600)},()=>{});x.append(b)});`;
 const engines = ["postgresql", "mysql", "mariadb", "sqlite", "duckdb"] as const;
 ---
 <!doctype html>
@@ -118,25 +120,31 @@ const engines = ["postgresql", "mysql", "mariadb", "sqlite", "duckdb"] as const;
       <section id="how" class="wrap">
         <h2>How an agent reaches your database</h2>
         <p class="lede">Connect Claude Code, Cursor or Claude Desktop with <code>dbreak --mcp</code>. Every call goes through DBreak first.</p>
-        <div class="gate" data-in role="img" aria-label="Your agent calls DBreak over MCP. Reads run in a read-only session and the model sees only your privacy level. A change waits in DBreak until you click Apply, then it reaches your database.">
-          <div class="pane p-agent">
+        <div class="gate" data-in>
+          <div class="pane p-agent tipped" tabindex="0" aria-describedby="t-agent">
             <div class="tab">agent</div>
             <div class="body"><b>Your agent</b><p>Claude Code, Cursor, Claude Desktop or the agent CLI you already use.</p><div class="marks"><span class="tile"><Icon name="claude" size={18} brand label /></span><span class="tile"><Icon name="cursor" size={18} label /></span></div></div>
+            <span class="tip" role="tooltip" id="t-agent">Any MCP client: stdio with <code>dbreak --mcp</code>, or DBreak's HTTP server, which listens on 127.0.0.1 only.</span>
           </div>
           <div class="link l1" aria-hidden="true"><span>MCP</span><i class="pkt"></i></div>
           <div class="pane mid">
-            <div class="tab">dbreak</div>
+            <div class="tab">dbreak <span class="tab-hint">hover a rule</span></div>
             <ol class="rules">
-              <li><span class="q">schema, plans, rows</span><span class="ok">read-only session</span></li>
-              <li><span class="q">what the model sees</span><span class="ok">your privacy level</span></li>
-              <li><span class="q">propose_change</span><span class="hold">waits for you</span></li>
+              <li class="tipped" tabindex="0" aria-describedby="t-r1"><span class="q">schema, plans, rows</span><span class="ok">read-only session</span>
+                <span class="tip" role="tooltip" id="t-r1">Every MCP session is read-only on the server; on PostgreSQL it is set again before every query. <code>run_query</code> takes one statement and refuses writes, DDL and functions that read files.</span></li>
+              <li class="tipped" tabindex="0" aria-describedby="t-r2"><span class="q">what the model sees</span><span class="ok">your privacy level</span>
+                <span class="tip" role="tooltip" id="t-r2">Per data source: schema and samples, schema only (rows withheld), or nothing (every call refused). Host, user and password are never sent.</span></li>
+              <li class="tipped" tabindex="0" aria-describedby="t-r3"><span class="q">propose_change</span><span class="hold">waits for you</span>
+                <span class="tip" role="tooltip" id="t-r3">The agent's DDL / DML lands in DBreak's Proposed changes window with its reason. A read-only source refuses every proposal; read-write refuses DDL.</span></li>
             </ol>
-            <div class="apply-row"><span class="apply">Apply</span><span>is your click, never the agent's</span></div>
+            <div class="apply-row tipped" tabindex="0" aria-describedby="t-apply"><span class="apply">Apply</span><span>is your click, never the agent's</span>
+              <span class="tip" role="tooltip" id="t-apply">You review the statements, untick what you don't want, then Apply or Discard. Nothing runs before that.</span></div>
           </div>
           <div class="link l2" aria-hidden="true"><span>Apply</span><i class="pkt"></i></div>
-          <div class="pane p-db">
+          <div class="pane p-db tipped" tabindex="0" aria-describedby="t-db">
             <div class="tab">database</div>
             <div class="body"><b>Your database</b><p>PostgreSQL, MySQL / MariaDB, SQLite, DuckDB. Only your click writes to it.</p><div class="marks">{engines.map((e) => <span class="tile"><Icon name={e} size={18} brand label /></span>)}</div></div>
+            <span class="tip" role="tooltip" id="t-db">Each source has an access mode: read-only, read-write (asks before every write) or full. New prod sources start read-only.</span>
           </div>
         </div>
       </section>
@@ -187,10 +195,10 @@ const engines = ["postgresql", "mysql", "mariadb", "sqlite", "duckdb"] as const;
         <h2>Install</h2>
         <p class="lede">No telemetry. DBreak only talks to your databases and the AI provider you configure (<a href={blob("SECURITY.md")}>SECURITY.md</a>).</p>
         <div class="terms">
-          <div><h3><Icon name="apple" size={16} /> macOS (universal)</h3><p>Not signed by Apple yet: open <a href={downloads.mac}>the .dmg</a>, drag DBreak to Applications, open it once, then Privacy &amp; Security → Open Anyway. Or:</p><pre><code>xattr -dr com.apple.quarantine /Applications/DBreak.app</code></pre></div>
-          <div><h3><Icon name="linux" size={16} brand /> Linux</h3><p>The <a href={downloads.linux}>AppImage</a> or the <a href={downloads.linuxTar}>.tar.gz</a>:</p><pre><code>chmod +x DBreak-linux-x86_64.AppImage && ./DBreak-linux-x86_64.AppImage</code></pre></div>
+          <div><h3><Icon name="apple" size={16} /> macOS (universal)</h3><p>Not signed by Apple yet: open <a href={downloads.mac}>the .dmg</a>, drag DBreak to Applications, open it once, then Privacy &amp; Security → Open Anyway. Or:</p><div class="codebox"><pre><code>xattr -dr com.apple.quarantine /Applications/DBreak.app</code></pre></div></div>
+          <div><h3><Icon name="linux" size={16} brand /> Linux</h3><p>The <a href={downloads.linux}>AppImage</a> or the <a href={downloads.linuxTar}>.tar.gz</a>:</p><div class="codebox"><pre><code>chmod +x DBreak-linux-x86_64.AppImage && ./DBreak-linux-x86_64.AppImage</code></pre></div></div>
           <div><h3>Windows (experimental)</h3><p>Unzip <a href={downloads.windows}>DBreak-windows-x64.zip</a> and run <code>dbreak.exe</code>. SmartScreen: More info → Run anyway.</p></div>
-          <div><h3>Check the download</h3><p>Compare with <a href={downloads.sums}>SHA256SUMS</a> in the release:</p><pre><code>shasum -a 256 DBreak-macos-universal.dmg</code></pre></div>
+          <div><h3>Check the download</h3><p>Compare with <a href={downloads.sums}>SHA256SUMS</a> in the release:</p><div class="codebox"><pre><code>shasum -a 256 DBreak-macos-universal.dmg</code></pre></div></div>
         </div>
       </section>
 
