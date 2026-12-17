@@ -24,7 +24,7 @@ mod tree;
 mod validate;
 
 pub(in crate::app) use pick_dbs::DbPicker;
-pub(in crate::app) use tree::{ExplorerTree, NodeKey, SavedTree};
+pub(in crate::app) use tree::{EXPLORER_MIN_W, ExplorerTree, NodeKey, SavedTree};
 use tree::{Move, Step, VisRow};
 pub(in crate::app) use validate::{Field, FieldError};
 
@@ -2029,30 +2029,154 @@ impl DBreakApp {
             crate::keymap::Cmd::ExplorerToggle,
         );
         let mut fold = false;
-        // R7: the source count sits in the title, which shrinks first.
-        w::panel_header_count(ui, "Explorer", (total > 0).then_some(total), |ui| {
-            // X15 (B2): fold to the rail (rightmost).
-            if w::icon_button(ui, icon::CARET_DOUBLE_LEFT, &fold_tip).clicked() {
-                fold = true;
-            }
-            if w::icon_button(ui, icon::PLUS, "New data source").clicked() {
-                new_source = true;
-            }
-            if w::icon_button(
-                ui,
-                icon::FILE_CSV,
-                "Open data file: CSV, TSV, Parquet or JSON as tables (DuckDB, in memory)",
-            )
-            .clicked()
-            {
-                open_files = true;
-            }
-            // X13: Collapse all, and Locate (follow the active tab).
-            if w::icon_button(ui, icon::ARROWS_IN_LINE_VERTICAL, &collapse_tip).clicked() {
-                collapse = true;
-            }
-            w::icon_toggle(ui, &mut follow, icon::CROSSHAIR_SIMPLE, &locate_tip);
-        });
+        let locate_key = crate::keymap::label(ui.ctx(), crate::keymap::Cmd::ExplorerLocate);
+        let collapse_key = crate::keymap::label(ui.ctx(), crate::keymap::Cmd::ExplorerCollapseAll);
+        let fold_key = crate::keymap::label(ui.ctx(), crate::keymap::Cmd::ExplorerToggle);
+        // The header row fits the panel (X11): the actions move into a ⋯
+        // menu one by one (Locate first, the fold button last) before the
+        // title would be cut.
+        let count = (total > 0).then_some(total);
+        let sig = count.map_or(0, |n| u64::from(crate::ui::fit::digits(n)));
+        let title_font = FontId::new(FS_SMALL, crate::ui::tokens::semibold());
+        crate::ui::fit::row(
+            ui,
+            egui::Id::unique("explorer_header"),
+            sig,
+            ExplorerHeader::LEVELS,
+            EXPLORER_HEADER_H,
+            crate::ui::fit::Place::Edge,
+            |ui, side, fit| {
+                let bar = ExplorerHeader::at(fit.level);
+                match side {
+                    crate::ui::fit::Side::Left => {
+                        ui.add_space(S1);
+                        let mut job = LayoutJob::default();
+                        job.append(
+                            "EXPLORER",
+                            0.0,
+                            TextFormat::simple(title_font.clone(), p.text_dim),
+                        );
+                        if let Some(n) = count.filter(|_| bar.count) {
+                            job.append(
+                                &n.to_string(),
+                                S1 + 2.0,
+                                TextFormat::simple(title_font.clone(), p.text_faint),
+                            );
+                        }
+                        let r = ui.add(egui::Label::new(job));
+                        if let Some(n) = count.filter(|_| !bar.count) {
+                            r.on_hover_text(format!("{n} tables"));
+                        }
+                    }
+                    crate::ui::fit::Side::Right => {
+                        // Icon buttons carry their own padding: packed closer.
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let in_row = bar.in_row;
+                        if in_row < ExplorerHeader::ACTIONS {
+                            let r = w::icon_button(ui, icon::DOTS_THREE, "more explorer actions");
+                            egui::Popup::menu(&r)
+                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                .show(|ui| {
+                                    // The actions the row gave up, in row order.
+                                    let menu =
+                                        |ui: &mut egui::Ui,
+                                         glyph: &str,
+                                         label: &str,
+                                         keys: &str| {
+                                            ui.add(
+                                                egui::Button::new(format!("{glyph}  {label}"))
+                                                    .shortcut_text(keys),
+                                            )
+                                            .clicked()
+                                        };
+                                    if in_row < 5
+                                        && ui
+                                            .add(
+                                                egui::Button::selectable(
+                                                    follow,
+                                                    format!(
+                                                        "{}  Follow the active tab",
+                                                        icon::CROSSHAIR_SIMPLE
+                                                    ),
+                                                )
+                                                .shortcut_text(locate_key.as_str()),
+                                            )
+                                            .on_hover_text(&locate_tip)
+                                            .clicked()
+                                    {
+                                        follow = !follow;
+                                        ui.close();
+                                    }
+                                    if in_row < 4
+                                        && menu(
+                                            ui,
+                                            icon::ARROWS_IN_LINE_VERTICAL,
+                                            "Collapse all",
+                                            &collapse_key,
+                                        )
+                                    {
+                                        collapse = true;
+                                        ui.close();
+                                    }
+                                    if in_row < 3 && menu(ui, icon::FILE_CSV, "Open data file…", "")
+                                    {
+                                        open_files = true;
+                                        ui.close();
+                                    }
+                                    if in_row < 2 && menu(ui, icon::PLUS, "New data source…", "")
+                                    {
+                                        new_source = true;
+                                        ui.close();
+                                    }
+                                    if in_row < 1
+                                        && menu(
+                                            ui,
+                                            icon::CARET_DOUBLE_LEFT,
+                                            "Collapse the explorer",
+                                            &fold_key,
+                                        )
+                                    {
+                                        fold = true;
+                                        ui.close();
+                                    }
+                                });
+                        }
+                        // X13: Locate (follow the active tab), Collapse all.
+                        if in_row >= 5 {
+                            w::icon_toggle(ui, &mut follow, icon::CROSSHAIR_SIMPLE, &locate_tip);
+                        }
+                        if in_row >= 4
+                            && w::icon_button(ui, icon::ARROWS_IN_LINE_VERTICAL, &collapse_tip)
+                                .clicked()
+                        {
+                            collapse = true;
+                        }
+                        if in_row >= 3
+                            && w::icon_button(
+                                ui,
+                                icon::FILE_CSV,
+                                "Open data file: CSV, TSV, Parquet or JSON as tables (DuckDB, in memory)",
+                            )
+                            .clicked()
+                        {
+                            open_files = true;
+                        }
+                        if in_row >= 2
+                            && w::icon_button(ui, icon::PLUS, "New data source").clicked()
+                        {
+                            new_source = true;
+                        }
+                        // X15 (B2): fold to the rail (rightmost).
+                        if in_row >= 1
+                            && w::icon_button(ui, icon::CARET_DOUBLE_LEFT, &fold_tip).clicked()
+                        {
+                            fold = true;
+                        }
+                    }
+                    crate::ui::fit::Side::Rest => {}
+                }
+            },
+        );
         if collapse {
             self.tree.collapse_all();
         }
@@ -2169,6 +2293,7 @@ impl DBreakApp {
             let mut out = TreeOut {
                 acts: Vec::new(),
                 rows: Vec::new(),
+                want: 0.0,
                 focused,
             };
             let area = egui::ScrollArea::vertical()
@@ -2194,7 +2319,17 @@ impl DBreakApp {
                 bg.request_focus();
             }
             acts.append(&mut out.acts);
+            // The panel follows the widest row: it grows at once and
+            // shrinks only when the rows changed (not while filtering).
+            let may_shrink = self.tree.rows != out.rows && filter.is_empty();
+            self.tree.content_w = out.want;
             self.tree.rows = out.rows;
+            let fit = tree::fit_width(out.want, EXPLORER_PAD);
+            let next = tree::next_fit(self.tree.fit_w, fit, may_shrink);
+            if next != self.tree.fit_w {
+                self.tree.fit_w = next;
+                ui.ctx().request_repaint();
+            }
             self.tree.age_scroll();
         }
         if new_source {
@@ -2608,6 +2743,25 @@ impl DBreakApp {
         expand: Expand,
         content: impl FnOnce(&mut egui::Ui),
     ) -> egui::Response {
+        self.tree_row_w(ui, out, key, depth, expand, |ui| {
+            content(ui);
+            None
+        })
+    }
+
+    /// [`Self::tree_row`] whose `content` may cut its text to the row
+    /// (`truncate`, a right-to-left source row): it returns the width it
+    /// would take in full, for the panel's fitted width (`None` = the width
+    /// it drew).
+    fn tree_row_w(
+        &self,
+        ui: &mut egui::Ui,
+        out: &mut TreeOut,
+        key: &NodeKey,
+        depth: usize,
+        expand: Expand,
+        content: impl FnOnce(&mut egui::Ui) -> Option<f32>,
+    ) -> egui::Response {
         let p = pal(ui);
         let h = ui.spacing().interact_size.y;
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::hover());
@@ -2674,7 +2828,8 @@ impl DBreakApp {
         child.set_clip_rect(inner.intersect(ui.clip_rect()));
         child.style_mut().interaction.selectable_labels = false;
         child.spacing_mut().item_spacing.x = S1 + 2.0;
-        content(&mut child);
+        let full = content(&mut child).unwrap_or_else(|| child.min_rect().width());
+        out.want = out.want.max(inner.left() - rect.left() + full);
         row
     }
 
@@ -2774,21 +2929,28 @@ impl DBreakApp {
         }
         let active = self.consoles[self.active].source == s.ds.id;
         let mut pick_at = None;
-        let r = self.tree_row(ui, out, &key, depth, Expand::Node(open), |ui| {
+        let r = self.tree_row_w(ui, out, &key, depth, Expand::Node(open), |ui| {
             let glyph = if s.ds.ssh.is_some() {
                 icon::TREE_VIEW
             } else {
                 engine_icon(s.ds.kind)
             };
             let col = src_color(&s.ds);
-            ui.label(RichText::new(glyph).color(col))
-                .on_hover_text(s.ds.kind.label());
+            let glyph_w = ui
+                .label(RichText::new(glyph).color(col))
+                .on_hover_text(s.ds.kind.label())
+                .rect
+                .width();
             // X15 review R8: right to left: the state, access and origin
             // badges always fit; the "(N hidden)" hint gets what is left
             // after the name's minimum, the kind / group badges and the
             // count, and shrinks or goes; the name is cut last with "…".
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.source_row_badges(ui, si);
+                let badges_w = ui
+                    .scope(|ui| self.source_row_badges(ui, si))
+                    .response
+                    .rect
+                    .width();
                 // X12: a database of a server source shows its state only
                 // (engine, group and access are its server's).
                 let child = s.parent.is_some();
@@ -2806,19 +2968,29 @@ impl DBreakApp {
                     ui.style().text_styles[&TextStyle::Body].size,
                     crate::ui::tokens::semibold(),
                 );
-                let mut need = text_w(ui, s.tree_name(), &name_font).min(SOURCE_NAME_MIN) + gap;
+                let name_w = text_w(ui, s.tree_name(), &name_font);
+                let mut need = name_w.min(SOURCE_NAME_MIN) + gap;
                 if !child {
                     need += pill(ui, s.ds.kind.short());
                 }
                 if !child && s.ds.group != Group::None {
                     need += pill(ui, s.ds.group.label());
                 }
+                // The row in full (the panel's fitted width): the whole
+                // name and the long hint.
+                let mut full =
+                    glyph_w + gap + badges_w + gap + (need - name_w.min(SOURCE_NAME_MIN)) + name_w;
                 let listed = match &s.databases {
                     Some(Ok(dbs)) => Some((dbs.len(), pick_dbs::hidden_count(&s.ds, dbs))),
                     _ => None,
                 };
                 if let Some((n, hidden)) = listed {
-                    need += pill(ui, &format!("{} {}", n - hidden, icon::CARET_DOWN));
+                    let count = pill(ui, &format!("{} {}", n - hidden, icon::CARET_DOWN));
+                    need += count;
+                    full += count;
+                    if hidden > 0 {
+                        full += text_w(ui, &format!("({hidden} hidden)"), &small) + gap;
+                    }
                     let room = ui.available_width() - need;
                     let hint = [format!("({hidden} hidden)"), format!("{hidden} hidden")]
                         .into_iter()
@@ -2872,7 +3044,10 @@ impl DBreakApp {
                         .truncate(),
                     );
                 });
-            });
+                full
+            })
+            .inner
+            .into()
         });
         if let Some(at) = pick_at {
             out.acts.push(ExplorerAct::PickDatabases(si, at));
@@ -3378,15 +3553,22 @@ impl DBreakApp {
                 let detail = object_detail(r);
                 let item = item_key(sid, schema, "", label, &object_item_name(r));
                 let r2 = self
-                    .tree_row(ui, out, &item, depth + 1, Expand::Leaf, |ui| {
+                    .tree_row_w(ui, out, &item, depth + 1, Expand::Leaf, |ui| {
                         ui.label(RichText::new(glyph).color(p.text_faint));
                         ui.label(RichText::new(&r.name).color(p.text));
-                        ui.add(
+                        let d = ui.add(
                             egui::Label::new(
                                 RichText::new(&detail).size(FS_SMALL).color(p.text_faint),
                             )
                             .truncate(),
                         );
+                        // The detail in full, for the panel's fitted width.
+                        let detail_w = ui
+                            .painter()
+                            .layout_no_wrap(detail.clone(), FontId::proportional(FS_SMALL), p.text)
+                            .size()
+                            .x;
+                        Some(ui.min_rect().width() - d.rect.width() + detail_w)
                     })
                     .on_hover_text("double-click: Show DDL");
                 if r2.double_clicked() {
@@ -3408,6 +3590,8 @@ pub(super) struct TreeOut {
     pub acts: Vec<ExplorerAct>,
     /// The rows in drawing order (the keyboard walks them next frame).
     rows: Vec<VisRow>,
+    /// The widest row in full ([`ExplorerTree::content_w`]).
+    want: f32,
     /// The tree has the keyboard focus: the selection is drawn in the
     /// active colour (else the inactive one).
     focused: bool,
@@ -3421,8 +3605,41 @@ enum Expand {
     Node(bool),
 }
 
+/// The explorer header row at one of its fit levels (X11): how many of its
+/// five actions stay in the row (the rest go into its ⋯ menu, Locate
+/// first, the fold button last) and whether the table count follows the
+/// title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ExplorerHeader {
+    in_row: usize,
+    count: bool,
+}
+
+impl ExplorerHeader {
+    /// Locate, Collapse all, Open data file, New data source, fold.
+    const ACTIONS: usize = 5;
+    /// 0 = all five; 1 = ⋯ + three (one button alone would save nothing);
+    /// 2, 3 = ⋯ + two, one; 4 = ⋯ only; 5 = the count goes too.
+    const LEVELS: usize = 6;
+
+    fn at(level: usize) -> Self {
+        let in_row = [5, 3, 2, 1, 0, 0];
+        Self {
+            in_row: in_row[level.min(Self::LEVELS - 1)],
+            count: level < Self::LEVELS - 1,
+        }
+    }
+}
+
+/// Height of the explorer header row (as `w::panel_header`).
+const EXPLORER_HEADER_H: f32 = 28.0;
+
 /// X13: width of the chevron column of a tree row.
 const CHEVRON_W: f32 = 14.0;
+
+/// What the explorer panel adds around its widest row when it fits its
+/// tree: the frame's margins (S2 each side) and some air on the right.
+const EXPLORER_PAD: f32 = 2.0 * S2 + S2;
 
 /// X15 review R8: the width a source row keeps for its name before the
 /// "(N hidden)" hint may take space (the name is cut with "…" below it).
@@ -3835,5 +4052,154 @@ mod tests {
         let a = h.state().as_ref().unwrap();
         assert!(!a.tree.rail);
         assert_eq!(a.side, Some(SideView::Explorer));
+    }
+
+    /// A connected source `pg` with two short tables in `public`, open in
+    /// the explorer; `orders` has a column with a long type.
+    fn small_tree_harness() -> egui_kittest::Harness<'static, Option<DBreakApp>> {
+        egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1400.0, 800.0))
+            // Frames close enough together for a double-click.
+            .with_step_dt(1.0 / 60.0)
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, app: &mut Option<DBreakApp>| {
+                    let a = app.get_or_insert_with(|| {
+                        let ctx = ui.ctx().clone();
+                        let mut a = DBreakApp::new_with(&ctx, "test".into(), true, false);
+                        a.side = Some(SideView::Explorer);
+                        let ds = DataSource {
+                            id: "pg".into(),
+                            name: "pg".into(),
+                            database: "shop".into(),
+                            ..Default::default()
+                        };
+                        let mut s = SourceState::new(ds, true, &ctx);
+                        s.connected = Some("app@db:5432".into());
+                        let table = |name: &str, col: &str, ty: &str| TableInfo {
+                            schema: "public".into(),
+                            name: name.into(),
+                            kind: "TABLE".into(),
+                            columns: vec![ColumnInfo {
+                                name: col.into(),
+                                data_type: ty.into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        };
+                        s.tables = vec![
+                            table("menu", "id", "integer"),
+                            table(
+                                "orders",
+                                "delivered_at_local_time",
+                                "timestamp with time zone",
+                            ),
+                        ];
+                        a.sources.insert(0, s);
+                        a.tree.set_open(NodeKey::Source("pg".into()), true);
+                        a
+                    });
+                    a.shell(ui);
+                },
+                None,
+            )
+    }
+
+    /// The explorer opens as wide as its tree (narrower than the old fixed
+    /// 270 px for a small one), and its header keeps the whole title:
+    /// buttons go into the ⋯ menu instead.
+    #[test]
+    fn the_explorer_fits_a_small_tree_and_keeps_its_title() {
+        use egui_kittest::kittest::{By, Queryable};
+        let mut h = small_tree_harness();
+        h.run_steps(5);
+        let w = h.state().as_ref().unwrap().tree.panel_w;
+        assert!(
+            (EXPLORER_MIN_W..270.0).contains(&w),
+            "the explorer is {w} px wide"
+        );
+        // A cut title would read "EXPLO…" (an elided label's text).
+        let title = h.get_by_label_contains("EXPLORER").rect();
+        let leftmost = h
+            .get_all(By::new().role(egui::accesskit::Role::Button))
+            .map(|b| b.rect())
+            .filter(|r| {
+                (title.top()..title.bottom()).contains(&r.center().y) && r.left() > title.left()
+            })
+            .map(|r| r.left())
+            .fold(f32::INFINITY, f32::min);
+        assert!(title.right() <= leftmost + 1.0, "{title:?} vs {leftmost}");
+        // The ⋯ menu holds what the row gave up.
+        h.get_by_label(icon::DOTS_THREE).click();
+        h.run_steps(2);
+        h.get_by_label_contains("Follow the active tab");
+        // A longer row (the column with the long type) widens the panel.
+        h.state_mut().as_mut().unwrap().tree.set_open(
+            NodeKey::Table("pg".into(), "public".into(), "orders".into()),
+            true,
+        );
+        h.run_steps(4);
+        let wider = h.state().as_ref().unwrap().tree.panel_w;
+        assert!(wider > w, "{wider} after opening orders, was {w}");
+    }
+
+    /// A width the user drags the edge to is kept while the tree changes;
+    /// a double-click on the edge goes back to fitting the tree.
+    #[test]
+    fn a_dragged_explorer_width_is_kept() {
+        let mut h = small_tree_harness();
+        h.run_steps(5);
+        let (w, right) = {
+            let t = &h.state().as_ref().unwrap().tree;
+            (t.panel_w, t.panel_right)
+        };
+        let y = 400.0;
+        h.hover_at(egui::pos2(right, y));
+        h.run_steps(1);
+        h.drag_at(egui::pos2(right, y));
+        h.run_steps(1);
+        h.hover_at(egui::pos2(right + 60.0, y));
+        h.run_steps(1);
+        h.hover_at(egui::pos2(right + 120.0, y));
+        h.run_steps(1);
+        h.drop_at(egui::pos2(right + 120.0, y));
+        h.run_steps(3);
+        let user = h.state().as_ref().unwrap().tree.user_w;
+        let dragged = user.unwrap_or_else(|| panic!("no user width after the drag"));
+        assert!(
+            (dragged - (w + 120.0)).abs() <= 2.0,
+            "{dragged} vs {w} + 120"
+        );
+        // The tree changes (a table opens): the width stays the user's.
+        h.state_mut().as_mut().unwrap().tree.set_open(
+            NodeKey::Table("pg".into(), "public".into(), "orders".into()),
+            true,
+        );
+        h.run_steps(4);
+        let t = &h.state().as_ref().unwrap().tree;
+        assert!(
+            (t.panel_w - dragged).abs() <= 1.0,
+            "{} vs {dragged}",
+            t.panel_w
+        );
+        assert!(t.saved(|_| true).width.is_some(), "kept in layout.json");
+        // Double-click on the edge: back to the fitted width.
+        let edge = egui::pos2(t.panel_right, y);
+        h.hover_at(edge);
+        h.run_steps(1);
+        for _ in 0..2 {
+            h.drag_at(edge);
+            h.event(egui::Event::PointerButton {
+                pos: edge,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            });
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+        let t = &h.state().as_ref().unwrap().tree;
+        assert_eq!(t.user_w, None);
+        assert!(t.panel_w <= tree::EXPLORER_FIT_MAX_W, "{}", t.panel_w);
     }
 }

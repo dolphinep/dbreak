@@ -203,6 +203,10 @@ pub(in crate::app) struct SavedTree {
     /// above is the tree's Collapse all).
     #[serde(default, skip_serializing_if = "is_false")]
     pub rail: bool,
+    /// The panel width the user dragged the explorer's edge to; missing =
+    /// the width follows the tree ([`fit_width`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -318,6 +322,47 @@ pub(in crate::app) struct ExplorerTree {
     scroll_to: Option<(NodeKey, bool, u8)>,
     /// X15 (B2): the panel is folded to a rail of buttons (⌘1).
     pub rail: bool,
+    /// The widest row drawn last frame (chevron, icon, name, badges and
+    /// hints at full length), from the left of the rows.
+    pub content_w: f32,
+    /// The panel width while it follows the tree ([`fit_width`]; 0 = not
+    /// measured yet).
+    pub fit_w: f32,
+    /// The panel width the user dragged its edge to; `None` = follow the
+    /// tree (a double-click on the edge goes back to that).
+    pub user_w: Option<f32>,
+    /// The side panel as drawn last frame: its outer width and right edge.
+    pub panel_w: f32,
+    pub panel_right: f32,
+}
+
+/// Narrowest explorer panel (outer width): the header's title and its ⋯
+/// menu with the fold button still fit at the last header level.
+pub(in crate::app) const EXPLORER_MIN_W: f32 = 180.0;
+/// Widest the explorer opens by itself (the old fixed width); the user can
+/// drag it wider.
+pub(in crate::app) const EXPLORER_FIT_MAX_W: f32 = 270.0;
+/// Fitted widths go in steps of this many pixels, so a badge or a digit
+/// more does not move the panel's edge.
+const FIT_STEP: f32 = 10.0;
+
+/// The outer panel width that shows rows `content` wide (`pad` = the
+/// panel's frame margins and some air on the right), rounded up to a
+/// [`FIT_STEP`] and clamped to [`EXPLORER_MIN_W`]..=[`EXPLORER_FIT_MAX_W`].
+pub(in crate::app) fn fit_width(content: f32, pad: f32) -> f32 {
+    (((content + pad) / FIT_STEP).ceil() * FIT_STEP).clamp(EXPLORER_MIN_W, EXPLORER_FIT_MAX_W)
+}
+
+/// The next width of a panel that follows its tree: it grows at once (a
+/// row must not be cut), and shrinks only when `may_shrink` (the visible
+/// rows changed: something closed, a source went), so it never breathes
+/// with a spinner or a hint that comes and goes. `cur` 0 = first frame.
+pub(in crate::app) fn next_fit(cur: f32, want: f32, may_shrink: bool) -> f32 {
+    if cur <= 0.0 || want > cur || may_shrink {
+        want
+    } else {
+        cur
+    }
 }
 
 impl ExplorerTree {
@@ -361,6 +406,7 @@ impl ExplorerTree {
             locate: self.locate,
             collapsed: self.defaults_off,
             rail: self.rail,
+            width: self.user_w,
             selected: self.sel.clone().filter(|k| keep(k.root_source())),
             ..Default::default()
         };
@@ -392,6 +438,7 @@ impl ExplorerTree {
         self.locate = saved.locate;
         self.defaults_off = saved.collapsed;
         self.rail = saved.rail;
+        self.user_w = saved.width.filter(|w| w.is_finite() && *w > 0.0);
     }
 
     /// Index of the selected row among the rows drawn last.
@@ -750,5 +797,43 @@ mod tests {
         assert_eq!(t.sel, Some(table("menu")));
         t.opened_table("pg", "public", "orders");
         assert_eq!(t.sel, Some(table("orders")));
+    }
+
+    #[test]
+    fn the_fitted_width_steps_and_stays_in_its_range() {
+        assert_eq!(fit_width(0.0, 24.0), EXPLORER_MIN_W);
+        assert_eq!(fit_width(181.0, 24.0), 210.0);
+        assert_eq!(fit_width(186.0, 24.0), 210.0);
+        assert_eq!(fit_width(187.0, 24.0), 220.0);
+        assert_eq!(fit_width(900.0, 24.0), EXPLORER_FIT_MAX_W);
+    }
+
+    #[test]
+    fn a_fitted_panel_grows_at_once_and_shrinks_only_when_rows_change() {
+        assert_eq!(next_fit(0.0, 200.0, false), 200.0, "first frame");
+        assert_eq!(next_fit(200.0, 230.0, false), 230.0, "grows at once");
+        assert_eq!(next_fit(230.0, 210.0, false), 230.0, "same rows: kept");
+        assert_eq!(next_fit(230.0, 210.0, true), 210.0, "rows changed");
+    }
+
+    #[test]
+    fn the_dragged_width_is_saved_and_restored() {
+        let mut t = ExplorerTree {
+            user_w: Some(321.0),
+            ..Default::default()
+        };
+        let saved = t.saved(|_| true);
+        assert_eq!(saved.width, Some(321.0));
+        let json = serde_json::to_string(&saved).unwrap();
+        assert!(json.contains("\"width\":321"), "{json}");
+        t.user_w = None;
+        assert!(
+            !serde_json::to_string(&t.saved(|_| true))
+                .unwrap()
+                .contains("width")
+        );
+        let mut back = ExplorerTree::default();
+        back.restore(serde_json::from_str(&json).unwrap());
+        assert_eq!(back.user_w, Some(321.0));
     }
 }

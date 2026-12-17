@@ -907,10 +907,29 @@ impl DBreakApp {
                 )
                 .show(ui, |ui| self.explorer_rail(ui));
         } else if let Some(view) = self.side {
-            egui::Panel::left("side")
+            // The side panel's width follows the explorer's widest row
+            // (`ExplorerTree::fit_w`) until the user drags its edge; that
+            // width is kept (`explorer.width` in layout.json) until a
+            // double-click on the edge goes back to following the tree.
+            let panel_id = ui.scope_id().with("side");
+            let width = self
+                .tree
+                .user_w
+                .unwrap_or(self.tree.fit_w)
+                .max(sources::EXPLORER_MIN_W);
+            let at = ui.available_rect_before_wrap();
+            ui.ctx().data_mut(|d| {
+                d.insert_persisted(
+                    panel_id,
+                    egui::PanelState {
+                        outer_rect: egui::Rect::from_min_size(at.min, vec2(width, at.height())),
+                    },
+                )
+            });
+            let shown = egui::Panel::left("side")
                 .resizable(true)
-                .default_size(270.0)
-                .min_size(200.0)
+                .default_size(width)
+                .min_size(sources::EXPLORER_MIN_W)
                 .frame(
                     Frame::new()
                         .fill(p.surface)
@@ -921,7 +940,19 @@ impl DBreakApp {
                     SideView::Queries => self.queries_panel(ui),
                     // X2: a tab now; old layouts are mapped to Explorer at start.
                     SideView::Settings => self.schema_tree(ui),
-                });
+                })
+                .response
+                .rect;
+            (self.tree.panel_w, self.tree.panel_right) = (shown.width(), shown.right());
+            let shown = shown.width();
+            // egui's resize handle of this panel (`Panel`'s own id rule).
+            if let Some(edge) = ui.ctx().read_response(panel_id.with("__resize")) {
+                if edge.double_clicked() {
+                    self.tree.user_w = None;
+                } else if edge.dragged() || edge.drag_stopped() {
+                    self.tree.user_w = Some(shown);
+                }
+            }
         }
 
         // The palette goes before the dock so it gets arrows / Enter first.

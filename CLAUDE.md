@@ -314,7 +314,11 @@ by hand: a Connect row, no auto-connect); `step` for arrow keys, `refresh_of`, `
 `mod.rs`: every row goes through `tree_row` (`Sense::click`, chevron = the only toggle, selection fill `row_selected` /
 `selection_inactive`), the tree is one focusable widget `tree_id()` (focus lock filter for arrows / Esc), keys in
 `tree_keys` (Explorer area of the keymap, `docs/KEYMAP.md`), `refresh_node`, `active_table`, `locate_table` / `locate_active`.
-`shell.rs` `layout_json` / `parse_explorer` / `load_explorer` (`explorer` key beside the dock state). Demo `explorer-selection`
+`shell.rs` `layout_json` / `parse_explorer` / `load_explorer` (`explorer` key beside the dock state).
+Side panel width: follows the widest tree row (`tree_row_w` reports a row's full width, `tree::fit_width` /
+`next_fit`: 180–270 px in 10 px steps, grows at once, shrinks only when the rows change) until the user drags the
+edge (`ExplorerTree.user_w`, saved as `explorer.width`; a double-click on the edge clears it); `shell.rs` writes
+egui's `PanelState` each frame and reads the panel's `__resize` response. Demo `explorer-selection`
 (public.menu opened + located, Follow on, tree focused → `x13-explorer-selection.png`, read-only).
 **X14 pickers:** theme role `placeholder` (optional key, `theme::derive_placeholder` when missing, same rule in
 `gen_presets.py`); **every `hint_text` takes `w::hint("…")`** (italic + placeholder colour; test
@@ -393,7 +397,7 @@ fixture, no server → `x10-assistant-cli.png`) and `settings-ai-cli` (→ `x10-
 **X11 responsive leaf toolbars:** every toolbar row inside a dock leaf goes through `dbreak_ui::ui::fit::row(ui, id, sig,
 levels, row_h, Place::Edge|Follow, |ui, side, fit| …)` — the caller maps a level to what it drops (`ResultsBar::at`,
 `ConsoleBar::at`, `ErdBar::at` (ERD + Design mode), `TimelineBar::at`, `FIND_LEVELS`, `structure::toggle_row`, the Assistant
-header's `HEADER_LEVELS`, pager `parts`), moved items go into the row's ⋯ menu, wrap is the last resort; never a horizontal
+header's `HEADER_LEVELS`, the explorer header's `ExplorerHeader::at`, pager `parts`), moved items go into the row's ⋯ menu, wrap is the last resort; never a horizontal
 scroll and never a plain `ui.horizontal` that can widen the leaf. `sig` = a few values (counts as `fit::digits`, a text as its
 length or an index), never the text itself; levels are a named constant, never a bare number. `fit::install`
 raises `max_passes`. The Assistant toggle lives in the top bar beside the theme switch (activity bar has no Assistant).

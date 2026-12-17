@@ -55,6 +55,14 @@ long write-up of each phase with screenshots is in the git history of
   permissions. The Copilot CLI still takes its prompt on the command line
   (documented in `docs/ASSISTANT.md`).
 
+### Changed
+- Explorer: the side panel opens as wide as its widest tree row (180–270 px
+  in steps of 10; it grows at once and shrinks only when the rows change)
+  instead of a fixed 270 px. A width dragged by hand is kept (`explorer.width`
+  in `layout.json`); a double-click on the edge goes back to fitting the
+  tree. The header moves its buttons into a ⋯ menu when narrow (X11 fit
+  levels) instead of cutting the "EXPLORER" title.
+
 ### Fixed
 - Secrets: the query history file kept statements such as
   `ALTER USER … PASSWORD '…'` with the password in plain text. Passwords in
