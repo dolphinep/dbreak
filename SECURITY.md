@@ -44,6 +44,12 @@ Do not open a public issue. We aim to answer within a week.
   and statements must pass a read-only check.
 * **SSH tunnels** check host keys against `~/.ssh/known_hosts` (or
   `DBREAK_KNOWN_HOSTS`).
+* **Logs** stay on this machine: `~/.config/dbreak/logs/` (0700), the last
+  5 runs, 2 MB each, `info` from DBreak (connection errors may name a host
+  or file). **Copy diagnostics** puts a summary on the clipboard with no
+  host, user, database, path or SQL; log lines are added only when you tick
+  the box, with source names, hosts, users, databases, files and the home
+  folder replaced. Demo and screenshot runs write no log file.
 * **Terminal.** The built-in terminal runs your shell with the source's
   environment (never the password).
 

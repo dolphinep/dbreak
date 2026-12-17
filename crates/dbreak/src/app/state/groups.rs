@@ -132,6 +132,8 @@ pub(super) struct ErdState {
 pub(super) struct Dialogs {
     /// W1a: the About window is open.
     pub(super) about_open: bool,
+    /// X16: About's "with the last log lines" box for Copy diagnostics.
+    pub(super) about_with_log: bool,
     /// X6b: the password prompt of a source that asks on connect.
     pub(super) pw_prompt: Option<sources::PwPrompt>,
     /// W1a: the confirmation dialog in front of a risky write.

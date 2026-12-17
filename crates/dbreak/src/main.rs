@@ -97,8 +97,15 @@ fn main() -> eframe::Result {
     let args = workspace_arg();
     if matches!(args, Ok((_, true))) {
         logging::init_headless_mcp();
-    } else {
+    } else if env::var("DEMO").is_some() || env::var("SCREENSHOT").is_some() {
+        // Demo / screenshot runs leave the owner's log files alone.
         logging::init();
+    } else {
+        // X16: a log file under ~/.config/dbreak/logs (0700), for bug reports.
+        match workspace::private_dir("logs") {
+            Ok(dir) => logging::init_with_file(&dir),
+            Err(_) => logging::init(),
+        }
     }
     let _ssh_children = SshChildren;
     let ws = match args {

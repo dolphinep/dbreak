@@ -281,7 +281,7 @@ impl DBreakApp {
 }
 
 /// Show `dir` in the file manager.
-fn open_folder(dir: &std::path::Path) -> std::io::Result<()> {
+pub(super) fn open_folder(dir: &std::path::Path) -> std::io::Result<()> {
     let program = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {

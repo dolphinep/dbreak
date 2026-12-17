@@ -1947,6 +1947,13 @@ impl DBreakApp {
             ),
             cmd(icon::INFO, "About DBreak", "", Action::About),
             cmd(
+                icon::STETHOSCOPE,
+                "Copy diagnostics (for a bug report)",
+                "",
+                Action::CopyDiagnostics,
+            ),
+            cmd(icon::FOLDER_OPEN, "Open logs folder", "", Action::OpenLogs),
+            cmd(
                 icon::SHARE_NETWORK,
                 "Show relationship graph",
                 "",
@@ -2408,6 +2415,8 @@ impl DBreakApp {
             Action::Ask(a) => self.ask(a),
             Action::CopyConnCommand => self.copy_connection_command(ctx),
             Action::About => self.dialogs.about_open = true,
+            Action::CopyDiagnostics => self.copy_diagnostics(ctx, false),
+            Action::OpenLogs => self.open_logs_folder(),
             Action::GotoColumn(s, t, c) => {
                 if let Some(si) = self.console_source(self.active) {
                     self.goto_column(si, &s, &t, &c);
@@ -2518,6 +2527,10 @@ pub(super) enum Action {
     Connect,
     Disconnect,
     NewSource,
+    /// X16: diagnostics text to the clipboard (no log lines).
+    CopyDiagnostics,
+    /// X16: the log file's folder in the file manager.
+    OpenLogs,
     EditSource,
     UseSource(String),
     AllowWrites,

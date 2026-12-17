@@ -11,6 +11,18 @@ pub(crate) fn version_line() -> String {
     format!("{VERSION} ({GIT_SHA})")
 }
 
+/// Optional cargo features compiled in, for diagnostics (`duckdb`, `demo`).
+pub(crate) fn features() -> Vec<&'static str> {
+    let mut f = Vec::new();
+    if cfg!(feature = "duckdb") {
+        f.push("duckdb");
+    }
+    if cfg!(feature = "demo") {
+        f.push("demo");
+    }
+    f
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

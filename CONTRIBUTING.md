@@ -3,6 +3,17 @@
 DBreak is built in public for the breakfastz channel. Issues and pull
 requests are welcome; please read `ARCHITECTURE.md` first.
 
+## Reporting a bug
+
+Open an issue with what you did, what you expected and what happened. Then
+click the logo (**About DBreak**) → **Copy diagnostics** and paste the text:
+version and commit, OS, display, a few settings, and how many data sources
+of each engine. It never contains a host, user, database, file path or SQL.
+Tick *add the last 50 log lines* when the problem left a warning; names
+and hosts in those lines are replaced by `<hidden>`, but read them before
+you post. The full logs are in `~/.config/dbreak/logs/` (**Open logs
+folder**; `dbreak.log` is this run, `dbreak.1.log` the one before).
+
 ## Toolchain
 
 `rust-toolchain.toml` pins the toolchain (rustup picks it up). The minimum

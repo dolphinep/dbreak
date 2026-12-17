@@ -132,6 +132,7 @@ mod console_state;
 mod console_ui;
 #[cfg(feature = "demo")]
 mod demo;
+mod diagnostics;
 #[path = "state/edits.rs"]
 mod edits;
 #[path = "state/groups.rs"]

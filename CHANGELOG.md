@@ -24,6 +24,13 @@ long write-up of each phase with screenshots is in the git history of
   and, in builds with DuckDB, **Open a data file**. The Docker demo stays as
   a link in builds with the `demo` feature. Demo mode `welcome-sample`
   (`x16-sample.png`).
+- X16 diagnostics: a log file per run in `~/.config/dbreak/logs/` (0700;
+  the last 5 runs, 2 MB each; `info` from DBreak, warnings from
+  dependencies; stderr unchanged). About DBreak and the palette get
+  **Copy diagnostics** (version + commit, OS, display, theme, a few
+  settings, sources per engine; never a host, user, database, path or SQL;
+  optionally the last 50 log lines with those words replaced) and **Open
+  logs folder**. `CONTRIBUTING.md` → Reporting a bug.
 - About shows the version with the commit it was built from
   (`0.1.0 (1a2b3c4d5)`, from `build.rs`) and lists DuckDB when built in.
 

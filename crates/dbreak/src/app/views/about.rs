@@ -13,6 +13,8 @@ impl DBreakApp {
         }
         let p = crate::ui::tokens::pal_ctx(ctx);
         let mut done = false;
+        let mut copy = false;
+        let mut logs = false;
         let shown = crate::ui::dialog::modal(
             ctx,
             "about",
@@ -62,6 +64,34 @@ impl DBreakApp {
                         .color(p.text_faint),
                     );
                     ui.add_space(S4);
+                    // X16: what a bug report needs, from one place.
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(format!("{}  Copy diagnostics", icon::STETHOSCOPE))
+                            .on_hover_text(
+                                "Version, OS, display, settings and how many sources of each \
+                                 engine. No hosts, users, databases, paths or SQL.",
+                            )
+                            .clicked()
+                        {
+                            copy = true;
+                        }
+                        if ui
+                            .button(format!("{}  Open logs folder", icon::FOLDER_OPEN))
+                            .clicked()
+                        {
+                            logs = true;
+                        }
+                    });
+                    ui.checkbox(
+                        &mut self.dialogs.about_with_log,
+                        RichText::new(format!(
+                            "add the last {} log lines (names and hosts hidden)",
+                            diagnostics::LOG_LINES
+                        ))
+                        .size(FS_SMALL),
+                    );
+                    ui.add_space(S3);
                 });
                 crate::ui::dialog::footer(ui, |ui| {
                     if crate::ui::dialog::primary(ui, "Done", true, false).clicked()
@@ -72,6 +102,13 @@ impl DBreakApp {
                 });
             },
         );
+        if copy {
+            let with_log = self.dialogs.about_with_log;
+            self.copy_diagnostics(ctx, with_log);
+        }
+        if logs {
+            self.open_logs_folder();
+        }
         if done || shown.cancel {
             self.dialogs.about_open = false;
         }
