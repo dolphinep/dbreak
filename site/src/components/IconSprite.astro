@@ -1,0 +1,8 @@
+---
+// Every brand mark once, as <symbol>s for <Icon /> (keeps long paths out of
+// the HTML when a logo shows up more than once).
+import { icons } from "../icons";
+---
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  {Object.entries(icons).map(([k, i]) => <symbol id={`i-${k}`} viewBox="0 0 24 24"><path d={i.path} /></symbol>)}
+</svg>

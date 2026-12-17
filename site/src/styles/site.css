@@ -44,10 +44,15 @@ h2 { font-size: clamp(26px, 2.6vw, 34px); letter-spacing: -0.02em; line-height: 
 .top nav { display: flex; align-items: center; gap: 24px; font-size: 15px; }
 .top nav a { color: var(--soft); text-decoration: none; }
 .top nav a:hover { color: var(--ink); }
-.theme-btn { cursor: pointer; display: inline-flex; font: 500 12px var(--mono); border: 1px solid var(--rule); border-radius: 999px; padding: 2px; color: var(--soft); user-select: none; }
-.theme-btn span { padding: 3px 10px; border-radius: 999px; }
-.theme-btn .sun, .theme-box:checked ~ .page-bg .theme-btn .moon { background: var(--ink); color: var(--paper); }
-.theme-box:checked ~ .page-bg .theme-btn .sun { background: none; color: var(--soft); }
+.theme-btn { cursor: pointer; position: relative; display: inline-flex; gap: 2px; border: 1px solid var(--rule); border-radius: 999px; padding: 3px; color: var(--soft); }
+.theme-btn::before { content: ""; position: absolute; top: 3px; left: 3px; width: 26px; height: 24px; border-radius: 999px; background: var(--ink); transition: transform 0.3s cubic-bezier(0.3, 1.4, 0.5, 1); }
+.theme-btn svg { position: relative; width: 26px; height: 24px; padding: 4px 5px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; transition: color 0.2s, transform 0.4s; }
+.theme-btn .sun { color: var(--paper); }
+.theme-box:checked ~ .page-bg .theme-btn::before { transform: translateX(28px); }
+.theme-box:checked ~ .page-bg .theme-btn .sun { color: var(--soft); transform: rotate(-90deg); }
+.theme-box:checked ~ .page-bg .theme-btn .moon { color: var(--paper); transform: rotate(-20deg); }
+.theme-btn:hover { border-color: var(--soft); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* Hero console */
 .hero { padding-top: 72px; }
@@ -62,7 +67,7 @@ h2 { font-size: clamp(26px, 2.6vw, 34px); letter-spacing: -0.02em; line-height: 
 @media (prefers-reduced-motion: reduce) { .caret { animation: none; } html { scroll-behavior: auto; } }
 .run { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 30px 0 0 74px; }
 .run .sub { flex-basis: 100%; margin: 0 0 8px; font-size: 19px; color: var(--soft); }
-.btn { display: inline-flex; align-items: center; padding: 11px 18px; border-radius: 8px; text-decoration: none; font-weight: 600; border: 1px solid var(--rule); color: var(--ink); }
+.btn { display: inline-flex; align-items: center; gap: 9px; padding: 11px 18px; border-radius: 8px; text-decoration: none; font-weight: 600; border: 1px solid var(--rule); color: var(--ink); }
 .btn.solid { background: var(--ink); border-color: var(--ink); color: var(--paper); }
 .also { font-size: 14px; color: var(--soft); }
 
@@ -169,4 +174,92 @@ pre { margin: 0; background: var(--code-bg); border: 1px solid var(--rule); bord
   .doors a { border-right: 0; border-bottom: 1px solid var(--rule); }
   .preview { padding: 10px; }
   .wide { padding-left: 12px; padding-right: 12px; }
+}
+
+/* ---- Logos ---------------------------------------------------------- */
+.icon { flex: none; vertical-align: -0.15em; }
+.also a { white-space: nowrap; }
+.tile { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; background: #fff; border: 1px solid var(--rule); }
+.works { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin: 44px 0 0 74px; padding-top: 22px; border-top: 1px dashed var(--rule); }
+.works-h { font: 500 12px var(--mono); color: var(--soft); }
+.engines { list-style: none; display: flex; flex-wrap: wrap; gap: 10px 22px; margin: 0; padding: 0; }
+.engines li { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 600; }
+.engines .files { font: 500 13px var(--mono); color: var(--soft); font-weight: 500; }
+.marks { display: flex; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
+.marks .tile { width: 30px; height: 30px; }
+.terms h3 { display: flex; align-items: center; gap: 8px; }
+.doors b { display: flex; align-items: center; gap: 7px; }
+
+/* ---- Micro-interactions ---------------------------------------------- */
+.page-bg, .top, .pane, .results, .rows label, .tool, pre, .doors a, .tile, .rhead, .preview, .theme-btn { transition: background-color 0.25s, border-color 0.25s, color 0.25s; }
+.btn { transition: transform 0.15s ease-out, box-shadow 0.2s, background-color 0.25s, border-color 0.25s, color 0.25s; }
+.btn:hover { transform: translateY(-1px); box-shadow: 0 6px 18px -8px rgba(31, 35, 40, 0.5); }
+.btn:active { transform: translateY(0) scale(0.98); box-shadow: none; }
+.btn:not(.solid):hover { border-color: var(--soft); }
+.top nav a:not(.theme-btn) { background: linear-gradient(currentColor, currentColor) 0 100% / 0 1px no-repeat; transition: background-size 0.25s, color 0.2s; padding-bottom: 2px; }
+.top nav a:hover { background-size: 100% 1px; }
+.engines li .tile, .marks .tile { transition: transform 0.2s cubic-bezier(0.3, 1.4, 0.5, 1), box-shadow 0.2s, border-color 0.25s; }
+.engines li:hover .tile, .marks .tile:hover { transform: translateY(-3px) rotate(-4deg); box-shadow: 0 6px 14px -8px rgba(0, 0, 0, 0.45); }
+.rows label { transition: background-color 0.2s, box-shadow 0.25s; }
+.rows label:hover .n { color: var(--kw); }
+.rows .h { transition: transform 0.2s; }
+.rows label:hover .h { transform: translateX(3px); }
+.tool { transition: background-color 0.2s; }
+.tool:hover { background: var(--gutter); }
+.tool.w code::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 8px; border-radius: 50%; background: var(--yolk); vertical-align: 1px; animation: ping 2s ease-out infinite; }
+@keyframes ping { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--yolk) 60%, transparent); } 70%, 100% { box-shadow: 0 0 0 7px transparent; } }
+.doors a b .icon { transition: transform 0.2s; }
+.doors a:hover b .icon { transform: rotate(-8deg) scale(1.1); }
+
+/* Copy buttons (added by the script) */
+pre { position: relative; padding-right: 72px; }
+.copy { position: absolute; top: 7px; right: 7px; font: 500 11px var(--mono); color: var(--soft); background: var(--paper); border: 1px solid var(--rule); border-radius: 6px; padding: 3px 8px; cursor: pointer; transition: color 0.2s, border-color 0.2s, transform 0.15s; }
+.copy:hover { color: var(--ink); border-color: var(--soft); }
+.copy:active { transform: scale(0.94); }
+.copy.ok { color: var(--str); border-color: var(--str); }
+
+/* Hero: the statement types in, line by line, once. */
+.js .ty { display: inline-block; clip-path: inset(0 100% 0 0); animation: type 0.55s steps(var(--n, 30), end) forwards; animation-delay: calc(0.25s + var(--i) * 0.6s); }
+.js h1.ty { display: block; clip-path: none; opacity: 0; transform: translateY(6px); animation: rise 0.6s ease-out 0.05s forwards; }
+@keyframes type { to { clip-path: inset(0 0 0 0); } }
+@keyframes rise { to { opacity: 1; transform: none; } }
+
+/* How it works: plays once when it scrolls into view. */
+.pkt { position: absolute; top: -3px; left: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--kw); opacity: 0; }
+.l2 .pkt { background: var(--yolk); }
+.js .gate .pane, .js .gate .rules li, .js .gate .apply-row { opacity: 0; transform: translateY(8px); }
+.gate.in .pane, .gate.in .rules li, .gate.in .apply-row { animation: rise 0.5s ease-out forwards; }
+.gate.in .p-agent { animation-delay: 0s; }
+.gate.in .mid { animation-delay: 0.15s; }
+.gate.in .p-db { animation-delay: 0.3s; }
+.gate.in .l1 .pkt { animation: travel 0.6s ease-in 0.55s 2; }
+.gate.in .rules li:nth-child(1) { animation-delay: 0.9s; }
+.gate.in .rules li:nth-child(2) { animation-delay: 1.15s; }
+.gate.in .rules li:nth-child(3) { animation-delay: 1.4s; }
+.gate.in .apply-row { animation-delay: 1.7s; }
+.gate.in .apply { animation: press 0.5s ease-out 2.3s; }
+.gate.in .l2 .pkt { animation: travel 0.6s ease-in 2.6s; }
+.gate.in .p-db { animation: rise 0.5s ease-out 0.3s forwards, land 0.9s ease-out 3.15s; }
+@keyframes travel { 0% { left: 0; opacity: 1; } 90% { opacity: 1; } 100% { left: calc(100% - 7px); opacity: 0; } }
+@keyframes press { 0% { transform: scale(1); box-shadow: 0 0 0 0 color-mix(in srgb, var(--yolk) 55%, transparent); } 30% { transform: scale(0.93); } 60% { transform: scale(1.04); } 100% { transform: scale(1); box-shadow: 0 0 0 12px transparent; } }
+@keyframes land { 0% { border-color: var(--yolk); box-shadow: 0 0 0 3px color-mix(in srgb, var(--yolk) 25%, transparent); } 100% { border-color: var(--rule); box-shadow: none; } }
+.apply { display: inline-block; }
+
+/* Result grid: the picked screenshot eases in; the split nudges once to show it moves. */
+@property --x { syntax: "<percentage>"; inherits: true; initial-value: 50%; }
+.pv { animation: pv-in 0.35s ease-out; }
+@keyframes pv-in { from { opacity: 0; transform: translateY(6px) scale(0.995); } }
+.results.in .pv .cmp { animation: sweep 1.4s ease-in-out 0.35s; }
+@keyframes sweep { 0% { --x: 50%; } 35% { --x: 68%; } 70% { --x: 34%; } 100% { --x: 50%; } }
+.cmp .bar::after { transition: transform 0.2s; }
+.cmp:hover .bar::after { transform: translate(-50%, -50%) scale(1.12); }
+.js .tools .tool { opacity: 0; transform: translateY(8px); }
+.tools.in .tool { animation: rise 0.4s ease-out forwards; }
+.tools.in .tool:nth-child(2) { animation-delay: 0.05s; } .tools.in .tool:nth-child(3) { animation-delay: 0.1s; } .tools.in .tool:nth-child(4) { animation-delay: 0.15s; }
+.tools.in .tool:nth-child(5) { animation-delay: 0.2s; } .tools.in .tool:nth-child(6) { animation-delay: 0.25s; } .tools.in .tool:nth-child(7) { animation-delay: 0.3s; } .tools.in .tool:nth-child(8) { animation-delay: 0.35s; }
+
+@media (max-width: 700px) { .works { margin-left: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  .js .ty, .js h1.ty, .js .gate .pane, .js .gate .rules li, .js .gate .apply-row, .js .tools .tool { opacity: 1; transform: none; clip-path: none; }
 }

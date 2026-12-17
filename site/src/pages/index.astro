@@ -3,6 +3,9 @@
 // here maps to a shipped line in README.md or docs/*.md (see site/README.md).
 import { Image } from "astro:assets";
 import "../styles/site.css";
+import Icon from "../components/Icon.astro";
+import IconSprite from "../components/IconSprite.astro";
+import { icons } from "../icons";
 import { REPO, downloads, blob, issues, discussions, PITCH, SUB, DISCLAIMER, trust, features, mcpTools, shot } from "../data";
 
 const rows = [...trust, ...features];
@@ -30,9 +33,16 @@ const pick = rows
   .map((_, i) => `#r${i}:checked ~ .preview #p${i} { display: block; } #r${i}:checked ~ .rows li[data-r="${i}"] label { background: var(--sel); box-shadow: inset 3px 0 0 var(--kw); } #r${i}:focus-visible ~ .rows li[data-r="${i}"] label { outline: 2px solid var(--kw); outline-offset: -2px; }`)
   .join("\n");
 
-// The one script: drag the light / dark split of a screenshot. Without it the
-// light half simply stays at 50 %.
-const slider = `document.addEventListener("input",e=>{const t=e.target;if(t.matches&&t.matches(".cmp input[type=range]"))t.closest(".cmp").style.setProperty("--x",t.value+"%")});document.documentElement.classList.add("js");`;
+// The one script (inline, its hash goes into the CSP): drag the light / dark
+// split, play the reveal of a block once it scrolls into view, copy buttons
+// on code blocks. Without it everything is shown at rest and the split stays
+// at 50 %.
+const script = `const d=document;d.documentElement.classList.add("js");
+d.addEventListener("input",e=>{const t=e.target;if(t.matches&&t.matches(".cmp input[type=range]"))t.closest(".cmp").style.setProperty("--x",t.value+"%")});
+const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add("in");io.unobserve(e.target)}}),{threshold:.3});
+d.querySelectorAll("[data-in]").forEach(el=>io.observe(el));
+d.querySelectorAll("pre").forEach(p=>{const b=d.createElement("button");b.type="button";b.className="copy";b.textContent="Copy";b.onclick=()=>navigator.clipboard.writeText(p.querySelector("code").innerText).then(()=>{b.textContent="Copied";b.classList.add("ok");setTimeout(()=>{b.textContent="Copy";b.classList.remove("ok")},1600)},()=>{});p.append(b)});`;
+const engines = ["postgresql", "mysql", "mariadb", "sqlite", "duckdb"] as const;
 ---
 <!doctype html>
 <html lang="en">
@@ -58,6 +68,7 @@ const slider = `document.addEventListener("input",e=>{const t=e.target;if(t.matc
     <style set:html={pick}></style>
   </head>
   <body>
+    <IconSprite />
     <input type="checkbox" id="theme" class="theme-box" aria-label="Dark page" />
     <div class="page-bg">
     <a class="skip" href="#main">Skip to content</a>
@@ -69,7 +80,11 @@ const slider = `document.addEventListener("input",e=>{const t=e.target;if(t.matc
           <a href="#features">Features</a>
           <a href="#install">Install</a>
           <a href={REPO}>GitHub</a>
-          <label for="theme" class="theme-btn" title="Light / dark page"><span class="sun">Light</span><span class="moon">Dark</span></label>
+          <label for="theme" class="theme-btn" title="Light / dark page">
+            <svg class="sun" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></svg>
+            <svg class="moon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" /></svg>
+            <span class="sr">Switch light / dark</span>
+          </label>
         </nav>
       </div>
     </header>
@@ -79,29 +94,36 @@ const slider = `document.addEventListener("input",e=>{const t=e.target;if(t.matc
         <div class="console">
           <div class="ln" aria-hidden="true">1<br />2<br />3<br />4</div>
           <div class="code">
-            <h1>-- {PITCH}</h1>
-            <span class="kw">select</span> * <span class="kw">from</span> dbreak<br />
-            <span class="kw">where</span> agent_can <span class="kw">=</span> <span class="str">'propose'</span><br />
-            &nbsp;&nbsp;<span class="kw">and</span> you_click <span class="kw">=</span> <span class="str">'Apply'</span>;<span class="caret" aria-hidden="true"></span>
+            <h1 class="ty" style="--i:0">-- {PITCH}</h1>
+            <span class="ty" style="--i:1;--n:20"><span class="kw">select</span> * <span class="kw">from</span> dbreak</span><br />
+            <span class="ty" style="--i:2;--n:26"><span class="kw">where</span> agent_can <span class="kw">=</span> <span class="str">'propose'</span></span><br />
+            <span class="ty" style="--i:3;--n:26">&nbsp;&nbsp;<span class="kw">and</span> you_click <span class="kw">=</span> <span class="str">'Apply'</span>;</span><span class="caret" aria-hidden="true"></span>
           </div>
         </div>
         <div class="run">
           <p class="sub">{SUB}</p>
-          <a class="btn solid" href={downloads.mac}>Download for macOS</a>
-          <a class="btn" href={REPO}>Star on GitHub</a>
-          <span class="also">Free, MIT / Apache-2.0. Also <a href={downloads.linux}>Linux</a> and <a href={downloads.windows}>Windows (experimental)</a>.</span>
+          <a class="btn solid" href={downloads.mac}><Icon name="apple" size={17} /> Download for macOS</a>
+          <a class="btn" href={REPO}><Icon name="github" size={17} /> Star on GitHub</a>
+          <span class="also">Free, MIT / Apache-2.0. Also <a href={downloads.linux}><Icon name="linux" size={14} /> Linux</a> and <a href={downloads.windows}>Windows (experimental)</a>.</span>
+        </div>
+        <div class="works">
+          <span class="works-h">Works with</span>
+          <ul class="engines">
+            {engines.map((e) => <li><span class="tile"><Icon name={e} size={22} brand /></span>{icons[e].title}</li>)}
+            <li class="files">CSV · Parquet · JSON files</li>
+          </ul>
         </div>
       </section>
 
       <section id="how" class="wrap">
         <h2>How an agent reaches your database</h2>
         <p class="lede">Connect Claude Code, Cursor or Claude Desktop with <code>dbreak --mcp</code>. Every call goes through DBreak first.</p>
-        <div class="gate" role="img" aria-label="Your agent calls DBreak over MCP. Reads run in a read-only session and the model sees only your privacy level. A change waits in DBreak until you click Apply, then it reaches your database.">
-          <div class="pane">
+        <div class="gate" data-in role="img" aria-label="Your agent calls DBreak over MCP. Reads run in a read-only session and the model sees only your privacy level. A change waits in DBreak until you click Apply, then it reaches your database.">
+          <div class="pane p-agent">
             <div class="tab">agent</div>
-            <div class="body"><b>Your agent</b><p>Claude Code, Cursor, Claude Desktop or the agent CLI you already use.</p></div>
+            <div class="body"><b>Your agent</b><p>Claude Code, Cursor, Claude Desktop or the agent CLI you already use.</p><div class="marks"><span class="tile"><Icon name="claude" size={18} brand label /></span><span class="tile"><Icon name="cursor" size={18} label /></span></div></div>
           </div>
-          <div class="link" aria-hidden="true"><span>MCP</span></div>
+          <div class="link l1" aria-hidden="true"><span>MCP</span><i class="pkt"></i></div>
           <div class="pane mid">
             <div class="tab">dbreak</div>
             <ol class="rules">
@@ -111,16 +133,16 @@ const slider = `document.addEventListener("input",e=>{const t=e.target;if(t.matc
             </ol>
             <div class="apply-row"><span class="apply">Apply</span><span>is your click, never the agent's</span></div>
           </div>
-          <div class="link" aria-hidden="true"><span>Apply</span></div>
-          <div class="pane">
+          <div class="link l2" aria-hidden="true"><span>Apply</span><i class="pkt"></i></div>
+          <div class="pane p-db">
             <div class="tab">database</div>
-            <div class="body"><b>Your database</b><p>PostgreSQL, MySQL / MariaDB, SQLite, DuckDB. Only your click writes to it.</p></div>
+            <div class="body"><b>Your database</b><p>PostgreSQL, MySQL / MariaDB, SQLite, DuckDB. Only your click writes to it.</p><div class="marks">{engines.map((e) => <span class="tile"><Icon name={e} size={18} brand label /></span>)}</div></div>
           </div>
         </div>
       </section>
 
       <section id="features" class="wide">
-        <div class="results">
+        <div class="results" data-in>
           <div class="rhead"><span>Result 1 · {rows.length} rows</span><span>pick a row · drag the split for light / dark</span></div>
           <div class="split">
             {rows.map((r, i) => <input type="radio" name="row" id={`r${i}`} checked={i === FIRST} aria-label={r.h} />)}
@@ -154,7 +176,7 @@ const slider = `document.addEventListener("input",e=>{const t=e.target;if(t.matc
       <section id="mcp" class="wrap">
         <h2>Eight tools. One of them asks you first.</h2>
         <p class="lede">Every MCP session is read-only on the server. <code>propose_change</code> writes to DBreak's inbox, never to your database.</p>
-        <div class="tools">
+        <div class="tools" data-in>
           {mcpTools.map((t) => (
             <div class={t.ro ? "tool" : "tool w"}><span class="tag">{t.ro ? "read-only" : "you apply"}</span><code>{t.name}</code><p>{t.what}</p></div>
           ))}
@@ -165,8 +187,8 @@ const slider = `document.addEventListener("input",e=>{const t=e.target;if(t.matc
         <h2>Install</h2>
         <p class="lede">No telemetry. DBreak only talks to your databases and the AI provider you configure (<a href={blob("SECURITY.md")}>SECURITY.md</a>).</p>
         <div class="terms">
-          <div><h3>macOS (universal)</h3><p>Not signed by Apple yet: open <a href={downloads.mac}>the .dmg</a>, drag DBreak to Applications, open it once, then Privacy &amp; Security → Open Anyway. Or:</p><pre><code>xattr -dr com.apple.quarantine /Applications/DBreak.app</code></pre></div>
-          <div><h3>Linux</h3><p>The <a href={downloads.linux}>AppImage</a> or the <a href={downloads.linuxTar}>.tar.gz</a>:</p><pre><code>chmod +x DBreak-linux-x86_64.AppImage && ./DBreak-linux-x86_64.AppImage</code></pre></div>
+          <div><h3><Icon name="apple" size={16} /> macOS (universal)</h3><p>Not signed by Apple yet: open <a href={downloads.mac}>the .dmg</a>, drag DBreak to Applications, open it once, then Privacy &amp; Security → Open Anyway. Or:</p><pre><code>xattr -dr com.apple.quarantine /Applications/DBreak.app</code></pre></div>
+          <div><h3><Icon name="linux" size={16} brand /> Linux</h3><p>The <a href={downloads.linux}>AppImage</a> or the <a href={downloads.linuxTar}>.tar.gz</a>:</p><pre><code>chmod +x DBreak-linux-x86_64.AppImage && ./DBreak-linux-x86_64.AppImage</code></pre></div>
           <div><h3>Windows (experimental)</h3><p>Unzip <a href={downloads.windows}>DBreak-windows-x64.zip</a> and run <code>dbreak.exe</code>. SmartScreen: More info → Run anyway.</p></div>
           <div><h3>Check the download</h3><p>Compare with <a href={downloads.sums}>SHA256SUMS</a> in the release:</p><pre><code>shasum -a 256 DBreak-macos-universal.dmg</code></pre></div>
         </div>
@@ -176,9 +198,9 @@ const slider = `document.addEventListener("input",e=>{const t=e.target;if(t.matc
         <h2>Built in public</h2>
         <p class="lede">Built episode by episode on <a href="https://breakfastz.dev">breakfastz</a>, a Thai tech channel. How it started, including the study of DataGrip's behaviour, is told <a href={blob("README.md")}>openly in the README</a>.</p>
         <div class="doors">
-          <a href={issues}><b>Good first issues</b><span>Small, scoped tasks with the files named.</span></a>
+          <a href={issues}><b><Icon name="github" size={15} /> Good first issues</b><span>Small, scoped tasks with the files named.</span></a>
           <a href={blob("CONTRIBUTING.md")}><b>Contributing guide</b><span>Toolchain, the quality gate, demo modes and screenshots.</span></a>
-          <a href={discussions}><b>Discussions</b><span>Ideas, questions, "it works on my machine" reports.</span></a>
+          <a href={discussions}><b><Icon name="github" size={15} /> Discussions</b><span>Ideas, questions, "it works on my machine" reports.</span></a>
         </div>
       </section>
     </main>
@@ -191,9 +213,9 @@ const slider = `document.addEventListener("input",e=>{const t=e.target;if(t.matc
       </p>
       <p class="fine">{DISCLAIMER}</p>
       <p class="fine">Screenshots come from DBreak's demo modes; the macOS window buttons in them are drawn stand-ins.</p>
-      <p class="fine">This page sets no cookies and loads nothing from other sites.</p>
+      <p class="fine">Product logos from <a href="https://simpleicons.org">Simple Icons</a> (CC0), shown to name the tools DBreak works with. This page sets no cookies and loads nothing from other sites.</p>
     </footer>
     </div>
-    <script is:inline set:html={slider}></script>
+    <script is:inline set:html={script}></script>
   </body>
 </html>
