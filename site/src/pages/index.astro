@@ -8,8 +8,9 @@ import IconSprite from "../components/IconSprite.astro";
 import { icons } from "../icons";
 import { REPO, downloads, blob, issues, discussions, PITCH, SUB, DISCLAIMER, trust, features, mcpTools, shot } from "../data";
 
-const rows = [...trust, ...features];
-const FIRST = 1;
+// IDE rows first: the agent part is one feature, not the whole app.
+const rows = [...features, ...trust];
+const FIRST = features.findIndex((f) => f.h === "ERD as code");
 
 const title = "DBreak — open-source database IDE with a safe MCP server";
 const description =
@@ -30,21 +31,29 @@ const jsonLd = {
 
 // Row picking is CSS only (radio inputs); these rules show the picked row.
 const pick = rows
-  .map((_, i) => `#r${i}:checked ~ .preview #p${i} { display: block; } #r${i}:checked ~ .rows li[data-r="${i}"] label { background: var(--sel); box-shadow: inset 3px 0 0 var(--kw); } #r${i}:focus-visible ~ .rows li[data-r="${i}"] label { outline: 2px solid var(--kw); outline-offset: -2px; }`)
+  .map((_, i) => `#r${i}:checked ~ .preview #p${i} { display: block; } #r${i}:checked ~ .rows li[data-r="${i}"] label { background: var(--sel-row); box-shadow: inset 3px 0 0 var(--yolk); } #r${i}:focus-visible ~ .rows li[data-r="${i}"] label { outline: 2px solid var(--yolk); outline-offset: -2px; }`)
   .join("\n");
 
-// The one script (inline, its hash goes into the CSP): drag the light / dark
-// split, play the reveal of a block once it scrolls into view, copy buttons
-// on code blocks. Without it everything is shown at rest and the split stays
-// at 50 %.
+// The one script (inline, its hash goes into the CSP): play the reveal of a
+// block once it scrolls into view, copy buttons on code blocks. Without it
+// everything is shown at rest.
 const script = `const d=document;d.documentElement.classList.add("js");
-d.addEventListener("input",e=>{const t=e.target;if(t.matches&&t.matches(".cmp input[type=range]"))t.closest(".cmp").style.setProperty("--x",t.value+"%")});
-const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){const t=e.target;t.classList.add("in");io.unobserve(t);if(t.matches(".results")){const v=[...t.querySelectorAll(".pv")].find(f=>getComputedStyle(f).display!="none");v&&v.querySelector(".cmp").classList.add("hint")}}}),{threshold:.3});
-d.addEventListener("animationend",e=>{if(e.animationName=="sweep")e.target.classList.remove("hint")});
+const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){const t=e.target;t.classList.add("in");io.unobserve(t);}}),{threshold:.3});
 d.querySelectorAll("[data-in]").forEach(el=>io.observe(el));
 const ic='<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg>',ok='<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 d.querySelectorAll(".codebox").forEach(x=>{const b=d.createElement("button");b.type="button";b.className="copy";b.title="Copy";b.setAttribute("aria-label","Copy command");b.innerHTML=ic;b.onclick=()=>navigator.clipboard.writeText(x.querySelector("code").innerText).then(()=>{b.innerHTML=ok;b.classList.add("ok");b.setAttribute("aria-label","Copied");setTimeout(()=>{b.innerHTML=ic;b.classList.remove("ok");b.setAttribute("aria-label","Copy command")},1600)},()=>{});x.append(b)});`;
 const engines = ["postgresql", "mysql", "mariadb", "sqlite", "duckdb"] as const;
+// Selling points. Numbers are from BENCHMARKS.md (release build, Apple M4).
+const why: { h: string; p: string; n?: string; unit?: string; icon?: "rust"; glyph?: string; doc?: string; wide?: boolean }[] = [
+  { h: "Written in Rust", icon: "rust", n: "157", unit: " ms", p: "from launch to the first frame. A native egui app: no Electron, no JVM.", doc: "BENCHMARKS.md" },
+  { h: "Lightweight", glyph: "{}", n: "45", unit: " B / row", p: "in the result grid: 100,000 rows loaded in 169 MB, frames in under a millisecond.", doc: "BENCHMARKS.md" },
+  { h: "No telemetry", glyph: "∅", n: "0", unit: " calls home", p: "DBreak only talks to your databases and the AI provider you configure.", doc: "SECURITY.md" },
+  { h: "Open source", glyph: "</>", p: "MIT or Apache-2.0, your pick. Built in public, episode by episode, with good first issues waiting.", doc: "CONTRIBUTING.md" },
+  { h: "Agentic DB tools", glyph: "✦", p: "An Assistant that writes SQL, explains plans and charts results, with Claude, Ollama, any OpenAI-compatible server or the agent CLI you pay for.", doc: "docs/ASSISTANT.md" },
+  { h: "MCP server, safely", glyph: "⇄", p: "Claude Code, Cursor or Claude Desktop read your schema read-only. Changes wait in DBreak for your Apply.", doc: "docs/MCP.md" },
+  { h: "Diagram and design", glyph: "◇", p: "ERD from a live schema, a Design mode with DBML as code, the pending DDL it needs, and migrations on a timeline.", doc: "docs/DBML.md" },
+  { h: "Four engines, local files", glyph: "▤", p: "PostgreSQL, MySQL / MariaDB, SQLite and DuckDB, plus CSV, Parquet and JSON opened as tables. SSH tunnels and TLS.", doc: "docs/ENGINES.md" },
+];
 ---
 <!doctype html>
 <html lang="en">
@@ -78,6 +87,7 @@ const engines = ["postgresql", "mysql", "mariadb", "sqlite", "duckdb"] as const;
       <div class="wrap top-in">
         <a class="brand" href="/" aria-label="DBreak home"><img src="/favicon.svg" alt="" width="28" height="28" /><span class="wm">dbreak</span><span class="wm-caret" aria-hidden="true"></span></a>
         <nav aria-label="Main">
+          <a href="#why">Why</a>
           <a href="#how">How it works</a>
           <a href="#features">Features</a>
           <a href="#install">Install</a>
@@ -117,48 +127,57 @@ const engines = ["postgresql", "mysql", "mariadb", "sqlite", "duckdb"] as const;
         </div>
       </section>
 
+      <section id="why" class="wrap">
+        <h2>A database IDE first</h2>
+        <p class="lede">The agent part is one feature. The rest is a fast native app for the work you already do every day.</p>
+        <div class="why" data-in>
+          {why.map((w) => (
+            <article class:list={["cell", w.wide && "wide-cell"]}>
+              <div class="cell-top">{w.icon ? <span class="tile"><Icon name={w.icon} size={20} brand /></span> : <span class="glyph" aria-hidden="true">{w.glyph}</span>}<h3>{w.h}</h3></div>
+              {w.n && <p class="num">{w.n}<small>{w.unit}</small></p>}
+              <p>{w.p}</p>
+              {w.doc && <a class="src" href={blob(w.doc)}>{w.doc}</a>}
+            </article>
+          ))}
+        </div>
+      </section>
+
       <section id="how" class="wrap">
         <h2>How an agent reaches your database</h2>
         <p class="lede">Connect Claude Code, Cursor or Claude Desktop with <code>dbreak --mcp</code>. Every call goes through DBreak first.</p>
         <div class="gate" data-in>
-          <div class="pane p-agent tipped" tabindex="0" aria-describedby="t-agent">
+          <div class="pane p-agent">
             <div class="tab">agent</div>
             <div class="body"><b>Your agent</b><p>Claude Code, Cursor, Claude Desktop or the agent CLI you already use.</p><div class="marks"><span class="tile"><Icon name="claude" size={18} brand label /></span><span class="tile"><Icon name="cursor" size={18} label /></span></div></div>
-            <span class="tip" role="tooltip" id="t-agent">Any MCP client: stdio with <code>dbreak --mcp</code>, or DBreak's HTTP server, which listens on 127.0.0.1 only.</span>
           </div>
           <div class="link l1" aria-hidden="true"><span>MCP</span><i class="pkt"></i></div>
           <div class="pane mid">
-            <div class="tab">dbreak <span class="tab-hint">hover a rule</span></div>
+            <div class="tab">dbreak</div>
             <ol class="rules">
-              <li class="tipped" tabindex="0" aria-describedby="t-r1"><span class="q">schema, plans, rows</span><span class="ok">read-only session</span>
-                <span class="tip" role="tooltip" id="t-r1">Every MCP session is read-only on the server; on PostgreSQL it is set again before every query. <code>run_query</code> takes one statement and refuses writes, DDL and functions that read files.</span></li>
-              <li class="tipped" tabindex="0" aria-describedby="t-r2"><span class="q">what the model sees</span><span class="ok">your privacy level</span>
-                <span class="tip" role="tooltip" id="t-r2">Per data source: schema and samples, schema only (rows withheld), or nothing (every call refused). Host, user and password are never sent.</span></li>
-              <li class="tipped" tabindex="0" aria-describedby="t-r3"><span class="q">propose_change</span><span class="hold">waits for you</span>
-                <span class="tip" role="tooltip" id="t-r3">The agent's DDL / DML lands in DBreak's Proposed changes window with its reason. A read-only source refuses every proposal; read-write refuses DDL.</span></li>
+              <li class=""><span class="q">schema, plans, rows</span><span class="ok">read-only session</span></li>
+              <li class=""><span class="q">what the model sees</span><span class="ok">your privacy level</span></li>
+              <li class=""><span class="q">propose_change</span><span class="hold">waits for you</span></li>
             </ol>
-            <div class="apply-row tipped" tabindex="0" aria-describedby="t-apply"><span class="apply">Apply</span><span>is your click, never the agent's</span>
-              <span class="tip" role="tooltip" id="t-apply">You review the statements, untick what you don't want, then Apply or Discard. Nothing runs before that.</span></div>
+            <div class="apply-row"><span class="apply">Apply</span><span>is your click, never the agent's</span></div>
           </div>
           <div class="link l2" aria-hidden="true"><span>Apply</span><i class="pkt"></i></div>
-          <div class="pane p-db tipped" tabindex="0" aria-describedby="t-db">
+          <div class="pane p-db">
             <div class="tab">database</div>
             <div class="body"><b>Your database</b><p>PostgreSQL, MySQL / MariaDB, SQLite, DuckDB. Only your click writes to it.</p><div class="marks">{engines.map((e) => <span class="tile"><Icon name={e} size={18} brand label /></span>)}</div></div>
-            <span class="tip" role="tooltip" id="t-db">Each source has an access mode: read-only, read-write (asks before every write) or full. New prod sources start read-only.</span>
           </div>
         </div>
       </section>
 
       <section id="features" class="wide">
         <div class="results" data-in>
-          <div class="rhead"><span>Result 1 · {rows.length} rows</span><span>pick a row · drag the split for light / dark</span></div>
+          <div class="rhead"><span>Result 1 · {rows.length} rows</span><span>pick a row · the theme switch changes the screenshots too</span></div>
           <div class="split">
             {rows.map((r, i) => <input type="radio" name="row" id={`r${i}`} checked={i === FIRST} aria-label={r.h} />)}
             <ol class="rows">
               {rows.map((r, i) => (
                 <>
-                  {i === 0 && <li class="group">-- mcp</li>}
-                  {i === trust.length && <li class="group">-- ide</li>}
+                  {i === 0 && <li class="group">-- ide</li>}
+                  {i === features.length && <li class="group">-- mcp</li>}
                   <li data-r={i}><label for={`r${i}`}><span class="n">{i + 1}</span><span class="h">{r.h}</span></label></li>
                 </>
               ))}
@@ -166,11 +185,9 @@ const engines = ["postgresql", "mysql", "mariadb", "sqlite", "duckdb"] as const;
             <div class="preview">
               {rows.map((r, i) => (
                 <figure class="pv" id={`p${i}`}>
-                  <div class="cmp" style="--x:50%">
+                  <div class="shot">
                     <Image class="lt" src={shot("light", r.shot)} alt={r.alt} widths={[800, 1280, 2000]} sizes="(max-width: 960px) 100vw, 1060px" format="webp" quality={80} loading={i === FIRST ? "eager" : "lazy"} />
-                    <Image class="dk" src={shot("dark", r.shot)} alt="" widths={[800, 1280, 2000]} sizes="(max-width: 960px) 100vw, 1060px" format="webp" quality={80} loading={i === FIRST ? "eager" : "lazy"} />
-                    <span class="bar" aria-hidden="true"></span>
-                    <input type="range" min="0" max="100" value="50" aria-label={`Light / dark split for ${r.h}`} />
+                    <Image class="dk" src={shot("dark", r.shot)} alt={r.alt} widths={[800, 1280, 2000]} sizes="(max-width: 960px) 100vw, 1060px" format="webp" quality={80} loading="lazy" />
                   </div>
                   <figcaption><b>{r.h.replace(/\.$/, "")}.</b> {r.p} <a href={blob(r.doc)}>{r.doc}</a></figcaption>
                 </figure>
@@ -178,7 +195,7 @@ const engines = ["postgresql", "mysql", "mariadb", "sqlite", "duckdb"] as const;
             </div>
           </div>
         </div>
-        <p class="wrap note">Rust and egui: first frame in 154 ms on our Mac (<a href={blob("BENCHMARKS.md")}>how we measured</a>). Import connections from DataGrip, DBeaver and TablePlus; DBreak never reads their passwords. The full list is in <a href={blob("README.md#features")}>the README</a>.</p>
+        <p class="wrap note">Import connections from DataGrip, DBeaver and TablePlus; DBreak never reads their passwords. The full list is in <a href={blob("README.md#features")}>the README</a>.</p>
       </section>
 
       <section id="mcp" class="wrap">

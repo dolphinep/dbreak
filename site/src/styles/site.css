@@ -12,15 +12,15 @@
 }
 .page-bg {
   --paper: #ffffff; --ink: #1f2328; --soft: #59636e; --rule: #e3e6ea; --gutter: #f6f8fa; --ln: #b6bec7;
-  --kw: #2f5bea; --str: #1a7f37; --com: #8c959f; --sel: #eaf0ff; --yolk: #d9651f; --code-bg: #f6f8fa;
+  --kw: #2f5bea; --str: #1a7f37; --com: #8c959f; --sel: #eaf0ff; --sel-row: #fdf0e6; --yolk: #d9651f; --code-bg: #f6f8fa;
   background: var(--paper); color: var(--ink); min-height: 100vh; color-scheme: light;
 }
 .theme-box:checked ~ .page-bg {
   --paper: #0d1117; --ink: #e6edf3; --soft: #9da7b3; --rule: #262c36; --gutter: #151b23; --ln: #4b5563;
-  --kw: #79a6ff; --str: #56d364; --com: #7d8590; --sel: #1b2a4a; --yolk: #f08a3c; --code-bg: #151b23;
+  --kw: #79a6ff; --str: #56d364; --com: #7d8590; --sel: #1b2a4a; --sel-row: #2a1d13; --yolk: #f08a3c; --code-bg: #151b23;
   color-scheme: dark;
 }
-.theme-box { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.theme-box { position: fixed; top: 0; left: 0; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
 .theme-box:focus-visible ~ .page-bg .theme-btn { outline: 2px solid var(--kw); outline-offset: 2px; }
 
 * { box-sizing: border-box; }
@@ -123,14 +123,6 @@ h2 { font-size: clamp(26px, 2.6vw, 34px); letter-spacing: -0.02em; line-height: 
 .pv figcaption a { font: 500 12px var(--mono); margin-left: 6px; }
 .doors a:hover b { color: var(--yolk); }
 
-/* Light / dark compare: the dark shot is clipped from the left at --x. */
-.cmp { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid var(--rule); background: #fff; }
-.cmp .dk { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; clip-path: inset(0 0 0 var(--x)); }
-.cmp .bar { position: absolute; top: 0; bottom: 0; left: var(--x); width: 2px; margin-left: -1px; background: var(--yolk); pointer-events: none; }
-.cmp .bar::after { content: "‹ ›"; position: absolute; top: 50%; left: 50%; width: 34px; height: 34px; transform: translate(-50%, -50%); border-radius: 50%; background: var(--yolk); color: #fff; font: 600 13px/34px var(--sans); text-align: center; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3); }
-.cmp input { display: none; }
-.js .cmp input { display: block; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; }
-.cmp:has(input:focus-visible) { outline: 2px solid var(--kw); outline-offset: 2px; }
 .note { color: var(--soft); font-size: 15px; margin-top: 18px; }
 
 /* MCP tools */
@@ -263,13 +255,8 @@ pre { margin: 0; background: var(--code-bg); border: 1px solid var(--rule); bord
 .apply { display: inline-block; }
 
 /* Result grid: the picked screenshot eases in; the split nudges once to show it moves. */
-@property --x { syntax: "<percentage>"; inherits: true; initial-value: 50%; }
 .pv { animation: pv-in 0.35s ease-out; }
 @keyframes pv-in { from { opacity: 0; transform: translateY(6px) scale(0.995); } }
-.cmp.hint { animation: sweep 1.4s ease-in-out 0.35s; }
-@keyframes sweep { 0% { --x: 50%; } 35% { --x: 68%; } 70% { --x: 34%; } 100% { --x: 50%; } }
-.cmp .bar::after { transition: transform 0.2s; }
-.cmp:hover .bar::after { transform: translate(-50%, -50%) scale(1.12); }
 .js .tools .tool { opacity: 0; transform: translateY(8px); }
 .tools.in .tool { opacity: 1; transform: none; animation: risein 0.4s ease-out backwards; }
 .tools.in .tool:nth-child(2) { animation-delay: 0.05s; } .tools.in .tool:nth-child(3) { animation-delay: 0.1s; } .tools.in .tool:nth-child(4) { animation-delay: 0.15s; }
@@ -281,23 +268,47 @@ pre { margin: 0; background: var(--code-bg); border: 1px solid var(--rule); bord
   .js .ty, .js h1.ty, .js .gate .pane, .js .gate .rules li, .js .gate .apply-row, .js .tools .tool { opacity: 1; transform: none; clip-path: none; }
 }
 
-/* ---- How it works: hover / focus explains each rule ---------------- */
-.tipped { position: relative; outline: none; }
-.tip { position: absolute; z-index: 4; left: 50%; bottom: calc(100% + 10px); width: max-content; max-width: 300px; padding: 10px 12px; border-radius: 10px; background: var(--ink); color: var(--paper); font: 400 13px/1.5 var(--sans); text-align: left; box-shadow: 0 10px 30px -12px rgba(0, 0, 0, 0.5); opacity: 0; pointer-events: none; transform: translate(-50%, 4px); transition: opacity 0.18s, transform 0.18s; }
-.tip code { color: inherit; font-size: 12px; }
-.tip::after { content: ""; position: absolute; top: 100%; left: 50%; margin-left: -6px; border: 6px solid transparent; border-top-color: var(--ink); }
-.tipped:hover > .tip, .tipped:focus-visible > .tip { opacity: 1; transform: translate(-50%, 0); }
-.pane.tipped { cursor: help; transition: border-color 0.2s, transform 0.2s, box-shadow 0.2s; }
-.pane.tipped:hover, .pane.tipped:focus-visible { border-color: var(--kw); transform: translateY(-2px); box-shadow: 0 12px 30px -20px rgba(31, 35, 40, 0.5); }
-.rules li.tipped { cursor: help; margin: 0 -8px; padding-left: 8px; padding-right: 8px; border-radius: 8px; transition: background-color 0.15s, box-shadow 0.15s; }
-.rules li.tipped:hover, .rules li.tipped:focus-visible { background: var(--sel); box-shadow: inset 0 0 0 1px var(--kw); }
-.rules li.tipped:nth-child(3):hover, .rules li.tipped:nth-child(3):focus-visible { background: color-mix(in srgb, var(--yolk) 10%, transparent); box-shadow: inset 0 0 0 1px var(--yolk); }
-.apply-row.tipped { cursor: help; }
-.apply-row.tipped:hover .apply, .apply-row.tipped:focus-visible .apply { box-shadow: 0 0 0 4px color-mix(in srgb, var(--yolk) 25%, transparent); }
-.tab-hint { float: right; color: var(--ln); font-weight: 500; }
-/* What a hover points at lights up along the path. */
-.gate:has(.p-agent:hover) .l1, .gate:has(.rules li:nth-child(1):hover) .l1, .gate:has(.rules li:nth-child(2):hover) .l1 { background: var(--kw); }
-.gate:has(.rules li:nth-child(3):hover) .l1 { background: var(--yolk); }
-.gate:has(.apply-row:hover) .l2, .gate:has(.p-db:hover) .l2 { background: var(--yolk); }
-.link { transition: background-color 0.2s; }
-@media (max-width: 960px) { .tip { max-width: min(300px, 80vw); } }
+
+/* Screenshots follow the page theme. */
+.shot { border-radius: 10px; overflow: hidden; border: 1px solid var(--rule); background: #fff; }
+.shot .dk { display: none; }
+.theme-box:checked ~ .page-bg .shot .lt { display: none; }
+.theme-box:checked ~ .page-bg .shot .dk { display: block; }
+.rows label:hover .n { color: var(--yolk); }
+
+/* How it works: plain hover, no tooltips. */
+.pane:not(.mid) { transition: border-color 0.2s, transform 0.2s, box-shadow 0.2s; }
+.pane:not(.mid):hover { border-color: var(--soft); transform: translateY(-2px); box-shadow: 0 12px 30px -20px rgba(31, 35, 40, 0.5); }
+.rules li { margin: 0 -8px; padding-left: 8px; padding-right: 8px; border-radius: 8px; transition: background-color 0.15s; }
+.rules li:hover { background: var(--gutter); }
+
+/* Why: the selling points as a spec sheet. */
+.why { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; }
+.why .cell { padding: 22px 20px 20px; border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule); display: flex; flex-direction: column; gap: 8px; transition: background-color 0.2s; }
+.why .cell:hover { background: var(--gutter); }
+.why .cell:nth-child(4n) { border-right: 0; }
+.why .cell:nth-child(n + 5) { border-bottom: 0; }
+.cell-top { display: flex; align-items: center; gap: 10px; }
+.cell-top h3 { margin: 0; font-size: 16px; }
+.glyph { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; border: 1px solid var(--rule); font: 500 15px var(--mono); color: var(--yolk); background: var(--paper); }
+.why .tile { background: #fff; }
+.num { margin: 6px 0 0; font: 500 44px/1 var(--mono); letter-spacing: -0.04em; }
+.num small { font-size: 15px; letter-spacing: 0; color: var(--soft); margin-left: 2px; }
+.why .cell > p:not(.num) { margin: 0; color: var(--soft); font-size: 14px; flex: 1; }
+.why .src { font: 500 12px var(--mono); color: var(--soft); text-decoration: none; }
+.why .src:hover { color: var(--yolk); }
+.js .why .cell { opacity: 1; }
+.why.in .cell { animation: risein 0.45s ease-out backwards; }
+.why.in .cell:nth-child(2) { animation-delay: 0.06s; } .why.in .cell:nth-child(3) { animation-delay: 0.12s; } .why.in .cell:nth-child(4) { animation-delay: 0.18s; }
+.why.in .cell:nth-child(5) { animation-delay: 0.24s; } .why.in .cell:nth-child(6) { animation-delay: 0.3s; } .why.in .cell:nth-child(7) { animation-delay: 0.36s; } .why.in .cell:nth-child(8) { animation-delay: 0.42s; }
+@media (max-width: 960px) {
+  .why { grid-template-columns: 1fr 1fr; }
+  .why .cell:nth-child(n) { border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+  .why .cell:nth-child(2n) { border-right: 0; }
+  .why .cell:nth-child(n + 7) { border-bottom: 0; }
+}
+@media (max-width: 600px) {
+  .why { grid-template-columns: 1fr; }
+  .why .cell:nth-child(n) { border-right: 0; border-bottom: 1px solid var(--rule); }
+  .why .cell:last-child { border-bottom: 0; }
+}
