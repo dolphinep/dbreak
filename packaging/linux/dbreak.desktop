@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=DBreak
+Comment=Open-source database IDE with an MCP server you can trust
+Exec=dbreak
+Icon=dbreak
+Categories=Development;Database;
+Terminal=false

@@ -1,27 +1,29 @@
-# DRAFT — not wired to signing or publishing yet.
+# X16 "Installable": a `v*` tag builds every platform and opens a DRAFT
+# GitHub Release with the files; the owner reads it and presses Publish
+# (landing-page decision D11: nothing goes public before that).
+# `workflow_dispatch` runs the same builds and keeps the files as workflow
+# artifacts only (a dry run, no release).
 #
-# Builds unsigned bundles with cargo-packager (macOS .app + .dmg, Linux
-# AppImage + .deb, Windows NSIS) and uploads them as workflow artifacts.
-# Before using it for real:
-#   1. add [package.metadata.packager] to crates/dbreak/Cargo.toml
-#      (product name, identifier, icons, formats);
-#   2. macOS: codesign --options runtime --timestamp with a Developer ID,
-#      xcrun notarytool submit --wait, xcrun stapler staple; certificate and
-#      app-specific password in GitHub Secrets;
-#   3. switch the trigger to tags `v*` and attach the files to a GitHub
-#      release;
-#   4. macOS universal (decision D7): build both targets and `lipo` them
-#      before bundling.
-# Asset names are fixed, without a version (decision D15): the landing page
-# (site/) links to releases/latest/download/<name>, so never rename them.
-# Until then unsigned macOS builds need `xattr -d com.apple.quarantine`.
-name: Release (draft)
+# Decisions (planning/dbreak-product/decisions.md):
+#   D1  unsigned: macOS gets an ad-hoc signature only (`cargo xtask dist`),
+#       no Developer ID, no notarization; packaging/release-notes.md tells
+#       people how to open it the first time.
+#   D2  every build carries DuckDB (`--duckdb`).
+#   D7  one universal macOS binary (arm64 + x86_64, `--universal`).
+#   D15 asset names are fixed, without a version: the landing page (site/)
+#       links to releases/latest/download/<name>, so never rename them.
+# Security audit #44: `cargo xtask dist` builds with --no-default-features
+# (no demo / screenshot code in a shipped binary; xtask tests check it).
+name: Release
 
 on:
+  push:
+    tags: ["v*"]
   workflow_dispatch:
 
-# Security audit #12: every action is pinned to a commit (version in the
-# comment; bump the SHA and the comment together) and the token is read-only.
+# Security audit #12: every action and download is pinned (version in the
+# comment; bump the pin and the comment together); the token is read-only
+# except in the `release` job.
 permissions:
   contents: read
 
@@ -34,14 +36,36 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        include:
+          - os: macos-latest
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            dist: --duckdb --universal
+          - os: ubuntu-22.04
+            targets: ""
+            dist: --duckdb
+          - os: windows-latest
+            targets: ""
+            dist: --duckdb
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-12-17 (no version tags)
         with:
           toolchain: "1.99.1"
+          targets: ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release
+      # A tag must match the workspace version, or About would lie.
+      - name: tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          want="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          [ "${GITHUB_REF_NAME#v}" = "$want" ] || { echo "tag $GITHUB_REF_NAME, Cargo.toml $want" >&2; exit 1; }
+      # ubuntu-22.04 (glibc 2.35) so the binary also starts on older LTS
+      # releases; the libraries below are the build-time ones.
       - name: Linux packages
         if: runner.os == 'Linux'
         run: |
@@ -50,43 +74,60 @@ jobs:
             pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev \
             libssl-dev libdbus-1-dev
-      - name: install cargo-packager
-        run: cargo install cargo-packager --locked
-      # Security audit #44: no `demo` feature in a shipped binary (it is a
-      # default only for `cargo run` / `cargo xtask shots`).
-      - name: build release
-        run: cargo build --release -p dbreak --no-default-features
-      # The stripped single binary (profile `dist`: fat LTO, one codegen
-      # unit), next to the bundles.
-      - name: dist binary
-        run: cargo xtask dist
-      - name: bundle
-        working-directory: crates/dbreak
-        run: cargo packager --release
+      - name: cargo xtask dist ${{ matrix.dist }}
+        run: cargo xtask dist ${{ matrix.dist }}
+      - name: AppImage
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/appimage"; mkdir -p "$tools"
+          # appimagetool 1.9.1 and the type2 runtime 20251108, by digest.
+          curl -fsSL -o "$tools/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          curl -fsSL -o "$tools/runtime" \
+            https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          (cd "$tools" && sha256sum -c - <<'SUMS'
+          ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool
+          2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime
+          SUMS
+          )
+          chmod +x "$tools/appimagetool"
+          app=target/AppDir
+          rm -rf "$app"; mkdir -p "$app/usr/bin"
+          cp target/dist/dbreak "$app/usr/bin/dbreak"
+          cp docs/logo-mark.png "$app/dbreak.png"
+          cp packaging/linux/dbreak.desktop "$app/dbreak.desktop"
+          ln -s usr/bin/dbreak "$app/AppRun"
+          mkdir -p target/assets
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "$tools/appimagetool" \
+            --no-appstream --runtime-file "$tools/runtime" \
+            "$app" target/assets/DBreak-linux-x86_64.AppImage
       # Fixed public names (D15); site/README.md lists the same ones.
       - name: fixed asset names
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p target/assets
+          mkdir -p target/assets target/pack
           shopt -s nullglob
           pick() { local f=("$@"); [ ${#f[@]} -ge 1 ] || { echo "missing: $*" >&2; exit 1; }; echo "${f[0]}"; }
           case "${{ runner.os }}" in
-            macOS)   cp "$(pick target/release/packager/*.dmg)" target/assets/DBreak-macos-universal.dmg ;;
-            Linux)   cp "$(pick target/release/packager/*.AppImage)" target/assets/DBreak-linux-x86_64.AppImage
-                     tar -C target/dist -czf target/assets/DBreak-linux-x86_64.tar.gz "$(basename "$(pick target/dist/dbreak-*)")" ;;
-            Windows) (cd target/dist && 7z a ../assets/DBreak-windows-x64.zip "$(basename "$(pick dbreak-*)")") ;;
+            macOS)   cp "$(pick target/dist/dbreak-*-macos-universal.dmg)" target/assets/DBreak-macos-universal.dmg ;;
+            Linux)   cp target/dist/dbreak target/pack/dbreak
+                     cp README.md LICENSE-MIT LICENSE-APACHE target/pack/
+                     tar -C target/pack -czf target/assets/DBreak-linux-x86_64.tar.gz . ;;
+            Windows) cp target/dist/dbreak.exe target/pack/dbreak.exe
+                     cp README.md LICENSE-MIT LICENSE-APACHE target/pack/
+                     (cd target/pack && 7z a ../assets/DBreak-windows-x64.zip .) ;;
           esac
+          ls -l target/assets
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: dbreak-${{ matrix.os }}
-          path: |
-            target/assets/*
-            target/release/packager/*
-            target/dist/dbreak-*
-          if-no-files-found: warn
+          name: dbreak-${{ runner.os }}
+          path: target/assets/*
+          if-no-files-found: error
 
-  # One SHA256SUMS over every fixed-name asset, attached next to them.
+  # One SHA256SUMS over every fixed-name asset, kept next to them.
   sums:
     needs: bundle
     runs-on: ubuntu-latest
@@ -96,11 +137,38 @@ jobs:
           path: artifacts
       - name: SHA256SUMS
         run: |
+          set -euo pipefail
           mkdir -p out
-          find artifacts -path '*/assets/*' -type f -exec cp {} out/ \; || true
           find artifacts -name 'DBreak-*' -type f -exec cp {} out/ \;
-          cd out && sha256sum DBreak-* > SHA256SUMS && cat SHA256SUMS
+          for f in DBreak-macos-universal.dmg DBreak-linux-x86_64.AppImage \
+                   DBreak-linux-x86_64.tar.gz DBreak-windows-x64.zip; do
+            [ -f "out/$f" ] || { echo "missing $f" >&2; exit 1; }
+          done
+          cd out && sha256sum DBreak-* > SHA256SUMS && cat SHA256SUMS && ls -l
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dbreak-release-assets
           path: out/*
+
+  # Tags only: a draft release the owner publishes by hand.
+  release:
+    needs: sums
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dbreak-release-assets
+          path: out
+      - name: draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "DBreak ${GITHUB_REF_NAME#v}" \
+            --notes-file packaging/release-notes.md \
+            out/*

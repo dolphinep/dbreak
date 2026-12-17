@@ -3,9 +3,10 @@
 //! - `check`: the quality gate, one command after the other (never in
 //!   parallel): `cargo fmt --all --check`, `cargo clippy --workspace
 //!   --all-targets -- -D warnings`, `cargo test --workspace`.
-//! - `dist [--bin <path>] [--duckdb]`: stripped release binary; on macOS also
-//!   `DBreak.app`, `.zip` and `.dmg` for the Homebrew cask template in
-//!   `packaging/homebrew/` (nothing is signed or published).
+//! - `dist [--bin <path>] [--duckdb] [--universal]`: stripped release
+//!   binary; on macOS also `DBreak.app` (ad-hoc signed), `.zip` and `.dmg`
+//!   (`--universal`: one arm64 + x86_64 binary, decision D7). Nothing is
+//!   signed with an identity, uploaded or published.
 //! - `shots`: prints the demo-mode table (mode → screenshot, extra env,
 //!   what it needs). `shots --run <mode>…` builds the release binary once
 //!   and shoots the given modes one at a time; `shots --run --all` shoots
@@ -546,25 +547,38 @@ fn dist_build_args(duckdb: bool) -> Vec<&'static str> {
     a
 }
 
+/// X16 (D7): the two macOS targets `--universal` builds and `lipo` joins.
+const MAC_TARGETS: [&str; 2] = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
+
 /// The release binary with the `dist` profile (fat LTO, one codegen unit,
 /// stripped), copied to `target/dist/` with its size. X8: on macOS also the
 /// layout `packaging/homebrew/dbreak.rb` expects — `DBreak.app`,
 /// `dbreak-<version>-macos-<arch>.zip` (ditto) and `.dmg` (hdiutil, with an
 /// Applications link) — and their SHA-256 for the cask; elsewhere a
 /// `.tar.gz` of the binary. `--bin <path>` packages an existing binary
-/// instead of building (e.g. `target/release/dbreak`). Nothing is signed,
-/// uploaded, tagged or published.
+/// instead of building (e.g. `target/release/dbreak`). X16: `--universal`
+/// (macOS) builds both [`MAC_TARGETS`] and joins them with `lipo`; the app
+/// gets an ad-hoc signature (`codesign -s -`, no identity: decision D1).
+/// Nothing is uploaded, tagged or published.
 fn dist(args: &[String]) -> Result<(), String> {
     let mut bin_arg: Option<PathBuf> = None;
     let mut duckdb = false;
+    let mut universal = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--bin" => bin_arg = Some(PathBuf::from(it.next().ok_or("--bin needs a path")?)),
             // DuckDB is opt-in since the review round (binary size).
             "--duckdb" => duckdb = true,
+            "--universal" => universal = true,
             other => return Err(format!("unexpected argument {other:?}")),
         }
+    }
+    if universal && !cfg!(target_os = "macos") {
+        return Err("--universal is for macOS only".into());
+    }
+    if universal && bin_arg.is_some() {
+        return Err("--universal builds its own binaries; drop --bin".into());
     }
     let exe = if cfg!(windows) {
         "dbreak.exe"
@@ -574,6 +588,21 @@ fn dist(args: &[String]) -> Result<(), String> {
     let out = root().join("target/dist");
     let from = match bin_arg {
         Some(b) => b,
+        None if universal => {
+            let mut parts = Vec::new();
+            for t in MAC_TARGETS {
+                let mut build = cargo();
+                build.args(dist_build_args(duckdb)).args(["--target", t]);
+                run(build, &format!("cargo build --profile dist ({t})"))?;
+                parts.push(root().join("target").join(t).join("dist").join(exe));
+            }
+            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            let joined = out.join(exe);
+            let mut lipo = Command::new("lipo");
+            lipo.arg("-create").args(&parts).arg("-output").arg(&joined);
+            run(lipo, "lipo -create (universal)")?;
+            joined
+        }
         None => {
             let mut build = cargo();
             build.args(dist_build_args(duckdb));
@@ -587,7 +616,11 @@ fn dist(args: &[String]) -> Result<(), String> {
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let version = env!("CARGO_PKG_VERSION");
     let os = std::env::consts::OS;
-    let arch = std::env::consts::ARCH;
+    let arch = if universal {
+        "universal"
+    } else {
+        std::env::consts::ARCH
+    };
     let stem = format!("dbreak-{version}-{os}-{arch}");
     let name = format!("{stem}{}", if cfg!(windows) { ".exe" } else { "" });
     let to = out.join(&name);
@@ -677,6 +710,19 @@ fn mac_bundle(bin: &Path, out: &Path, stem: &str, version: &str) -> Result<(), S
     if !icon_ok {
         println!("==> no app icon (sips / iconutil failed); the bundle works without one");
     }
+    // X16 (D1, unsigned release): an ad-hoc signature over the finished
+    // bundle. Apple Silicon refuses to run unsigned code, and the linker's
+    // own ad-hoc signature covers only the binary, not the bundle we just
+    // put around it (Info.plist, icon).
+    let mut sign = Command::new("codesign");
+    sign.args(["--force", "--deep", "--sign", "-"])
+        .arg(stage.join("DBreak.app"));
+    run(sign, "codesign --sign - DBreak.app (ad-hoc)")?;
+    let mut verify = Command::new("codesign");
+    verify
+        .args(["--verify", "--deep", "--strict"])
+        .arg(stage.join("DBreak.app"));
+    run(verify, "codesign --verify DBreak.app")?;
     let zip = out.join(format!("{stem}.zip"));
     let dmg = out.join(format!("{stem}.dmg"));
     for f in [&zip, &dmg] {
@@ -1096,6 +1142,33 @@ mod tests {
             .expect("release.yml");
         for line in wf.lines().filter(|l| l.contains("cargo build")) {
             assert!(line.contains("--no-default-features"), "{line}");
+        }
+        // X16: the release builds through `cargo xtask dist` (which turns
+        // the defaults off, see above), with DuckDB everywhere (D2).
+        assert!(wf.contains("run: cargo xtask dist ${{ matrix.dist }}"));
+        let dists: Vec<&str> = wf
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("dist: "))
+            .collect();
+        assert_eq!(dists.len(), 3, "{dists:?}");
+        assert!(dists.iter().all(|d| d.contains("--duckdb")), "{dists:?}");
+    }
+
+    #[test]
+    fn release_asset_names_match_the_landing_page() {
+        // D15: fixed names; site/src/data.ts links to them.
+        let wf = std::fs::read_to_string(root().join(".github/workflows/release.yml"))
+            .expect("release.yml");
+        let site = std::fs::read_to_string(root().join("site/src/data.ts")).expect("data.ts");
+        for name in [
+            "DBreak-macos-universal.dmg",
+            "DBreak-linux-x86_64.AppImage",
+            "DBreak-linux-x86_64.tar.gz",
+            "DBreak-windows-x64.zip",
+            "SHA256SUMS",
+        ] {
+            assert!(wf.contains(name), "release.yml lacks {name}");
+            assert!(site.contains(name), "site/src/data.ts lacks {name}");
         }
     }
 }

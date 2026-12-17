@@ -1,0 +1,23 @@
+//! X16: what this binary is — version, commit, optional engines — for About
+//! and Copy diagnostics. The commit comes from `build.rs`.
+
+/// `0.1.0`
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Short commit (`unknown` when built without git).
+pub(crate) const GIT_SHA: &str = env!("DBREAK_GIT_SHA");
+
+/// `0.1.0 (1a2b3c4d5)`, the line About shows.
+pub(crate) fn version_line() -> String {
+    format!("{VERSION} ({GIT_SHA})")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn version_line_has_the_version_and_a_commit() {
+        let v = super::version_line();
+        assert!(v.starts_with(env!("CARGO_PKG_VERSION")), "{v}");
+        assert!(v.ends_with(')') && v.contains(" ("), "{v}");
+        assert!(!super::GIT_SHA.is_empty());
+    }
+}

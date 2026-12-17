@@ -33,7 +33,7 @@ command `npm run build`, output `dist`, custom domain
 
 Not before the release: the download links 404 until the assets exist.
 
-1. Release from `release.yml` with the fixed asset names + `SHA256SUMS`;
+1. Push the tag `v0.1.0` → `release.yml` opens a draft release with the fixed asset names + `SHA256SUMS` → Publish it;
    open `https://github.com/dolphinep/dbreak/releases/latest/download/DBreak-macos-universal.dmg`.
 2. Make the repo public (every GitHub link on the page needs it).
 3. Cloudflare Pages → Create project → Git: this repo, root `site`, build

@@ -47,6 +47,18 @@ Do not open a public issue. We aim to answer within a week.
 * **Terminal.** The built-in terminal runs your shell with the source's
   environment (never the password).
 
+## Releases
+
+Release files are built by GitHub Actions from a `v*` tag
+(`.github/workflows/release.yml`) and listed with their SHA-256 in
+`SHA256SUMS` next to them; check a download with
+`shasum -a 256 -c SHA256SUMS --ignore-missing` (Linux: `sha256sum`).
+They are **not signed** with an Apple Developer ID or a Windows code
+signing certificate yet: the macOS app carries only an ad-hoc signature,
+so macOS and Windows warn on first launch (`README.md` → Install). The
+workflow pins every action and download (appimagetool, the AppImage
+runtime) by hash.
+
 ## Supported versions
 
-Only the latest commit on `main` is supported until there are releases.
+The latest release and the latest commit on `main`.

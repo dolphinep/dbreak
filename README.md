@@ -162,8 +162,35 @@ like one release at a time.
 
 ## Install
 
-There are no binary releases yet. Build from source with a recent stable
-Rust (see `rust-toolchain.toml`):
+Download from [Releases](https://github.com/dolphinep/dbreak/releases/latest)
+(the first release, 0.1.0, is on its way; until then build from source below):
+
+| | File |
+|---|---|
+| macOS 11+ (Apple Silicon and Intel) | `DBreak-macos-universal.dmg` |
+| Linux x86_64 | `DBreak-linux-x86_64.AppImage` or `.tar.gz` |
+| Windows x64 (experimental) | `DBreak-windows-x64.zip` |
+
+Every release build includes DuckDB, so CSV, Parquet and JSON files open
+straight away. Check a download with `shasum -a 256 -c SHA256SUMS
+--ignore-missing` (Linux: `sha256sum`). **About DBreak** (click the logo)
+shows the version and commit.
+
+### First launch on macOS
+
+Releases are not signed by Apple yet, so macOS blocks the first launch:
+
+1. Open the `.dmg` and drag DBreak to Applications.
+2. Open DBreak once. macOS says it cannot verify it. Click **Done**.
+3. System Settings → Privacy & Security → "DBreak was blocked" → **Open Anyway** → confirm.
+   (macOS 14 and older: right-click DBreak in Applications → **Open** → **Open**.)
+
+Or in Terminal: `xattr -dr com.apple.quarantine /Applications/DBreak.app`.
+Linux: `chmod +x` the AppImage. Windows: SmartScreen → **More info → Run anyway**.
+
+### Build from source
+
+With a recent stable Rust (see `rust-toolchain.toml`):
 
 ```sh
 git clone https://github.com/dolphinep/dbreak
@@ -172,8 +199,11 @@ cargo build --release      # binary: target/release/dbreak
 ```
 
 `cargo xtask dist` builds a smaller, stripped binary into `target/dist/`
-(on macOS also `DBreak.app`, a `.zip` and a `.dmg`; a Homebrew cask
-template waits in `packaging/homebrew/`, not published yet).
+(on macOS also an ad-hoc signed `DBreak.app`, a `.zip` and a `.dmg`;
+`--universal` joins arm64 and x86_64, `--duckdb` adds DuckDB; a Homebrew
+cask template waits in `packaging/homebrew/`, not published yet). Pushing a
+`v*` tag runs `.github/workflows/release.yml`, which builds all three
+platforms and opens a draft release.
 Engines and the SSH tunnel are cargo features of `dbreak-driver` (PostgreSQL,
 MySQL, SQLite and ssh on by default; DuckDB is opt-in with `--features duckdb`
 because its bundled C++ doubles the binary and adds ~2 min to a cold build), and `cargo build -p dbreak --no-default-features` leaves out the

@@ -424,7 +424,7 @@ one at a time; alias in `.cargo/config.toml`). Every dependency is declared once
 `#[expect(…, reason = "…")]`, never `#[allow]`. Logging is `tracing` to stderr (`DBREAK_LOG` / `RUST_LOG`); a
 best-effort side effect whose error you would drop goes through `logging::LogErr` (`.log_warn("what")`), not
 `let _ =`. Toolchain pinned in `rust-toolchain.toml`; licence MIT OR Apache-2.0; `deny.toml` for cargo-deny.
-CI: `.github/workflows/ci.yml` (3 OS, Windows may fail); `release.yml` is a draft. A new demo mode goes into
+CI: `.github/workflows/ci.yml` (3 OS, Windows may fail); `release.yml` (X16): a `v*` tag builds every platform with `cargo xtask dist --duckdb` (+ `--universal` on macOS) and opens a **draft** release the owner publishes; `workflow_dispatch` = dry run (artifacts only). Never push a tag or publish a release yourself. Asset names are fixed (D15, a test compares them with `site/src/data.ts`). A new demo mode goes into
 `xtask/src/main.rs` `SHOTS` as well as below. Paths below are relative to the repo root.
 
 ## Layout

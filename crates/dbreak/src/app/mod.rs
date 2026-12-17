@@ -120,6 +120,7 @@ pub(crate) use workspaces::window_title;
 // responses and the two big views (X7: split out of this file).
 mod action;
 pub mod bench;
+pub(crate) mod build_info;
 mod commands;
 #[path = "state/console.rs"]
 mod console_state;

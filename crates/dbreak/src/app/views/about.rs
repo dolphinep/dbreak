@@ -35,7 +35,7 @@ impl DBreakApp {
                             .size(FS_HEADING + 7.0),
                     );
                     ui.label(
-                        RichText::new(format!("version {}", env!("CARGO_PKG_VERSION")))
+                        RichText::new(format!("version {}", build_info::version_line()))
                             .size(FS_SMALL)
                             .color(p.text_faint),
                     );
@@ -45,10 +45,11 @@ impl DBreakApp {
                     );
                     ui.add_space(S1);
                     ui.label(
-                        RichText::new(
-                            "PostgreSQL · MySQL · SQLite — consoles, an editable grid, ERD, \
+                        RichText::new(format!(
+                            "PostgreSQL · MySQL · SQLite{} — consoles, an editable grid, ERD, \
                              an assistant and an MCP server.",
-                        )
+                            if cfg!(feature = "duckdb") { " · DuckDB" } else { "" }
+                        ))
                         .size(FS_SMALL)
                         .color(p.text_dim),
                     );

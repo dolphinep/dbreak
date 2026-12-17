@@ -9,6 +9,17 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### Added
+- X16 release: pushing a `v*` tag builds macOS (one universal arm64 + x86_64
+  `.dmg`, ad-hoc signed), Linux (AppImage + `.tar.gz`) and Windows
+  (experimental `.zip`), all with DuckDB, plus `SHA256SUMS`, and opens a
+  draft GitHub Release to publish by hand. Asset names are fixed
+  (`DBreak-macos-universal.dmg` …) so `releases/latest/download/<name>`
+  links keep working. Release notes with the macOS first-launch steps:
+  `packaging/release-notes.md`. `cargo xtask dist --universal` (macOS).
+- About shows the version with the commit it was built from
+  (`0.1.0 (1a2b3c4d5)`, from `build.rs`) and lists DuckDB when built in.
+
 ### Security
 - S1: the SQL statement classifier (prod guard, read-only sources, MCP
   read-only checks, proposals) was hardened and now uses each source's own
