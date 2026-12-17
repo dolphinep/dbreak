@@ -15,10 +15,14 @@ const loads = [...html.matchAll(/\s(?:src|srcset)="([^"]+)"/g), ...html.matchAll
 if (loads.length) fail(`external loads: ${loads.join(", ")}`);
 if (/url\(\s*['"]?(https?:)?\/\//.test(html)) fail("external url() in CSS");
 
-// Weight: HTML + per <img> the largest srcset candidate (what a 2x desktop
-// screen loads; `src` is only the full-size fallback for old browsers).
+// Weight of the first view: HTML + fonts + per eager <img> the largest srcset
+// candidate (what a 2x desktop screen loads; `src` is only the full-size
+// fallback). Lazy images (the other rows of the result grid, the dark half of
+// each compare) load only when shown.
 let bytes = Buffer.byteLength(html);
+for (const [, f] of html.matchAll(/<link rel="preload" href="(\/fonts\/[^"]+)"/g)) bytes += statSync(`dist${f}`).size;
 for (const [tag] of html.matchAll(/<img[^>]*>/g)) {
+  if (/loading="lazy"/.test(tag)) continue;
   const set = tag.match(/srcset="([^"]+)"/);
   const pick = set
     ? set[1].split(",").map((c) => c.trim().split(/\s+/)).sort((a, b) => parseInt(b[1]) - parseInt(a[1]))[0][0]
@@ -26,7 +30,7 @@ for (const [tag] of html.matchAll(/<img[^>]*>/g)) {
   if (pick?.startsWith("/")) bytes += statSync(`dist${pick}`).size;
 }
 const kb = Math.round(bytes / 1024);
-console.log(`check: page ${kb} KB (html + images, largest srcset candidate each)`);
+console.log(`check: first view ${kb} KB (html + preloaded fonts + eager images, largest srcset candidate each)`);
 if (kb > 300) fail(`page is ${kb} KB, budget 300 KB`);
 
 // Wording that must match README.md word for word.
@@ -39,13 +43,11 @@ const sub = "Agents read what you allow and only propose changes. You click Appl
 if (!readme.includes(pitch) || !readme.includes(sub)) fail("one-liner drifted from README.md");
 if (!html.includes(pitch) || !html.includes(sub)) fail("one-liner missing from the page");
 
-// CSP: allow exactly the inline JSON-LD block.
-const ld = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
-if (!ld) fail("JSON-LD block missing");
-else {
-  const hash = createHash("sha256").update(ld[1]).digest("base64");
-  const h = readFileSync("dist/_headers", "utf8").replace("sha256-JSONLD", `sha256-${hash}`);
-  writeFileSync("dist/_headers", h);
-}
+// CSP: allow exactly the inline scripts on the page (JSON-LD + the compare slider).
+if (!/<script type="application\/ld\+json">/.test(html)) fail("JSON-LD block missing");
+const scripts = [...html.matchAll(/<script(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+const hashes = scripts.map((s) => `'sha256-${createHash("sha256").update(s).digest("base64")}'`).join(" ");
+const h = readFileSync("dist/_headers", "utf8").replace("'sha256-JSONLD'", hashes);
+writeFileSync("dist/_headers", h);
 if (process.exitCode) process.exit(1);
 console.log("check: ok");

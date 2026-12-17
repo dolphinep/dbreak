@@ -1,106 +1,16 @@
 ---
-// The DBreak landing page. Every claim here maps to a shipped line in
-// README.md or docs/*.md; keep it that way (see site/README.md).
+// The DBreak landing page ("console" design, picked 17 Dec 2026). Every claim
+// here maps to a shipped line in README.md or docs/*.md (see site/README.md).
 import { Image } from "astro:assets";
 import "../styles/site.css";
-import proposal from "../../../docs/screenshots/x9-proposal-preview.png";
-import access from "../../../docs/screenshots/x9-access-modes.png";
-import tools from "../../../docs/screenshots/x9-assistant-tools.png";
-import privacy from "../../../docs/screenshots/x9-settings-privacy.png";
-import layout from "../../../docs/screenshots/w1-layout.png";
-import duckdb from "../../../docs/screenshots/x9-duckdb-file.png";
-import explain from "../../../docs/screenshots/x6-explain.png";
-import dbml from "../../../docs/screenshots/x4-code.png";
-import grid from "../../../docs/screenshots/x6-structure.png";
-import assistant from "../../../docs/screenshots/x10-assistant-cli.png";
+import { REPO, downloads, blob, issues, discussions, PITCH, SUB, DISCLAIMER, trust, features, mcpTools, shot } from "../data";
 
-const REPO = "https://github.com/dolphinep/dbreak";
-const DL = `${REPO}/releases/latest/download`;
-// Release asset names are fixed (decision D15), so these links never change.
-const downloads = {
-  mac: `${DL}/DBreak-macos-universal.dmg`,
-  linux: `${DL}/DBreak-linux-x86_64.AppImage`,
-  linuxTar: `${DL}/DBreak-linux-x86_64.tar.gz`,
-  windows: `${DL}/DBreak-windows-x64.zip`,
-  sums: `${DL}/SHA256SUMS`,
-};
-const blob = (p: string) => `${REPO}/blob/main/${p}`;
+const rows = [...trust, ...features];
+const FIRST = 1;
 
-const PITCH = "An open-source database IDE with an MCP server you can trust with real databases.";
-const SUB = "Agents read what you allow and only propose changes. You click Apply.";
 const title = "DBreak — open-source database IDE with a safe MCP server";
 const description =
   "DBreak is a fast, local-first database IDE in Rust for PostgreSQL, MySQL, SQLite and DuckDB, with an MCP server where AI agents propose and you apply.";
-
-const trust = [
-  {
-    h: "Read-only by construction",
-    p: "Every MCP session opens read-only on the server. run_query takes one statement and refuses writes, DDL, multiple statements and file-reading functions.",
-    img: access,
-    alt: "Access modes per data source: read-only, read-write and full",
-    doc: "docs/SAFETY.md",
-  },
-  {
-    h: "Agents propose. You apply.",
-    p: "propose_change queues DDL or DML in DBreak's Proposed changes window, with the agent's reason. Nothing runs until you review it and click Apply.",
-    img: tools,
-    alt: "Tool cards of an agent reading the schema and calling propose_change",
-    doc: "docs/MCP.md",
-  },
-  {
-    h: "You choose what the model sees",
-    p: "Per source: an access mode (read-only, read-write, full) and an AI privacy level (schema and samples, schema only, or nothing). The assistant never sends host, user or password.",
-    img: privacy,
-    alt: "Settings showing AI privacy per data source",
-    doc: "docs/ASSISTANT.md",
-  },
-];
-
-const features = [
-  {
-    h: "Four engines, one app",
-    p: "PostgreSQL, MySQL / MariaDB, SQLite and DuckDB. Open a CSV, Parquet or JSON file and join it in a console. SSH tunnels and TLS.",
-    img: duckdb,
-    alt: "A CSV and a Parquet file opened as tables and joined in a console",
-    doc: "docs/ENGINES.md",
-  },
-  {
-    h: "A console that knows your schema",
-    p: "Suggestions with aliases and CTEs, join conditions from foreign keys, real column values, snippets, a formatter, multi-caret and parse errors as you type.",
-    img: layout,
-    alt: "Explorer, console and result grid side by side",
-    doc: "README.md",
-  },
-  {
-    h: "Plans you can read",
-    p: "Explain and Explain analyze as a graph, boxes sized by cost or time, the hot path in red. Pin a plan and compare the next run node by node.",
-    img: explain,
-    alt: "An Explain analyze plan as a graph with the hot path in red",
-    doc: "README.md",
-  },
-  {
-    h: "Edit data safely",
-    p: "Staged edits submitted in one transaction with a preview of the SQL, a filter row, JSON tree, charts, export and import. Prod sources refuse writes until you allow them.",
-    img: grid,
-    alt: "The Structure tab of a table with four pending changes",
-    doc: "docs/SAFETY.md",
-  },
-  {
-    h: "ERD as code",
-    p: "A DBML pane beside the diagram, live both ways. Scrub a Flyway, sqlx or Prisma migration folder on a timeline and write the next migration from the design.",
-    img: dbml,
-    alt: "The ERD Design canvas with its DBML code pane",
-    doc: "docs/DBML.md",
-  },
-  {
-    h: "Bring your own assistant",
-    p: "Claude, local Ollama, any OpenAI-compatible server, or the agent CLI you already pay for (Claude Code, Codex, Copilot, Gemini), all behind the same read-only tools.",
-    img: assistant,
-    alt: "The Assistant answering through an agent CLI with tool cards",
-    doc: "docs/ASSISTANT.md",
-  },
-];
-
 const jsonLd = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
@@ -114,6 +24,15 @@ const jsonLd = {
   description,
   url: "https://dbreak.breakfastz.dev/",
 };
+
+// Row picking is CSS only (radio inputs); these rules show the picked row.
+const pick = rows
+  .map((_, i) => `#r${i}:checked ~ .preview #p${i} { display: block; } #r${i}:checked ~ .rows li[data-r="${i}"] label { background: var(--sel); box-shadow: inset 3px 0 0 var(--kw); } #r${i}:focus-visible ~ .rows li[data-r="${i}"] label { outline: 2px solid var(--kw); outline-offset: -2px; }`)
+  .join("\n");
+
+// The one script: drag the light / dark split of a screenshot. Without it the
+// light half simply stays at 50 %.
+const slider = `document.addEventListener("input",e=>{const t=e.target;if(t.matches&&t.matches(".cmp input[type=range]"))t.closest(".cmp").style.setProperty("--x",t.value+"%")});document.documentElement.classList.add("js");`;
 ---
 <!doctype html>
 <html lang="en">
@@ -124,7 +43,9 @@ const jsonLd = {
     <meta name="description" content={description} />
     <link rel="canonical" href="https://dbreak.breakfastz.dev/" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <meta name="color-scheme" content="dark light" />
+    <link rel="preload" href="/fonts/JetBrainsMono-Medium.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/Inter-Regular.woff2" as="font" type="font/woff2" crossorigin />
+    <meta name="color-scheme" content="light dark" />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://dbreak.breakfastz.dev/" />
     <meta property="og:title" content={title} />
@@ -134,153 +55,145 @@ const jsonLd = {
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
     <script type="application/ld+json" set:html={JSON.stringify(jsonLd)} />
+    <style set:html={pick}></style>
   </head>
   <body>
+    <input type="checkbox" id="theme" class="theme-box" aria-label="Dark page" />
+    <div class="page-bg">
     <a class="skip" href="#main">Skip to content</a>
-    <header class="top wrap">
-      <a class="brand" href="/" aria-label="DBreak home">
-        <img src="/favicon.svg" alt="" width="32" height="32" />
-        <span>DBreak</span>
-      </a>
-      <nav aria-label="Main">
-        <a href="#mcp">MCP</a>
-        <a href="#features">Features</a>
-        <a href="#install">Install</a>
-        <a href={REPO}>GitHub</a>
-      </nav>
+    <header class="top">
+      <div class="wrap top-in">
+        <a class="brand" href="/" aria-label="DBreak home"><img src="/favicon.svg" alt="" width="30" height="30" /> DBreak</a>
+        <nav aria-label="Main">
+          <a href="#how">How it works</a>
+          <a href="#features">Features</a>
+          <a href="#install">Install</a>
+          <a href={REPO}>GitHub</a>
+          <label for="theme" class="theme-btn" title="Light / dark page"><span class="sun">Light</span><span class="moon">Dark</span></label>
+        </nav>
+      </div>
     </header>
 
     <main id="main">
       <section class="hero wrap">
-        <p class="eyebrow">Free · open source · MIT / Apache-2.0 · v0.1.0</p>
-        <h1>{PITCH}</h1>
-        <p class="lede">{SUB}</p>
-        <div class="ctas">
-          <a class="btn primary" href={downloads.mac}>Download for macOS <small>universal · Apple silicon + Intel</small></a>
-          <a class="btn" href={REPO}>Star on GitHub</a>
+        <div class="console">
+          <div class="ln" aria-hidden="true">1<br />2<br />3<br />4</div>
+          <div class="code">
+            <h1>-- {PITCH}</h1>
+            <span class="kw">select</span> * <span class="kw">from</span> dbreak<br />
+            <span class="kw">where</span> agent_can <span class="kw">=</span> <span class="str">'propose'</span><br />
+            &nbsp;&nbsp;<span class="kw">and</span> you_click <span class="kw">=</span> <span class="str">'Apply'</span>;<span class="caret" aria-hidden="true"></span>
+          </div>
         </div>
-        <p class="alt">
-          Also: <a href={downloads.linux}>Linux AppImage</a> · <a href={downloads.windows}>Windows (experimental)</a> ·
-          <a href={`${REPO}/releases/latest`}>all files</a>
-        </p>
-        <figure class="demo">
-          <Image src={proposal} alt="An agent's proposed UPDATE and CREATE INDEX waiting in DBreak's Proposed changes window" widths={[640, 1100, 1600]} sizes="(max-width: 1180px) 100vw, 1100px" format="webp" quality={78} loading="eager" />
-          <figcaption>An agent asked over MCP, read the schema, and proposed two statements. They wait for your click.</figcaption>
-        </figure>
+        <div class="run">
+          <p class="sub">{SUB}</p>
+          <a class="btn solid" href={downloads.mac}>Download for macOS</a>
+          <a class="btn" href={REPO}>Star on GitHub</a>
+          <span class="also">Free, MIT / Apache-2.0. Also <a href={downloads.linux}>Linux</a> and <a href={downloads.windows}>Windows (experimental)</a>.</span>
+        </div>
       </section>
 
-      <section id="mcp" class="band">
-        <div class="wrap">
-          <h2>MCP you can point at a real database</h2>
-          <p class="section-lede">
-            Connect Claude Code, Cursor or Claude Desktop with <code>dbreak --mcp</code>. Your agent gets the schema, plans
-            and the rows you allow. It never gets a write.
-          </p>
-          <div class="cards three">
-            {trust.map((c) => (
-              <article class="card">
-                <Image src={c.img} alt={c.alt} widths={[360, 640]} sizes="(max-width: 900px) 100vw, 360px" format="webp" quality={55} />
-                <h3>{c.h}</h3>
-                <p>{c.p}</p>
-                <a class="more" href={blob(c.doc)}>{c.doc}</a>
-              </article>
-            ))}
+      <section id="how" class="wrap">
+        <h2>How an agent reaches your database</h2>
+        <p class="lede">Connect Claude Code, Cursor or Claude Desktop with <code>dbreak --mcp</code>. Every call goes through DBreak first.</p>
+        <div class="gate" role="img" aria-label="Your agent calls DBreak over MCP. Reads run in a read-only session and the model sees only your privacy level. A change waits in DBreak until you click Apply, then it reaches your database.">
+          <div class="pane">
+            <div class="tab">agent</div>
+            <div class="body"><b>Your agent</b><p>Claude Code, Cursor, Claude Desktop or the agent CLI you already use.</p></div>
+          </div>
+          <div class="link" aria-hidden="true"><span>MCP</span></div>
+          <div class="pane mid">
+            <div class="tab">dbreak</div>
+            <ol class="rules">
+              <li><span class="q">schema, plans, rows</span><span class="ok">read-only session</span></li>
+              <li><span class="q">what the model sees</span><span class="ok">your privacy level</span></li>
+              <li><span class="q">propose_change</span><span class="hold">waits for you</span></li>
+            </ol>
+            <div class="apply-row"><span class="apply">Apply</span><span>is your click, never the agent's</span></div>
+          </div>
+          <div class="link" aria-hidden="true"><span>Apply</span></div>
+          <div class="pane">
+            <div class="tab">database</div>
+            <div class="body"><b>Your database</b><p>PostgreSQL, MySQL / MariaDB, SQLite, DuckDB. Only your click writes to it.</p></div>
           </div>
         </div>
       </section>
 
-      <section id="features" class="wrap">
-        <h2>Everything else you open a database IDE for</h2>
-        <p class="section-lede">
-          Written in Rust with egui: <strong>first frame in 154 ms</strong> on our Mac
-          (<a href={blob("BENCHMARKS.md")}>how we measured</a>). The full list is in
-          <a href={blob("README.md#features")}>the README</a>.
-        </p>
-        <div class="cards three">
-          {features.map((c) => (
-            <article class="card">
-              <Image src={c.img} alt={c.alt} widths={[360, 640]} sizes="(max-width: 900px) 100vw, 360px" format="webp" quality={55} />
-              <h3>{c.h}</h3>
-              <p>{c.p}</p>
-              <a class="more" href={blob(c.doc)}>{c.doc}</a>
-            </article>
-          ))}
+      <section id="features" class="wide">
+        <div class="results">
+          <div class="rhead"><span>Result 1 · {rows.length} rows</span><span>pick a row · drag the split for light / dark</span></div>
+          <div class="split">
+            {rows.map((r, i) => <input type="radio" name="row" id={`r${i}`} checked={i === FIRST} aria-label={r.h} />)}
+            <ol class="rows">
+              {rows.map((r, i) => (
+                <>
+                  {i === 0 && <li class="group">-- mcp</li>}
+                  {i === trust.length && <li class="group">-- ide</li>}
+                  <li data-r={i}><label for={`r${i}`}><span class="n">{i + 1}</span><span class="h">{r.h}</span></label></li>
+                </>
+              ))}
+            </ol>
+            <div class="preview">
+              {rows.map((r, i) => (
+                <figure class="pv" id={`p${i}`}>
+                  <div class="cmp" style="--x:50%">
+                    <Image class="lt" src={shot("light", r.shot)} alt={r.alt} widths={[800, 1280, 2000]} sizes="(max-width: 960px) 100vw, 1060px" format="webp" quality={80} loading={i === FIRST ? "eager" : "lazy"} />
+                    <Image class="dk" src={shot("dark", r.shot)} alt="" widths={[800, 1280, 2000]} sizes="(max-width: 960px) 100vw, 1060px" format="webp" quality={80} loading={i === FIRST ? "eager" : "lazy"} />
+                    <span class="bar" aria-hidden="true"></span>
+                    <input type="range" min="0" max="100" value="50" aria-label={`Light / dark split for ${r.h}`} />
+                  </div>
+                  <figcaption><b>{r.h.replace(/\.$/, "")}.</b> {r.p} <a href={blob(r.doc)}>{r.doc}</a></figcaption>
+                </figure>
+              ))}
+            </div>
+          </div>
         </div>
-        <p class="note">Import connections from DataGrip, DBeaver and TablePlus. DBreak never reads their passwords.</p>
+        <p class="wrap note">Rust and egui: first frame in 154 ms on our Mac (<a href={blob("BENCHMARKS.md")}>how we measured</a>). Import connections from DataGrip, DBeaver and TablePlus; DBreak never reads their passwords. The full list is in <a href={blob("README.md#features")}>the README</a>.</p>
       </section>
 
-      <section id="install" class="band">
-        <div class="wrap narrow">
-          <h2>Install</h2>
-          <details open>
-            <summary>macOS (universal)</summary>
-            <p>DBreak 0.1 is not signed by Apple yet, so macOS blocks the first launch.</p>
-            <ol>
-              <li>Open the <a href={downloads.mac}>.dmg</a> and drag DBreak to Applications.</li>
-              <li>Open DBreak once. macOS says it cannot verify it. Click Done.</li>
-              <li>System Settings → Privacy &amp; Security → “DBreak was blocked” → Open Anyway.
-                (macOS 14 and older: right-click DBreak → Open → Open.)</li>
-            </ol>
-            <p>Or in Terminal:</p>
-            <pre><code>xattr -dr com.apple.quarantine /Applications/DBreak.app</code></pre>
-          </details>
-          <details>
-            <summary>Linux</summary>
-            <p>Download the <a href={downloads.linux}>AppImage</a> (or the <a href={downloads.linuxTar}>.tar.gz</a>), then:</p>
-            <pre><code>chmod +x DBreak-linux-x86_64.AppImage && ./DBreak-linux-x86_64.AppImage</code></pre>
-          </details>
-          <details>
-            <summary>Windows (experimental)</summary>
-            <p>Unzip <a href={downloads.windows}>DBreak-windows-x64.zip</a> and run <code>dbreak.exe</code>. SmartScreen: More info → Run anyway.</p>
-          </details>
-          <details>
-            <summary>Check the download</summary>
-            <pre><code>shasum -a 256 DBreak-macos-universal.dmg</code></pre>
-            <p>Compare with <a href={downloads.sums}>SHA256SUMS</a> in the release.</p>
-          </details>
-          <p class="note">No telemetry. DBreak only talks to your databases and the AI provider you configure
-            (<a href={blob("SECURITY.md")}>SECURITY.md</a>). Build from source: <a href={blob("README.md")}>README</a>.</p>
+      <section id="mcp" class="wrap">
+        <h2>Eight tools. One of them asks you first.</h2>
+        <p class="lede">Every MCP session is read-only on the server. <code>propose_change</code> writes to DBreak's inbox, never to your database.</p>
+        <div class="tools">
+          {mcpTools.map((t) => (
+            <div class={t.ro ? "tool" : "tool w"}><span class="tag">{t.ro ? "read-only" : "you apply"}</span><code>{t.name}</code><p>{t.what}</p></div>
+          ))}
+        </div>
+      </section>
+
+      <section id="install" class="wrap">
+        <h2>Install</h2>
+        <p class="lede">No telemetry. DBreak only talks to your databases and the AI provider you configure (<a href={blob("SECURITY.md")}>SECURITY.md</a>).</p>
+        <div class="terms">
+          <div><h3>macOS (universal)</h3><p>Not signed by Apple yet: open <a href={downloads.mac}>the .dmg</a>, drag DBreak to Applications, open it once, then Privacy &amp; Security → Open Anyway. Or:</p><pre><code>xattr -dr com.apple.quarantine /Applications/DBreak.app</code></pre></div>
+          <div><h3>Linux</h3><p>The <a href={downloads.linux}>AppImage</a> or the <a href={downloads.linuxTar}>.tar.gz</a>:</p><pre><code>chmod +x DBreak-linux-x86_64.AppImage && ./DBreak-linux-x86_64.AppImage</code></pre></div>
+          <div><h3>Windows (experimental)</h3><p>Unzip <a href={downloads.windows}>DBreak-windows-x64.zip</a> and run <code>dbreak.exe</code>. SmartScreen: More info → Run anyway.</p></div>
+          <div><h3>Check the download</h3><p>Compare with <a href={downloads.sums}>SHA256SUMS</a> in the release:</p><pre><code>shasum -a 256 DBreak-macos-universal.dmg</code></pre></div>
         </div>
       </section>
 
       <section id="contribute" class="wrap">
         <h2>Built in public</h2>
-        <p class="section-lede">
-          DBreak is built episode by episode on <a href="https://breakfastz.dev">breakfastz</a>, a Thai tech channel.
-          How it started, including the study of DataGrip's behaviour, is told
-          <a href={blob("README.md")}>openly in the README</a>.
-        </p>
-        <div class="cards three doors">
-          <a class="card door" href={`${REPO}/issues?q=is%3Aopen+label%3A%22good+first+issue%22`}>
-            <h3>Good first issues</h3>
-            <p>Small, scoped tasks with the files named.</p>
-          </a>
-          <a class="card door" href={blob("CONTRIBUTING.md")}>
-            <h3>Contributing guide</h3>
-            <p>Toolchain, the quality gate, demo modes and screenshots.</p>
-          </a>
-          <a class="card door" href={`${REPO}/discussions`}>
-            <h3>Discussions</h3>
-            <p>Ideas, questions, "it works on my machine" reports.</p>
-          </a>
+        <p class="lede">Built episode by episode on <a href="https://breakfastz.dev">breakfastz</a>, a Thai tech channel. How it started, including the study of DataGrip's behaviour, is told <a href={blob("README.md")}>openly in the README</a>.</p>
+        <div class="doors">
+          <a href={issues}><b>Good first issues</b><span>Small, scoped tasks with the files named.</span></a>
+          <a href={blob("CONTRIBUTING.md")}><b>Contributing guide</b><span>Toolchain, the quality gate, demo modes and screenshots.</span></a>
+          <a href={discussions}><b>Discussions</b><span>Ideas, questions, "it works on my machine" reports.</span></a>
         </div>
       </section>
     </main>
 
-    <footer class="foot">
-      <div class="wrap">
-        <p>
-          <a href={blob("LICENSE-MIT")}>MIT</a> / <a href={blob("LICENSE-APACHE")}>Apache-2.0</a> ·
-          <a href={blob("SECURITY.md")}>Security</a> ·
-          <a href={blob("CHANGELOG.md")}>Changelog</a> ·
-          made by <a href="https://breakfastz.dev">breakfastz</a>
-        </p>
-        <p class="fine">
-          DBreak is not affiliated with or endorsed by JetBrains. DataGrip is a trademark of JetBrains s.r.o. No JetBrains code,
-          assets or text are included.
-        </p>
-        <p class="fine">This page sets no cookies and loads nothing from other sites.</p>
-      </div>
+    <footer class="foot wrap">
+      <p>
+        <a href={blob("LICENSE-MIT")}>MIT</a> / <a href={blob("LICENSE-APACHE")}>Apache-2.0</a> ·
+        <a href={blob("SECURITY.md")}>Security</a> · <a href={blob("CHANGELOG.md")}>Changelog</a> ·
+        made by <a href="https://breakfastz.dev">breakfastz</a>
+      </p>
+      <p class="fine">{DISCLAIMER}</p>
+      <p class="fine">Screenshots come from DBreak's demo modes; the macOS window buttons in them are drawn stand-ins.</p>
+      <p class="fine">This page sets no cookies and loads nothing from other sites.</p>
     </footer>
+    </div>
+    <script is:inline set:html={slider}></script>
   </body>
 </html>
