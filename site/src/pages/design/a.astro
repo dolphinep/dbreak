@@ -1,0 +1,198 @@
+---
+// Draft A, "Readme": a sticky identity column on the left, the page reads
+// like a well-kept README on the right. Geist + Geist Mono, white, one yolk accent.
+import { Image } from "astro:assets";
+import { REPO, downloads, blob, issues, discussions, PITCH, SUB, DISCLAIMER, hero, trust, features, mcpTools } from "../../data";
+---
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>DBreak · draft A</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="preload" href="/fonts/Geist-Regular.woff2" as="font" type="font/woff2" crossorigin />
+  <style is:global>
+    @font-face { font-family: Geist; src: url(/fonts/Geist-Regular.woff2) format("woff2"); font-weight: 400; font-display: swap; }
+    @font-face { font-family: Geist; src: url(/fonts/Geist-SemiBold.woff2) format("woff2"); font-weight: 600; font-display: swap; }
+    @font-face { font-family: "Geist Mono"; src: url(/fonts/GeistMono-Regular.woff2) format("woff2"); font-weight: 400; font-display: swap; }
+    :root {
+      --paper: #ffffff; --ink: #141414; --soft: #5c5c5c; --faint: #8a8a8a;
+      --rule: #e7e7e7; --wash: #f7f7f6; --yolk: #e0702a; --yolk-ink: #ffffff;
+      --sans: Geist, ui-sans-serif, system-ui, sans-serif; --mono: "Geist Mono", ui-monospace, Menlo, monospace;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font: 400 16px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+    a { color: inherit; text-underline-offset: 3px; text-decoration-color: #c8c8c8; }
+    a:hover { text-decoration-color: currentColor; }
+    :focus-visible { outline: 2px solid var(--yolk); outline-offset: 2px; }
+    code, pre, .mono { font-family: var(--mono); font-size: 0.86em; }
+    img { max-width: 100%; height: auto; display: block; }
+
+    .shell { display: grid; grid-template-columns: minmax(320px, 38%) 1fr; min-height: 100vh; }
+    .id { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; padding: 28px 40px; border-right: 1px solid var(--rule); }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; letter-spacing: -0.01em; text-decoration: none; }
+    .id-main { margin: auto 0; }
+    .id h1 { font-size: clamp(28px, 2.6vw, 40px); line-height: 1.15; letter-spacing: -0.025em; font-weight: 600; margin: 0 0 16px; max-width: 16em; }
+    .id .sub { color: var(--soft); font-size: 17px; margin: 0 0 28px; max-width: 30em; }
+    .ctas { display: flex; gap: 10px; flex-wrap: wrap; }
+    .btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border: 1px solid var(--ink); text-decoration: none; font-weight: 600; font-size: 15px; }
+    .btn.solid { background: var(--ink); color: var(--paper); }
+    .alt { margin-top: 14px; font-size: 14px; color: var(--soft); }
+    .id-foot { display: flex; gap: 18px; font-size: 13px; color: var(--faint); }
+    .id-foot a { text-decoration: none; }
+
+    .doc { min-width: 0; }
+    .tabs { position: sticky; top: 0; z-index: 2; display: flex; background: var(--paper); border-bottom: 1px solid var(--rule); }
+    .tabs a { flex: 1; text-align: center; padding: 14px 8px; font-size: 13px; text-decoration: none; color: var(--soft); border-left: 1px solid var(--rule); }
+    .tabs a:first-child { border-left: 0; color: var(--ink); box-shadow: inset 0 -2px 0 var(--ink); }
+    .tabs a.gh { background: var(--ink); color: var(--paper); }
+    .inner { padding: 0 48px 80px; max-width: 980px; }
+    section { padding-top: 56px; scroll-margin-top: 48px; }
+    .h { display: flex; align-items: center; gap: 14px; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 8px; }
+    .h::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
+    .lede { color: var(--soft); margin: 0 0 24px; max-width: 62ch; }
+
+    /* The one animated moment: an MCP session replays once, ends at Apply. */
+    .session { display: grid; grid-template-columns: 1fr 1.25fr; border: 1px solid var(--rule); }
+    .log { padding: 18px 20px; font: 13px/1.7 var(--mono); border-right: 1px solid var(--rule); background: var(--wash); }
+    .log p { margin: 0 0 6px; opacity: 0; animation: in .35s ease-out forwards; }
+    .log p:nth-child(1) { animation-delay: .3s } .log p:nth-child(2) { animation-delay: 1s }
+    .log p:nth-child(3) { animation-delay: 1.7s } .log p:nth-child(4) { animation-delay: 2.4s }
+    .log p:nth-child(5) { animation-delay: 3.1s } .log p:nth-child(6) { animation-delay: 3.8s }
+    .log .t { color: var(--faint); } .log .ok { color: #1f7a3d; } .log .wait { color: var(--yolk); }
+    .apply { display: inline-block; margin-top: 8px; padding: 6px 12px; background: var(--yolk); color: var(--yolk-ink); font-weight: 600; }
+    .shot { padding: 0; margin: 0; }
+    .shot figcaption { font-size: 13px; color: var(--faint); padding: 10px 14px; border-top: 1px solid var(--rule); }
+    @keyframes in { from { opacity: 0; transform: translateY(4px) } to { opacity: 1; transform: none } }
+    @media (prefers-reduced-motion: reduce) { .log p { animation: none; opacity: 1; } }
+
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid var(--rule); border-left: 1px solid var(--rule); }
+    .cell { border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule); padding: 18px; display: flex; flex-direction: column; gap: 8px; }
+    .cell h3 { font-size: 15px; margin: 4px 0 0; font-weight: 600; }
+    .cell p { font-size: 14px; color: var(--soft); margin: 0; flex: 1; }
+    .cell .src { font: 12px var(--mono); color: var(--faint); text-decoration: none; }
+    .cell img { border: 1px solid var(--rule); }
+
+    .tools { width: 100%; border-collapse: collapse; font-size: 14px; }
+    .tools td { padding: 9px 12px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+    .tools td:first-child { font-family: var(--mono); font-size: 13px; white-space: nowrap; }
+    .tools .w td:first-child { color: var(--yolk); }
+    .tools td:last-child { color: var(--faint); font-size: 13px; text-align: right; white-space: nowrap; }
+
+    details { border: 1px solid var(--rule); border-top: 0; }
+    details:first-of-type { border-top: 1px solid var(--rule); }
+    summary { cursor: pointer; padding: 12px 16px; font-weight: 600; }
+    details > div { padding: 0 16px 14px; color: var(--soft); font-size: 15px; }
+    pre { background: var(--wash); border: 1px solid var(--rule); padding: 10px 12px; overflow-x: auto; color: var(--ink); }
+    .fine { font-size: 13px; color: var(--faint); }
+
+    @media (max-width: 900px) {
+      .shell { grid-template-columns: 1fr; }
+      .id { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--rule); padding: 20px; }
+      .id-main { margin: 48px 0 32px; }
+      .tabs { display: none; }
+      .inner { padding: 0 20px 60px; }
+      .session, .grid { grid-template-columns: 1fr; }
+      .log { border-right: 0; border-bottom: 1px solid var(--rule); }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="id">
+      <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28" /> DBreak</a>
+      <div class="id-main">
+        <h1>{PITCH}</h1>
+        <p class="sub">{SUB}</p>
+        <div class="ctas">
+          <a class="btn solid" href={downloads.mac}>Download for macOS</a>
+          <a class="btn" href={REPO}>Star on GitHub</a>
+        </div>
+        <p class="alt">Free, MIT / Apache-2.0. Also <a href={downloads.linux}>Linux</a> and <a href={downloads.windows}>Windows (experimental)</a>.</p>
+      </div>
+      <nav class="id-foot" aria-label="Project">
+        <a href={blob("CHANGELOG.md")}>Changelog</a><a href={blob("SECURITY.md")}>Security</a><a href="https://breakfastz.dev">breakfastz</a>
+      </nav>
+    </aside>
+
+    <main class="doc">
+      <nav class="tabs" aria-label="Sections">
+        <a href="#readme">README</a><a href="#mcp">MCP</a><a href="#features">Features</a><a href="#install">Install</a><a class="gh" href={REPO}>GitHub</a>
+      </nav>
+      <div class="inner">
+        <section id="readme">
+          <h2 class="h">README</h2>
+          <p class="lede">Connect Claude Code, Cursor or Claude Desktop with <code>dbreak --mcp</code>. Your agent gets the schema, plans and the rows you allow. It never gets a write.</p>
+          <div class="session">
+            <div class="log" aria-label="An agent's MCP session">
+              <p><span class="t">agent →</span> list_sources</p>
+              <p><span class="t">agent →</span> describe_table orders</p>
+              <p><span class="t">agent →</span> run_query <span class="ok">read-only ✓</span></p>
+              <p><span class="t">agent →</span> propose_change</p>
+              <p class="wait">2 statements waiting in DBreak</p>
+              <p><span class="apply">Apply</span> <span class="t">is your click</span></p>
+            </div>
+            <figure class="shot">
+              <Image src={hero.img} alt={hero.alt} widths={[640, 1100]} sizes="(max-width: 900px) 100vw, 560px" format="webp" quality={78} loading="eager" />
+              <figcaption>The Proposed changes window, with the agent's reason.</figcaption>
+            </figure>
+          </div>
+        </section>
+
+        <section id="mcp">
+          <h2 class="h">An MCP server you can point at prod</h2>
+          <p class="lede">Eight tools. Seven only read. The eighth writes to DBreak's inbox, never to your database.</p>
+          <table class="tools">
+            <tbody>
+              {mcpTools.map((t) => (
+                <tr class={t.ro ? "" : "w"}><td>{t.name}</td><td>{t.what}</td><td>{t.ro ? "reads" : "asks you"}</td></tr>
+              ))}
+            </tbody>
+          </table>
+          <div class="grid" style="margin-top:28px">
+            {trust.map((c) => (
+              <article class="cell">
+                <Image src={c.img} alt={c.alt} widths={[360, 640]} sizes="(max-width: 900px) 100vw, 300px" format="webp" quality={55} />
+                <h3>{c.h}</h3><p>{c.p}</p><a class="src" href={blob(c.doc)}>{c.doc}</a>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        <section id="features">
+          <h2 class="h">The rest of the IDE</h2>
+          <p class="lede">Rust and egui. First frame in 154 ms on our Mac (<a href={blob("BENCHMARKS.md")}>how we measured</a>).</p>
+          <div class="grid">
+            {features.map((c) => (
+              <article class="cell">
+                <Image src={c.img} alt={c.alt} widths={[360, 640]} sizes="(max-width: 900px) 100vw, 300px" format="webp" quality={55} />
+                <h3>{c.h}</h3><p>{c.p}</p><a class="src" href={blob(c.doc)}>{c.doc}</a>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        <section id="install">
+          <h2 class="h">Install</h2>
+          <details open><summary>macOS (universal)</summary><div>
+            <p>DBreak 0.1 is not signed by Apple yet. Open the <a href={downloads.mac}>.dmg</a>, drag DBreak to Applications, open it once, then System Settings → Privacy &amp; Security → Open Anyway. Or:</p>
+            <pre><code>xattr -dr com.apple.quarantine /Applications/DBreak.app</code></pre></div></details>
+          <details><summary>Linux</summary><div><pre><code>chmod +x DBreak-linux-x86_64.AppImage && ./DBreak-linux-x86_64.AppImage</code></pre></div></details>
+          <details><summary>Windows (experimental)</summary><div><p>Unzip <a href={downloads.windows}>DBreak-windows-x64.zip</a> and run <code>dbreak.exe</code>.</p></div></details>
+          <details><summary>Check the download</summary><div><pre><code>shasum -a 256 DBreak-macos-universal.dmg</code></pre><p>Compare with <a href={downloads.sums}>SHA256SUMS</a>.</p></div></details>
+        </section>
+
+        <section id="contribute">
+          <h2 class="h">Built in public</h2>
+          <p class="lede">Built episode by episode on <a href="https://breakfastz.dev">breakfastz</a>. Start with a <a href={issues}>good first issue</a>, read <a href={blob("CONTRIBUTING.md")}>CONTRIBUTING.md</a>, or ask in <a href={discussions}>Discussions</a>.</p>
+          <p class="fine">{DISCLAIMER}</p>
+          <p class="fine">No telemetry. This page sets no cookies and loads nothing from other sites.</p>
+        </section>
+      </div>
+    </main>
+  </div>
+</body>
+</html>
