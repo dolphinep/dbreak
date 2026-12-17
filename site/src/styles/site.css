@@ -41,7 +41,19 @@ h2 { font-size: clamp(26px, 2.6vw, 34px); letter-spacing: -0.02em; line-height: 
 /* Nav */
 .top { position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--paper) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--rule); }
 .top-in { display: flex; align-items: center; justify-content: space-between; height: 60px; }
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 18px; color: var(--ink); text-decoration: none; }
+/* Wordmark A (D16): lowercase mono name + yolk caret. The product is still
+   written "DBreak" in text; the lowercase form is only the logotype. */
+.brand { display: flex; align-items: center; gap: 9px; color: var(--ink); text-decoration: none; font: 500 20px/1 var(--mono); letter-spacing: -0.04em; }
+.brand:hover { color: var(--ink); }
+.wm-caret { display: inline-block; width: 0.5em; height: 0.95em; margin-left: -4px; background: var(--yolk); }
+.brand:hover .wm-caret { animation: blink 1.1s steps(1) infinite; }
+.brand.big { font-size: 34px; gap: 12px; }
+.foot .brand { color: var(--ink); text-decoration: none; }
+.brand.big .wm-caret { margin-left: -6px; animation: blink 1.1s steps(1) infinite; }
+.lockup { display: grid; gap: 10px; margin-bottom: 28px; }
+.wm-tag { margin: 6px 0 0; font: 500 14px/1.7 var(--mono); color: var(--com); }
+.wm-flow { margin: 0; font: 500 14px var(--mono); color: var(--soft); }
+.wm-flow .kw { color: var(--kw); } .wm-flow .ap { color: var(--yolk); }
 .top nav { display: flex; align-items: center; gap: 24px; font-size: 15px; }
 .top nav a { color: var(--soft); text-decoration: none; }
 .top nav a:hover { color: var(--ink); }

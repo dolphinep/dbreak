@@ -76,7 +76,7 @@ const engines = ["postgresql", "mysql", "mariadb", "sqlite", "duckdb"] as const;
     <a class="skip" href="#main">Skip to content</a>
     <header class="top">
       <div class="wrap top-in">
-        <a class="brand" href="/" aria-label="DBreak home"><img src="/favicon.svg" alt="" width="30" height="30" /> DBreak</a>
+        <a class="brand" href="/" aria-label="DBreak home"><img src="/favicon.svg" alt="" width="28" height="28" /><span class="wm">dbreak</span><span class="wm-caret" aria-hidden="true"></span></a>
         <nav aria-label="Main">
           <a href="#how">How it works</a>
           <a href="#features">Features</a>
@@ -214,6 +214,11 @@ const engines = ["postgresql", "mysql", "mariadb", "sqlite", "duckdb"] as const;
     </main>
 
     <footer class="foot wrap">
+      <div class="lockup">
+        <a class="brand big" href="/" aria-label="DBreak home"><img src="/favicon.svg" alt="" width="40" height="40" /><span class="wm">dbreak</span><span class="wm-caret" aria-hidden="true"></span></a>
+        <p class="wm-tag">-- open source, no telemetry<br />-- any MCP agent, safely</p>
+        <p class="wm-flow"><span class="kw">design</span> → <span class="ap">apply</span> → <span class="kw">changes</span></p>
+      </div>
       <p>
         <a href={blob("LICENSE-MIT")}>MIT</a> / <a href={blob("LICENSE-APACHE")}>Apache-2.0</a> ·
         <a href={blob("SECURITY.md")}>Security</a> · <a href={blob("CHANGELOG.md")}>Changelog</a> ·
