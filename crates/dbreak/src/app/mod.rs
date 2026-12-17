@@ -116,6 +116,10 @@ mod welcome;
 #[path = "views/workspaces.rs"]
 mod workspaces;
 pub(crate) use workspaces::window_title;
+
+/// The text of a new workspace's first console (the demo café's table).
+/// X16: "Try the sample shop" replaces it while nobody has edited it.
+const STARTER_TEXT: &str = "select * from menu\n";
 // Console and result-tab state, the commands that change it, worker
 // responses and the two big views (X7: split out of this file).
 mod action;
@@ -534,7 +538,7 @@ impl DBreakApp {
                 unsaved += 1;
                 continue;
             }
-            if demo.as_deref() == Some("welcome") {
+            if matches!(demo.as_deref(), Some("welcome" | "welcome-sample")) {
                 continue;
             }
             env = true;
@@ -586,7 +590,8 @@ impl DBreakApp {
                 sources.push(child);
             }
         }
-        let show_welcome = sources.is_empty() && matches!(demo.as_deref(), None | Some("welcome"));
+        let show_welcome = sources.is_empty()
+            && matches!(demo.as_deref(), None | Some("welcome" | "welcome-sample"));
         let has = |id: &str| sources.iter().any(|s| s.ds.id == id);
         let active_source = if matches!(demo.as_deref(), Some("readonly" | "readonly-allow")) {
             "env-prod".to_owned()
@@ -603,7 +608,7 @@ impl DBreakApp {
         // ---- consoles: the workspace's files, or one fresh console.
         let default_text = crate::env::var("EDITOR")
             .map(|s| s + "\n")
-            .unwrap_or_else(|| "select * from menu\n".to_owned());
+            .unwrap_or_else(|| STARTER_TEXT.to_owned());
         let queries = ws_dir.as_ref().map(|d| d.join("queries"));
         let proposals_store = proposals::store_for(ws_dir.as_deref());
         let (semantics, semantics_error) =

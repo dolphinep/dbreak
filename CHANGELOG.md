@@ -17,6 +17,13 @@ long write-up of each phase with screenshots is in the git history of
   (`DBreak-macos-universal.dmg` …) so `releases/latest/download/<name>`
   links keep working. Release notes with the macOS first-launch steps:
   `packaging/release-notes.md`. `cargo xtask dist --universal` (macOS).
+- X16 first run: the Welcome tab offers **Try the sample shop** (the
+  `shop` database (14 tables) as a SQLite file, built once in `<workspace>/samples/`
+  and added as a saved dev source, with a console on its latest orders; no
+  Docker needed), **Import connections** (DataGrip / DBeaver / TablePlus)
+  and, in builds with DuckDB, **Open a data file**. The Docker demo stays as
+  a link in builds with the `demo` feature. Demo mode `welcome-sample`
+  (`x16-sample.png`).
 - About shows the version with the commit it was built from
   (`0.1.0 (1a2b3c4d5)`, from `build.rs`) and lists DuckDB when built in.
 

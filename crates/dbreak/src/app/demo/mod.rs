@@ -120,6 +120,7 @@ pub(super) const MODES: &[&str] = &[
     "viewer",
     "viewer-image",
     "welcome",
+    "welcome-sample",
     "workspaces",
 ];
 
@@ -425,6 +426,33 @@ impl DBreakApp {
             if self.demo_state == DemoStep::Start && ctx.input(|i| i.time) > 1.0 {
                 self.show_log = false;
                 self.tool_collapse = Some(Some(true));
+                self.demo_state = DemoStep::Ready;
+            }
+            ctx.request_repaint();
+            return;
+        }
+        // X16 "welcome-sample": the Welcome tab's "Try the sample shop" on a
+        // first run (the file goes to a temp folder: demo runs never write
+        // the workspace), then its first query.
+        if mode == "welcome-sample" {
+            if self.demo_state == DemoStep::Start && ctx.input(|i| i.time) > 1.0 {
+                self.show_log = false;
+                self.open_sample_shop();
+                self.demo_state = DemoStep::Step(1);
+            } else if self.demo_state == DemoStep::Step(1)
+                && self.consoles[self.active].connected
+                && self
+                    .console_source(self.active)
+                    .is_some_and(|si| !self.sources[si].tables.is_empty())
+            {
+                let at = self.consoles[self.active]
+                    .editor
+                    .find("select")
+                    .unwrap_or(0);
+                self.consoles[self.active].cursor = Some(at..at);
+                self.execute_at_caret();
+                self.demo_state = DemoStep::Step(2);
+            } else if self.demo_state == DemoStep::Step(2) && self.demo_ready_tab().is_some() {
                 self.demo_state = DemoStep::Ready;
             }
             ctx.request_repaint();

@@ -220,7 +220,11 @@ terminal and some paths are untested there.
 cargo run --release
 ```
 
-The first start opens the connection editor; add a data source there. The
+The first start shows the Welcome tab: connect a database (or paste a
+`postgres://` / `mysql://` URL), **Try the sample shop** (a SQLite file of
+orders, customers and products written to the workspace's `samples/`
+folder; no server, no Docker), import connections from DataGrip, DBeaver or
+TablePlus (never their passwords), or open a CSV / Parquet / JSON file. The
 usual libpq variables still work: setting `PGHOST` adds an unsaved `env` source
 and connects it at start:
 

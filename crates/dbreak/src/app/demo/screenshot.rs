@@ -68,6 +68,7 @@ impl DBreakApp {
                         "settings",
                         "theme-editor",
                         "welcome",
+                        "welcome-sample",
                         "cheat-sheet",
                         "about",
                         "confirm",

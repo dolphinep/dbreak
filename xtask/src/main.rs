@@ -353,6 +353,12 @@ const SHOTS: &[Shot] = &[
     s("settings", "x2-settings", PG),
     s("theme-editor", "x2-theme-editor", PG),
     s("welcome", "x2-welcome", "nothing (PG* ignored)"),
+    // X16
+    s(
+        "welcome-sample",
+        "x16-sample",
+        "nothing (PG* ignored; the sample goes to a temp folder)",
+    ),
     s("cheat-sheet", "x2-cheat-sheet", PG),
     env(s("", "v1-shell-light", PG), AUTORUN_LIGHT),
     env(s("", "x2-catppuccin", PG), AUTORUN_MOCHA),
