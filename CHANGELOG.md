@@ -9,6 +9,12 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-19
+
+The first release: downloads for macOS (universal), Linux and Windows
+(experimental), all with DuckDB. Everything below, down to the first phase,
+is in it; the entries since X15 follow.
+
 ### Added
 - X16 release: pushing a `v*` tag builds macOS (one universal arm64 + x86_64
   `.dmg`, ad-hoc signed), Linux (AppImage + `.tar.gz`) and Windows

@@ -602,7 +602,9 @@ mod tests {
     use super::*;
 
     fn backend(dir: &std::path::Path, privacy: wsp::AiPrivacy) -> mcp::backend::DbBackend {
-        let path = dir.join("p.sqlite");
+        // One file per privacy: Windows cannot replace a file a backend
+        // still has open.
+        let path = dir.join(format!("p-{}.sqlite", privacy.key()));
         let _ = std::fs::remove_file(&path);
         let path = path.to_string_lossy().into_owned();
         dbreak_driver::sqlite::create_file(&path).unwrap();

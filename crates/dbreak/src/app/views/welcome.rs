@@ -62,7 +62,11 @@ impl DBreakApp {
     pub(super) fn welcome_tab(&mut self, ui: &mut egui::Ui) {
         let p = pal(ui);
         let mut picked: Option<Card> = None;
+        // Only the Docker demo link (feature `demo`) sets it.
+        #[cfg(feature = "demo")]
         let mut demo = false;
+        #[cfg(not(feature = "demo"))]
+        let demo = false;
         egui::ScrollArea::vertical()
             .id_salt("welcome_scroll")
             .auto_shrink([false, false])
