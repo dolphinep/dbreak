@@ -56,15 +56,6 @@ pub(super) struct PreviewLine {
     pub withheld: bool,
 }
 
-/// What an agent may do on a source with this access mode.
-pub(super) fn act_label(mode: wsp::AccessMode) -> &'static str {
-    match mode {
-        wsp::AccessMode::ReadOnly => "read",
-        wsp::AccessMode::ReadWrite => "read + propose DML",
-        wsp::AccessMode::Full => "read + propose DML / DDL",
-    }
-}
-
 /// The preview's calls on `source` through `db`, with the real tool layer.
 pub(super) fn preview_calls(db: &dyn mcp::tools::Db, source: &str) -> Vec<PreviewLine> {
     let caller = Caller::via("preview");
@@ -144,7 +135,7 @@ impl DBreakApp {
         let p = pal(ui);
         ui.label(
             RichText::new(
-                "The same rules for every MCP client and the Assistant. Change them in each source's settings (AI privacy, access mode).",
+                "The same rules for every MCP client and the Assistant. Change them in each source's settings (Agents see, AI privacy, Agents may; the access mode caps what agents may do).",
             )
             .size(FS_SMALL)
             .color(p.text_faint),
@@ -156,7 +147,7 @@ impl DBreakApp {
             .num_columns(6)
             .spacing(egui::vec2(S3, S1))
             .show(ui, |ui| {
-                for h in ["Source", "Group", "Listed", "Data", "Agent may", ""] {
+                for h in ["Source", "Group", "Agents see", "Data", "Agents may", ""] {
                     ui.label(RichText::new(h).size(FS_SMALL).color(p.text_dim));
                 }
                 ui.end_row();
@@ -164,12 +155,20 @@ impl DBreakApp {
                     let ds = &s.ds;
                     ui.label(format!("{}  ·  {}", ds.name, ds.kind.label()));
                     ui.label(ds.group.label());
-                    let listed = match (&ds.databases, ds.server_level()) {
-                        (Some(l), true) => format!("yes · {} databases", l.len()),
-                        (None, true) => "yes · all databases".into(),
-                        _ => "yes".into(),
+                    let see = ds.agent_see();
+                    let listed = match (see, &ds.databases, ds.server_level()) {
+                        (wsp::AgentSee::Listed, Some(l), true) => {
+                            format!("listed · {} databases", l.len())
+                        }
+                        (wsp::AgentSee::Listed, None, true) => "listed · all databases".into(),
+                        (see, _, _) => see.label().to_owned(),
                     };
-                    ui.label(listed);
+                    let see_color = match see {
+                        wsp::AgentSee::Listed => p.text,
+                        wsp::AgentSee::OnRequest => p.text_dim,
+                        wsp::AgentSee::Hidden => p.text_faint,
+                    };
+                    ui.label(RichText::new(listed).color(see_color));
                     let privacy = ds.ai_privacy();
                     let data_color = match privacy {
                         wsp::AiPrivacy::SchemaAndSamples => p.yolk,
@@ -177,7 +176,15 @@ impl DBreakApp {
                         wsp::AiPrivacy::Nothing => p.text_faint,
                     };
                     ui.label(RichText::new(privacy.label()).color(data_color));
-                    ui.label(act_label(ds.access()));
+                    let act = ds.agent_act();
+                    let r = ui.label(act.label());
+                    if act < ds.agent_act_setting() {
+                        r.on_hover_text(format!(
+                            "agent setting {}, capped by the {} access mode",
+                            ds.agent_act_setting().label(),
+                            ds.access().label()
+                        ));
+                    }
                     let busy = self
                         .mcp
                         .panel
@@ -692,12 +699,5 @@ mod tests {
         assert!(!without_sql.contains("secret-value-42"), "{text}");
         assert!(!without_sql.contains("\"7\""), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn act_follows_the_access_mode() {
-        assert_eq!(act_label(wsp::AccessMode::ReadOnly), "read");
-        assert!(act_label(wsp::AccessMode::Full).contains("DDL"));
-        assert!(!act_label(wsp::AccessMode::ReadWrite).contains("DDL"));
     }
 }

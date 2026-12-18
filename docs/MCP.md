@@ -169,7 +169,7 @@ Each data source has an AI privacy level (`ASSISTANT.md`), enforced in
 | Privacy | Tools | `run_query` result |
 |---|---|---|
 | `schema_and_samples` | all | columns + rows |
-| `schema_only` (default for prod) | all | column names and types, `rows_withheld: true` and a `privacy` note; no rows, no `row_count` / `truncated` (a count is a yes / no oracle); for a statement with `PIVOT` the column names are withheld too (`column_count`, `columns_withheld: true`), since PIVOT turns row values into names |
+| `schema_only` (default for prod and staging) | all | column names and types, `rows_withheld: true` and a `privacy` note; no rows, no `row_count` / `truncated` (a count is a yes / no oracle); for a statement with `PIVOT` the column names are withheld too (`column_count`, `columns_withheld: true`), since PIVOT turns row values into names |
 | `nothing` | every call refused: "refused: this data source's AI privacy is \"nothing\" in DBreak …"; no `schema://` resource | — |
 
 The Assistant adds its *share sample rows* switch on top (off: the
@@ -182,13 +182,48 @@ ignoring case), so another spelling gets the same policy. Under
 input syntax …: "…"`). The in-app server restarts when a source's settings
 change, so a new policy applies at once.
 
+## Agent permissions: See, Data, Act (X17)
+
+Three settings per data source decide what an agent (any MCP client, the
+Assistant, an agent CLI) gets. The databases of a server source follow
+the server. Data source editor → "Agents see", "AI privacy", "Agents may";
+saved in `[source.ai]` of workspace.toml; missing = the group default.
+
+| Setting | Values | Meaning |
+|---|---|---|
+| **See** `see` | `listed` · `on_request` · `hidden` | `listed`: in `list_sources` and the `schema://` resources. `on_request`: left out of both, usable when the client names it. `hidden`: every tool answers exactly as for a source that does not exist, and no "have: …" list names it |
+| **Data** `privacy` | `schema_and_samples` · `schema_only` · `nothing` | the AI privacy above |
+| **Act** `act` | `read` · `propose_dml` · `propose_ddl` | the most an agent may do. Agents never run writes: `propose_change` queues proposals you apply in DBreak. The access mode caps it: `read-only` = read, `read-write` = propose DML, `full` = propose DML / DDL; the lower of the two applies |
+
+Defaults (decision D5): agents help on every source, but only see rows and
+propose changes where that is safe.
+
+| Group | See | Data | Act |
+|---|---|---|---|
+| dev, none | listed | schema_and_samples | propose_ddl |
+| staging | listed | schema_only | propose_dml |
+| prod | listed | schema_only | read |
+
+```toml
+[[source]]
+name = "billing"
+group = "prod"
+[source.ai]
+see = "on_request"     # not listed; "use billing" in a prompt still works
+act = "read"           # the default for prod, written out
+```
+
+Before X17 a staging source without a privacy setting shared rows, and
+agents could propose DDL wherever the access mode allowed it; both now
+follow the table above. `list_sources` entries gain `agent_may` (the
+effective Act). A refusal names the setting that caused it ("agents may
+only read `x` … its agent setting is `read`").
+
 ## What the agent can see, and the audit log (X17)
 
-Settings → MCP lists every data source with what an agent gets: whether it
-is listed, its data (the AI privacy above) and what it may do (from the
-access mode: `read-only` = read; `read-write` = read + propose DML;
-`full` = read + propose DML / DDL; proposals only ever run when you apply
-them). **Preview as agent** calls `list_sources`, `list_tables` and
+Settings → MCP lists every data source with what an agent gets: See,
+Data and the effective Act (hover it when the access mode caps the agent
+setting). **Preview as agent** calls `list_sources`, `list_tables` and
 `run_query` with `select 1 as one` through the same tool layer, on a
 backend of its own (passwords from memory only, never the keychain; not
 audited) and shows the answers, so a `schema_only` source shows "rows

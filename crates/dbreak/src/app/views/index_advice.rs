@@ -170,7 +170,7 @@ impl DBreakApp {
             return;
         };
         let src = &self.sources[si];
-        if !src.ds.ai_privacy().schema() {
+        if !src.ds.agent_privacy().schema() {
             self.notify(
                 ToastKind::Info,
                 "AI privacy of this data source is \"nothing\": nothing is sent",

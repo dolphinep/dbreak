@@ -305,7 +305,8 @@ impl DBreakApp {
     pub(super) fn ai_privacy(&self) -> wsp::AiPrivacy {
         self.console_source(self.active)
             .map_or(wsp::AiPrivacy::SchemaAndSamples, |si| {
-                self.sources[si].ds.ai_privacy()
+                // X17 (P2): hidden from agents = nothing for the Assistant.
+                self.sources[si].ds.agent_privacy()
             })
     }
 
@@ -397,6 +398,9 @@ impl DBreakApp {
         let s = &self.sources[si];
         if s.connected.is_none() {
             return Err(format!("{} is not connected", s.ds.name));
+        }
+        if s.ds.agent_see() == wsp::AgentSee::Hidden {
+            return Err(format!("{} is hidden from agents", s.ds.name));
         }
         if s.ds.ai_privacy() == wsp::AiPrivacy::Nothing {
             return Err(format!("privacy of {} is nothing", s.ds.name));

@@ -223,11 +223,138 @@ pub struct DataSource {
 pub struct SourceAi {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub privacy: Option<AiPrivacy>,
+    /// X17 (P2): whether agents see the source (`see = "on_request"`).
+    /// Missing = [`AgentSee::default_for`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub see: Option<AgentSee>,
+    /// X17 (P2): the most an agent may do (`act = "propose_dml"`), capped
+    /// again by the access mode. Missing = [`AgentAct::default_for`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act: Option<AgentAct>,
 }
 
 impl SourceAi {
     pub fn is_empty(&self) -> bool {
-        self.privacy.is_none()
+        self.privacy.is_none() && self.see.is_none() && self.act.is_none()
+    }
+}
+
+/// X17 (P2): whether MCP clients and the Assistant see a data source.
+///
+/// * `Listed` — in `list_sources` and the `schema://` resources.
+/// * `OnRequest` — left out of the lists; a client that names it can use it.
+/// * `Hidden` — every tool answers as if it did not exist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentSee {
+    Listed,
+    OnRequest,
+    Hidden,
+}
+
+impl AgentSee {
+    pub const ALL: [AgentSee; 3] = [AgentSee::Listed, AgentSee::OnRequest, AgentSee::Hidden];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            AgentSee::Listed => "listed",
+            AgentSee::OnRequest => "on_request",
+            AgentSee::Hidden => "hidden",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AgentSee::Listed => "listed",
+            AgentSee::OnRequest => "on request",
+            AgentSee::Hidden => "hidden",
+        }
+    }
+
+    pub fn help(self) -> &'static str {
+        match self {
+            AgentSee::Listed => "in list_sources: agents find it by themselves",
+            AgentSee::OnRequest => "not listed; usable when you give the agent its name",
+            AgentSee::Hidden => "agents get \"no data source\", as if it did not exist",
+        }
+    }
+
+    /// Decision D5: every group is listed (prod too: agents help with its
+    /// schema without seeing rows).
+    pub fn default_for(_group: Group) -> Self {
+        AgentSee::Listed
+    }
+
+    /// In `list_sources` and the resource list.
+    pub fn listed(self) -> bool {
+        self == AgentSee::Listed
+    }
+}
+
+/// X17 (P2): the most an agent may do on a data source. There is no
+/// "write": agents only ever propose, and a click in the app applies
+/// (`propose_change`). Ordered: `Read` < `ProposeDml` < `ProposeDdl`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentAct {
+    Read,
+    ProposeDml,
+    ProposeDdl,
+}
+
+impl AgentAct {
+    pub const ALL: [AgentAct; 3] = [AgentAct::Read, AgentAct::ProposeDml, AgentAct::ProposeDdl];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            AgentAct::Read => "read",
+            AgentAct::ProposeDml => "propose_dml",
+            AgentAct::ProposeDdl => "propose_ddl",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AgentAct::Read => "read",
+            AgentAct::ProposeDml => "read + propose DML",
+            AgentAct::ProposeDdl => "read + propose DML / DDL",
+        }
+    }
+
+    pub fn help(self) -> &'static str {
+        match self {
+            AgentAct::Read => "schema, queries and EXPLAIN; propose_change is refused",
+            AgentAct::ProposeDml => "may propose INSERT / UPDATE / DELETE for you to apply",
+            AgentAct::ProposeDdl => "may also propose CREATE / ALTER / DROP for you to apply",
+        }
+    }
+
+    /// Decision D5: dev (and no group) = propose DML + DDL, staging =
+    /// propose DML, prod = read.
+    pub fn default_for(group: Group) -> Self {
+        match group {
+            Group::Prod => AgentAct::Read,
+            Group::Staging => AgentAct::ProposeDml,
+            Group::Dev | Group::None => AgentAct::ProposeDdl,
+        }
+    }
+
+    /// The most the access mode lets anyone do, as an agent ceiling.
+    pub fn of_access(mode: AccessMode) -> Self {
+        match mode {
+            AccessMode::ReadOnly => AgentAct::Read,
+            AccessMode::ReadWrite => AgentAct::ProposeDml,
+            AccessMode::Full => AgentAct::ProposeDdl,
+        }
+    }
+
+    /// The access mode a proposal is classified under at this ceiling.
+    pub fn as_access(self) -> AccessMode {
+        match self {
+            AgentAct::Read => AccessMode::ReadOnly,
+            AgentAct::ProposeDml => AccessMode::ReadWrite,
+            AgentAct::ProposeDdl => AccessMode::Full,
+        }
     }
 }
 
@@ -282,13 +409,12 @@ impl AiPrivacy {
         }
     }
 
-    /// What a source of `group` gets when it has no setting: prod keeps its
-    /// rows away from the model.
+    /// What a source of `group` gets when it has no setting: prod and
+    /// (X17, decision D5) staging keep their rows away from the model.
     pub fn default_for(group: Group) -> Self {
-        if group == Group::Prod {
-            AiPrivacy::SchemaOnly
-        } else {
-            AiPrivacy::SchemaAndSamples
+        match group {
+            Group::Prod | Group::Staging => AiPrivacy::SchemaOnly,
+            Group::Dev | Group::None => AiPrivacy::SchemaAndSamples,
         }
     }
 
@@ -535,6 +661,39 @@ impl DataSource {
         self.ai
             .privacy
             .unwrap_or_else(|| AiPrivacy::default_for(self.group))
+    }
+
+    /// X17 (P2): the privacy the Assistant works with: a source hidden from
+    /// agents shares nothing (no schema, no rows, no tools), like `nothing`.
+    pub fn agent_privacy(&self) -> AiPrivacy {
+        if self.agent_see() == AgentSee::Hidden {
+            AiPrivacy::Nothing
+        } else {
+            self.ai_privacy()
+        }
+    }
+
+    /// X17 (P2): whether agents see this source (the setting, else the
+    /// group's).
+    pub fn agent_see(&self) -> AgentSee {
+        self.ai
+            .see
+            .unwrap_or_else(|| AgentSee::default_for(self.group))
+    }
+
+    /// X17 (P2): the agent ceiling as set (the setting, else the group's),
+    /// before the access mode caps it.
+    pub fn agent_act_setting(&self) -> AgentAct {
+        self.ai
+            .act
+            .unwrap_or_else(|| AgentAct::default_for(self.group))
+    }
+
+    /// X17 (P2): what an agent may do here: the lower of the agent setting
+    /// and the access mode (an agent never gets more than the user).
+    pub fn agent_act(&self) -> AgentAct {
+        self.agent_act_setting()
+            .min(AgentAct::of_access(self.access()))
     }
 
     /// X9: set the access mode (and the pre-X9 `read_only` flag with it).
@@ -2065,6 +2224,96 @@ privacy = "nothing"
         assert_eq!(WorkspaceFile::from_toml(&out).unwrap(), f);
         assert!(AiPrivacy::SchemaOnly.schema() && !AiPrivacy::SchemaOnly.rows());
         assert!(!AiPrivacy::Nothing.schema());
+    }
+
+    /// X17 (P2), decision D5: the agent defaults per group, the access mode
+    /// capping the agent, and `[source.ai]` see / act round-tripping.
+    #[test]
+    fn agent_see_and_act_default_by_group_and_round_trip() {
+        let text = r#"
+[[source]]
+id = "d"
+name = "dev"
+group = "dev"
+host = "h"
+port = 5432
+user = "u"
+database = "d"
+
+[[source]]
+id = "s"
+name = "staging"
+group = "staging"
+host = "h"
+port = 5432
+user = "u"
+database = "d"
+
+[[source]]
+id = "p"
+name = "prod"
+group = "prod"
+host = "h"
+port = 5432
+user = "u"
+database = "d"
+
+[[source]]
+id = "x"
+name = "dev but read-only"
+group = "dev"
+access = "read-only"
+host = "h"
+port = 5432
+user = "u"
+database = "d"
+[source.ai]
+see = "on_request"
+act = "propose_ddl"
+"#;
+        let f = WorkspaceFile::from_toml(text).unwrap();
+        let got: Vec<(AgentSee, AgentAct, AiPrivacy)> = f
+            .sources
+            .iter()
+            .map(|s| (s.agent_see(), s.agent_act(), s.ai_privacy()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    AgentSee::Listed,
+                    AgentAct::ProposeDdl,
+                    AiPrivacy::SchemaAndSamples
+                ),
+                (
+                    AgentSee::Listed,
+                    AgentAct::ProposeDml,
+                    AiPrivacy::SchemaOnly
+                ),
+                (AgentSee::Listed, AgentAct::Read, AiPrivacy::SchemaOnly),
+                // The agent setting says DDL; the read-only source caps it.
+                (
+                    AgentSee::OnRequest,
+                    AgentAct::Read,
+                    AiPrivacy::SchemaAndSamples
+                ),
+            ]
+        );
+        assert_eq!(f.sources[3].agent_act_setting(), AgentAct::ProposeDdl);
+        // Hidden = nothing for the Assistant, whatever the privacy says.
+        let mut hidden = f.sources[0].clone();
+        hidden.ai.see = Some(AgentSee::Hidden);
+        assert_eq!(hidden.agent_privacy(), AiPrivacy::Nothing);
+        assert_eq!(f.sources[0].agent_privacy(), AiPrivacy::SchemaAndSamples);
+        // Missing stays missing; set values are written back.
+        assert!(f.sources[0].ai.see.is_none() && f.sources[0].ai.act.is_none());
+        let out = f.to_toml();
+        assert!(out.contains("see = \"on_request\""), "{out}");
+        assert!(out.contains("act = \"propose_ddl\""), "{out}");
+        assert_eq!(WorkspaceFile::from_toml(&out).unwrap(), f);
+        assert!(
+            AgentAct::Read < AgentAct::ProposeDml && AgentAct::ProposeDml < AgentAct::ProposeDdl
+        );
     }
 
     #[test]

@@ -223,14 +223,14 @@ impl DbBackend {
         self
     }
 
-    /// Review S1: where a Save-mode source without a password in memory
-    /// gets one, on its first connect (`dbreak --mcp`).
     /// X17 (P1): write every tool call to `log`.
     pub fn with_audit(mut self, log: std::sync::Arc<super::audit::AuditLog>) -> Self {
         self.audit = Some(log);
         self
     }
 
+    /// Review S1: where a Save-mode source without a password in memory
+    /// gets one, on its first connect (`dbreak --mcp`).
     pub fn with_password_lookup(mut self, lookup: PasswordLookup) -> Self {
         self.password_lookup = Some(lookup);
         self
@@ -269,7 +269,13 @@ impl DbBackend {
         {
             return Ok((s.ds.child(db), s));
         }
-        let names: Vec<&str> = self.sources.iter().map(|s| s.ds.name.as_str()).collect();
+        // X17 (P2): only listed sources are offered.
+        let names: Vec<&str> = self
+            .sources
+            .iter()
+            .filter(|s| s.ds.agent_see().listed() && wsp::split_child_id(&s.ds.id).is_none())
+            .map(|s| s.ds.name.as_str())
+            .collect();
         Err(format!("no data source `{name}` (have: {})", names.join(", ")).into())
     }
 
@@ -308,6 +314,8 @@ impl DbBackend {
             mode: ds.access(),
             privacy: ds.ai_privacy(),
             shown,
+            see: ds.agent_see(),
+            act: ds.agent_act_setting(),
         }
     }
 
@@ -585,6 +593,128 @@ mod tests {
             },
             password: String::new(),
         }
+    }
+
+    /// X17 (P2): See × Data × Act × access through the real tool layer:
+    /// what is listed, what answers as missing, what may be proposed, and
+    /// the D5 defaults per group.
+    #[test]
+    fn agent_see_and_act_gate_every_tool() {
+        use crate::workspace::{AccessMode, AgentAct, AgentSee, Group};
+        use serde_json::{Value, json};
+        let mk = |name: &str, group: Group, f: &dyn Fn(&mut DataSource)| {
+            let mut s = sqlite_memory(name);
+            s.ds.group = group;
+            f(&mut s.ds);
+            s
+        };
+        let backend = DbBackend::new(vec![
+            mk("dev", Group::Dev, &|_| {}),
+            mk("stg", Group::Staging, &|_| {}),
+            mk("prod", Group::Prod, &|_| {}),
+            mk("quiet", Group::Dev, &|d| {
+                d.ai.see = Some(AgentSee::OnRequest)
+            }),
+            mk("ghost", Group::Dev, &|d| d.ai.see = Some(AgentSee::Hidden)),
+            mk("reader", Group::Dev, &|d| d.ai.act = Some(AgentAct::Read)),
+            mk("capped", Group::Dev, &|d| {
+                d.ai.act = Some(AgentAct::ProposeDdl);
+                d.set_access(AccessMode::ReadOnly);
+            }),
+        ])
+        .with_proposals(Arc::new(super::super::proposals::ProposalStore::memory()));
+        let call = |tool: &str, v: Value| {
+            super::super::tools::call_full(&backend, tool, v.as_object().unwrap())
+                .map(|o| o.text)
+                .map_err(|e| e.to_string())
+        };
+
+        // See: on_request and hidden are not listed.
+        let list: Value = serde_json::from_str(&call("list_sources", json!({})).unwrap()).unwrap();
+        let names: Vec<&str> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["dev", "stg", "prod", "reader", "capped"]);
+        let may: Vec<&str> = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["agent_may"].as_str().unwrap())
+            .collect();
+        assert_eq!(may, ["propose_ddl", "propose_dml", "read", "read", "read"]);
+
+        // on_request works by name; hidden answers like a missing source.
+        let q = json!({ "source": "quiet", "sql": "select 1 as one" });
+        assert!(call("run_query", q).is_ok());
+        let hidden =
+            call("run_query", json!({ "source": "ghost", "sql": "select 1" })).unwrap_err();
+        let missing =
+            call("run_query", json!({ "source": "nope", "sql": "select 1" })).unwrap_err();
+        assert_eq!(hidden.replace("ghost", "nope"), missing);
+        assert!(
+            !missing.contains("quiet") && !missing.contains("ghost"),
+            "{missing}"
+        );
+        assert!(super::super::tools::schema_resource(&backend, "ghost").is_err());
+        // Every tool, and any spelling, answers the same as for a missing
+        // source (review: propose_change told them apart).
+        for (tool, extra) in [
+            ("describe_table", json!({ "table": "t" })),
+            ("explain", json!({ "sql": "select 1" })),
+            ("get_erd", json!({})),
+            (
+                "propose_change",
+                json!({ "reason": "r", "statements": ["insert into t values (1)"] }),
+            ),
+        ] {
+            let with = |source: &str| {
+                let mut a = extra.clone();
+                a["source"] = json!(source);
+                call(tool, a).unwrap_err()
+            };
+            assert_eq!(
+                with("GHOST").replace("GHOST", "nope"),
+                with("nope"),
+                "{tool}"
+            );
+        }
+        assert!(call("list_tables", json!({ "source": "ghost" })).is_err());
+
+        // Data: staging defaults to schema_only (D5).
+        let stg: Value = serde_json::from_str(
+            &call(
+                "run_query",
+                json!({ "source": "stg", "sql": "select 1 as one" }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stg["rows_withheld"], true, "{stg}");
+
+        // Act.
+        let propose = |source: &str, sql: &str| {
+            call(
+                "propose_change",
+                json!({ "source": source, "reason": "test", "statements": [sql] }),
+            )
+        };
+        assert!(propose("dev", "create table t (a int)").is_ok());
+        let e = propose("stg", "create table t (a int)").unwrap_err();
+        assert!(e.contains("agents may propose DML only"), "{e}");
+        // Other refusals keep their own reason.
+        let e = propose("stg", "select 1").unwrap_err();
+        assert!(e.contains("use run_query"), "{e}");
+        assert!(propose("stg", "insert into t values (1)").is_ok());
+        let e = propose("prod", "insert into t values (1)").unwrap_err();
+        assert!(e.starts_with("refused") && e.contains("read-only"), "{e}");
+        let e = propose("reader", "insert into t values (1)").unwrap_err();
+        assert!(e.contains("agents may only read"), "{e}");
+        // The access mode caps a higher agent setting.
+        let e = propose("capped", "insert into t values (1)").unwrap_err();
+        assert!(e.starts_with("refused"), "{e}");
     }
 
     /// X15 (A3): idle sessions close on the timer's clock, not only at the

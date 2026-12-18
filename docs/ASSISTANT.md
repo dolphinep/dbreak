@@ -243,9 +243,14 @@ the default for the group.
 
 | Privacy | Default for | Schema in context | Sample rows in context | Agent / MCP tools | `run_query` result to the model |
 |---|---|---|---|---|---|
-| `schema_and_samples` | every group but prod | yes | yes, if "share sample rows" is on | all | Assistant: columns + rows if "share sample rows" is on, else column names + row count (`rows_withheld: true`); external MCP clients: columns + rows |
-| `schema_only` | prod group | yes | no | all | column names + types only (`rows_withheld: true`; no row count; PIVOT column names withheld); rows stay in DBreak's tool card |
+| `schema_and_samples` | dev and no group | yes | yes, if "share sample rows" is on | all | Assistant: columns + rows if "share sample rows" is on, else column names + row count (`rows_withheld: true`); external MCP clients: columns + rows |
+| `schema_only` | prod and (since X17) staging | yes | no | all | column names + types only (`rows_withheld: true`; no row count; PIVOT column names withheld); rows stay in DBreak's tool card |
 | `nothing` | — | no | no | refused with a privacy error | — |
+
+X17: a source whose **Agents see** is `hidden` (`docs/MCP.md` → Agent
+permissions) counts as `nothing` for the Assistant too: no schema, no
+rows, no tools. **Agents may** caps the Assistant's `propose_change` like
+any MCP client's.
 
 The rule is applied at the tool boundary (`call_full`: `privacy_gate`, then
 `privacy_filter`), so the in-app agent, the stdio MCP server and the HTTP

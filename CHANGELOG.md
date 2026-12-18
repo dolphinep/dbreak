@@ -9,6 +9,22 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### Added
+- X17 (P2) agent permissions: each data source gets **Agents see**
+  (`listed` / `on_request` / `hidden`) and **Agents may** (`read` /
+  `propose_dml` / `propose_ddl`) next to AI privacy (`[source.ai] see`,
+  `act`). Hidden sources answer every tool like a missing one; on-request
+  sources are left out of `list_sources` and the resources but work by
+  name; for the Assistant a hidden source counts as privacy `nothing`.
+  The access mode caps Act (an agent never gets more than you);
+  `list_sources` adds `agent_may`. Settings → MCP shows all three.
+
+### Changed
+- X17 (P2) defaults (decision D5): staging sources without a privacy
+  setting are now `schema_only` (rows stay in DBreak), and agents may
+  propose DML only on staging and nothing on prod unless you raise it per
+  source. Dev is unchanged.
+
 ## [0.1.0] - 2026-12-19
 
 The first release: downloads for macOS (universal), Linux and Windows

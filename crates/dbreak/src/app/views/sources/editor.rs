@@ -250,6 +250,7 @@ impl DBreakApp {
                                 }
                                 access_rows(ui, e, p);
                                 privacy_rows(ui, e, p);
+                                agent_rows(ui, e, p);
                                 ssh::ssh_rows(ui, e, p, &errs);
                             });
                         ui.add_space(S2);
@@ -721,6 +722,81 @@ fn privacy_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
                 p.text_dim
             }),
         );
+    });
+    ui.end_row();
+}
+
+/// X17 (P2): what MCP clients and the Assistant's agent see of the source
+/// and the most they may do (only ever proposals; the access mode caps it).
+fn agent_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
+    let group = e.draft.group;
+    let note = |set: bool, default: &str| {
+        if set {
+            format!(" (default for {}: {default})", group.label().to_lowercase())
+        } else {
+            format!(" (default for {})", group.label().to_lowercase())
+        }
+    };
+    label(ui, p, "Agents see");
+    cell(ui, |ui| {
+        let mut see = e.draft.agent_see();
+        let opts: Vec<(wsp::AgentSee, &str, bool, &str)> = wsp::AgentSee::ALL
+            .iter()
+            .map(|m| (*m, m.label(), true, m.help()))
+            .collect();
+        let default = wsp::AgentSee::default_for(group);
+        // The group default is stored as "missing", so a later group change
+        // moves it along.
+        if w::segmented(ui, &mut see, &opts) {
+            e.draft.ai.see = (see != default).then_some(see);
+        }
+        let tail = if e.draft.ai.see.is_some() && see == default {
+            String::new()
+        } else {
+            note(e.draft.ai.see.is_some(), default.label())
+        };
+        ui.label(
+            RichText::new(format!("{}{tail}", see.help()))
+                .size(FS_SMALL)
+                .color(p.text_dim),
+        );
+    });
+    ui.end_row();
+    label(ui, p, "Agents may");
+    cell(ui, |ui| {
+        let mut act = e.draft.agent_act_setting();
+        let opts: Vec<(wsp::AgentAct, &str, bool, &str)> = wsp::AgentAct::ALL
+            .iter()
+            .map(|m| (*m, m.label(), true, m.help()))
+            .collect();
+        let default = wsp::AgentAct::default_for(group);
+        if w::segmented(ui, &mut act, &opts) {
+            e.draft.ai.act = (act != default).then_some(act);
+        }
+        let tail = if e.draft.ai.act.is_some() && act == default {
+            String::new()
+        } else {
+            note(e.draft.ai.act.is_some(), default.label())
+        };
+        let capped = e.draft.agent_act();
+        let (text, color) = if capped < act {
+            (
+                format!(
+                    "the {} access mode limits agents to: {}",
+                    e.draft.access().label(),
+                    capped.label()
+                ),
+                p.text_dim,
+            )
+        } else if act > default {
+            (
+                format!("{}{tail} · more than the group default", act.help()),
+                p.yolk,
+            )
+        } else {
+            (format!("{}{tail}", act.help()), p.text_dim)
+        };
+        ui.label(RichText::new(text).size(FS_SMALL).color(color));
     });
     ui.end_row();
 }

@@ -236,6 +236,8 @@ impl ServerHandler for Server {
                 // Review #4: no resource for a source whose AI privacy is
                 // `nothing` (the read below refuses it too).
                 .filter(|s| s.privacy != crate::workspace::AiPrivacy::Nothing)
+                // X17 (P2): `on_request` / `hidden` sources are not listed.
+                .filter(|s| s.see.listed())
                 .map(|s| {
                     Resource::new(format!("schema://{}", s.name), format!("{} schema", s.name))
                         .with_description(format!(
@@ -577,6 +579,8 @@ mod tests {
                 access: "read-only".into(),
                 mode: crate::workspace::AccessMode::ReadOnly,
                 privacy: crate::workspace::AiPrivacy::SchemaOnly,
+                see: crate::workspace::AgentSee::Listed,
+                act: crate::workspace::AgentAct::ProposeDdl,
                 shown: None,
             }]
         }

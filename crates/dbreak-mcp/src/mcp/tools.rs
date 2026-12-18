@@ -10,7 +10,7 @@ use super::McpResult;
 use serde_json::{Map, Value, json};
 
 use crate::driver::{Dialect, Page, TableInfo};
-use crate::workspace::AiPrivacy;
+use crate::workspace::{AgentAct, AgentSee, AiPrivacy};
 
 pub const DEFAULT_LIMIT: usize = 100;
 pub const MAX_LIMIT: usize = 1000;
@@ -42,6 +42,20 @@ pub struct SourceInfo {
     /// X15 (C1): a server source: the databases it shows (`None` = all);
     /// `list_sources` leaves the others out and counts them as `hidden`.
     pub shown: Option<Vec<String>>,
+    /// X17 (P2): whether agents see the source (`hidden` = every tool
+    /// answers as if it did not exist).
+    pub see: AgentSee,
+    /// X17 (P2): the agent setting, before the access mode caps it
+    /// ([`SourceInfo::agent_act`]).
+    pub act: AgentAct,
+}
+
+impl SourceInfo {
+    /// X17 (P2): what an agent may do: the lower of the agent setting and
+    /// the access mode.
+    pub fn agent_act(&self) -> AgentAct {
+        self.act.min(AgentAct::of_access(self.mode))
+    }
 }
 
 /// What the tools need from the databases.
@@ -709,9 +723,30 @@ fn source_privacy(db: &dyn Db, name: &str) -> Option<AiPrivacy> {
     db.source_info(name).map(|i| i.privacy)
 }
 
+/// X17 (P2): a `hidden` source answers exactly like a missing one; the
+/// names offered are the listed sources only.
+pub fn see_gate(db: &dyn Db, name: &str) -> McpResult<()> {
+    match db.source_info(name) {
+        Some(i) if i.see == AgentSee::Hidden => Err(unknown_source(db, name).into()),
+        _ => Ok(()),
+    }
+}
+
+/// The "no data source" answer, naming only listed top-level sources.
+pub fn unknown_source(db: &dyn Db, name: &str) -> String {
+    let names: Vec<String> = db
+        .sources()
+        .into_iter()
+        .filter(|s| s.see.listed() && s.parent.is_none())
+        .map(|s| s.name)
+        .collect();
+    format!("no data source `{name}` (have: {})", names.join(", "))
+}
+
 /// The `schema://<source>` resource text, behind the same privacy gate as
 /// the tools (review #4: resources skipped it).
 pub fn schema_resource(db: &dyn Db, source: &str) -> McpResult<String> {
+    see_gate(db, source)?;
     privacy_gate(source_privacy(db, source))?;
     let tables = db.tables(source)?;
     Ok(schema_text(source, &tables))
@@ -778,10 +813,13 @@ fn call_checked(
     name: &str,
     args: &Map<String, Value>,
 ) -> (McpResult<ToolOut>, Option<u64>) {
-    let privacy = args
-        .get("source")
-        .and_then(Value::as_str)
-        .and_then(|s| source_privacy(db, s));
+    let source = args.get("source").and_then(Value::as_str);
+    if let Some(s) = source
+        && let Err(e) = see_gate(db, s)
+    {
+        return (Err(e), None);
+    }
+    let privacy = source.and_then(|s| source_privacy(db, s));
     if let Err(e) = privacy_gate(privacy) {
         return (Err(e), None);
     }
@@ -820,6 +858,7 @@ fn source_json(s: &SourceInfo) -> Value {
         "read_only": s.read_only,
         "access": s.access,
         "ai_privacy": s.privacy.key(),
+        "agent_may": s.agent_act().key(),
         "server": s.server,
     });
     if let Some(p) = &s.parent {
@@ -850,7 +889,9 @@ fn list_sources(db: &dyn Db) -> Vec<Value> {
             .and_then(|s| s.shown.as_ref())
             .is_none_or(|v| v.contains(&c.database))
     };
-    for s in &sources {
+    // X17 (P2): `on_request` and `hidden` sources (and their databases)
+    // are left out.
+    for s in sources.iter().filter(|s| s.see.listed()) {
         let mut v = source_json(s);
         if let Some(server) = &s.parent {
             if shows(server, s) {
@@ -871,8 +912,8 @@ fn list_sources(db: &dyn Db) -> Vec<Value> {
                     v["hidden"] = json!(hidden.len());
                 }
                 push(&mut out, v, &s.name);
-                for c in shown {
-                    push(&mut out, source_json(&c), &c.name);
+                for c in shown.iter().filter(|c| c.see.listed()) {
+                    push(&mut out, source_json(c), &c.name);
                 }
             }
             Err(e) => {
@@ -1023,12 +1064,34 @@ fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<T
                 .unwrap_or_default();
             let info = db
                 .source_info(source)
-                .ok_or_else(|| format!("no data source `{source}`"))?;
+                .ok_or_else(|| unknown_source(db, source))?;
             let store = db
                 .proposals()
                 .ok_or("this server has no proposal inbox: run DBreak and turn on Settings → MCP → HTTP server")?;
             let d = db.dialect(source)?;
-            let classified = super::proposals::classify(d, info.mode, &statements)?;
+            // X17 (P2): the agent's ceiling, never above the access mode.
+            let act = info.agent_act();
+            let capped = act < AgentAct::of_access(info.mode);
+            if act == AgentAct::Read && capped {
+                return Err(format!(
+                    "refused: agents may only read `{}` in DBreak (its agent setting is `read`; the user changes that in the source settings)",
+                    info.name
+                )
+                .into());
+            }
+            let classified = super::proposals::classify(d, act.as_access(), &statements)
+                .map_err(|e| -> super::McpError {
+                    if capped && e.to_string().contains(" is DDL and ") {
+                        format!(
+                            "refused: agents may propose DML only on `{}` (its agent setting is `{}`; the user changes that in the source settings)",
+                            info.name,
+                            act.key()
+                        )
+                        .into()
+                    } else {
+                        e
+                    }
+                })?;
             let p = store.submit(&info.name, classified, reason, "mcp")?;
             let (ddl, dml) = (
                 p.count(super::proposals::StmtKind::Ddl),
@@ -1052,7 +1115,11 @@ fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<T
             let p = store.get(id).ok_or_else(|| format!("no proposal `{id}`"))?;
             // Review #37: the failed-Apply error is a database message and
             // follows the source's AI privacy like every other tool.
-            let privacy = db.source_info(&p.source).map(|i| i.privacy);
+            let info = db.source_info(&p.source);
+            if info.as_ref().is_some_and(|i| i.see == AgentSee::Hidden) {
+                return Err(format!("no proposal `{id}`").into());
+            }
+            let privacy = info.map(|i| i.privacy);
             if privacy == Some(AiPrivacy::Nothing) {
                 return Err(format!(
                     "refused: `{}` shares nothing with AI (privacy `nothing`)",
@@ -1143,6 +1210,8 @@ mod tests {
                     access: "read-only".into(),
                     mode: crate::workspace::AccessMode::ReadOnly,
                     privacy: AiPrivacy::SchemaAndSamples,
+                    see: AgentSee::Listed,
+                    act: AgentAct::ProposeDdl,
                     shown: None,
                 },
                 SourceInfo {
@@ -1157,6 +1226,8 @@ mod tests {
                     access: "full".into(),
                     mode: crate::workspace::AccessMode::Full,
                     privacy: AiPrivacy::SchemaAndSamples,
+                    see: AgentSee::Listed,
+                    act: AgentAct::ProposeDdl,
                     shown: None,
                 },
                 SourceInfo {
@@ -1171,6 +1242,8 @@ mod tests {
                     access: "read-only".into(),
                     mode: crate::workspace::AccessMode::ReadOnly,
                     privacy: AiPrivacy::SchemaOnly,
+                    see: AgentSee::Listed,
+                    act: AgentAct::ProposeDdl,
                     shown: None,
                 },
                 SourceInfo {
@@ -1185,6 +1258,8 @@ mod tests {
                     access: "read-only".into(),
                     mode: crate::workspace::AccessMode::ReadOnly,
                     privacy: AiPrivacy::Nothing,
+                    see: AgentSee::Listed,
+                    act: AgentAct::ProposeDdl,
                     shown: None,
                 },
             ]
@@ -1782,6 +1857,8 @@ mod tests {
             access: "full".into(),
             mode: crate::workspace::AccessMode::Full,
             privacy: AiPrivacy::SchemaAndSamples,
+            see: AgentSee::Listed,
+            act: AgentAct::ProposeDdl,
             shown: None,
         }
     }
