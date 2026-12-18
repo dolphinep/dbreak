@@ -28,6 +28,7 @@ that builds or changes a statement:
 | Whole-result export | user (console) / app (explorer table) | console: the statement as written; table: the select above without `LIMIT` | export dialog; asks with an estimate when more rows exist than are loaded |
 | Export schema (explorer menu) | app | `select * from s.t` per table | logged |
 | MCP `run_query` | AI client | the single checked read-only statement as written; stream cut at `limit` | JSON `applied_limit`, `limit_method` |
+| Settings → MCP Preview as agent (X17) | app | `select 1 as one` through MCP `run_query` on the chosen source (read-only session, memory-only password, not audited) | the preview box under the table |
 | MCP `explain` | app wraps client | `Dialect::explain(sql, false)` | tool output |
 | MCP `propose_change` (X9 (4)) | AI client | nothing: the statements are classified and queued in `<workspace>/proposals/` | `{proposal_id, status:"pending"}`; DBreak status bar "N proposed changes" |
 | Proposed changes: row estimate (X9 (4)) | app wraps AI client | `Dialect::explain(sql, false)` per proposed DML statement on a read-only session (planned, never executed) | "≈ N rows (EXPLAIN)" next to each statement |

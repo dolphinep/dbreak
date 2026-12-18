@@ -73,6 +73,10 @@ pub trait Db: Send + Sync {
     fn proposals(&self) -> Option<&super::proposals::ProposalStore> {
         None
     }
+    /// X17 (P1): the audit file every call is written to, when there is one.
+    fn audit(&self) -> Option<&super::audit::AuditLog> {
+        None
+    }
     /// X15 (A3): close the sessions unused for too long now (not at the
     /// next request); returns how many closed. Never blocks: a backend busy
     /// with a call skips this round.
@@ -715,15 +719,83 @@ pub fn schema_resource(db: &dyn Db, source: &str) -> McpResult<String> {
 
 /// [`call`] with the summary and rows for a tool card. The source's AI
 /// privacy is applied here, so every caller (MCP server, Assistant) gets it.
+/// Written to the audit file as a `direct` call; transports use [`call_by`].
 pub fn call_full(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<ToolOut> {
+    call_by(db, name, args, &super::audit::Caller::via("direct"))
+}
+
+/// X17 (P1): [`call_full`] for `caller`, written to the backend's audit
+/// file (when it has one) with the outcome, the row count and the queued
+/// proposal — never row values.
+pub fn call_by(
+    db: &dyn Db,
+    name: &str,
+    args: &Map<String, Value>,
+    caller: &super::audit::Caller,
+) -> McpResult<ToolOut> {
+    let started = std::time::Instant::now();
+    let (out, rows) = call_checked(db, name, args);
+    if let Some(log) = db.audit() {
+        let sql = args
+            .get("sql")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                args.get("statements").and_then(Value::as_array).map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(";\n")
+                })
+            });
+        let mut e = super::audit::Entry::now(caller, name).with_sql(sql.as_deref());
+        e.source = args
+            .get("source")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        e.ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match &out {
+            Ok(o) => {
+                e.rows = rows;
+                e.withheld = o.withheld;
+                if name == "propose_change" {
+                    e.proposal = serde_json::from_str::<Value>(&o.text)
+                        .ok()
+                        .and_then(|v| v["proposal_id"].as_str().map(str::to_owned));
+                }
+            }
+            Err(err) => e = e.with_reason(&err.to_string()),
+        }
+        log.record(&e);
+    }
+    out
+}
+
+/// The tool with the privacy gate and filter, and the rows `run_query`
+/// read (before the filter; for the audit only).
+fn call_checked(
+    db: &dyn Db,
+    name: &str,
+    args: &Map<String, Value>,
+) -> (McpResult<ToolOut>, Option<u64>) {
     let privacy = args
         .get("source")
         .and_then(Value::as_str)
         .and_then(|s| source_privacy(db, s));
-    privacy_gate(privacy)?;
+    if let Err(e) = privacy_gate(privacy) {
+        return (Err(e), None);
+    }
     let sql = args.get("sql").and_then(Value::as_str);
-    call_inner(db, name, args)
-        .map(|o| privacy_filter(privacy, name, sql, o))
+    let mut rows = None;
+    let out = call_inner(db, name, args)
+        .map(|o| {
+            if name == "run_query" {
+                rows = serde_json::from_str::<Value>(&o.text)
+                    .ok()
+                    .and_then(|v| v["row_count"].as_u64());
+            }
+            privacy_filter(privacy, name, sql, o)
+        })
         // Review #5: errors echo row values (`invalid input syntax …:
         // "<value>"`); without rows allowed, the quoted values are hidden.
         .map_err(|e| {
@@ -732,7 +804,8 @@ pub fn call_full(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResul
             } else {
                 e
             }
-        })
+        });
+    (out, rows)
 }
 
 /// One `list_sources` entry. X12 added `id`, `server` and (databases of a
@@ -1554,6 +1627,7 @@ mod tests {
             db: std::sync::Arc::new(fake()),
             source: "shop".into(),
             share_rows: false,
+            via: "assistant",
         };
         let o = t.call(
             "run_query",
@@ -1603,6 +1677,7 @@ mod tests {
             db: db.clone(),
             source: "shop".into(),
             share_rows: true,
+            via: "assistant",
         };
         // The model cannot pick another source: `source` is overwritten.
         let o = t.call(

@@ -182,6 +182,36 @@ ignoring case), so another spelling gets the same policy. Under
 input syntax …: "…"`). The in-app server restarts when a source's settings
 change, so a new policy applies at once.
 
+## What the agent can see, and the audit log (X17)
+
+Settings → MCP lists every data source with what an agent gets: whether it
+is listed, its data (the AI privacy above) and what it may do (from the
+access mode: `read-only` = read; `read-write` = read + propose DML;
+`full` = read + propose DML / DDL; proposals only ever run when you apply
+them). **Preview as agent** calls `list_sources`, `list_tables` and
+`run_query` with `select 1 as one` through the same tool layer, on a
+backend of its own (passwords from memory only, never the keychain; not
+audited) and shows the answers, so a `schema_only` source shows "rows
+withheld from the agent" and a `nothing` source shows the refusals.
+
+Every tool call is written to `<workspace>/mcp-audit.jsonl`, one JSON line
+each, from every way in (`stdio`, `http`, `assistant`, `agent-cli`):
+
+```json
+{"ts":"2026-12-18T16:14:26+07:00","via":"stdio","client":"claude-code","tool":"run_query","source":"prod","sql":"select email from shop.customers limit 5","outcome":"ok","rows":5,"withheld":true,"ms":11}
+```
+
+`client` is the name the MCP client gave in its handshake. `outcome` is
+`ok`, `refused` (a safety rule said no; `reason` says which) or `error`.
+`rows` is a count read from the database — the file never holds a row
+value. Statements pass through `sql::redact_secrets` (passwords in
+`ALTER USER … PASSWORD`, `IDENTIFIED BY`, connection strings become
+`'***'`) and are clipped at 4000 characters. The file is 0600, rotated at
+10 MB keeping 5 files (`mcp-audit.1.jsonl` is the one before). Turn it off
+with the box in Settings → MCP or `"mcp": {"audit": false}` in
+settings.json (`dbreak --mcp` reads the same setting). The viewer under the
+box shows the last 200 calls, filtered by source and way in.
+
 ## Safety
 
 Every row above is also in the audit table in `SAFETY.md`. The invariant:

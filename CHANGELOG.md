@@ -31,6 +31,18 @@ long write-up of each phase with screenshots is in the git history of
   settings, sources per engine; never a host, user, database, path or SQL;
   optionally the last 50 log lines with those words replaced) and **Open
   logs folder**. `CONTRIBUTING.md` → Reporting a bug.
+- X17 (P1) MCP permissions you can see: Settings → MCP shows **What the
+  agent can see** (per source: group, listed, data = AI privacy, what the
+  agent may do from the access mode) and **Preview as agent**, which calls
+  the real `list_sources` / `list_tables` / `run_query` (`select 1 as one`)
+  on the source with memory-only passwords and shows the answers an agent
+  would get. Every MCP tool call (stdio, in-app HTTP, the Assistant, agent
+  CLIs) is written to `<workspace>/mcp-audit.jsonl`: time, way in + client
+  name, tool, source, statement (passwords redacted), ok / refused / error,
+  row count, never a row value; 0600, rotated at 10 MB (5 files), off
+  with settings.json `mcp.audit = false` or the box in Settings → MCP. The
+  audit viewer filters by source and way in. Demo modes `mcp-panel`,
+  `mcp-audit` (`x17-mcp-panel.png`, `x17-mcp-audit.png`).
 - About shows the version with the commit it was built from
   (`0.1.0 (1a2b3c4d5)`, from `build.rs`) and lists DuckDB when built in.
 

@@ -68,6 +68,8 @@ pub(super) const MODES: &[&str] = &[
     "json-tree",
     "keymap",
     "layout",
+    "mcp-audit",
+    "mcp-panel",
     "menus",
     "menus:source",
     "migrations",
@@ -500,6 +502,11 @@ impl DBreakApp {
                 | "settings-privacy"
         ) {
             self.assistant_demo(&mode);
+            return;
+        }
+        // X17: Settings → MCP panel / audit viewer.
+        if matches!(mode.as_str(), "mcp-panel" | "mcp-audit") {
+            self.mcp_panel_demo(&mode);
             return;
         }
         // X10: the agent-CLI demos (fake CLI scripts, never a real one).

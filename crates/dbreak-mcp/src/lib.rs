@@ -8,7 +8,7 @@ pub use mcp::*;
 
 // The modules name these as `crate::…`.
 use dbreak_ai as ai;
-use dbreak_config::{env, secrets, workspace};
+use dbreak_config::{env, secrets, settings, workspace};
 use dbreak_core::sql;
 use dbreak_driver as driver;
 use dbreak_erd::erd;

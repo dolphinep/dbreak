@@ -30,6 +30,8 @@ pub struct Server {
     log: LogFn,
     /// X10: serving one agent-CLI run instead of every source.
     agent: Option<AgentRun>,
+    /// X17 (P1): the audit's way in (`stdio` / `http`).
+    via: &'static str,
 }
 
 /// X10: a per-run server for an agent CLI: only the agent tools, bound to
@@ -53,7 +55,14 @@ impl Server {
             db,
             log,
             agent: None,
+            via: "stdio",
         }
+    }
+
+    /// X17 (P1): the same server, audited as coming in over `via`.
+    pub fn via(mut self, via: &'static str) -> Self {
+        self.via = via;
+        self
     }
 
     pub fn tools() -> Vec<Tool> {
@@ -152,9 +161,17 @@ impl ServerHandler for Server {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let name = request.name.to_string();
+        // X17 (P1): the client's own name from its handshake, for the audit.
+        let caller = crate::mcp::audit::Caller {
+            via: self.via,
+            client: context
+                .peer
+                .peer_info()
+                .map(|p| text::clip(&p.client_info.name, 60).to_string()),
+        };
         let args = request.arguments.unwrap_or_default();
         let db = self.db.clone();
         let started = Instant::now();
@@ -184,7 +201,7 @@ impl ServerHandler for Server {
         let agent = self.agent.clone();
         let out = tokio::task::spawn_blocking(move || match agent {
             Some(run) => Self::agent_call(&run, &n, serde_json::Value::Object(a)),
-            None => tools::call(db.as_ref(), &n, &a),
+            None => tools::call_by(db.as_ref(), &n, &a, &caller).map(|o| o.text),
         })
         .await
         .unwrap_or_else(|e| Err(format!("internal error: {e}").into()));
@@ -320,7 +337,7 @@ impl HttpServer {
     /// Listen on `127.0.0.1:port` (loopback only; `Host` checked against
     /// loopback names, browser `Origin`s refused).
     pub fn start(db: Arc<dyn Db>, port: u16, log: LogFn) -> McpResult<Self> {
-        Self::serve(Server::new(db, log), port, None)
+        Self::serve(Server::new(db, log).via("http"), port, None)
     }
 
     /// X10: a server for one agent-CLI run, on a random loopback port,
@@ -341,6 +358,8 @@ impl HttpServer {
                 tools,
                 tap: Arc::new(Mutex::new(tap)),
             }),
+            // The agent tools audit themselves (`AgentTools.via`).
+            via: "agent-cli",
         };
         Ok((Self::serve(server, 0, Some(bearer.clone()))?, bearer))
     }
@@ -655,6 +674,7 @@ mod tests {
             db: Arc::new(OneSource),
             source: "shop".into(),
             share_rows: true,
+            via: "agent-cli",
         });
         let (srv, bearer) = HttpServer::start_agent(tools, tx, Arc::new(|_| {})).unwrap();
         assert_eq!(bearer.len(), 64);

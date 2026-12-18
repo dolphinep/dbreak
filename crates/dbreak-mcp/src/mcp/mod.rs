@@ -5,11 +5,14 @@
 //! - `backend.rs`: the real drivers, one read-only session per source.
 //! - `server.rs`: rmcp handler, stdio (`dbreak --mcp`) and HTTP transports.
 //!
+//! - `audit.rs`: X17 the audit file of every tool call.
+//!
 //! Every call is logged (Output panel in the app, `tracing` on stderr
 //! headless). Passwords come from the keychain like in the app, only when a
 //! source connects, and never leave it.
 
 pub mod agent;
+pub mod audit;
 pub mod backend;
 pub mod error;
 pub mod proposals;
@@ -104,12 +107,38 @@ pub fn run_headless(ws_name: &str) -> McpResult<()> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(id)
     });
-    let db: Arc<dyn tools::Db> = Arc::new(
-        backend::DbBackend::new(sources)
-            .with_proposals(Arc::new(store))
-            .with_password_lookup(lookup),
-    );
+    let mut backend = backend::DbBackend::new(sources)
+        .with_proposals(Arc::new(store))
+        .with_password_lookup(lookup);
+    // X17 (P1): the same audit file as the app, unless switched off there.
+    if let Some(dir) = wsp::config_root().map(|root| wsp::workspace_dir(&root, ws_name)) {
+        let pref: AuditPref = crate::settings::load(&dir);
+        if pref.mcp.audit {
+            backend = backend.with_audit(Arc::new(audit::AuditLog::new(&dir)));
+        }
+    }
+    let db: Arc<dyn tools::Db> = Arc::new(backend);
     server::run_stdio(db, Arc::new(|l| tracing::info!("{l}")))
+}
+
+/// X17 (P1): the one `settings.json` key headless mode reads for the audit
+/// (`mcp.audit`, on unless the app switched it off).
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct AuditPref {
+    mcp: AuditOn,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct AuditOn {
+    audit: bool,
+}
+
+impl Default for AuditOn {
+    fn default() -> Self {
+        Self { audit: true }
+    }
 }
 
 /// Text for Settings → MCP: how to add DBreak to Claude Code / Desktop.

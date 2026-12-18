@@ -46,6 +46,8 @@ impl DBreakApp {
                         "duckdb-file",
                         "import-preview",
                         "settings-security",
+                        "mcp-panel",
+                        "mcp-audit",
                         "erd",
                         "erd-light",
                         "erd-focus",

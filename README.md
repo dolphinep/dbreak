@@ -123,7 +123,11 @@ like one release at a time.
   CLI's login or any token.
 - **MCP server (`docs/MCP.md`):** stdio (`dbreak --mcp`) or loopback HTTP,
   read-only tools plus `propose_change` / `get_proposal` into the same
-  review window.
+  review window. Settings → MCP shows what the agent can see per source,
+  with **Preview as agent**, and every tool call lands in an audit log
+  (`mcp-audit.jsonl`: statements and row counts, never row values).
+
+![What the agent can see: per-source rules and Preview as agent on prod](docs/screenshots/x17-mcp-panel.png)
 - **Around it:** a built-in terminal.
 
 ![DBreak Light](docs/screenshots/v1-shell-light.png)

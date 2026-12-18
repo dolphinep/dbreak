@@ -15,6 +15,7 @@ dbreak-core.workspace = true
 dbreak-driver.workspace = true
 dbreak-erd.workspace = true
 bytes.workspace = true
+chrono.workspace = true
 getrandom.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true

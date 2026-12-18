@@ -18,6 +18,8 @@ pub(super) struct McpSettings {
     /// Serve over HTTP while the app runs.
     pub http: bool,
     pub port: u16,
+    /// X17 (P1): write every tool call to `<ws>/mcp-audit.jsonl`.
+    pub audit: bool,
 }
 
 impl Default for McpSettings {
@@ -25,6 +27,7 @@ impl Default for McpSettings {
         Self {
             http: false,
             port: mcp::DEFAULT_PORT,
+            audit: true,
         }
     }
 }
@@ -48,14 +51,23 @@ pub(super) struct McpState {
     pub db: Option<Arc<dyn mcp::tools::Db>>,
     /// X15 (A3): when idle sessions were last looked for.
     pub swept_at: std::time::Instant,
+    /// X17 (P1): the workspace's audit file (`None` without a workspace
+    /// folder: demo / screenshot runs).
+    pub audit: Option<Arc<mcp::audit::AuditLog>>,
+    /// X17 (P1): the "What the agent can see" panel and audit viewer.
+    pub panel: mcp_panel::Panel,
 }
 
 /// X15 (A3): how often the app closes idle Assistant / MCP sessions.
 pub(super) const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl McpState {
-    pub fn new(settings: McpSettings) -> Self {
+    pub fn new(settings: McpSettings, ws_dir: Option<&std::path::Path>) -> Self {
         let (log_tx, log_rx) = std::sync::mpsc::channel();
+        let audit = ws_dir.map(|d| Arc::new(mcp::audit::AuditLog::new(d)));
+        if let Some(a) = &audit {
+            a.set_enabled(settings.audit);
+        }
         Self {
             settings,
             http: None,
@@ -67,6 +79,8 @@ impl McpState {
             served: Vec::new(),
             db: None,
             swept_at: std::time::Instant::now(),
+            audit,
+            panel: Default::default(),
         }
     }
 }
@@ -104,6 +118,9 @@ impl DBreakApp {
     /// Start / stop the HTTP server to match the setting; move MCP log
     /// lines into the Output panel. Every frame.
     pub(super) fn tick_mcp(&mut self) {
+        if let Some(a) = &self.mcp.audit {
+            a.set_enabled(self.mcp.settings.audit);
+        }
         while let Ok(line) = self.mcp.log_rx.try_recv() {
             self.mcp.calls += 1;
             let err = line.contains("refused") || line.contains(" · error");
@@ -155,8 +172,12 @@ impl DBreakApp {
                 password: password.unwrap_or_default(),
             });
         }
-        let db: Arc<dyn mcp::tools::Db> =
-            Arc::new(mcp::backend::DbBackend::new(sources).with_proposals(self.proposals.clone()));
+        let mut backend =
+            mcp::backend::DbBackend::new(sources).with_proposals(self.proposals.clone());
+        if let Some(a) = &self.mcp.audit {
+            backend = backend.with_audit(a.clone());
+        }
+        let db: Arc<dyn mcp::tools::Db> = Arc::new(backend);
         self.mcp.db = Some(db.clone());
         let tx = self.mcp.log_tx.clone();
         let ctx = self.ctx.clone();
@@ -258,6 +279,9 @@ impl DBreakApp {
         ui.label(small(
             "Read-only tools: list_sources, list_tables, describe_table, run_query, explain, get_erd; resource schema://<source>. Every call shows in Output.",
         ));
+        self.mcp_panel(ui);
+        ui.add_space(S3);
+        mcp_panel::sub_heading(ui, "Connect a client");
         let exe = if self.demo.is_some() || self.screenshot_path.is_some() {
             "dbreak".to_owned()
         } else {

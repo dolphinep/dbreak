@@ -52,6 +52,9 @@ pub struct AgentTools {
     /// rows never reach the model (column names + row count only), even
     /// where the source's AI privacy would allow them.
     pub share_rows: bool,
+    /// X17 (P1): the audit's way in: `assistant` (the in-app agent) or
+    /// `agent-cli` (a CLI's per-run server).
+    pub via: &'static str,
 }
 
 impl ToolExec for AgentTools {
@@ -66,7 +69,8 @@ impl ToolExec for AgentTools {
         let mut args: Map<String, Value> = input.as_object().cloned().unwrap_or_default();
         // The agent works on the console's source only.
         args.insert("source".into(), Value::String(self.source.clone()));
-        let out = tools::call_full(self.db.as_ref(), name, &args).map(|o| {
+        let caller = super::audit::Caller::via(self.via);
+        let out = tools::call_by(self.db.as_ref(), name, &args, &caller).map(|o| {
             if self.share_rows {
                 o
             } else {

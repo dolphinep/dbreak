@@ -137,6 +137,8 @@ pub type PasswordLookup = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send +
 pub struct DbBackend {
     sources: Vec<Source>,
     proposals: Option<std::sync::Arc<super::proposals::ProposalStore>>,
+    /// X17 (P1): where every tool call is written.
+    audit: Option<std::sync::Arc<super::audit::AuditLog>>,
     password_lookup: Option<PasswordLookup>,
     sessions: Mutex<Pool<Session>>,
     next_id: Mutex<u64>,
@@ -150,6 +152,7 @@ impl DbBackend {
         Self {
             sources,
             proposals: None,
+            audit: None,
             password_lookup: None,
             sessions: Mutex::new(Pool::new(MAX_SESSIONS, SESSION_IDLE)),
             next_id: Mutex::new(1),
@@ -222,6 +225,12 @@ impl DbBackend {
 
     /// Review S1: where a Save-mode source without a password in memory
     /// gets one, on its first connect (`dbreak --mcp`).
+    /// X17 (P1): write every tool call to `log`.
+    pub fn with_audit(mut self, log: std::sync::Arc<super::audit::AuditLog>) -> Self {
+        self.audit = Some(log);
+        self
+    }
+
     pub fn with_password_lookup(mut self, lookup: PasswordLookup) -> Self {
         self.password_lookup = Some(lookup);
         self
@@ -362,6 +371,10 @@ impl DbBackend {
 impl Db for DbBackend {
     fn proposals(&self) -> Option<&super::proposals::ProposalStore> {
         self.proposals.as_deref()
+    }
+
+    fn audit(&self) -> Option<&super::audit::AuditLog> {
+        self.audit.as_deref()
     }
 
     fn close_idle(&self) -> usize {

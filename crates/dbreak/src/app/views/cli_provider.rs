@@ -135,6 +135,7 @@ impl DBreakApp {
                 db,
                 source,
                 share_rows: self.ai.share_sample_rows,
+                via: "agent-cli",
             }),
             Err(e) => return (c, Err(e)),
         };

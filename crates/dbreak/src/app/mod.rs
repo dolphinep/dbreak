@@ -80,6 +80,8 @@ mod inline_ai;
 #[path = "views/keymap_page.rs"]
 mod keymap_page;
 mod mcp;
+#[path = "views/mcp_panel.rs"]
+mod mcp_panel;
 mod menus;
 #[path = "views/migrations.rs"]
 mod migrations;
@@ -753,7 +755,7 @@ impl DBreakApp {
             ws_name,
             ws_saved: String::new(),
             ws_lock: ws_dir.as_deref().map(wsp::WorkspaceLock::take),
-            ws_dir,
+            ws_dir: ws_dir.clone(),
             ws_root,
             rename_ws: None,
             sources,
@@ -793,7 +795,7 @@ impl DBreakApp {
             index_advice: None,
             semantics,
             semantics_error,
-            mcp: mcp::McpState::new(settings_mcp),
+            mcp: mcp::McpState::new(settings_mcp, ws_dir.as_deref()),
             history: History {
                 entries: history,
                 ..History::default()

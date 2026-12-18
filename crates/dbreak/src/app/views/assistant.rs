@@ -379,6 +379,7 @@ impl DBreakApp {
             db,
             source,
             share_rows: self.ai.share_sample_rows,
+            via: "assistant",
         }))
     }
 
@@ -429,13 +430,15 @@ impl DBreakApp {
                 self.secrets.peek(&owner).unwrap_or_default()
             }
         };
-        let db: Arc<dyn crate::mcp::tools::Db> = Arc::new(
-            crate::mcp::backend::DbBackend::new(vec![crate::mcp::backend::Source {
-                ds: s.ds.clone(),
-                password,
-            }])
-            .with_proposals(self.proposals.clone()),
-        );
+        let mut backend = crate::mcp::backend::DbBackend::new(vec![crate::mcp::backend::Source {
+            ds: s.ds.clone(),
+            password,
+        }])
+        .with_proposals(self.proposals.clone());
+        if let Some(a) = &self.mcp.audit {
+            backend = backend.with_audit(a.clone());
+        }
+        let db: Arc<dyn crate::mcp::tools::Db> = Arc::new(backend);
         self.assistant
             .ro_dbs
             .insert(id, (self.sources[si].ds.clone(), db.clone()));

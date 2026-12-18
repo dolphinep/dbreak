@@ -360,6 +360,10 @@ const SHOTS: &[Shot] = &[
         "nothing (PG* ignored; the sample goes to a temp folder)",
     ),
     s("cheat-sheet", "x2-cheat-sheet", PG),
+    // X17: what the agent can see + Preview as agent on prod; the audit
+    // viewer after scripted read calls (audit file in a temp folder)
+    s("mcp-panel", "x17-mcp-panel", PG),
+    s("mcp-audit", "x17-mcp-audit", PG),
     env(s("", "v1-shell-light", PG), AUTORUN_LIGHT),
     env(s("", "x2-catppuccin", PG), AUTORUN_MOCHA),
     env(s("", "x2-dracula", PG), AUTORUN_DRACULA),
