@@ -48,6 +48,7 @@ impl DBreakApp {
                         "settings-security",
                         "mcp-panel",
                         "mcp-audit",
+                        "mcp-clients",
                         "erd",
                         "erd-light",
                         "erd-focus",

@@ -40,8 +40,13 @@ Do not open a public issue. We aim to answer within a week.
 * **MCP server.** `--mcp` speaks on stdio only. The in-app HTTP transport is
   off by default; when on it listens on `127.0.0.1` only, checks the `Host`
   header and refuses browser `Origin`s, but has **no token**: any local
-  process can call it while it runs. Every MCP session is opened read-only
-  and statements must pass a read-only check.
+  process can call it while it runs — unless you make named clients
+  (Settings → MCP → Clients, X17): the first one turns on "Refuse HTTP
+  requests without a client token", and then each app needs its own bearer
+  token, scoped to the sources you picked; a session cannot be reused with
+  another token. Only token hashes are written
+  (`<workspace>/mcp-clients.toml`, 0600). Every MCP session is opened
+  read-only and statements must pass a read-only check.
 * **SSH tunnels** check host keys against `~/.ssh/known_hosts` (or
   `DBREAK_KNOWN_HOSTS`).
 * **Logs** stay on this machine: `~/.config/dbreak/logs/` (0700), the last

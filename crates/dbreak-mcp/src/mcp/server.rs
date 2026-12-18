@@ -3,6 +3,8 @@
 //! `127.0.0.1:<port>` that the app can switch on.
 
 use super::McpResult;
+use super::scope::ClientAuth;
+use dbreak_config::mcp_clients::McpClient;
 use std::convert::Infallible;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -32,6 +34,27 @@ pub struct Server {
     agent: Option<AgentRun>,
     /// X17 (P1): the audit's way in (`stdio` / `http`).
     via: &'static str,
+}
+
+/// X17 (P3): the named client whose token a request carried (put in the
+/// request's extensions by the HTTP layer, read back from rmcp's context).
+fn client_of(context: &RequestContext<RoleServer>) -> Option<Arc<McpClient>> {
+    context
+        .extensions
+        .get::<hyper::http::request::Parts>()
+        .and_then(|p| p.extensions.get::<Arc<McpClient>>())
+        .cloned()
+}
+
+/// X17 (P3): the backend as `client` may see it.
+fn scoped(db: &Arc<dyn Db>, client: Option<Arc<McpClient>>) -> Arc<dyn Db> {
+    match client {
+        Some(client) => Arc::new(super::scope::ScopedDb {
+            inner: db.clone(),
+            client,
+        }),
+        None => db.clone(),
+    }
 }
 
 /// X10: a per-run server for an agent CLI: only the agent tools, bound to
@@ -165,15 +188,27 @@ impl ServerHandler for Server {
     ) -> Result<CallToolResponse, ErrorData> {
         let name = request.name.to_string();
         // X17 (P1): the client's own name from its handshake, for the audit.
+        // X17 (P3): a token names the client better than its handshake.
+        let token_client = client_of(&context);
         let caller = crate::mcp::audit::Caller {
             via: self.via,
-            client: context
-                .peer
-                .peer_info()
-                .map(|p| text::clip(&p.client_info.name, 60).to_string()),
+            client: token_client
+                .as_ref()
+                .map(|c| format!("{} (token)", text::clip(&c.name, 60)))
+                .or_else(|| {
+                    context.peer.peer_info().map(|p| {
+                        let name = text::clip(&p.client_info.name, 60);
+                        // Over HTTP the handshake name is only the client's claim.
+                        if self.via == "http" {
+                            format!("{name} (no token)")
+                        } else {
+                            name.to_string()
+                        }
+                    })
+                }),
         };
         let args = request.arguments.unwrap_or_default();
-        let db = self.db.clone();
+        let db = scoped(&self.db, token_client);
         let started = Instant::now();
         let shown = {
             let mut parts = Vec::new();
@@ -224,13 +259,13 @@ impl ServerHandler for Server {
     async fn list_resources(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
         if self.agent.is_some() {
             return Ok(ListResourcesResult::with_all_items(Vec::new()));
         }
         Ok(ListResourcesResult::with_all_items(
-            self.db
+            scoped(&self.db, client_of(&context))
                 .sources()
                 .into_iter()
                 // Review #4: no resource for a source whose AI privacy is
@@ -253,7 +288,7 @@ impl ServerHandler for Server {
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let uri = request.uri.clone();
         if self.agent.is_some() {
@@ -268,7 +303,7 @@ impl ServerHandler for Server {
                 None,
             ));
         };
-        let db = self.db.clone();
+        let db = scoped(&self.db, client_of(&context));
         let s = source.clone();
         let text = tokio::task::spawn_blocking(move || tools::schema_resource(db.as_ref(), &s))
             .await
@@ -338,8 +373,16 @@ pub struct HttpServer {
 impl HttpServer {
     /// Listen on `127.0.0.1:port` (loopback only; `Host` checked against
     /// loopback names, browser `Origin`s refused).
-    pub fn start(db: Arc<dyn Db>, port: u16, log: LogFn) -> McpResult<Self> {
-        Self::serve(Server::new(db, log).via("http"), port, None)
+    /// X17 (P3): with `auth`, a request's bearer token picks a named
+    /// client (scoped to its sources and Act ceiling); a token that is no
+    /// client's is refused with 401, and so is no token once required.
+    pub fn start(
+        db: Arc<dyn Db>,
+        port: u16,
+        log: LogFn,
+        auth: Option<Arc<ClientAuth>>,
+    ) -> McpResult<Self> {
+        Self::serve(Server::new(db, log).via("http"), port, Gate::Clients(auth))
     }
 
     /// X10: a server for one agent-CLI run, on a random loopback port,
@@ -363,7 +406,10 @@ impl HttpServer {
             // The agent tools audit themselves (`AgentTools.via`).
             via: "agent-cli",
         };
-        Ok((Self::serve(server, 0, Some(bearer.clone()))?, bearer))
+        Ok((
+            Self::serve(server, 0, Gate::Bearer(Arc::new(bearer.clone())))?,
+            bearer,
+        ))
     }
 
     /// P1: the server runs as tasks on the shared runtime (no runtime of its
@@ -372,7 +418,7 @@ impl HttpServer {
     /// everything the server started — the accept loop, each connection
     /// (a `JoinSet`, aborted on stop) and rmcp's sessions (the config's
     /// cancellation token).
-    fn serve(server: Server, port: u16, bearer: Option<String>) -> McpResult<Self> {
+    fn serve(server: Server, port: u16, gate: Gate) -> McpResult<Self> {
         use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
         use rmcp::transport::streamable_http_server::{
             StreamableHttpServerConfig, StreamableHttpService,
@@ -384,7 +430,6 @@ impl HttpServer {
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let stop = CancellationToken::new();
         let (done_tx, done) = std::sync::mpsc::channel::<()>();
-        let bearer = bearer.map(Arc::new);
         let config = StreamableHttpServerConfig::default()
             .enforce_origin_validation()
             .with_cancellation_token(stop.child_token());
@@ -412,19 +457,55 @@ impl HttpServer {
                     Some(_) = conns.join_next(), if !conns.is_empty() => {}
                     r = listener.accept() => {
                         let Ok((stream, _)) = r else { continue };
-                        let (service, bearer) = (service.clone(), bearer.clone());
-                        let svc = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
-                            let (service, bearer) = (service.clone(), bearer.clone());
+                        let (service, gate) = (service.clone(), gate.clone());
+                        let svc = hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
+                            let (service, gate) = (service.clone(), gate.clone());
                             async move {
                                 // Review #11: our own Host / Origin check,
                                 // not only rmcp's (DNS rebinding).
                                 if !loopback_request(req.headers(), port) {
                                     return Ok::<_, Infallible>(forbidden());
                                 }
-                                if let Some(b) = bearer.as_deref()
-                                    && !authorized(req.headers(), b)
-                                {
-                                    return Ok::<_, Infallible>(unauthorized());
+                                match &gate {
+                                    Gate::Bearer(b) => {
+                                        if !authorized(req.headers(), b) {
+                                            return Ok::<_, Infallible>(unauthorized());
+                                        }
+                                    }
+                                    Gate::Clients(Some(auth)) => {
+                                        let header = req
+                                            .headers()
+                                            .get(hyper::header::AUTHORIZATION)
+                                            .map(hyper::http::HeaderValue::as_bytes);
+                                        let Ok(client) = auth.check(header) else {
+                                            return Ok::<_, Infallible>(unauthorized());
+                                        };
+                                        // A session stays with the token that opened it.
+                                        let sid = req
+                                            .headers()
+                                            .get("mcp-session-id")
+                                            .and_then(|v| v.to_str().ok())
+                                            .map(str::to_owned);
+                                        if let Some(sid) = &sid
+                                            && !auth.session_ok(sid, client.as_deref())
+                                        {
+                                            return Ok::<_, Infallible>(unauthorized());
+                                        }
+                                        if let Some(c) = &client {
+                                            req.extensions_mut().insert(c.clone());
+                                        }
+                                        let resp = service.handle(req).await;
+                                        if sid.is_none()
+                                            && let Some(new) = resp
+                                                .headers()
+                                                .get("mcp-session-id")
+                                                .and_then(|v| v.to_str().ok())
+                                        {
+                                            auth.bind_session(new, client.as_deref());
+                                        }
+                                        return Ok(resp);
+                                    }
+                                    Gate::Clients(None) => {}
                                 }
                                 Ok(service.handle(req).await)
                             }
@@ -465,6 +546,15 @@ impl HttpServer {
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}/mcp", self.port)
     }
+}
+
+/// Who may call an HTTP server.
+#[derive(Clone)]
+enum Gate {
+    /// X10: one agent-CLI run's random secret.
+    Bearer(Arc<String>),
+    /// X17 (P3): the workspace's named clients (none = anyone on loopback).
+    Clients(Option<Arc<ClientAuth>>),
 }
 
 /// How long [`HttpServer::stop`] waits for the listener and connections.
@@ -756,6 +846,143 @@ mod tests {
         drop(srv);
         // Gone with the run.
         assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+    }
+
+    /// X17 (P3): two listed sources for the client tests.
+    struct TwoSources;
+
+    impl Db for TwoSources {
+        fn sources(&self) -> Vec<tools::SourceInfo> {
+            ["shop", "hr"]
+                .into_iter()
+                .map(|n| {
+                    let mut i = OneSource.sources().remove(0);
+                    i.name = n.into();
+                    i.id = n.into();
+                    i
+                })
+                .collect()
+        }
+        fn dialect(&self, s: &str) -> McpResult<&'static dyn crate::driver::Dialect> {
+            OneSource.dialect(s)
+        }
+        fn tables(&self, s: &str) -> McpResult<Vec<crate::driver::TableInfo>> {
+            OneSource.tables(s)
+        }
+        fn query(&self, s: &str, sql: &str, limit: usize) -> McpResult<crate::driver::Page> {
+            OneSource.query(s, sql, limit)
+        }
+    }
+
+    /// X17 (P3): a named client's token scopes it; an unknown or revoked
+    /// token is 401; no token is 401 once tokens are required.
+    #[test]
+    fn http_clients_are_scoped_by_their_token() {
+        use dbreak_config::mcp_clients::McpClients;
+        let dir = std::env::temp_dir().join(format!("dbreak-p3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut clients = McpClients::default();
+        let a = clients.add("A", Some(vec!["shop".into()]), None).unwrap();
+        let b = clients.add("B", Some(vec!["hr".into()]), None).unwrap();
+        clients.save(&dir).unwrap();
+        let auth = Arc::new(ClientAuth::new(dir.clone(), false));
+        let srv = HttpServer::start(
+            Arc::new(TwoSources),
+            0,
+            Arc::new(|_| {}),
+            Some(auth.clone()),
+        )
+        .unwrap();
+        let port = srv.port;
+        let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#;
+        let has = |body: &str, n: &str| body.contains(&format!(r#"\"name\": \"{n}\""#));
+        // A session for `token`, then one tool call: (status, body).
+        let call = |token: Option<&str>, tool: &str, args: &str| {
+            let (st, head, body) = post(port, token, None, init);
+            if st != 200 {
+                return (st, body);
+            }
+            let sid = header(&head, "mcp-session-id").map(str::to_owned);
+            post(
+                port,
+                token,
+                sid.as_deref(),
+                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            );
+            let (st, _, body) = post(
+                port,
+                token,
+                sid.as_deref(),
+                &format!(
+                    r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"{tool}","arguments":{args}}}}}"#
+                ),
+            );
+            (st, body)
+        };
+        // Tokens not required yet: no token = every source.
+        let (st, body) = call(None, "list_sources", "{}");
+        assert_eq!(st, 200, "{body}");
+        assert!(has(&body, "shop") && has(&body, "hr"), "{body}");
+        // A sees shop only, and hr answers like a missing source.
+        let (_, body) = call(Some(&a), "list_sources", "{}");
+        assert!(has(&body, "shop") && !has(&body, "hr"), "{body}");
+        let (_, body) = call(Some(&a), "list_tables", r#"{"source":"hr"}"#);
+        assert!(body.contains("no data source"), "{body}");
+        let (_, body) = call(Some(&b), "list_sources", "{}");
+        assert!(has(&body, "hr") && !has(&body, "shop"), "{body}");
+        // A session stays with the token that opened it: B, or no token,
+        // on A's session is 401.
+        let (st, head, _) = post(port, Some(&a), None, init);
+        assert_eq!(st, 200);
+        let sid = header(&head, "mcp-session-id").unwrap().to_owned();
+        let list = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_sources","arguments":{}}}"#;
+        assert_eq!(post(port, Some(&b), Some(&sid), list).0, 401);
+        assert_eq!(post(port, None, Some(&sid), list).0, 401);
+        // Unknown token: 401.
+        assert_eq!(call(Some("dbk_nope"), "list_sources", "{}").0, 401);
+        // Required: no token is 401, a client's still works.
+        auth.set_require(true);
+        assert_eq!(call(None, "list_sources", "{}").0, 401);
+        assert_eq!(call(Some(&a), "list_sources", "{}").0, 200);
+        // Revoked (the file changes under the running server): 401.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        clients.clients[0].revoked = true;
+        clients.save(&dir).unwrap();
+        assert_eq!(call(Some(&a), "list_sources", "{}").0, 401);
+        assert_eq!(call(Some(&b), "list_sources", "{}").0, 200);
+        // The tokens are in no file the server or the app wrote.
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let text = std::fs::read_to_string(e.unwrap().path()).unwrap_or_default();
+            assert!(!text.contains(&a[4..]) && !text.contains(&b[4..]));
+        }
+        drop(srv);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// X17 (P3): a client scoped to `shop` by id, with a `read` ceiling.
+    #[test]
+    fn scoped_db_hides_other_sources_and_caps_act() {
+        use crate::workspace::{AgentAct, AgentSee};
+        let mut c = dbreak_config::mcp_clients::McpClients::default();
+        c.add("A", Some(vec!["shop".into()]), Some(AgentAct::Read))
+            .unwrap();
+        let db = super::super::scope::ScopedDb {
+            inner: Arc::new(TwoSources),
+            client: Arc::new(c.clients.remove(0)),
+        };
+        let all = db.sources();
+        let shop = all.iter().find(|i| i.id == "shop").unwrap();
+        let hr = all.iter().find(|i| i.id == "hr").unwrap();
+        assert_eq!(shop.see, AgentSee::Listed);
+        assert_eq!(shop.act, AgentAct::Read);
+        assert_eq!(hr.see, AgentSee::Hidden);
+        // Hidden and unknown sources both answer like a missing source.
+        for s in ["hr", "nope"] {
+            let e = db.tables(s).unwrap_err().to_string();
+            assert!(e.contains("no data source"), "{s}: {e}");
+            assert!(e.contains("(have: shop)"), "hr is never offered: {e}");
+        }
+        assert!(db.tables("shop").is_ok());
     }
 
     #[test]

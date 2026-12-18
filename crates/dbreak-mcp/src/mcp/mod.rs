@@ -16,6 +16,7 @@ pub mod audit;
 pub mod backend;
 pub mod error;
 pub mod proposals;
+pub mod scope;
 pub mod server;
 pub mod tools;
 
@@ -69,7 +70,7 @@ fn saved_sources(root: &std::path::Path, ws_name: &str) -> Vec<backend::Source> 
 /// sources (Save-mode passwords from the keychain, read on first connect)
 /// plus any from the environment. stdout carries the protocol, so logs go
 /// to stderr through `tracing`.
-pub fn run_headless(ws_name: &str) -> McpResult<()> {
+pub fn run_headless(ws_name: &str, client: Option<&str>) -> McpResult<()> {
     crate::env::migrate_config_dir();
     let mut sources = env_sources();
     if let Some(root) = wsp::config_root() {
@@ -117,7 +118,19 @@ pub fn run_headless(ws_name: &str) -> McpResult<()> {
             backend = backend.with_audit(Arc::new(audit::AuditLog::new(&dir)));
         }
     }
-    let db: Arc<dyn tools::Db> = Arc::new(backend);
+    let mut db: Arc<dyn tools::Db> = Arc::new(backend);
+    // X17 (P3): `--client <name>`: that client's sources and Act ceiling.
+    if let Some(name) = client {
+        let dir = wsp::config_root()
+            .map(|root| wsp::workspace_dir(&root, ws_name))
+            .ok_or("no config folder")?;
+        let c = scope::client_named(&dir, name)?;
+        tracing::info!("as MCP client {}", c.name);
+        db = Arc::new(scope::ScopedDb {
+            inner: db,
+            client: Arc::new(c),
+        });
+    }
     server::run_stdio(db, Arc::new(|l| tracing::info!("{l}")))
 }
 

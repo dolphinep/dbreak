@@ -7,6 +7,7 @@
 pub mod connimport;
 pub mod env;
 pub mod history;
+pub mod mcp_clients;
 pub mod secrets;
 pub mod semantics;
 pub mod settings;

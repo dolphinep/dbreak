@@ -69,6 +69,7 @@ pub(super) const MODES: &[&str] = &[
     "keymap",
     "layout",
     "mcp-audit",
+    "mcp-clients",
     "mcp-panel",
     "menus",
     "menus:source",
@@ -505,7 +506,7 @@ impl DBreakApp {
             return;
         }
         // X17: Settings → MCP panel / audit viewer.
-        if matches!(mode.as_str(), "mcp-panel" | "mcp-audit") {
+        if matches!(mode.as_str(), "mcp-panel" | "mcp-audit" | "mcp-clients") {
             self.mcp_panel_demo(&mode);
             return;
         }

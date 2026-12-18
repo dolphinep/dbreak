@@ -1074,7 +1074,7 @@ fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<T
             let capped = act < AgentAct::of_access(info.mode);
             if act == AgentAct::Read && capped {
                 return Err(format!(
-                    "refused: agents may only read `{}` in DBreak (its agent setting is `read`; the user changes that in the source settings)",
+                    "refused: agents may only read `{}` in DBreak (the agent limit is `read`: set in the source settings, or for this client in Settings → MCP → Clients)",
                     info.name
                 )
                 .into());
@@ -1083,7 +1083,7 @@ fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<T
                 .map_err(|e| -> super::McpError {
                     if capped && e.to_string().contains(" is DDL and ") {
                         format!(
-                            "refused: agents may propose DML only on `{}` (its agent setting is `{}`; the user changes that in the source settings)",
+                            "refused: agents may propose DML only on `{}` (the agent limit is `{}`: set in the source settings, or for this client in Settings → MCP → Clients)",
                             info.name,
                             act.key()
                         )
@@ -1116,7 +1116,8 @@ fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<T
             // Review #37: the failed-Apply error is a database message and
             // follows the source's AI privacy like every other tool.
             let info = db.source_info(&p.source);
-            if info.as_ref().is_some_and(|i| i.see == AgentSee::Hidden) {
+            // Hidden from this caller, or a source that no longer resolves.
+            if info.as_ref().is_none_or(|i| i.see == AgentSee::Hidden) {
                 return Err(format!("no proposal `{id}`").into());
             }
             let privacy = info.map(|i| i.privacy);

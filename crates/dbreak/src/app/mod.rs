@@ -80,6 +80,8 @@ mod inline_ai;
 #[path = "views/keymap_page.rs"]
 mod keymap_page;
 mod mcp;
+#[path = "views/mcp_clients_ui.rs"]
+mod mcp_clients_ui;
 #[path = "views/mcp_panel.rs"]
 mod mcp_panel;
 mod menus;

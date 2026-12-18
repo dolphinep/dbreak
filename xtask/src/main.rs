@@ -364,6 +364,8 @@ const SHOTS: &[Shot] = &[
     // viewer after scripted read calls (audit file in a temp folder)
     s("mcp-panel", "x17-mcp-panel", PG),
     s("mcp-audit", "x17-mcp-audit", PG),
+    // X17 (P3): named clients (temp folder, one revoked, a fresh token)
+    s("mcp-clients", "x17-mcp-clients", PG),
     env(s("", "v1-shell-light", PG), AUTORUN_LIGHT),
     env(s("", "x2-catppuccin", PG), AUTORUN_MOCHA),
     env(s("", "x2-dracula", PG), AUTORUN_DRACULA),

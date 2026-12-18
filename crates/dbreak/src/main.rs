@@ -48,22 +48,28 @@ fn window_icon() -> egui::IconData {
 }
 
 /// `--workspace <name>` (or `--workspace=<name>`); `default` otherwise.
-/// `--mcp`: run the MCP server on stdio instead of the window.
+/// `--mcp`: run the MCP server on stdio instead of the window; X17 (P3)
+/// `--client <name>`: as that named client (its sources and Act ceiling).
 #[expect(clippy::print_stdout, reason = "--help belongs on stdout")]
-fn workspace_arg() -> Result<(String, bool), String> {
+fn workspace_arg() -> Result<(String, bool, Option<String>), String> {
     let mut args = std::env::args().skip(1);
     let mut name = workspace::DEFAULT_WORKSPACE.to_owned();
     let mut mcp = false;
+    let mut client = None;
     while let Some(a) = args.next() {
         if a == "--mcp" {
             mcp = true;
+        } else if a == "--client" {
+            client = Some(args.next().ok_or("--client needs a name")?);
+        } else if let Some(v) = a.strip_prefix("--client=") {
+            client = Some(v.to_owned());
         } else if a == "--workspace" || a == "-w" {
             name = args.next().ok_or("--workspace needs a name")?;
         } else if let Some(v) = a.strip_prefix("--workspace=") {
             name = v.to_owned();
         } else if a == "--help" || a == "-h" {
             println!(
-                "usage: dbreak [--workspace <name>] [--mcp]\n  --mcp  serve the workspace's data sources read-only over MCP (stdio), no window"
+                "usage: dbreak [--workspace <name>] [--mcp [--client <name>]]\n  --mcp     serve the workspace's data sources read-only over MCP (stdio), no window\n  --client  as a client from Settings -> MCP -> clients (its sources and limits)"
             );
             std::process::exit(0);
         } else {
@@ -75,7 +81,10 @@ fn workspace_arg() -> Result<(String, bool), String> {
             "workspace name {name:?}: use letters, digits, - and _ only"
         ));
     }
-    Ok((name, mcp))
+    if client.is_some() && !mcp {
+        return Err("--client goes with --mcp".into());
+    }
+    Ok((name, mcp, client))
 }
 
 /// X9 (3): kills the system `ssh` tunnel children that are still running
@@ -95,7 +104,7 @@ impl Drop for SshChildren {
 fn main() -> eframe::Result {
     app::bench::mark_start();
     let args = workspace_arg();
-    if matches!(args, Ok((_, true))) {
+    if matches!(args, Ok((_, true, _))) {
         logging::init_headless_mcp();
     } else if env::var("DEMO").is_some() || env::var("SCREENSHOT").is_some() {
         // Demo / screenshot runs leave the owner's log files alone.
@@ -109,9 +118,9 @@ fn main() -> eframe::Result {
     }
     let _ssh_children = SshChildren;
     let ws = match args {
-        Ok((n, false)) => n,
-        Ok((n, true)) => {
-            if let Err(e) = mcp::run_headless(&n) {
+        Ok((n, false, _)) => n,
+        Ok((n, true, client)) => {
+            if let Err(e) = mcp::run_headless(&n, client.as_deref()) {
                 eprintln!("dbreak mcp: {e}");
                 std::process::exit(1);
             }

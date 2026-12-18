@@ -205,6 +205,8 @@ impl DBreakApp {
         }
         self.preview_body(ui);
         ui.add_space(S3);
+        self.mcp_clients_body(ui);
+        ui.add_space(S3);
         self.audit_body(ui);
     }
 
@@ -579,6 +581,9 @@ impl DBreakApp {
                 self.tool_collapse = Some(Some(true));
                 if mode == "mcp-audit" {
                     self.mcp.panel.scroll_audit = true;
+                    self.demo_state = DemoStep::Ready;
+                } else if mode == "mcp-clients" {
+                    self.mcp_clients_demo();
                     self.demo_state = DemoStep::Ready;
                 } else {
                     let prod = self.sources.iter().find(|s| s.ds.group == Group::Prod);

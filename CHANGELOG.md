@@ -19,6 +19,17 @@ long write-up of each phase with screenshots is in the git history of
   The access mode caps Act (an agent never gets more than you);
   `list_sources` adds `agent_may`. Settings → MCP shows all three.
 
+- X17 (P3) MCP clients: Settings → MCP → Clients makes a named client
+  with its own bearer token (shown once; `<workspace>/mcp-clients.toml`
+  keeps only its SHA-256), the sources it may use and an optional Act
+  ceiling. HTTP requests with the token are scoped to it, an unknown or
+  revoked token, or a malformed `Authorization` header, gets 401, and a
+  session stays with the token that opened it. "Refuse HTTP requests
+  without a client token" (`mcp.require_token`) turns on with the first
+  client. Sources are kept by id. stdio: `dbreak --mcp --client <name>`
+  (a setting, not a lock). The audit names the client, or marks an HTTP
+  call `(no token)`.
+
 ### Changed
 - X17 (P2) defaults (decision D5): staging sources without a privacy
   setting are now `schema_only` (rows stay in DBreak), and agents may

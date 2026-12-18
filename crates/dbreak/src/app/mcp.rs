@@ -20,6 +20,8 @@ pub(super) struct McpSettings {
     pub port: u16,
     /// X17 (P1): write every tool call to `<ws>/mcp-audit.jsonl`.
     pub audit: bool,
+    /// X17 (P3): refuse HTTP requests without a client token.
+    pub require_token: bool,
 }
 
 impl Default for McpSettings {
@@ -28,6 +30,7 @@ impl Default for McpSettings {
             http: false,
             port: mcp::DEFAULT_PORT,
             audit: true,
+            require_token: false,
         }
     }
 }
@@ -56,6 +59,11 @@ pub(super) struct McpState {
     pub audit: Option<Arc<mcp::audit::AuditLog>>,
     /// X17 (P1): the "What the agent can see" panel and audit viewer.
     pub panel: mcp_panel::Panel,
+    /// X17 (P3): the HTTP server's named clients (`None` without a
+    /// workspace folder).
+    pub auth: Option<Arc<mcp::scope::ClientAuth>>,
+    /// X17 (P3): the HTTP clients form.
+    pub clients: mcp_clients_ui::ClientsUi,
 }
 
 /// X15 (A3): how often the app closes idle Assistant / MCP sessions.
@@ -68,7 +76,15 @@ impl McpState {
         if let Some(a) = &audit {
             a.set_enabled(settings.audit);
         }
+        let auth = ws_dir.map(|d| {
+            Arc::new(mcp::scope::ClientAuth::new(
+                d.to_owned(),
+                settings.require_token,
+            ))
+        });
         Self {
+            clients: Default::default(),
+            auth,
             settings,
             http: None,
             error: None,
@@ -120,6 +136,9 @@ impl DBreakApp {
     pub(super) fn tick_mcp(&mut self) {
         if let Some(a) = &self.mcp.audit {
             a.set_enabled(self.mcp.settings.audit);
+        }
+        if let Some(a) = &self.mcp.auth {
+            a.set_require(self.mcp.settings.require_token);
         }
         while let Ok(line) = self.mcp.log_rx.try_recv() {
             self.mcp.calls += 1;
@@ -186,7 +205,8 @@ impl DBreakApp {
             let _ = tx.send(l);
             ctx.request_repaint();
         });
-        match mcp::server::HttpServer::start(db, self.mcp.settings.port, log) {
+        match mcp::server::HttpServer::start(db, self.mcp.settings.port, log, self.mcp.auth.clone())
+        {
             Ok(h) => {
                 self.log(
                     format!(

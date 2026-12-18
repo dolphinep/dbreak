@@ -219,6 +219,45 @@ follow the table above. `list_sources` entries gain `agent_may` (the
 effective Act). A refusal names the setting that caused it ("agents may
 only read `x` … its agent setting is `read`").
 
+## Clients (X17)
+
+Settings → MCP → Clients gives each app its own name, the data sources it
+may use (all, or the ones ticked; a server source's databases come with
+it) and an optional ceiling on what its agent may do (it only ever lowers
+a source's own Act). Saved in `<workspace>/mcp-clients.toml` (0600), which
+keeps the SHA-256 of each token, never the token: it is shown once when
+the client is made, with the command to paste:
+
+```sh
+claude mcp add --transport http dbreak http://127.0.0.1:7341/mcp \
+  --header "Authorization: Bearer dbk_…"
+```
+
+Sources are stored by id (`<server id>/<db>` for a database of a server
+source), so renaming a source keeps it in the list and a new source that
+reuses an old name does not join it.
+
+* **HTTP.** A request with a client's token sees only that client's
+  sources (the others, and names that do not resolve, answer like missing
+  ones) and its ceiling. The header is `Authorization: Bearer <token>`
+  (the scheme in any case); a token that is not a live client's, or an
+  `Authorization` header in any other form, gets `401`. An MCP session
+  stays with the token that opened it: the same `Mcp-Session-Id` with
+  another token, or without one, is `401`. Without a token the server
+  answers as before, unless **Refuse HTTP requests without a client
+  token** is on (`"mcp": {"require_token": true}` in settings.json), then
+  `401` too. Making the first client turns that switch on; turn it off by
+  hand only if an app cannot send a header. The file is read on every
+  request, so Revoke stops a token at its next request.
+* **stdio.** `dbreak --mcp --client <name>` runs as that client (no token:
+  the client's own config starts the process, so the scope is a setting,
+  not a lock: whoever can start `dbreak` can leave `--client` out). The
+  client is read once at start; restart the stdio server after a Revoke.
+  Without `--client`, stdio sees what the sources allow.
+* The audit log names the client as `<name> (token)`; an HTTP call without
+  a token keeps the name the client gave in its handshake, marked
+  `(no token)`.
+
 ## What the agent can see, and the audit log (X17)
 
 Settings → MCP lists every data source with what an agent gets: See,
