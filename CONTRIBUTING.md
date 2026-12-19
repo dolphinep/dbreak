@@ -13,7 +13,9 @@ requests are welcome; please read `ARCHITECTURE.md` first.
   `crates/dbreak-core` (SQL split / format / lint / suggestions / export) and
   `crates/dbreak-erd` (ERD, DBML, migration import). `cargo test -p dbreak-erd`
   runs in seconds without `demo/up.sh`. Themes (`assets/themes/`) are data,
-  not Rust.
+  not Rust. `docs/EXTENDING.md` lists every place DBreak is meant to grow
+  (themes, snippets, migration layouts, exports, importers, agent CLIs,
+  engines) with the files and tests for each.
 * Harder to start with: `crates/dbreak/src/app/` (big state, demo modes,
   keymap rules), the driver worker and reconnects, and secrets.
 * Using an AI coding agent? Point it at `CLAUDE.md` first: it holds the rules
