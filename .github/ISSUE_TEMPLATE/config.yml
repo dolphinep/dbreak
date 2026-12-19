@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or idea
+    url: https://github.com/dolphinep/dbreak/discussions
+    about: Ask in Q&A, or post an idea for others to vote on before it becomes an issue.
+  - name: Security problem
+    url: https://github.com/dolphinep/dbreak/security/advisories/new
+    about: Please report vulnerabilities privately (see SECURITY.md), not in a public issue.

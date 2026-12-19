@@ -1,0 +1,30 @@
+name: Feature request
+description: Something DBreak should do. Big ideas start best in Discussions → Ideas.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: A real situation you hit, not the solution yet.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: The tool or workaround you use now.
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you would like
+  - type: input
+    id: discussion
+    attributes:
+      label: Discussion link (if any)
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to work on this.

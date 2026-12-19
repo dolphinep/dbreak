@@ -1,0 +1,46 @@
+name: Bug report
+description: Something in DBreak does not work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Click the logo (**About DBreak**) → **Copy diagnostics** and paste it below:
+        it has the version, OS and settings, and never a host, user, database, file path or SQL.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: And what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Connect to a PostgreSQL 16 source
+        2. Open the orders table
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: engine
+    attributes:
+      label: Database engine and version
+      placeholder: PostgreSQL 16.4 / MySQL 8.0 / SQLite / DuckDB 1.1 / none
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: About DBreak → Copy diagnostics (add the last 50 log lines only if they matter, and read them first).
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Before you post
+      options:
+        - label: I removed hostnames, passwords and any data I cannot share.
+          required: true

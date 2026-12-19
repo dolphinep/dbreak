@@ -3,6 +3,26 @@
 DBreak is built in public for the breakfastz channel. Issues and pull
 requests are welcome; please read `ARCHITECTURE.md` first.
 
+## Your first pull request
+
+* Look for issues labelled
+  [`good first issue`](https://github.com/dolphinep/dbreak/labels/good%20first%20issue):
+  each names the files to touch, the test to run and the docs to update.
+  Say in the issue that you are taking it, so two people do not.
+* The easiest places to start need no database and no UI:
+  `crates/dbreak-core` (SQL split / format / lint / suggestions / export) and
+  `crates/dbreak-erd` (ERD, DBML, migration import). `cargo test -p dbreak-erd`
+  runs in seconds without `demo/up.sh`. Themes (`assets/themes/`) are data,
+  not Rust.
+* Harder to start with: `crates/dbreak/src/app/` (big state, demo modes,
+  keymap rules), the driver worker and reconnects, and secrets.
+* Using an AI coding agent? Point it at `CLAUDE.md` first: it holds the rules
+  this repo is built with (clean-room code, no secrets, one build at a time,
+  demo-mode screenshots).
+* Ideas and questions go to
+  [Discussions](https://github.com/dolphinep/dbreak/discussions); please be
+  kind ([code of conduct](CODE_OF_CONDUCT.md)).
+
 ## Reporting a bug
 
 Open an issue with what you did, what you expected and what happened. Then
