@@ -1,0 +1,11 @@
+// Cloudflare Workers (static assets only, no Worker code): `npm run build`
+// then `npx wrangler deploy` from `site/`. `public/_headers` is copied into
+// `dist/` and applied by Workers static assets.
+{
+  "name": "dbreak",
+  "compatibility_date": "2026-12-19",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page"
+  }
+}

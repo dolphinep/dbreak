@@ -36,9 +36,12 @@ Not before the release: the download links 404 until the assets exist.
 1. Push the tag `v0.1.0` → `release.yml` opens a draft release with the fixed asset names + `SHA256SUMS` → Publish it;
    open `https://github.com/dolphinep/dbreak/releases/latest/download/DBreak-macos-universal.dmg`.
 2. Make the repo public (every GitHub link on the page needs it).
-3. Cloudflare Pages → Create project → Git: this repo, root `site`, build
-   `npm run build`, output `dist`, env `NODE_VERSION=22` → custom domain
-   `dbreak.breakfastz.dev`.
+3. Cloudflare Workers → Create → Import a repository: this repo, project
+   name `dbreak`, root directory `site`, build command `npm run build`,
+   deploy command `npx wrangler deploy` (reads `site/wrangler.jsonc`: static
+   assets from `dist`), variable `NODE_VERSION=22` → Settings → Domains &
+   Routes → custom domain `dbreak.breakfastz.dev`. (Pages works too: root
+   `site`, build `npm run build`, output `dist`.)
 4. Check `/_headers` came through (`curl -sI https://dbreak.breakfastz.dev | grep -i content-security`)
    and the OG card in X / LINE / Discord.
 5. `gh repo edit dolphinep/dbreak --homepage https://dbreak.breakfastz.dev`.
