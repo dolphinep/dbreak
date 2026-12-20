@@ -163,6 +163,10 @@ pub struct DataSource {
     pub color: String,
     #[serde(default)]
     pub group: Group,
+    /// X18: the explorer folder (one level, named by the user) the source
+    /// sits in. Missing = the explorer's root (every source before X18).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     #[serde(default)]
     pub kind: Kind,
     pub host: String,
@@ -620,6 +624,7 @@ impl Default for DataSource {
             name: String::new(),
             color: String::new(),
             group: Group::None,
+            folder: None,
             kind: Kind::Postgres,
             host: "localhost".into(),
             port: 5432,
@@ -899,6 +904,12 @@ pub struct WorkspaceFile {
     /// Source new consoles bind to.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub active_source: String,
+    /// X18: the explorer's folders in their order, empty ones too
+    /// (`folders = ["Client A", "side project"]`). The sources' own order
+    /// is the order of the `[[source]]` entries; a `folder` named by a
+    /// source but missing here is added at the end on load.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
     #[serde(default, rename = "source")]
     pub sources: Vec<DataSource>,
     #[serde(default, rename = "console")]
@@ -945,6 +956,17 @@ impl WorkspaceFile {
         for s in &mut f.sources {
             let mode = s.access();
             s.set_access(mode);
+            // X18: a blank folder name is the root.
+            if s.folder.as_deref().is_some_and(|n| n.trim().is_empty()) {
+                s.folder = None;
+            }
+        }
+        for s in &f.sources {
+            if let Some(name) = &s.folder
+                && !f.folders.contains(name)
+            {
+                f.folders.push(name.clone());
+            }
         }
         Ok(f)
     }
@@ -1699,6 +1721,56 @@ mod tests {
         }
     }
 
+    /// X18: a workspace.toml from before folders loads with every source at
+    /// the root in file order and is written back without the new keys;
+    /// folders and a source's folder survive a round trip, and a folder
+    /// named only by a source is added to the list.
+    #[test]
+    fn folders_are_optional_and_round_trip() {
+        let old = r#"
+active_source = "b"
+
+[[source]]
+id = "b"
+name = "second"
+host = "h"
+port = 5432
+user = "u"
+database = "d"
+
+[[source]]
+id = "a"
+name = "first"
+host = "h"
+port = 5432
+user = "u"
+database = "d"
+"#;
+        let f = WorkspaceFile::from_toml(old).unwrap();
+        let ids: Vec<&str> = f.sources.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["b", "a"]);
+        assert!(f.folders.is_empty());
+        assert!(f.sources.iter().all(|s| s.folder.is_none()));
+        let text = f.to_toml();
+        assert!(!text.contains("folder"), "{text}");
+        let mut g = f.clone();
+        g.folders = vec!["Client A".into(), "empty".into()];
+        g.sources[1].folder = Some("Client A".into());
+        let text = g.to_toml();
+        assert!(text.contains("folders = ["), "{text}");
+        assert!(text.contains("folder = \"Client A\""), "{text}");
+        assert_eq!(WorkspaceFile::from_toml(&text).unwrap(), g);
+        // Hand-written: a folder only a source names; a blank one = root.
+        let mut h = g.clone();
+        h.folders.clear();
+        let hand =
+            h.to_toml()
+                .replacen("name = \"second\"", "name = \"second\"\nfolder = \" \"", 1);
+        let back = WorkspaceFile::from_toml(&hand).unwrap();
+        assert_eq!(back.folders, ["Client A"]);
+        assert_eq!(back.sources[0].folder, None);
+    }
+
     /// Review #19: an unknown PGSSLMODE never weakens TLS.
     #[test]
     fn an_unknown_pgsslmode_is_verify_full() {
@@ -1860,6 +1932,7 @@ mod tests {
     fn workspace_toml_round_trip() {
         let ws = WorkspaceFile {
             active_source: "ds-1".into(),
+            folders: Vec::new(),
             sources: vec![
                 DataSource {
                     id: "ds-1".into(),

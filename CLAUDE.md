@@ -320,6 +320,17 @@ Side panel width: follows the widest tree row (`tree_row_w` reports a row's full
 edge (`ExplorerTree.user_w`, saved as `explorer.width`; a double-click on the edge clears it); `shell.rs` writes
 egui's `PanelState` each frame and reads the panel's `__resize` response. Demo `explorer-selection`
 (public.menu opened + located, Follow on, tree focused → `x13-explorer-selection.png`, read-only).
+**X18 explorer folders / order:** `app/views/sources/order.rs` (pure: `Order` = saved root sources' `Slot`s + folders;
+`move_source` / `move_folder` / `step` / `new_folder` / `rename_folder` / `delete_folder` (sources back to the root, never
+deleted), `target_at` = drop target + `Mark` under the pointer, `reorder` keeps unmovable sources' indices) +
+`sources/folders.rs` (`movable` = saved && no parent; `root_nodes` draws folders first, then root sources; `folder_node`,
+`drop_zone` (egui DnD payload `order::Dragged`, line / box in `accent_text`, ghost label), `FolderDlg` in
+`dialogs.folder_dlg`, `move_to_folder_menu` in the source menu). `tree_row_w` takes a `drag` payload; reordering acts
+(`ExplorerAct::reorders`) run after the others (indices move). `NodeKey::SourceFolder(name)` in layout.json.
+workspace.toml: `WorkspaceFile.folders` + `DataSource.folder` (both optional; order = `[[source]]` order; a folder only a
+source names is added on load). Cmds `explorer.move_up` / `move_down` (alt+shift+↑/↓, Explorer area). DataGrip folders
+are not imported (GFI-11). Demo `explorer-folders` (→ `x18-explorer-folders[-light].png`, sources in memory, a drag
+injected and held, read-only).
 **X14 pickers:** theme role `placeholder` (optional key, `theme::derive_placeholder` when missing, same rule in
 `gen_presets.py`); **every `hint_text` takes `w::hint("…")`** (italic + placeholder colour; test
 `every_hint_uses_the_placeholder_role`). Finite choices are pure data in `crates/dbreak-erd/src/erd/pickers.rs`

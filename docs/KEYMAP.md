@@ -37,6 +37,7 @@ selection stays, drawn in the dimmer colour).
 |---|---|---|---|
 | Refresh selected | `explorer.refresh` | cmd+R, F5 | source / database / schema → reload the schema; table → reload the schema and the page of every open tab of that table (tabs with staged edits or a running query are kept and named in a toast) |
 | Collapse all | `explorer.collapse_all` | cmd+shift+↑ | closes every node, also the ones open by default (`public`) |
+| Move source up / down (X18) | `explorer.move_up`, `explorer.move_down` | alt+shift+↑, alt+shift+↓ | the selected saved data source one place up / down among the sources of its folder (or the root); the keyboard way of dragging it |
 | Locate | `explorer.locate` | cmd+shift+L (global, Navigation) | selects the table of the active tab: opens its path, clears a filter that hides it, scrolls it into view; a folded explorer unfolds |
 | Collapse / expand the explorer (X15) | `explorer.toggle` | cmd+1 (global, Window) | folds the explorer panel to a 36 px rail (unfold, new data source, refresh) and back; with the side panel hidden or on Queries it shows the explorer unfolded |
 | Move (fixed) | `explorer.move` | ↑ ↓ ← → Home End | ↑ / ↓ move the selection over the visible rows; → opens a closed node or goes to its first child; ← closes an open node or goes to the parent; Home / End = first / last row |

@@ -42,6 +42,7 @@ pub(super) const MODES: &[&str] = &[
     "erd-present",
     "explain-compare",
     "explain-graph",
+    "explorer-folders",
     "explorer-rail",
     "explorer-selection",
     "export",
@@ -1201,6 +1202,14 @@ impl DBreakApp {
             self.tabs_demo(ctx, &mode);
             return;
         }
+        // X18 "explorer-folders": four saved sources in memory (never
+        // written: demo runs have no workspace folder) in two folders and
+        // the root; "scratch" is caught mid-drag by injected pointer
+        // events, the drop line under "shop-prod". Read-only.
+        if mode == "explorer-folders" {
+            self.folders_demo(ctx);
+            return;
+        }
         // X13 "explorer-selection": public.menu opened from the explorer is
         // the selection (its schema open, Follow the active tab on), the
         // tree has the keyboard focus. Read-only.
@@ -1901,6 +1910,103 @@ impl DBreakApp {
                 self.demo_state = DemoStep::Step(3);
             }
             DemoStep::Step(3) if now - self.demo_t0 > 0.6 => {
+                self.demo_state = DemoStep::Ready;
+            }
+            _ => {}
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+
+    /// X18 "explorer-folders" (see `run_demo`).
+    fn folders_demo(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let row = |ctx: &egui::Context, want: &sources::DropRow| {
+            let (area, rows) = ctx.data(|d| {
+                d.get_temp::<(egui::Rect, Vec<(f32, f32, sources::DropRow)>)>(sources::drops_id())
+            })?;
+            let (t, b, _) = rows.into_iter().find(|(_, _, r)| r == want)?;
+            Some(egui::Rect::from_x_y_ranges(
+                area.left()..=area.right(),
+                t..=b,
+            ))
+        };
+        let press = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        match self.demo_state {
+            DemoStep::Start => {
+                self.show_log = false;
+                let add = |app: &mut Self,
+                           id: &str,
+                           kind: wsp::Kind,
+                           group: Group,
+                           folder: Option<&str>| {
+                    let ds = DataSource {
+                        id: id.into(),
+                        name: id.into(),
+                        kind,
+                        group,
+                        database: "shop".into(),
+                        folder: folder.map(str::to_owned),
+                        ..Default::default()
+                    };
+                    app.sources.push(SourceState::new(ds, true, &app.ctx));
+                };
+                add(
+                    self,
+                    "shop-prod",
+                    wsp::Kind::Postgres,
+                    Group::Prod,
+                    Some("Client A"),
+                );
+                add(
+                    self,
+                    "shop-staging",
+                    wsp::Kind::Postgres,
+                    Group::Staging,
+                    Some("Client A"),
+                );
+                add(
+                    self,
+                    "recipes",
+                    wsp::Kind::Mysql,
+                    Group::Dev,
+                    Some("side project"),
+                );
+                add(self, "scratch", wsp::Kind::Postgres, Group::None, None);
+                self.folders = vec!["Client A".into(), "side project".into()];
+                self.tree.sel = Some(sources::NodeKey::Source("shop-staging".into()));
+                self.demo_t0 = now;
+                self.demo_state = DemoStep::Step(1);
+            }
+            DemoStep::Step(1) if now - self.demo_t0 > 0.5 => {
+                if let Some(r) = row(ctx, &sources::DropRow::Source("scratch".into())) {
+                    let at = egui::pos2(r.left() + 90.0, r.center().y);
+                    self.demo_input.push(egui::Event::PointerMoved(at));
+                    self.demo_input.push(press(at, true));
+                    self.demo_t0 = now;
+                    self.demo_state = DemoStep::Step(2);
+                }
+            }
+            DemoStep::Step(2) if now - self.demo_t0 > 0.2 => {
+                if let (Some(from), Some(to)) = (
+                    row(ctx, &sources::DropRow::Source("scratch".into())),
+                    row(ctx, &sources::DropRow::Source("shop-prod".into())),
+                ) {
+                    let a = egui::pos2(from.left() + 90.0, from.center().y);
+                    let b = egui::pos2(to.left() + 90.0, to.bottom() - 4.0);
+                    for k in 1..=4 {
+                        self.demo_input
+                            .push(egui::Event::PointerMoved(a + (b - a) * (k as f32 / 4.0)));
+                    }
+                    self.demo_t0 = now;
+                    self.demo_state = DemoStep::Step(4);
+                }
+            }
+            DemoStep::Step(4) if now - self.demo_t0 > 0.5 => {
                 self.demo_state = DemoStep::Ready;
             }
             _ => {}

@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(in crate::app) enum NodeKey {
     /// A data source root.
     Source(String),
+    /// X18: a folder of data sources (one level, named by the user).
+    SourceFolder(String),
     /// X12: database `.1` of server source `.0`, open or not (one key
     /// before and after its run-time source exists).
     Database(String, String),
@@ -233,9 +235,11 @@ impl SavedTree {
 }
 
 impl NodeKey {
-    /// The source id this node lives under (a database's: its server's).
+    /// The source id this node lives under (a database's: its server's;
+    /// X18: a source folder's: its name).
     pub fn root_source(&self) -> &str {
         let id = match self {
+            Self::SourceFolder(name) => return name,
             Self::Source(id)
             | Self::Database(id, _)
             | Self::Schema(id, _)
@@ -287,6 +291,8 @@ pub(in crate::app) fn refresh_of(key: &NodeKey) -> Refresh {
             server: Some(server.clone()),
             ..plain(&crate::workspace::child_id(server, db))
         },
+        // X18: a folder reloads nothing.
+        NodeKey::SourceFolder(_) => plain(""),
         NodeKey::Source(source)
         | NodeKey::Schema(source, _)
         | NodeKey::Table(source, ..)

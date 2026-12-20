@@ -199,6 +199,11 @@ impl DBreakApp {
             acts.push(ExplorerAct::NewConsole(si));
         }
         refresh_item(ui, &s.node_key(), acts);
+        // X18: folders and order (saved sources at the root only).
+        if s.saved && !child {
+            ui.separator();
+            self.move_to_folder_menu(ui, si, acts);
+        }
         ui.separator();
         if item(
             ui,

@@ -10,6 +10,19 @@ long write-up of each phase with screenshots is in the git history of
 ## [Unreleased]
 
 ### Added
+- X18 explorer folders and order: drag a saved data source up or down in
+  the explorer (a line shows where it lands), into a folder or out of it;
+  folders are one level deep, named by you, open / closed like any node
+  (kept in `layout.json`). Source right-click → Move to folder ▸ (a
+  folder, Out of the folder, New folder…), Move up / Move down
+  (alt+shift+↑ / ↓ in the explorer, `explorer.move_up` / `move_down`);
+  folder right-click → Rename…, New folder…, Delete folder (its sources
+  go back to the root, none is deleted). workspace.toml: optional
+  `folders = [...]` and a source's `folder = "..."`; the order is the
+  order of the `[[source]]` entries. Older files load unchanged. Env /
+  demo sources and databases of a server source do not move.
+  Demo `explorer-folders` (→ `x18-explorer-folders.png`, `-light`).
+
 - X17 (P2) agent permissions: each data source gets **Agents see**
   (`listed` / `on_request` / `hidden`) and **Agents may** (`read` /
   `propose_dml` / `propose_ddl`) next to AI privacy (`[source.ai] see`,

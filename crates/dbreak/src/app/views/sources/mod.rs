@@ -16,6 +16,8 @@ use egui::{Color32, FontId, RichText, Sense};
 
 mod browse;
 mod editor;
+mod folders;
+mod order;
 mod password;
 mod pick_dbs;
 mod ssh;
@@ -23,6 +25,10 @@ mod test;
 mod tree;
 mod validate;
 
+pub(in crate::app) use folders::FolderDlg;
+#[cfg(feature = "demo")]
+pub(in crate::app) use folders::drops_id;
+pub(in crate::app) use order::{DropRow, Order, Slot};
 pub(in crate::app) use pick_dbs::DbPicker;
 pub(in crate::app) use tree::{EXPLORER_MIN_W, ExplorerTree, NodeKey, SavedTree};
 use tree::{Move, Step, VisRow};
@@ -570,6 +576,33 @@ pub(super) enum ExplorerAct {
     /// X13: Refresh a node (⌘R / F5 in the tree, the menus): its schema,
     /// and a table's open tabs ([`tree::refresh_of`]).
     Refresh(NodeKey),
+    // ---- X18 folders and order (run after the other acts: indices move)
+    /// Saved source `.0` dropped on / moved to a target.
+    MoveSource(String, order::Target),
+    /// Folder `.0` dropped before / after another folder.
+    MoveFolder(String, order::Target),
+    /// Source `.0` one place up (true) / down among its folder's sources.
+    MoveStep(String, bool),
+    /// The New folder… window (the source to move into it, if any).
+    NewFolder(Option<String>),
+    RenameFolder(String),
+    /// Delete a folder; its sources go back to the root.
+    DeleteFolder(String),
+}
+
+impl ExplorerAct {
+    /// X18: an act that reorders `sources` (run after every other act).
+    fn reorders(&self) -> bool {
+        matches!(
+            self,
+            Self::MoveSource(..)
+                | Self::MoveFolder(..)
+                | Self::MoveStep(..)
+                | Self::NewFolder(_)
+                | Self::RenameFolder(_)
+                | Self::DeleteFolder(_)
+        )
+    }
 }
 
 /// X15 (C1): where the databases badge of server source `id` was drawn
@@ -2009,6 +2042,15 @@ impl DBreakApp {
 
     pub(super) fn schema_tree(&mut self, ui: &mut egui::Ui) {
         let p = pal(ui);
+        // X18: a folder a source names (added by import, a hand edit) is
+        // listed too.
+        for s in &self.sources {
+            if let Some(f) = s.ds.folder.as_ref().filter(|_| folders::movable(s))
+                && !self.folders.contains(f)
+            {
+                self.folders.push(f.clone());
+            }
+        }
         let mut acts: Vec<ExplorerAct> = Vec::new();
         let mut new_source = false;
         let mut open_files = false;
@@ -2298,6 +2340,7 @@ impl DBreakApp {
             let mut out = TreeOut {
                 acts: Vec::new(),
                 rows: Vec::new(),
+                drops: Vec::new(),
                 want: 0.0,
                 focused,
             };
@@ -2305,13 +2348,15 @@ impl DBreakApp {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for si in 0..self.sources.len() {
-                        // X12: databases of a server source sit under it.
-                        if self.sources[si].parent.is_none() {
-                            self.source_node(ui, &mut out, si, &filter, 0);
-                        }
-                    }
+                    // X18: folders first, then the sources at the root.
+                    self.root_nodes(ui, &mut out, &filter);
                 });
+            // X18: a dragged source / folder: the indicator, the drop.
+            self.drop_zone(ui, area.inner_rect, &out.drops, &mut out.acts);
+            // The `explorer-folders` demo drags a row by its place.
+            #[cfg(feature = "demo")]
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(drops_id(), (area.inner_rect, out.drops.clone())));
             // X13: the tree is one focusable widget over its rows (it
             // senses nothing, so the rows still get every click): a press
             // anywhere in it gives it the keyboard focus.
@@ -2346,6 +2391,8 @@ impl DBreakApp {
         if !acts.is_empty() {
             ui.ctx().request_repaint();
         }
+        // X18: moves reorder `sources`: after the acts that hold an index.
+        let (later, acts): (Vec<_>, Vec<_>) = acts.into_iter().partition(ExplorerAct::reorders);
         for a in acts {
             match a {
                 ExplorerAct::OpenTable(si, s, n, new_tab) => {
@@ -2425,7 +2472,16 @@ impl DBreakApp {
                 ExplorerAct::SetOpen(key, open) => self.tree.set_open(key, open),
                 ExplorerAct::Scrolled => self.tree.scroll_done(),
                 ExplorerAct::Refresh(key) => self.refresh_node(&key),
+                ExplorerAct::MoveSource(..)
+                | ExplorerAct::MoveFolder(..)
+                | ExplorerAct::MoveStep(..)
+                | ExplorerAct::NewFolder(_)
+                | ExplorerAct::RenameFolder(_)
+                | ExplorerAct::DeleteFolder(_) => {}
             }
+        }
+        for a in later {
+            self.folder_act(a);
         }
     }
 
@@ -2594,12 +2650,19 @@ impl DBreakApp {
         use egui::{Key, Modifiers};
         let km = crate::keymap::of(ui.ctx());
         let mut collapse = false;
+        let mut step_source = None;
         let (mv, enter, esc, typed, refresh) = ui.input_mut(|i| {
             // Before F5 reaches the grid's Reload page (handled after the
             // dock): the focused tree wins.
             let refresh = km.consume(i, crate::keymap::Cmd::ExplorerRefresh);
             if km.consume(i, crate::keymap::Cmd::ExplorerCollapseAll) {
                 collapse = true;
+            }
+            // X18: before the plain arrows below.
+            if km.consume(i, crate::keymap::Cmd::ExplorerMoveUp) {
+                step_source = Some(true);
+            } else if km.consume(i, crate::keymap::Cmd::ExplorerMoveDown) {
+                step_source = Some(false);
             }
             let mut mv = None;
             for (k, m) in [
@@ -2633,6 +2696,9 @@ impl DBreakApp {
         }
         if collapse {
             self.tree.collapse_all();
+        }
+        if let (Some(up), Some(NodeKey::Source(id))) = (step_source, &self.tree.sel) {
+            acts.push(ExplorerAct::MoveStep(id.clone(), up));
         }
         let cur = self.tree.selected_row();
         if let Some(mv) = mv {
@@ -2748,7 +2814,7 @@ impl DBreakApp {
         expand: Expand,
         content: impl FnOnce(&mut egui::Ui),
     ) -> egui::Response {
-        self.tree_row_w(ui, out, key, depth, expand, |ui| {
+        self.tree_row_w(ui, out, key, depth, expand, None, |ui| {
             content(ui);
             None
         })
@@ -2757,7 +2823,12 @@ impl DBreakApp {
     /// [`Self::tree_row`] whose `content` may cut its text to the row
     /// (`truncate`, a right-to-left source row): it returns the width it
     /// would take in full, for the panel's fitted width (`None` = the width
-    /// it drew).
+    /// it drew). X18: `drag` = the row can be dragged (a saved source at
+    /// the root, a folder) and carries this payload.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one row: its key, place and content"
+    )]
     fn tree_row_w(
         &self,
         ui: &mut egui::Ui,
@@ -2765,13 +2836,25 @@ impl DBreakApp {
         key: &NodeKey,
         depth: usize,
         expand: Expand,
+        drag: Option<order::Dragged>,
         content: impl FnOnce(&mut egui::Ui) -> Option<f32>,
     ) -> egui::Response {
         let p = pal(ui);
         let h = ui.spacing().interact_size.y;
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::hover());
         let id = egui::Id::unique(("explorer.row", key));
-        let row = ui.interact(rect, id, Sense::click());
+        let row = ui.interact(
+            rect,
+            id,
+            if drag.is_some() {
+                Sense::click_and_drag()
+            } else {
+                Sense::click()
+            },
+        );
+        if let Some(d) = drag {
+            row.dnd_set_drag_payload(d);
+        }
         if ui.is_rect_visible(rect) {
             let fill = if self.tree.sel.as_ref() == Some(key) {
                 if out.focused {
@@ -2934,7 +3017,9 @@ impl DBreakApp {
         }
         let active = self.consoles[self.active].source == s.ds.id;
         let mut pick_at = None;
-        let r = self.tree_row_w(ui, out, &key, depth, Expand::Node(open), |ui| {
+        // X18: a saved source at the root of the tree can be dragged.
+        let drag = folders::movable(s).then(|| order::Dragged::Source(s.ds.id.clone()));
+        let r = self.tree_row_w(ui, out, &key, depth, Expand::Node(open), drag, |ui| {
             let glyph = if s.ds.ssh.is_some() {
                 icon::TREE_VIEW
             } else {
@@ -3056,6 +3141,13 @@ impl DBreakApp {
         });
         if let Some(at) = pick_at {
             out.acts.push(ExplorerAct::PickDatabases(si, at));
+        }
+        if folders::movable(s) {
+            out.drops.push((
+                r.rect.top(),
+                r.rect.bottom(),
+                DropRow::Source(s.ds.id.clone()),
+            ));
         }
         let r = r.on_hover_text(format!(
             "{}{}\ndouble-click: open · right-click: more",
@@ -3558,7 +3650,7 @@ impl DBreakApp {
                 let detail = object_detail(r);
                 let item = item_key(sid, schema, "", label, &object_item_name(r));
                 let r2 = self
-                    .tree_row_w(ui, out, &item, depth + 1, Expand::Leaf, |ui| {
+                    .tree_row_w(ui, out, &item, depth + 1, Expand::Leaf, None, |ui| {
                         ui.label(RichText::new(glyph).color(p.text_faint));
                         ui.label(RichText::new(&r.name).color(p.text));
                         let d = ui.add(
@@ -3597,6 +3689,8 @@ pub(super) struct TreeOut {
     rows: Vec<VisRow>,
     /// The widest row in full ([`ExplorerTree::content_w`]).
     want: f32,
+    /// X18: rows that take a dropped source / folder (top, bottom, row).
+    drops: Vec<(f32, f32, DropRow)>,
     /// The tree has the keyboard focus: the selection is drawn in the
     /// active colour (else the inactive one).
     focused: bool,

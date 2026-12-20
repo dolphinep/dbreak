@@ -319,6 +319,9 @@ pub struct DBreakApp {
     rename_ws: Option<workspaces::RenameWs>,
     ws_saved: String,
     sources: Vec<SourceState>,
+    /// X18: the explorer's folders of saved sources, in order (empty ones
+    /// too; `folders` in workspace.toml).
+    folders: Vec<String>,
     /// Source new consoles bind to (the last one picked).
     active_source: String,
     secrets: Secrets,
@@ -522,6 +525,23 @@ impl DBreakApp {
             Secrets::with_backend(backend, file)
         };
         bench::phase("workspace.toml + secrets backend");
+        // X18: the folders, with any a source names but the list lacks.
+        let ws_folders = {
+            let mut o = sources::Order {
+                slots: Vec::new(),
+                folders: ws_file.folders.clone(),
+            };
+            o.slots = ws_file
+                .sources
+                .iter()
+                .map(|d| sources::Slot {
+                    id: d.id.clone(),
+                    folder: d.folder.clone(),
+                })
+                .collect();
+            o.normalize();
+            o.folders
+        };
         let mut sources: Vec<SourceState> = ws_file
             .sources
             .iter()
@@ -761,6 +781,7 @@ impl DBreakApp {
             ws_root,
             rename_ws: None,
             sources,
+            folders: ws_folders,
             active_source,
             secrets,
             guard_confirm: None,
@@ -1167,6 +1188,7 @@ impl DBreakApp {
         self.related_window(&ctx);
         self.connections_popup(&ctx);
         self.db_picker_window(&ctx);
+        self.folder_dlg_window(&ctx);
         self.viewer_io();
         self.cheat_sheet_window(&ctx);
         focus_ring(&ctx);

@@ -311,6 +311,14 @@ const SHOTS: &[Shot] = &[
     s("tabs", "x15-tabs", PG),
     s("tab-menu", "x15-tab-menu", PG),
     s("explorer-rail", "x15-explorer-rail", PG),
+    // X18: saved sources in two folders and the root, "scratch" caught
+    // mid-drag with the drop line under "shop-prod" (sources in memory,
+    // nothing saved); dark and light
+    s("explorer-folders", "x18-explorer-folders", PG),
+    env(
+        s("explorer-folders", "x18-explorer-folders-light", PG),
+        &[("DBREAK_THEME", "dbreak-light")],
+    ),
     // X14: Structure tab pickers (type list open, new index / FK filled in,
     // nothing added or applied)
     env(

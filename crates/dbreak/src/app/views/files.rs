@@ -105,6 +105,7 @@ impl DBreakApp {
             } else {
                 String::new()
             },
+            folders: self.folders.clone(),
             sources: self
                 .sources
                 .iter()

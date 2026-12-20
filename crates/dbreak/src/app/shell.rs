@@ -753,7 +753,10 @@ impl DBreakApp {
             return;
         };
         // X13: the explorer's nodes of sources that still exist.
-        let tree = self.tree.saved(|id| self.src_index(id).is_some());
+        // X18: a source folder's open state is kept under its name.
+        let tree = self
+            .tree
+            .saved(|id| self.src_index(id).is_some() || self.folders.iter().any(|f| f == id));
         let Some(json) = self
             .dock
             .as_ref()

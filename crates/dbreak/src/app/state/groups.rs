@@ -166,6 +166,8 @@ pub(super) struct Dialogs {
     pub(super) connections: Option<connections::ConnPopup>,
     /// X15 (C1): the databases popup of a server source.
     pub(super) db_picker: Option<sources::DbPicker>,
+    /// X18: the New folder… / Rename folder… window of the explorer.
+    pub(super) folder_dlg: Option<sources::FolderDlg>,
 }
 
 #[cfg(test)]

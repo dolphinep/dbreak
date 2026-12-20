@@ -132,6 +132,7 @@ impl DBreakApp {
                         "tabs",
                         "tab-menu",
                         "explorer-rail",
+                        "explorer-folders",
                     ]
                     .contains(&m) =>
             {

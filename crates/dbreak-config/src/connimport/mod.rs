@@ -95,6 +95,8 @@ impl Imported {
             name: self.name.clone(),
             color: self.color.clone(),
             group: self.group,
+            // X18: DataGrip's folders are not mapped yet (GFI-11).
+            folder: None,
             kind: self.kind,
             host: self.host.clone(),
             port: if self.port == 0 {

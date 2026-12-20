@@ -156,6 +156,9 @@ pub enum Cmd {
     ExplorerType,
     /// X13: close every node of the tree.
     ExplorerCollapseAll,
+    /// X18: the selected saved source one place up / down in its folder.
+    ExplorerMoveUp,
+    ExplorerMoveDown,
     // Navigation
     Palette,
     /// X13: select the active tab's table in the explorer (from anywhere).
@@ -696,6 +699,20 @@ pub static DEFS: &[Def] = &[
         &["cmd+shift+ArrowUp"],
     )
     .in_palette("Collapse all in explorer"),
+    d(
+        Cmd::ExplorerMoveUp,
+        "explorer.move_up",
+        "Move source up",
+        A::Explorer,
+        &["alt+shift+ArrowUp"],
+    ),
+    d(
+        Cmd::ExplorerMoveDown,
+        "explorer.move_down",
+        "Move source down",
+        A::Explorer,
+        &["alt+shift+ArrowDown"],
+    ),
     fixed(
         Cmd::ExplorerMove,
         "explorer.move",
