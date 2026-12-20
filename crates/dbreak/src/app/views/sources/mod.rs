@@ -884,6 +884,9 @@ impl DBreakApp {
             return;
         };
         if !yes {
+            // An open explorer node asks to connect every frame: hold the
+            // source (a Connect row) so Cancel does not reopen the prompt.
+            self.tree.hold(&ds.id);
             self.log(format!("connect to {} cancelled", ds.name), false);
             return;
         }
@@ -1002,6 +1005,8 @@ impl DBreakApp {
             return;
         };
         if !yes {
+            // Same as the source prompt: the open node would ask again.
+            self.tree.hold(&pr.source_id);
             self.log("saved passwords stay locked", false);
             return;
         }
@@ -4052,6 +4057,46 @@ mod tests {
         let a = h.state().as_ref().unwrap();
         assert!(!a.tree.rail);
         assert_eq!(a.side, Some(SideView::Explorer));
+    }
+
+    /// Owner's hand test (20 Dec): a source that asks for its password,
+    /// opened in the explorer, kept reopening the prompt after Cancel (the
+    /// open node asks to connect every frame). Cancel now holds it.
+    #[test]
+    fn cancel_on_the_password_prompt_of_an_open_source_stays_closed() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1400.0, 800.0))
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, app: &mut Option<DBreakApp>| {
+                    let a = app.get_or_insert_with(|| {
+                        let ctx = ui.ctx().clone();
+                        let mut a = DBreakApp::new_with(&ctx, "test".into(), true, false);
+                        a.side = Some(SideView::Explorer);
+                        let ds = DataSource {
+                            id: "shop".into(),
+                            name: "shop".into(),
+                            password_mode: wsp::PasswordMode::Ask,
+                            ..Default::default()
+                        };
+                        a.sources.insert(0, SourceState::new(ds, true, &ctx));
+                        a.tree.set_open(NodeKey::Source("shop".into()), true);
+                        a
+                    });
+                    a.shell(ui);
+                    a.password_prompt(ui.ctx());
+                },
+                None,
+            );
+        h.run_steps(3);
+        assert!(h.state().as_ref().unwrap().dialogs.pw_prompt.is_some());
+        h.get_by_label("Cancel").click();
+        h.run_steps(5);
+        let a = h.state().as_ref().unwrap();
+        assert!(a.dialogs.pw_prompt.is_none(), "the prompt came back");
+        assert!(a.tree.is_held("shop"));
+        assert!(a.sources[0].connected.is_none() && !a.sources[0].connecting);
     }
 
     /// A connected source `pg` with two short tables in `public`, open in

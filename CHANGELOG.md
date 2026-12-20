@@ -134,6 +134,10 @@ is in it; the entries since X15 follow.
   levels) instead of cutting the "EXPLORER" title.
 
 ### Fixed
+- Explorer: Cancel (or Esc / close) on the password prompt of a source
+  opened in the tree did nothing: the open node asked to connect again on
+  the next frame and the prompt came straight back. Cancel now holds the
+  source (a Connect row; double-click or Connect tries again).
 - Secrets: the query history file kept statements such as
   `ALTER USER … PASSWORD '…'` with the password in plain text. Passwords in
   statements (and in connection strings / URLs inside literals) are now
