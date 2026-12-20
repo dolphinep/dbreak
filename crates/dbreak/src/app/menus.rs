@@ -199,6 +199,14 @@ impl DBreakApp {
             acts.push(ExplorerAct::NewConsole(si));
         }
         refresh_item(ui, &s.node_key(), acts);
+        // X18: which schemas / tables (databases) the explorer shows.
+        if item(ui, icon::FUNNEL_SIMPLE, "Choose what to show…") {
+            let at = ui
+                .ctx()
+                .input(|i| i.pointer.latest_pos())
+                .unwrap_or(egui::pos2(80.0, 120.0));
+            acts.push(ExplorerAct::PickShown(si, at));
+        }
         // X18: folders and order (saved sources at the root only).
         if s.saved && !child {
             ui.separator();

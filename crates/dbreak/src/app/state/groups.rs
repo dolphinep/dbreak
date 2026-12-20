@@ -168,6 +168,8 @@ pub(super) struct Dialogs {
     pub(super) db_picker: Option<sources::DbPicker>,
     /// X18: the New folder… / Rename folder… window of the explorer.
     pub(super) folder_dlg: Option<sources::FolderDlg>,
+    /// X18: the "Show in the explorer" popup (Choose what to show…).
+    pub(super) show_picker: Option<sources::ShowPicker>,
 }
 
 #[cfg(test)]

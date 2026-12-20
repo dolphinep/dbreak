@@ -20,6 +20,7 @@ mod folders;
 mod order;
 mod password;
 mod pick_dbs;
+mod pick_show;
 mod ssh;
 mod test;
 mod tree;
@@ -30,6 +31,7 @@ pub(in crate::app) use folders::FolderDlg;
 pub(in crate::app) use folders::drops_id;
 pub(in crate::app) use order::{DropRow, Order, Slot};
 pub(in crate::app) use pick_dbs::DbPicker;
+pub(in crate::app) use pick_show::ShowPicker;
 pub(in crate::app) use tree::{EXPLORER_MIN_W, ExplorerTree, NodeKey, SavedTree};
 use tree::{Move, Step, VisRow};
 pub(in crate::app) use validate::{Field, FieldError};
@@ -566,6 +568,9 @@ pub(super) enum ExplorerAct {
     CloseDatabase(usize),
     /// X15 (C1): the databases popup of server source `.0`, under `.1`.
     PickDatabases(usize, egui::Pos2),
+    /// X18: "Choose what to show…" of source `.0` (a database: its
+    /// server's), under `.1`.
+    PickShown(usize, egui::Pos2),
     /// X13: select a node (a click or right-click on its row); the tree
     /// takes the keyboard focus.
     Select(NodeKey),
@@ -603,6 +608,11 @@ impl ExplorerAct {
                 | Self::DeleteFolder(_)
         )
     }
+}
+
+/// X18: where the "N hidden" tables hint of source `id` was drawn last.
+pub(in crate::app) fn show_hint_id(id: &str) -> egui::Id {
+    egui::Id::unique(("explorer.show_hint", id))
 }
 
 /// X15 (C1): where the databases badge of server source `id` was drawn
@@ -2465,6 +2475,7 @@ impl DBreakApp {
                 }
                 ExplorerAct::CloseDatabase(si) => self.delete_source(si),
                 ExplorerAct::PickDatabases(si, at) => self.open_db_picker(si, at),
+                ExplorerAct::PickShown(si, at) => self.open_show_picker(si, at),
                 ExplorerAct::Select(key) => {
                     self.tree.sel = Some(key);
                     ui.memory_mut(|m| m.request_focus(tree_id()));
@@ -3017,6 +3028,7 @@ impl DBreakApp {
         }
         let active = self.consoles[self.active].source == s.ds.id;
         let mut pick_at = None;
+        let mut show_at = None;
         // X18: a saved source at the root of the tree can be dragged.
         let drag = folders::movable(s).then(|| order::Dragged::Source(s.ds.id.clone()));
         let r = self.tree_row_w(ui, out, &key, depth, Expand::Node(open), drag, |ui| {
@@ -3116,6 +3128,33 @@ impl DBreakApp {
                     }
                     ui.ctx()
                         .data_mut(|d| d.insert_temp(badge_id(&s.ds.id), b.rect));
+                } else if let Some((long, short)) = pick_show::tree_hint(&s.ds, &s.tables) {
+                    // X18: tables (schemas) this source does not show.
+                    full += text_w(ui, &long, &small) + gap;
+                    let room = ui.available_width() - need;
+                    if let Some(t) = [long, short]
+                        .into_iter()
+                        .find(|t| text_w(ui, t, &small) + gap <= room)
+                    {
+                        let h = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(t).size(FS_SMALL).color(p.text_faint),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_text(if s.ds.show_all {
+                                "Show: everything (your selection is kept) · click: choose"
+                            } else {
+                                "tables this source does not show · click: choose what to show"
+                            })
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if h.clicked() {
+                            show_at = Some(h.rect.left_bottom());
+                        }
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(show_hint_id(&s.ds.id), h.rect));
+                    }
                 }
                 if !child && s.ds.group != Group::None {
                     w::badge(ui, s.ds.group.label(), col, p.surface2);
@@ -3141,6 +3180,9 @@ impl DBreakApp {
         });
         if let Some(at) = pick_at {
             out.acts.push(ExplorerAct::PickDatabases(si, at));
+        }
+        if let Some(at) = show_at {
+            out.acts.push(ExplorerAct::PickShown(si, at));
         }
         if folders::movable(s) {
             out.drops.push((
@@ -3273,7 +3315,10 @@ impl DBreakApp {
         for d in list {
             match self.src_index(&wsp::child_id(&s.ds.id, &d.name)) {
                 Some(ci) => self.source_node(ui, out, ci, filter, depth),
-                None if s.ds.shows_database(&d.name) => self.database_stub(ui, out, si, d, depth),
+                // X18: "Show: everything" shows the hidden ones too.
+                None if s.ds.show_all || s.ds.shows_database(&d.name) => {
+                    self.database_stub(ui, out, si, d, depth)
+                }
                 None => {}
             }
         }
@@ -3352,7 +3397,13 @@ impl DBreakApp {
             return;
         }
         let mut by_schema: BTreeMap<&str, Vec<&TableInfo>> = BTreeMap::new();
-        for t in &s.tables {
+        // X18: what the source shows (Choose what to show…), then the
+        // text filter on top.
+        for t in s
+            .tables
+            .iter()
+            .filter(|t| s.ds.shows_table(&t.schema, &t.name))
+        {
             if filter.is_empty() || t.name.to_ascii_lowercase().contains(filter) {
                 by_schema.entry(t.schema.as_str()).or_default().push(t);
             }

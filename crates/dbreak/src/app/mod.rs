@@ -1189,6 +1189,7 @@ impl DBreakApp {
         self.connections_popup(&ctx);
         self.db_picker_window(&ctx);
         self.folder_dlg_window(&ctx);
+        self.show_picker_window(&ctx);
         self.viewer_io();
         self.cheat_sheet_window(&ctx);
         focus_ring(&ctx);

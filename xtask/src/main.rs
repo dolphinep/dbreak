@@ -319,6 +319,14 @@ const SHOTS: &[Shot] = &[
         s("explorer-folders", "x18-explorer-folders-light", PG),
         &[("DBREAK_THEME", "dbreak-light")],
     ),
+    // X18: Choose what to show: the demo source shows `public` (without
+    // `notes`) and `shop`; the row's "(N hidden)" hint and the popup under
+    // it (choice in memory, nothing saved); dark and light
+    s("explorer-pick", "x18-explorer-pick", PG),
+    env(
+        s("explorer-pick", "x18-explorer-pick-light", PG),
+        &[("DBREAK_THEME", "dbreak-light")],
+    ),
     // X14: Structure tab pickers (type list open, new index / FK filled in,
     // nothing added or applied)
     env(

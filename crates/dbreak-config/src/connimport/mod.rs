@@ -118,6 +118,10 @@ impl Imported {
             password_mode: PasswordMode::Ask,
             ai: Default::default(),
             data_files: Vec::new(),
+            schemas: None,
+            tables: None,
+            show_all: false,
+            db_shown: Default::default(),
         }
     }
 

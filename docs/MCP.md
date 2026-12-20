@@ -88,6 +88,13 @@ without `information_schema`, `performance_schema`, `mysql` and `sys`):
   those; `databases` counts them and `hidden` says how many more the server
   has (no `hidden` key when every database is shown). A hidden database
   still works as `source` when named.
+* X18: the explorer's schema / table choice ("Choose what to show…":
+  `schemas`, `tables`, `db_shown`, and the "everything" toggle `show_all`)
+  is a view preference, not a privacy gate: `list_sources`, the schema
+  tools and the `schema://` resources ignore it, and agents see every
+  schema and table their See / privacy settings allow (X17). Hide a
+  source from agents with **Agents see**, not with the explorer. The
+  `databases` choice above keeps its X15 meaning whatever the toggle says.
 * `id` and `server` are on every entry, `parent` only on databases; the
   older fields keep their names and meaning.
 

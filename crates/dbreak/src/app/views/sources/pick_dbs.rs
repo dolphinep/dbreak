@@ -162,7 +162,7 @@ impl DBreakApp {
     /// X15 review R5: Save in the picker: apply at once, or first ask when
     /// a database it hides has a console with work in it (the picker stays
     /// open behind the dialog; Cancel returns to it). True = applied.
-    fn save_db_filter(&mut self, source: &str, checked: &BTreeSet<String>) -> bool {
+    pub(super) fn save_db_filter(&mut self, source: &str, checked: &BTreeSet<String>) -> bool {
         let risks = self.hide_risks(source, checked);
         if risks.is_empty() {
             self.apply_db_filter(source, checked);

@@ -43,6 +43,7 @@ pub(super) const MODES: &[&str] = &[
     "explain-compare",
     "explain-graph",
     "explorer-folders",
+    "explorer-pick",
     "explorer-rail",
     "explorer-selection",
     "export",
@@ -1210,6 +1211,14 @@ impl DBreakApp {
             self.folders_demo(ctx);
             return;
         }
+        // X18 "explorer-pick": the PG* source shows `public` (without
+        // `notes`) and `shop` only (the choice in memory, nothing saved);
+        // the row's "(N hidden)" hint and the Show in the explorer popup
+        // under it. Read-only.
+        if mode == "explorer-pick" {
+            self.pick_demo(ctx);
+            return;
+        }
         // X13 "explorer-selection": public.menu opened from the explorer is
         // the selection (its schema open, Follow the active tab on), the
         // tree has the keyboard focus. Read-only.
@@ -1910,6 +1919,58 @@ impl DBreakApp {
                 self.demo_state = DemoStep::Step(3);
             }
             DemoStep::Step(3) if now - self.demo_t0 > 0.6 => {
+                self.demo_state = DemoStep::Ready;
+            }
+            _ => {}
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+
+    /// X18 "explorer-pick" (see `run_demo`).
+    fn pick_demo(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        match self.demo_state {
+            DemoStep::Start
+                if self.consoles[self.active].connected && !self.tables().is_empty() =>
+            {
+                self.show_log = false;
+                let Some(si) = self.console_source(self.active) else {
+                    return;
+                };
+                let listed: Vec<(String, String)> = self.sources[si]
+                    .tables
+                    .iter()
+                    .map(|t| (t.schema.clone(), t.name.clone()))
+                    .collect();
+                let pairs: Vec<(&str, &str)> = listed
+                    .iter()
+                    .map(|(s, n)| (s.as_str(), n.as_str()))
+                    .collect();
+                let shown = wsp::Shown::from_ticks(
+                    &pairs,
+                    |s| s == "public" || s == "shop",
+                    |s, n| !(s == "public" && n == "notes"),
+                );
+                self.sources[si].ds.set_shown(None, shown);
+                self.demo_t0 = now;
+                self.demo_state = DemoStep::Step(1);
+            }
+            DemoStep::Step(1) if now - self.demo_t0 > 0.3 => {
+                let Some(si) = self.console_source(self.active) else {
+                    return;
+                };
+                let id = self.sources[si].ds.id.clone();
+                if let Some(r) = ctx.data(|d| d.get_temp::<egui::Rect>(sources::show_hint_id(&id)))
+                {
+                    self.open_show_picker(si, r.left_bottom());
+                    if let Some(p) = self.dialogs.show_picker.as_mut() {
+                        p.open.insert((None, "shop".into()));
+                    }
+                    self.demo_t0 = now;
+                    self.demo_state = DemoStep::Step(2);
+                }
+            }
+            DemoStep::Step(2) if now - self.demo_t0 > 0.4 => {
                 self.demo_state = DemoStep::Ready;
             }
             _ => {}

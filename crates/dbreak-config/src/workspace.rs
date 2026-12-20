@@ -12,6 +12,7 @@
 //! Passwords never go into these files: they live in the OS keychain
 //! (`crate::secrets`), keyed by the data source id.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::logging::LogErr;
@@ -178,6 +179,18 @@ pub struct DataSource {
     /// them (every source before X15); never set on a database source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub databases: Option<Vec<String>>,
+    /// X18: the schemas the explorer shows (missing = all). A view
+    /// preference only: MCP and the Assistant ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schemas: Option<Vec<String>>,
+    /// X18: the tables (and views) the explorer shows, as `schema.table`
+    /// (missing = all of every shown schema).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tables: Option<Vec<String>>,
+    /// X18: "Show: everything": the explorer ignores `databases`,
+    /// `schemas` and `tables` for now, keeping them for "selected only".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_all: bool,
     #[serde(default)]
     pub ssl: SslMode,
     /// Before X9 the only switch: `true` = refuse writes. Still written (as
@@ -220,6 +233,71 @@ pub struct DataSource {
     /// ([`AiPrivacy::default_for`]).
     #[serde(default, skip_serializing_if = "SourceAi::is_empty")]
     pub ai: SourceAi,
+    /// X18: a server source: `schemas` / `tables` per database
+    /// (`[source.db_shown.shop]`); a database without an entry shows all.
+    /// [`DataSource::child`] turns its entry into the child's own fields.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub db_shown: BTreeMap<String, Shown>,
+}
+
+/// X18: the schemas and tables a source (or one database of a server
+/// source) shows in the explorer; `None` = all.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shown {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schemas: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tables: Option<Vec<String>>,
+}
+
+impl Shown {
+    pub fn is_all(&self) -> bool {
+        self.schemas.is_none() && self.tables.is_none()
+    }
+
+    /// Keep the ticked of the `listed` (schema, table) pairs: no list when
+    /// every listed one is ticked (a schema or table created later shows
+    /// too), else the ticked names in the listing's order.
+    pub fn from_ticks<'a>(
+        listed: &[(&'a str, &'a str)],
+        schema_on: impl Fn(&str) -> bool,
+        table_on: impl Fn(&str, &str) -> bool,
+    ) -> Self {
+        let mut schemas: Vec<&str> = Vec::new();
+        for (s, _) in listed {
+            if !schemas.contains(s) {
+                schemas.push(s);
+            }
+        }
+        let schemas = if schemas.iter().all(|s| schema_on(s)) {
+            None
+        } else {
+            Some(
+                schemas
+                    .into_iter()
+                    .filter(|s| schema_on(s))
+                    .map(str::to_owned)
+                    .collect(),
+            )
+        };
+        let tables = if listed.iter().all(|(s, t)| table_on(s, t)) {
+            None
+        } else {
+            Some(
+                listed
+                    .iter()
+                    .filter(|(s, t)| table_on(s, t))
+                    .map(|(s, t)| qualified_table(s, t))
+                    .collect(),
+            )
+        };
+        Self { schemas, tables }
+    }
+}
+
+/// X18: how `tables` names a table: `schema.table`.
+pub fn qualified_table(schema: &str, table: &str) -> String {
+    format!("{schema}.{table}")
 }
 
 /// X9 (4): per-source AI settings (`[source.ai]` in workspace.toml).
@@ -642,6 +720,10 @@ impl Default for DataSource {
             password_mode: PasswordMode::Keychain,
             ai: SourceAi::default(),
             data_files: Vec::new(),
+            schemas: None,
+            tables: None,
+            show_all: false,
+            db_shown: BTreeMap::new(),
         }
     }
 }
@@ -794,6 +876,11 @@ impl DataSource {
         d.name = format!("{} / {db}", self.name);
         d.database = db.to_owned();
         d.databases = None;
+        // X18: the database's own schema / table choice.
+        let shown = self.db_shown.get(db).cloned().unwrap_or_default();
+        d.schemas = shown.schemas;
+        d.tables = shown.tables;
+        d.db_shown = BTreeMap::new();
         d
     }
 
@@ -803,6 +890,62 @@ impl DataSource {
         self.databases
             .as_ref()
             .is_none_or(|v| v.iter().any(|d| d == db))
+    }
+
+    /// X18: the explorer shows schema `schema` of this source.
+    pub fn shows_schema(&self, schema: &str) -> bool {
+        self.show_all
+            || self
+                .schemas
+                .as_ref()
+                .is_none_or(|v| v.iter().any(|s| s == schema))
+    }
+
+    /// X18: the explorer shows table (or view) `schema.table`.
+    pub fn shows_table(&self, schema: &str, table: &str) -> bool {
+        self.show_all
+            || (self.shows_schema(schema)
+                && self.tables.as_ref().is_none_or(|v| {
+                    let q = qualified_table(schema, table);
+                    v.contains(&q)
+                }))
+    }
+
+    /// X18: a schema / table choice is saved (on this source, or a server
+    /// source's databases), whether or not "everything" is on.
+    pub fn has_shown_filter(&self) -> bool {
+        self.schemas.is_some()
+            || self.tables.is_some()
+            || self.databases.is_some()
+            || !self.db_shown.is_empty()
+    }
+
+    /// X18: the schema / table choice of this source (`db` = one database
+    /// of a server source).
+    pub fn shown(&self, db: Option<&str>) -> Shown {
+        match db {
+            Some(db) => self.db_shown.get(db).cloned().unwrap_or_default(),
+            None => Shown {
+                schemas: self.schemas.clone(),
+                tables: self.tables.clone(),
+            },
+        }
+    }
+
+    /// X18: save the schema / table choice (`db` = of one database).
+    pub fn set_shown(&mut self, db: Option<&str>, shown: Shown) {
+        match db {
+            Some(db) if shown.is_all() => {
+                self.db_shown.remove(db);
+            }
+            Some(db) => {
+                self.db_shown.insert(db.to_owned(), shown);
+            }
+            None => {
+                self.schemas = shown.schemas;
+                self.tables = shown.tables;
+            }
+        }
     }
 
     /// X15 (C1): keep `shown` of the `listed` databases: no filter when
@@ -1769,6 +1912,74 @@ database = "d"
         let back = WorkspaceFile::from_toml(&hand).unwrap();
         assert_eq!(back.folders, ["Client A"]);
         assert_eq!(back.sources[0].folder, None);
+    }
+
+    /// X18: what a source shows of its schemas and tables; missing keys =
+    /// everything (old files unchanged), "everything" keeps the choice, a
+    /// server source's per-database choice becomes its child's own.
+    #[test]
+    fn shown_schemas_and_tables() {
+        let mut ds = DataSource {
+            id: "pg".into(),
+            ..Default::default()
+        };
+        assert!(ds.shows_schema("public") && ds.shows_table("public", "menu"));
+        assert!(!ds.to_toml_probe().contains("schemas"));
+        let listed = [("public", "menu"), ("public", "orders"), ("audit", "log")];
+        let shown = Shown::from_ticks(&listed, |s| s == "public", |_, t| t != "orders");
+        assert_eq!(shown.schemas, Some(vec!["public".to_owned()]));
+        assert_eq!(
+            shown.tables,
+            Some(vec!["public.menu".to_owned(), "audit.log".to_owned()])
+        );
+        assert!(Shown::from_ticks(&listed, |_| true, |_, _| true).is_all());
+        ds.set_shown(None, shown);
+        assert!(ds.shows_table("public", "menu"));
+        assert!(!ds.shows_table("public", "orders"));
+        assert!(!ds.shows_table("audit", "log"), "its schema is hidden");
+        assert!(!ds.shows_schema("audit"));
+        // "Everything": all shows, the choice stays.
+        ds.show_all = true;
+        assert!(ds.shows_table("audit", "log"));
+        assert!(ds.tables.is_some());
+        let text = ds.to_toml_probe();
+        assert!(text.contains("show_all = true"), "{text}");
+        assert!(text.contains("\"audit.log\""), "{text}");
+        // A server source: one database's choice.
+        let mut srv = DataSource {
+            id: "srv".into(),
+            database: String::new(),
+            ..Default::default()
+        };
+        srv.set_shown(
+            Some("shop"),
+            Shown {
+                schemas: Some(vec!["public".into()]),
+                tables: None,
+            },
+        );
+        let text = srv.to_toml_probe();
+        assert!(text.contains("[source.db_shown.shop]"), "{text}");
+        let back = WorkspaceFile::from_toml(&text).unwrap();
+        assert_eq!(back.sources[0].db_shown, srv.db_shown);
+        let shop = srv.child("shop");
+        assert_eq!(shop.schemas, Some(vec!["public".to_owned()]));
+        assert!(shop.db_shown.is_empty());
+        assert!(srv.child("other").schemas.is_none());
+        // Setting "all" for a database drops its entry.
+        srv.set_shown(Some("shop"), Shown::default());
+        assert!(srv.db_shown.is_empty());
+    }
+
+    impl DataSource {
+        /// The source as one `[[source]]` entry of a workspace.toml.
+        fn to_toml_probe(&self) -> String {
+            WorkspaceFile {
+                sources: vec![self.clone()],
+                ..Default::default()
+            }
+            .to_toml()
+        }
     }
 
     /// Review #19: an unknown PGSSLMODE never weakens TLS.

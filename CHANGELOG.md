@@ -22,6 +22,17 @@ long write-up of each phase with screenshots is in the git history of
   order of the `[[source]]` entries. Older files load unchanged. Env /
   demo sources and databases of a server source do not move.
   Demo `explorer-folders` (→ `x18-explorer-folders.png`, `-light`).
+- X18 Choose what to show: a source's right-click → Choose what to
+  show… (or its "(N hidden)" hint) opens a checklist of databases (server
+  sources, the X15 filter), schemas and tables with a search box, All /
+  None per level and a "Show: Selected only | Everything" toggle that
+  applies at once and keeps the ticks. The explorer hides what is not
+  ticked and says "(N hidden)"; the text filter still works on top.
+  workspace.toml: optional `schemas = [...]`, `tables = ["schema.table"]`,
+  `show_all = true` and, on a server source, `[source.db_shown.<db>]`;
+  missing = everything, so older files are unchanged. A view preference
+  only: MCP and the Assistant ignore it (`docs/MCP.md`). Demo
+  `explorer-pick` (→ `x18-explorer-pick.png`, `-light`).
 
 - X17 (P2) agent permissions: each data source gets **Agents see**
   (`listed` / `on_request` / `hidden`) and **Agents may** (`read` /

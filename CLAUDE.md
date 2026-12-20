@@ -331,6 +331,14 @@ workspace.toml: `WorkspaceFile.folders` + `DataSource.folder` (both optional; or
 source names is added on load). Cmds `explorer.move_up` / `move_down` (alt+shift+↑/↓, Explorer area). DataGrip folders
 are not imported (GFI-11). Demo `explorer-folders` (→ `x18-explorer-folders[-light].png`, sources in memory, a drag
 injected and held, read-only).
+**X18 Choose what to show:** `DataSource.schemas` / `tables` (`schema.table`) / `show_all` + server sources'
+`db_shown: BTreeMap<db, Shown>` (`child()` turns its entry into the child's fields); `shows_schema` / `shows_table`
+(show_all wins), `Shown::from_ticks` (every tick = `None`), `shown` / `set_shown`. `sources/pick_show.rs`: pure `Ticks`,
+`pairs`, `matches`, `hidden_tables` / `tree_hint` + `ShowPicker` (`dialogs.show_picker`, scopes = the source, or each
+opened database of a server source; databases saved through `save_db_filter`); `ExplorerAct::PickShown` from the source
+menu and the row's "(N hidden)" hint (`show_hint_id`); `set_show_all` applies the toggle at once. `source_body` filters by
+`shows_table` before the text filter; `server_body` shows hidden databases while `show_all`. MCP ignores all of it (view
+preference, `docs/MCP.md`). Demo `explorer-pick` (→ `x18-explorer-pick[-light].png`, choice in memory, read-only).
 **X14 pickers:** theme role `placeholder` (optional key, `theme::derive_placeholder` when missing, same rule in
 `gen_presets.py`); **every `hint_text` takes `w::hint("…")`** (italic + placeholder colour; test
 `every_hint_uses_the_placeholder_role`). Finite choices are pure data in `crates/dbreak-erd/src/erd/pickers.rs`
