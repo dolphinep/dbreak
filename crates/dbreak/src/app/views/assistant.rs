@@ -9,6 +9,7 @@ use std::sync::mpsc::Receiver;
 use egui::{Frame, Margin, RichText, Stroke};
 
 use super::*;
+use crate::ai::agent_cli::CliKind;
 use crate::ai::{self, AiEvent, AiProvider, ProviderKind, Role, Turn, Usage};
 use crate::ui::tokens::{self, semibold};
 
@@ -260,19 +261,124 @@ impl DBreakApp {
         }
     }
 
+    /// The header's provider / model menu: every model one click away
+    /// (the same values as Settings → AI, which it links to).
+    pub(super) fn ai_model_menu(&mut self, ui: &mut egui::Ui) {
+        let p = pal(ui);
+        let head = |ui: &mut egui::Ui, t: &str| {
+            ui.label(RichText::new(t).size(FS_SMALL).color(p.text_faint));
+        };
+        let mut pick: Option<ModelPick> = None;
+        head(ui, "Claude API");
+        let api_on = self.ai.provider == ProviderKind::Claude;
+        let cur = match self.ai.claude_model.trim() {
+            "" => ai::DEFAULT_CLAUDE_MODEL,
+            m => m,
+        }
+        .to_owned();
+        let mut api: Vec<String> = ai::CLAUDE_MODELS.iter().map(|m| (*m).to_owned()).collect();
+        if !api.contains(&cur) {
+            api.push(cur.clone());
+        }
+        for m in api {
+            if ui.selectable_label(api_on && m == cur, &m).clicked() {
+                pick = Some(Box::new(move |a| {
+                    a.provider = ProviderKind::Claude;
+                    a.claude_model = m;
+                }));
+            }
+        }
+        for kind in CliKind::ALL {
+            if kind.off_by_default() && !self.ai.cli_gemini {
+                continue;
+            }
+            ui.separator();
+            head(ui, &format!("{} · subscription", kind.label()));
+            let on = self.ai.provider == ProviderKind::AgentCli && self.ai.cli == kind;
+            let cur = self.cli_model(kind);
+            let mut opts: Vec<Option<String>> = vec![None];
+            opts.extend(kind.model_hints().iter().map(|m| Some((*m).to_owned())));
+            if cur
+                .as_ref()
+                .is_some_and(|c| !opts.contains(&Some(c.clone())))
+            {
+                opts.push(cur.clone());
+            }
+            for o in opts {
+                let label = o.clone().unwrap_or_else(|| "the CLI's default".into());
+                if ui.selectable_label(on && o == cur, label).clicked() {
+                    pick = Some(Box::new(move |a| {
+                        a.provider = ProviderKind::AgentCli;
+                        a.cli = kind;
+                        match o {
+                            Some(m) => a.cli_models.insert(kind.id().to_owned(), m),
+                            None => a.cli_models.remove(kind.id()),
+                        };
+                    }));
+                }
+            }
+        }
+        let mut ollama: Vec<String> = self.assistant.models.clone();
+        let cur = self.ai.ollama_model.trim().to_owned();
+        if !cur.is_empty() && !ollama.contains(&cur) {
+            ollama.insert(0, cur.clone());
+        }
+        if !ollama.is_empty() {
+            ui.separator();
+            head(ui, "Ollama (local)");
+            let on = self.ai.provider == ProviderKind::Ollama;
+            for m in ollama {
+                if ui.selectable_label(on && m == cur, &m).clicked() {
+                    pick = Some(Box::new(move |a| {
+                        a.provider = ProviderKind::Ollama;
+                        a.ollama_model = m;
+                    }));
+                }
+            }
+        }
+        let oa = self.ai.openai_model.trim().to_owned();
+        if !oa.is_empty() && !self.ai.openai_url.trim().is_empty() {
+            ui.separator();
+            head(ui, "OpenAI-compatible");
+            if ui
+                .selectable_label(self.ai.provider == ProviderKind::OpenAi, &oa)
+                .clicked()
+            {
+                pick = Some(Box::new(|a| a.provider = ProviderKind::OpenAi));
+            }
+        }
+        ui.separator();
+        if ui
+            .button(format!("{}  Settings → AI…", icon::GEAR))
+            .on_hover_text("keys, URLs, program paths, other models")
+            .clicked()
+        {
+            self.open_settings(Some(settings_page::Page::Ai));
+            ui.close();
+        }
+        if let Some(f) = pick {
+            f(&mut self.ai);
+            self.log(format!("assistant: now {}", self.ai_model_label()), false);
+            ui.close();
+        }
+    }
+
     /// Model shown in the header before anything is sent.
     fn ai_model_label(&self) -> String {
-        if self.ai_cli_run() {
-            return format!("{} · subscription", self.ai.cli.label());
+        if self.ai_cli_run() || self.demo.as_deref() == Some("assistant-models") {
+            return self.cli_label();
         }
         if self.ai_offline_demo() {
             return "demo (offline)".into();
         }
         match self.ai.provider {
-            ProviderKind::Claude => self.ai.claude_model.clone(),
+            ProviderKind::Claude => match self.ai.claude_model.trim() {
+                "" => ai::DEFAULT_CLAUDE_MODEL.to_owned(),
+                m => m.to_owned(),
+            },
             ProviderKind::Ollama => format!("ollama · {}", self.ai.ollama_model),
             ProviderKind::OpenAi => format!("openai-compatible · {}", self.ai.openai_model),
-            ProviderKind::AgentCli => format!("{} · subscription", self.ai.cli.label()),
+            ProviderKind::AgentCli => self.cli_label(),
         }
     }
 
@@ -700,6 +806,10 @@ impl DBreakApp {
                 _ => "assistant: reply".into(),
             };
             let is_err = m.error.is_some();
+            if m.error.as_deref().is_some_and(is_login_error) {
+                // Settings → AI checks the login again when it is shown.
+                self.assistant.cli.status.remove(&self.ai.cli);
+            }
             self.assistant.job = None;
             last = Some((line, is_err));
         }
@@ -1001,6 +1111,9 @@ impl DBreakApp {
         let mut apply_gen: Option<usize> = None;
         let mut clear = false;
         let mut review: Option<String> = None;
+        let mut cli_login = false;
+        let mut ai_settings = false;
+        let cli_now = self.ai.provider == ProviderKind::AgentCli;
         let mut stop = false;
 
         // Header: provider, sample toggle, clear.
@@ -1022,17 +1135,39 @@ impl DBreakApp {
                     crate::ui::fit::Place::Edge,
                     |ui, side, fit| match side {
                         crate::ui::fit::Side::Left => {
-                            let tip = format!("{model} (provider and model: Settings → Assistant)");
-                            ui.label(RichText::new(icon::SPARKLE).color(p.accent_text))
+                            let tip = format!("{model}\nclick: switch provider or model");
+                            let spark = ui
+                                .label(RichText::new(icon::SPARKLE).color(p.accent_text))
+                                .interact(Sense::click())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text(&tip);
                             if fit.level < HEADER_LEVELS - 1 {
                                 ui.label(RichText::new("Assistant").family(semibold()))
                                     .on_hover_text(&tip);
                             }
-                            if fit.level < 1 {
-                                w::chip(ui, None, &model, p.text_dim, p.surface2)
-                                    .on_hover_text("provider and model: Settings → Assistant");
-                            }
+                            // The chip, or the sparkle once the chip is gone,
+                            // opens the provider / model menu.
+                            let anchor = if fit.level < 1 {
+                                w::chip(
+                                    ui,
+                                    None,
+                                    &format!("{model} {}", icon::CARET_DOWN),
+                                    p.text_dim,
+                                    p.surface2,
+                                )
+                                .interact(Sense::click())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("switch provider or model")
+                            } else {
+                                spark
+                            };
+                            anchor.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, "assistant model")
+                            });
+                            egui::Popup::menu(&anchor).id(model_menu_id()).show(|ui| {
+                                ui.set_min_width(240.0);
+                                self.ai_model_menu(ui);
+                            });
                         }
                         crate::ui::fit::Side::Right => {
                             w::icon_toggle(
@@ -1097,6 +1232,27 @@ impl DBreakApp {
                                 &mut run,
                                 &mut review,
                             );
+                            // An expired CLI login: the way back in, under the error.
+                            if cli_now
+                                && !m.streaming
+                                && m.error.as_deref().is_some_and(is_login_error)
+                            {
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui
+                                        .button(format!("{}  Log in in Terminal", icon::TERMINAL_WINDOW))
+                                        .on_hover_text("a Terminal tab with the login command typed in (same config folder as the Assistant); you press Enter")
+                                        .clicked()
+                                    {
+                                        cli_login = true;
+                                    }
+                                    if ui
+                                        .button(format!("{}  Settings → AI", icon::GEAR))
+                                        .clicked()
+                                    {
+                                        ai_settings = true;
+                                    }
+                                });
+                            }
                             if m.chart.is_some()
                                 && !m.streaming
                                 && chart_button(ui, m.about.is_some())
@@ -1214,6 +1370,12 @@ impl DBreakApp {
         }
         if let Some(id) = review {
             self.open_proposals(Some(id));
+        }
+        if cli_login {
+            self.cli_login_terminal(self.ai.cli);
+        }
+        if ai_settings {
+            self.open_settings(Some(settings_page::Page::Ai));
         }
         if let Some(s) = run {
             self.ai_run(&s);
@@ -1573,6 +1735,20 @@ fn chart_button(ui: &mut egui::Ui, about: bool) -> bool {
             "open this chart on the result in front"
         })
         .clicked()
+}
+
+/// A choice in the header's model menu, applied after the menu is drawn.
+type ModelPick = Box<dyn FnOnce(&mut ai::AiSettings)>;
+
+/// The header model menu's popup id (demos open it).
+pub(super) fn model_menu_id() -> egui::Id {
+    egui::Id::unique("assistant_model_menu")
+}
+
+/// The agent CLI's "not logged in / login expired" error (its wording in
+/// `AgentCli::run_blocking`).
+fn is_login_error(e: &str) -> bool {
+    e.contains("is not logged in (or its login expired)")
 }
 
 /// One chat message, with the actions of a reply that proposes SQL.

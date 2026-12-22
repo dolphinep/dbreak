@@ -98,6 +98,7 @@ pub(super) const MODES: &[&str] = &[
     "settings",
     "settings-ai",
     "settings-ai-cli",
+    "assistant-models",
     "settings-fonts",
     "settings-privacy",
     "settings-security",
@@ -517,7 +518,10 @@ impl DBreakApp {
             return;
         }
         // X10: the agent-CLI demos (fake CLI scripts, never a real one).
-        if matches!(mode.as_str(), "assistant-cli" | "settings-ai-cli") {
+        if matches!(
+            mode.as_str(),
+            "assistant-cli" | "settings-ai-cli" | "assistant-models"
+        ) {
             self.cli_demo(&mode);
             return;
         }

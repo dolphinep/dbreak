@@ -31,6 +31,8 @@ pub(in crate::app) struct DbPicker {
     /// "Hide databases?" confirmation (Esc / the click that closed that
     /// dialog must not close the picker too).
     resumed: f64,
+    /// The filter field still has to take the keyboard (first frame shown).
+    focus_search: bool,
 }
 
 impl DbPicker {
@@ -43,6 +45,7 @@ impl DbPicker {
             anchor,
             opened_at: now,
             resumed: f64::NEG_INFINITY,
+            focus_search: true,
         };
         p.merge(ds, listed);
         p
@@ -317,11 +320,15 @@ impl DBreakApp {
                         });
                     });
                     if listed.len() > SEARCH_FROM {
-                        ui.add(
+                        let r = ui.add(
                             egui::TextEdit::singleline(&mut pick.search)
                                 .hint_text(w::hint("filter databases"))
                                 .desired_width(f32::INFINITY),
                         );
+                        // Typing filters at once: the field has the keyboard.
+                        if std::mem::take(&mut pick.focus_search) {
+                            r.request_focus();
+                        }
                     }
                     egui::ScrollArea::vertical()
                         .max_height(300.0)

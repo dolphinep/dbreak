@@ -50,7 +50,7 @@ pub fn settings(mcp: Option<(&str, &str)>, max_turns: usize) -> String {
 }
 
 pub fn plan(i: &PlanIn<'_>) -> Plan {
-    let args: Vec<String> = [
+    let mut args: Vec<String> = [
         "--output-format",
         "stream-json",
         "--skip-trust",
@@ -62,6 +62,7 @@ pub fn plan(i: &PlanIn<'_>) -> Plan {
     .iter()
     .map(|s| (*s).to_owned())
     .collect();
+    args.extend(super::model_args(i.model));
     let files = vec![(
         PathBuf::from("work/.gemini/settings.json"),
         settings(

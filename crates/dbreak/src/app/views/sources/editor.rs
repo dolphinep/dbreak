@@ -113,6 +113,10 @@ pub(super) fn field(
     if r.lost_focus() {
         inline.touch.left(f);
     }
+    // The name has the keyboard when the editor opens (Tab walks on).
+    if f == Field::Name {
+        crate::ui::dialog::autofocus(ui, &r);
+    }
     if inline.focus == Some(f) {
         r.request_focus();
         r.scroll_to_me(None);

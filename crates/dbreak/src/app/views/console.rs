@@ -93,12 +93,16 @@ impl DBreakApp {
         let p = crate::ui::tokens::pal_ctx(ctx);
         let mut run = false;
         let mut cancel = false;
-        egui::Window::new(format!("{}  Parameters", icon::BRACKETS_CURLY))
-            .fade_in(false)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
+        // X1 dialog: the first value has the keyboard when it opens, Tab
+        // walks the values, Enter runs, Esc cancels.
+        let shown = crate::ui::dialog::modal(
+            ctx,
+            "params",
+            icon::BRACKETS_CURLY,
+            "Parameters",
+            crate::ui::dialog::W_S,
+            false,
+            |ui| {
                 ui.label(
                     RichText::new("Values are inserted as quoted literals.").color(p.text_dim),
                 );
@@ -115,25 +119,26 @@ impl DBreakApp {
                             );
                             let v = self.param_values.entry(n.clone()).or_default();
                             let r = ui.add(egui::TextEdit::singleline(v).desired_width(260.0));
-                            if i == 0 && !r.has_focus() && ui.memory(|m| m.focused().is_none()) {
-                                r.request_focus();
-                            }
-                            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                                run = true;
+                            if i == 0 {
+                                crate::ui::dialog::autofocus(ui, &r);
                             }
                             ui.end_row();
                         }
                     });
-                ui.add_space(S2);
-                ui.horizontal(|ui| {
-                    if w::primary_button(ui, true, icon::PLAY, "Run").clicked() {
+                if crate::ui::dialog::confirm_key(ui, false) {
+                    run = true;
+                }
+                crate::ui::dialog::footer(ui, |ui| {
+                    if crate::ui::dialog::primary(ui, "Run", true, false).clicked() {
                         run = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
                         cancel = true;
                     }
                 });
-            });
+            },
+        );
+        cancel |= shown.cancel;
         if cancel {
             self.param_prompt = None;
         }

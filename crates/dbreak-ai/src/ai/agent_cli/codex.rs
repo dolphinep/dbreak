@@ -89,6 +89,7 @@ pub fn plan(i: &PlanIn<'_>) -> Plan {
         args.push("-c".into());
         args.push(c);
     }
+    args.extend(super::model_args(i.model));
     args.push("-".into());
     Plan {
         args,

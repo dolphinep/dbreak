@@ -71,6 +71,7 @@ pub fn plan(i: &PlanIn<'_>) -> Plan {
         .map(|s| (*s).to_owned()),
     );
     args.push(i.max_turns.max(1).to_string());
+    args.extend(super::model_args(i.model));
     Plan {
         args,
         env: Vec::new(),

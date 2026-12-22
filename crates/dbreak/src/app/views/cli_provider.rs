@@ -85,6 +85,37 @@ impl DBreakApp {
         )
     }
 
+    /// Settings → AI's config folder for `kind` (`CLAUDE_CONFIG_DIR`, …);
+    /// never in demo runs (their fake CLIs need none).
+    pub(super) fn cli_config_dir(&self, kind: CliKind) -> Option<PathBuf> {
+        if self.demo.is_some() || self.screenshot_path.is_some() {
+            return None;
+        }
+        self.ai
+            .cli_config_dirs
+            .get(kind.id())
+            .map(|d| d.trim())
+            .filter(|d| !d.is_empty())
+            .map(dbreak_config::env::expand_home)
+    }
+
+    /// The `--model` picked for `kind`; `None` = the CLI's default.
+    pub(super) fn cli_model(&self, kind: CliKind) -> Option<String> {
+        self.ai
+            .cli_models
+            .get(kind.id())
+            .map(|m| m.trim().to_owned())
+            .filter(|m| !m.is_empty())
+    }
+
+    /// "Claude Code · opus" / "Claude Code · subscription" for the header.
+    pub(super) fn cli_label(&self) -> String {
+        match self.cli_model(self.ai.cli) {
+            Some(m) => format!("{} · {m}", self.ai.cli.label()),
+            None => format!("{} · subscription", self.ai.cli.label()),
+        }
+    }
+
     /// Whether a question goes to an agent CLI. Demo and screenshot runs
     /// only ever use the `assistant-cli` replay.
     pub(super) fn ai_cli_run(&self) -> bool {
@@ -113,6 +144,8 @@ impl DBreakApp {
         let mut c = AgentCli::new(kind, program);
         c.max_turns = self.ai.max_rounds.clamp(1, 20);
         c.timeout = std::time::Duration::from_secs(self.ai.cli_timeout_s.clamp(30, 3600));
+        c.model = self.cli_model(kind);
+        c.config_dir = self.cli_config_dir(kind);
         if self.persist {
             // Review #54: run folders under the owner-only config root.
             c.scratch = Some(
@@ -166,11 +199,12 @@ impl DBreakApp {
             return;
         }
         let program = self.cli_program(kind);
+        let config = self.cli_config_dir(kind);
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.ctx.clone();
         crate::logging::spawn("agent-cli-status", move || {
             let st = match program {
-                Some(p) => detect::check_program(kind, p),
+                Some(p) => detect::check_program(kind, p, config.as_deref()),
                 None => detect::Status {
                     program: None,
                     version: None,
@@ -194,7 +228,7 @@ impl DBreakApp {
     }
 
     /// Open a Terminal tab with the login command typed in, not run.
-    fn cli_login_terminal(&mut self, kind: CliKind) {
+    pub(super) fn cli_login_terminal(&mut self, kind: CliKind) {
         let cmd = match self
             .ai
             .cli_programs
@@ -210,6 +244,16 @@ impl DBreakApp {
                 format!("'{}'{rest}", p.replace('\'', "'\\''"))
             }
             None => kind.login_command().to_owned(),
+        };
+        // The same config folder the Assistant's runs use, so the login
+        // lands where DBreak looks for it.
+        let cmd = match self.cli_config_dir(kind) {
+            Some(d) => format!(
+                "{}='{}' {cmd}",
+                kind.config_env(),
+                d.to_string_lossy().replace('\'', "'\\''")
+            ),
+            None => cmd,
         };
         let before = self.term.tabs.len();
         self.spawn_term(termview::TermSpec {
@@ -336,6 +380,72 @@ impl DBreakApp {
         if changed {
             self.assistant.cli.status.remove(&kind);
         }
+        ui.add_space(S1);
+        ui.label(dim("Model (empty = the CLI's default)"));
+        {
+            let hints = kind.model_hints();
+            let model = self.ai.cli_models.entry(kind.id().to_owned()).or_default();
+            let at = hints.iter().position(|m| *m == model.trim());
+            let width = ui.available_width();
+            w::combo_text(
+                ui,
+                ("cli_model", kind.id()),
+                model,
+                hints,
+                at,
+                width,
+                "the CLI's default",
+            );
+        }
+        if self
+            .ai
+            .cli_models
+            .get(kind.id())
+            .is_some_and(|m| m.trim().is_empty())
+        {
+            self.ai.cli_models.remove(kind.id());
+        }
+        ui.add_space(S1);
+        ui.label(dim(&format!(
+            "Config folder ({}; empty = DBreak's environment)",
+            kind.config_env()
+        )));
+        let dir = self
+            .ai
+            .cli_config_dirs
+            .entry(kind.id().to_owned())
+            .or_default();
+        let dir_changed = ui
+            .add(
+                egui::TextEdit::singleline(dir)
+                    .hint_text(w::hint(match std::env::var_os(kind.config_env()) {
+                        Some(_) if self.demo.is_none() && self.screenshot_path.is_none() => {
+                            "the one DBreak was started with"
+                        }
+                        _ => "the CLI's default folder",
+                    }))
+                    .desired_width(f32::INFINITY),
+            )
+            .lost_focus();
+        if self
+            .ai
+            .cli_config_dirs
+            .get(kind.id())
+            .is_some_and(|d| d.trim().is_empty())
+        {
+            self.ai.cli_config_dirs.remove(kind.id());
+        }
+        if dir_changed {
+            self.assistant.cli.status.remove(&kind);
+        }
+        ui.label(small(&format!(
+            "Where {} keeps its login. Set it when you log in from a terminal that sets {} \
+             (another app's profile), so DBreak uses that same login. DBreak only passes the \
+             folder name; it never reads what is inside.",
+            kind.label(),
+            kind.config_env()
+        )));
+        ui.add_space(S1);
         ui.horizontal(|ui| {
             ui.label(dim("Timeout per question"));
             ui.add(
@@ -431,6 +541,25 @@ impl DBreakApp {
                         c.open = c.name == "run_query";
                     }
                 }
+                self.demo_state = DemoStep::Ready;
+            }
+            // The header's provider / model menu, a CLI model picked.
+            ("assistant-models", DemoStep::Start) if !self.tables().is_empty() => {
+                self.ai.provider = ProviderKind::AgentCli;
+                self.ai.cli = CliKind::ClaudeCode;
+                self.ai
+                    .cli_models
+                    .insert(CliKind::ClaudeCode.id().to_owned(), "opus".into());
+                self.show_assistant = true;
+                self.tool_collapse = Some(Some(true));
+                self.demo_state = DemoStep::Step(1);
+            }
+            ("assistant-models", DemoStep::Step(n)) if n < 20 => {
+                egui::Popup::open_id(&self.ctx, assistant::model_menu_id());
+                self.demo_state = DemoStep::Step(n + 1);
+            }
+            ("assistant-models", DemoStep::Step(_)) => {
+                egui::Popup::open_id(&self.ctx, assistant::model_menu_id());
                 self.demo_state = DemoStep::Ready;
             }
             ("settings-ai-cli", DemoStep::Start) => {

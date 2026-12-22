@@ -143,7 +143,12 @@ pub fn parse_claude_auth(json: &str) -> Login {
 
 /// Run `program args…` briefly in a scratch folder with the minimal
 /// environment; stdout (capped) and the exit status.
-fn quick(program: &Path, args: &[&str], secs: u64) -> AiResult<(bool, String)> {
+fn quick(
+    program: &Path,
+    args: &[&str],
+    secs: u64,
+    env: &[(String, String)],
+) -> AiResult<(bool, String)> {
     let cwd = std::env::temp_dir();
     let extra: Vec<PathBuf> = program
         .parent()
@@ -153,7 +158,7 @@ fn quick(program: &Path, args: &[&str], secs: u64) -> AiResult<(bool, String)> {
     let s = Spawn {
         program: program.to_path_buf(),
         args: args.iter().map(|a| (*a).to_owned()).collect(),
-        env: process::child_env(std::env::vars_os(), &extra, &[]),
+        env: process::child_env(std::env::vars_os(), &extra, env),
         cwd,
         stdin: None,
     };
@@ -200,21 +205,23 @@ pub fn check(kind: CliKind, over: Option<&str>) -> Status {
             login: Login::Unknown("not installed".into()),
         };
     };
-    check_program(kind, program)
+    check_program(kind, program, None)
 }
 
 /// [`check`] for a known program path.
-pub fn check_program(kind: CliKind, program: PathBuf) -> Status {
-    let version = quick(&program, &["--version"], 10)
+/// `config_dir` = Settings → AI's config folder for `kind`, when set.
+pub fn check_program(kind: CliKind, program: PathBuf, config_dir: Option<&Path>) -> Status {
+    let env = super::config_env_pair(kind, config_dir);
+    let version = quick(&program, &["--version"], 10, &env)
         .ok()
         .and_then(|(_, out)| parse_version(&out));
     let login = match kind.spec().login {
-        LoginCheck::ClaudeJson(args) => match quick(&program, args, 15) {
+        LoginCheck::ClaudeJson(args) => match quick(&program, args, 15, &env) {
             // `claude auth status` exits 1 when logged out; the JSON says so.
             Ok((_, out)) => parse_claude_auth(&out),
             Err(e) => Login::Unknown(e.to_string()),
         },
-        LoginCheck::ExitStatus(args) => match quick(&program, args, 15) {
+        LoginCheck::ExitStatus(args) => match quick(&program, args, 15, &env) {
             Ok((true, _)) => Login::LoggedIn(None),
             Ok((false, _)) => Login::NotLoggedIn,
             Err(e) => Login::Unknown(e.to_string()),

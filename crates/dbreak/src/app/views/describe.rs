@@ -123,7 +123,7 @@ impl DBreakApp {
                 );
                 ui.add_space(S2);
                 ui.label(RichText::new("Table").strong());
-                ui.add(
+                let first = ui.add(
                     egui::TextEdit::multiline(&mut w.description)
                         .hint_text(w::hint(
                             w.table_comment
@@ -133,6 +133,7 @@ impl DBreakApp {
                         .desired_rows(2)
                         .desired_width(f32::INFINITY),
                 );
+                crate::ui::dialog::autofocus(ui, &first);
                 ui.add_space(S2);
                 ui.label(RichText::new("Columns").strong());
                 egui::ScrollArea::vertical()

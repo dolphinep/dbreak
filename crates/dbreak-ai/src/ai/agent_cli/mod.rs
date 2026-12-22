@@ -101,6 +101,14 @@ impl CliKind {
     }
 
     /// Needs an explicit opt-in in Settings → AI.
+    pub fn config_env(self) -> &'static str {
+        self.spec().config_env
+    }
+
+    pub fn model_hints(self) -> &'static [&'static str] {
+        self.spec().model_hints
+    }
+
     pub fn off_by_default(self) -> bool {
         self.spec().off_by_default
     }
@@ -145,6 +153,13 @@ pub struct CliSpec {
     /// Needs an explicit opt-in in Settings → AI.
     pub off_by_default: bool,
     pub login: LoginCheck,
+    /// The variable naming the CLI's own config folder (where its login
+    /// lives). Settings → AI can set it per CLI, so DBreak uses the same
+    /// login as a terminal that sets it; DBreak never looks inside.
+    pub config_env: &'static str,
+    /// `--model` values offered in the pickers (any other can be typed;
+    /// empty = the CLI's own default).
+    pub model_hints: &'static [&'static str],
     pub mcp: McpShape,
     /// Extra keys of DBreak's server entry in the MCP config, after the
     /// shape's own (`url` / `headers`).
@@ -167,6 +182,8 @@ pub static SPECS: [CliSpec; 4] = [
         policy_url: "code.claude.com/docs/en/legal-and-compliance",
         off_by_default: false,
         login: LoginCheck::ClaudeJson(&["auth", "status", "--json"]),
+        config_env: "CLAUDE_CONFIG_DIR",
+        model_hints: &["sonnet", "opus", "haiku", "fable"],
         mcp: McpShape::TypeHttp,
         mcp_extra: Vec::new,
         plan: claude_code::plan,
@@ -182,6 +199,8 @@ pub static SPECS: [CliSpec; 4] = [
         policy_url: "developers.openai.com/codex/auth",
         off_by_default: false,
         login: LoginCheck::ExitStatus(&["login", "status"]),
+        config_env: "CODEX_HOME",
+        model_hints: &[],
         mcp: McpShape::Flags,
         mcp_extra: Vec::new,
         plan: codex::plan,
@@ -198,6 +217,8 @@ pub static SPECS: [CliSpec; 4] = [
         policy_url: "github.blog: Copilot SDK generally available (2026-06-02)",
         off_by_default: false,
         login: LoginCheck::None,
+        config_env: "COPILOT_HOME",
+        model_hints: &[],
         mcp: McpShape::TypeHttp,
         mcp_extra: || vec![("tools", serde_json::json!(["*"]))],
         plan: copilot::plan,
@@ -215,6 +236,8 @@ pub static SPECS: [CliSpec; 4] = [
         // Using a consumer Google login from another app is a grey area.
         off_by_default: true,
         login: LoginCheck::None,
+        config_env: "GEMINI_CLI_HOME",
+        model_hints: &[],
         mcp: McpShape::HttpUrl,
         mcp_extra: || {
             vec![
@@ -325,6 +348,29 @@ pub struct PlanIn<'a> {
     pub mcp: Option<&'a McpEndpoint>,
     pub max_turns: usize,
     pub dir: &'a Path,
+    /// `--model`; `None` = the CLI's own default.
+    pub model: Option<&'a str>,
+}
+
+/// `--model <m>` when a model is picked (every supported CLI spells it so).
+pub fn model_args(model: Option<&str>) -> Vec<String> {
+    match model.map(str::trim).filter(|m| !m.is_empty()) {
+        Some(m) => vec!["--model".into(), m.to_owned()],
+        None => Vec::new(),
+    }
+}
+
+/// The child's config-folder variable for `kind` when one is set (the
+/// folder name only: DBreak never reads what is in it). Pure.
+pub fn config_env_pair(kind: CliKind, dir: Option<&Path>) -> Vec<(String, String)> {
+    dir.filter(|d| !d.as_os_str().is_empty())
+        .map(|d| {
+            vec![(
+                kind.config_env().to_owned(),
+                d.to_string_lossy().into_owned(),
+            )]
+        })
+        .unwrap_or_default()
 }
 
 /// The tools a CLI is told about (and the only ones DBreak serves it).
@@ -487,6 +533,10 @@ pub fn looks_like_auth_error(text: &str) -> bool {
         "token has expired",
         "token expired",
         "codex login",
+        "failed to authenticate",
+        "oauth session expired",
+        "could not be refreshed",
+        "session expired",
     ]
     .iter()
     .any(|w| low.contains(w))
@@ -508,6 +558,11 @@ pub struct AgentCli {
     /// Where run folders go (default: [`default_scratch`]; the app passes
     /// an owner-only folder under its config root).
     pub scratch: Option<PathBuf>,
+    /// `--model`; `None` = the CLI's default.
+    pub model: Option<String>,
+    /// The CLI's config folder ([`CliSpec::config_env`]); `None` = what
+    /// DBreak's own environment says (usually the CLI's default).
+    pub config_dir: Option<PathBuf>,
 }
 
 /// A per-user base for run folders when none is given (review #54): never
@@ -579,6 +634,8 @@ impl AgentCli {
             records: Mutex::new(None),
             keep_alive: Mutex::new(None),
             scratch: None,
+            model: None,
+            config_dir: None,
         }
     }
 
@@ -645,6 +702,7 @@ impl AgentCli {
             mcp: self.mcp.as_ref(),
             max_turns: self.max_turns,
             dir: &dir.0,
+            model: self.model.as_deref(),
         });
         for (rel, body) in &plan.files {
             write_private(&dir.0.join(rel), body)?;
@@ -658,7 +716,11 @@ impl AgentCli {
         let spawn = process::Spawn {
             program: self.program.clone(),
             args: plan.args.clone(),
-            env: process::child_env(std::env::vars_os(), &extra, &plan.env),
+            env: process::child_env(std::env::vars_os(), &extra, &{
+                let mut e = config_env_pair(self.kind, self.config_dir.as_deref());
+                e.extend(plan.env.iter().cloned());
+                e
+            }),
             cwd: dir.0.join(&plan.cwd),
             stdin: plan.stdin.clone(),
         };
@@ -700,10 +762,25 @@ impl AgentCli {
                 let auth = err.as_deref().is_some_and(looks_like_auth_error)
                     || (!success && looks_like_auth_error(&String::from_utf8_lossy(&stderr)));
                 if auth {
+                    let folder = match &self.config_dir {
+                        Some(_) => format!(
+                            "the config folder set in Settings → AI ({})",
+                            self.kind.config_env()
+                        ),
+                        None if std::env::var_os(self.kind.config_env()).is_some() => {
+                            format!("the {} DBreak was started with", self.kind.config_env())
+                        }
+                        None => {
+                            format!("its default config folder (no {})", self.kind.config_env())
+                        }
+                    };
                     return Err(format!(
-                        "{label} is not logged in (or its login expired): Settings → AI → Log in in \
-                         Terminal, or run `{}` in a terminal. DBreak never sees that login.",
-                        self.kind.login_command()
+                        "{label} is not logged in (or its login expired) for {folder}: Settings → AI \
+                         → Log in in Terminal types `{}` with the same folder. A login made in a \
+                         terminal that sets {} goes to another folder: put that folder in Settings \
+                         → AI → Config folder. DBreak never sees that login.",
+                        self.kind.login_command(),
+                        self.kind.config_env()
                     ).into());
                 }
                 if let Some(e) = err {

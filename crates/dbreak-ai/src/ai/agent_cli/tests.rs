@@ -237,6 +237,7 @@ fn plans_point_every_cli_at_the_per_run_server_only() {
             mcp: Some(&m),
             max_turns: 5,
             dir,
+            model: None,
         });
         let all = format!("{:?} {:?} {:?}", p.args, p.files, p.env);
         assert!(all.contains("127.0.0.1:41234"), "{kind:?}: {all}");
@@ -325,6 +326,7 @@ fn plans_point_every_cli_at_the_per_run_server_only() {
             mcp: None,
             max_turns: 5,
             dir,
+            model: None,
         });
         let all = format!("{:?} {:?} {:?}", p.args, p.files, p.env);
         assert!(!all.contains("127.0.0.1"), "{kind:?}");
@@ -606,4 +608,55 @@ fn run_folders_default_to_a_per_user_base() {
         "{}",
         base.display()
     );
+}
+
+#[test]
+fn a_picked_model_reaches_every_cli_as_model_flag() {
+    let dir = Path::new("/tmp/run");
+    for kind in CliKind::ALL {
+        let cli = AgentCli::new(kind, PathBuf::from("x"));
+        let plan = |model| {
+            cli.plan(&PlanIn {
+                prompt: "Q",
+                mcp: None,
+                max_turns: 5,
+                dir,
+                model,
+            })
+        };
+        let p = plan(Some(" opus "));
+        let at = p.args.iter().position(|a| a == "--model");
+        assert_eq!(
+            at.and_then(|i| p.args.get(i + 1)).map(String::as_str),
+            Some("opus"),
+            "{kind:?}: {:?}",
+            p.args
+        );
+        if kind == CliKind::Codex {
+            // Codex reads the prompt from stdin: "-" stays the last word.
+            assert_eq!(p.args.last().map(String::as_str), Some("-"));
+        }
+        assert!(!plan(None).args.iter().any(|a| a == "--model"));
+        assert!(!plan(Some("  ")).args.iter().any(|a| a == "--model"));
+    }
+}
+
+#[test]
+fn config_folder_goes_in_the_clis_own_variable_only_when_set() {
+    let d = Path::new("/some/profile");
+    assert_eq!(
+        config_env_pair(CliKind::ClaudeCode, Some(d)),
+        vec![("CLAUDE_CONFIG_DIR".to_owned(), "/some/profile".to_owned())]
+    );
+    assert_eq!(config_env_pair(CliKind::Codex, Some(d))[0].0, "CODEX_HOME");
+    assert!(config_env_pair(CliKind::ClaudeCode, None).is_empty());
+    assert!(config_env_pair(CliKind::ClaudeCode, Some(Path::new(""))).is_empty());
+}
+
+#[test]
+fn an_expired_oauth_login_counts_as_an_auth_error() {
+    assert!(looks_like_auth_error(
+        "Failed to authenticate: OAuth session expired and could not be refreshed"
+    ));
+    assert!(!looks_like_auth_error("relation \"orders\" does not exist"));
 }

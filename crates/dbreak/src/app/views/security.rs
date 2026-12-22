@@ -415,6 +415,7 @@ impl DBreakApp {
                                     .hint_text(w::hint(c.app.file_name()))
                                     .desired_width(ui.available_width() - 170.0),
                             );
+                            crate::ui::dialog::autofocus(ui, &r);
                             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                                 load = true;
                             }

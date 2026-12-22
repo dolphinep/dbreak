@@ -39,8 +39,11 @@ pub const DEFAULT_CLAUDE_MODEL: &str = "claude-sonnet-5-5";
 /// default first); any other model id can still be typed.
 pub const CLAUDE_MODELS: &[&str] = &[
     DEFAULT_CLAUDE_MODEL,
+    "claude-sonnet-5-6",
+    "claude-opus-5-6",
     "claude-opus-5-5",
     "claude-opus-5",
+    "claude-haiku-5-5",
     "claude-fable-5-2",
     "claude-fable-5-1",
 ];
@@ -99,6 +102,12 @@ pub struct AiSettings {
     pub cli_gemini: bool,
     /// X10: seconds one question may take.
     pub cli_timeout_s: u64,
+    /// `--model` per CLI id; missing = the CLI's own default.
+    pub cli_models: std::collections::BTreeMap<String, String>,
+    /// The CLI's config folder per CLI id (`CLAUDE_CONFIG_DIR`, …), for a
+    /// login made in a terminal that sets it; missing = DBreak's own
+    /// environment. A folder name only: DBreak never reads inside it.
+    pub cli_config_dirs: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for AiSettings {
@@ -120,6 +129,8 @@ impl Default for AiSettings {
             cli_programs: Default::default(),
             cli_gemini: false,
             cli_timeout_s: agent_cli::DEFAULT_TIMEOUT_S,
+            cli_models: Default::default(),
+            cli_config_dirs: Default::default(),
         }
     }
 }

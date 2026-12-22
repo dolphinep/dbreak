@@ -349,7 +349,9 @@ server's grant) · `DbBackend::with_grants(dir)` (reads the file on each call; a
 one proposal into a memory store). **X17 (P5):** `DataSource::ai_off()` (= `see = hidden`); `ai_off_for(si)` /
 `ai_off_here()` gate every AI send (`ai_send_as`, ⌘I `inline_open` / `inline_ask`, `suggest_indexes`,
 `ask_about_result`, the generator's ask); a new AI entry point must check it before building any prompt.
-**X14 pickers:** theme role `placeholder` (optional key, `theme::derive_placeholder` when missing, same rule in
+**Dialog focus:** `dialog::modal` drops the focus of the widget behind it on the first frame unless the body
+calls `dialog::autofocus(ui, &first_field)` (do that in every dialog with a text field); the × is not focusable.
+Popups with a filter field focus it once (`DbPicker.focus_search`). **X14 pickers:** theme role `placeholder` (optional key, `theme::derive_placeholder` when missing, same rule in
 `gen_presets.py`); **every `hint_text` takes `w::hint("…")`** (italic + placeholder colour; test
 `every_hint_uses_the_placeholder_role`). Finite choices are pure data in `crates/dbreak-erd/src/erd/pickers.rs`
 (`type_menu` / `type_index` per engine, `fk_actions`, `index_methods`); widgets `w::combo_text` (editable combo: pick or
@@ -421,7 +423,10 @@ tapped as a `ToolRecord`; dropped with the provider) · app `views/cli_provider.
 types the command without Enter, `ai_cli_tools`). **Never read `~/.claude*` / `~/.codex` / `~/.copilot` / `~/.gemini` or their
 keychain entries, never set `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` / `OPENAI_API_KEY` / `GH_TOKEN` / `GEMINI_API_KEY`;
 `claude auth status` output has an e-mail: read only `loggedIn` / `authMethod`.** Tests and demos never start a real CLI: fixtures in
-`crates/dbreak-ai/tests/fixtures/` + a fake script. Demos `assistant-cli` (fake `claude` in `$TMPDIR/dbreak-demo-cli/` replays the
+`crates/dbreak-ai/tests/fixtures/` + a fake script. `AiSettings.cli_models` (`--model` per CLI, `CliSpec.model_hints`) / `cli_config_dirs` (`CliSpec.config_env`,
+passed by `config_env_pair` to runs, `detect::check_program` and Log in in Terminal; DBreak never reads inside it). The
+Assistant header's model chip opens `ai_model_menu` (`model_menu_id()`, demo `assistant-models` →
+`x10-assistant-models.png`). Demos `assistant-cli` (fake `claude` in `$TMPDIR/dbreak-demo-cli/` replays the
 fixture, no server → `x10-assistant-cli.png`) and `settings-ai-cli` (→ `x10-settings-ai-cli.png`).
 **X11 responsive leaf toolbars:** every toolbar row inside a dock leaf goes through `dbreak_ui::ui::fit::row(ui, id, sig,
 levels, row_h, Place::Edge|Follow, |ui, side, fit| …)` — the caller maps a level to what it drops (`ResultsBar::at`,

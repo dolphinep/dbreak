@@ -55,6 +55,9 @@ pub fn modal(
         d.insert_temp(seen, now);
         d.insert_temp(fresh_id(), fresh);
     });
+    // The widget that had the keyboard before the dialog opened (the
+    // console editor, a grid cell): see after the body.
+    let focus_before = ctx.memory(|m| m.focused());
     // No fade-in: dialogs appear at full opacity on the first frame.
     let r = egui::Modal::new(modal_id)
         .area(egui::Modal::default_area(modal_id).fade_in(false))
@@ -88,7 +91,11 @@ pub fn modal(
                                 .add(
                                     egui::Button::new(RichText::new(icon::X).size(14.0))
                                         .frame_when_inactive(false)
-                                        .min_size(egui::vec2(26.0, 24.0)),
+                                        .min_size(egui::vec2(26.0, 24.0))
+                                        // Not in the Tab order: Esc cancels, and
+                                        // Tab from the opening focus lands on
+                                        // the first field, not on ×.
+                                        .sense(egui::Sense::CLICK),
                                 )
                                 .on_hover_text("Cancel (Esc)")
                                 .clicked()
@@ -114,6 +121,15 @@ pub fn modal(
                 });
         });
     ctx.data_mut(|d| d.remove_temp::<bool>(fresh_id()));
+    // The keyboard belongs to the dialog: when its body did not focus a
+    // field on the first frame ([`autofocus`]), the widget behind it lets
+    // go, so typing and Tab never reach the editor under the scrim.
+    if fresh
+        && let Some(id) = focus_before
+        && ctx.memory(|m| m.focused()) == Some(id)
+    {
+        ctx.memory_mut(|m| m.surrender_focus(id));
+    }
     let esc = r.is_top_modal
         && !r.any_popup_open
         && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
@@ -191,6 +207,19 @@ fn opened_this_frame(ui: &Ui) -> bool {
     ui.ctx()
         .data(|d| d.get_temp::<bool>(fresh_id()))
         .unwrap_or(false)
+}
+
+/// Give `r` (a dialog's first field) the keyboard on the frame the dialog
+/// opens, so typing and Tab start there.
+pub fn autofocus(ui: &Ui, r: &Response) {
+    if opened_this_frame(ui) {
+        r.request_focus();
+    }
+}
+
+/// Whether the dialog being drawn appeared this frame.
+pub fn is_fresh(ui: &Ui) -> bool {
+    opened_this_frame(ui)
 }
 
 /// ⌘↵ only (dialogs whose body has a multi-line editor).
@@ -349,5 +378,50 @@ mod tests {
         let mut out = ctx.run_ui(enter(), |ui| pressed = confirm_key(ui, false));
         out.textures_delta.clear();
         assert!(pressed);
+    }
+
+    /// One frame with an "editor" behind and, when `open`, a dialog with
+    /// one field (`autofocus` on it when `auto`). Returns (editor, field) ids.
+    fn focus_frame(
+        ctx: &egui::Context,
+        open: bool,
+        auto: bool,
+        editor: &mut String,
+        field: &mut String,
+    ) -> (egui::Id, egui::Id) {
+        let mut ids = (egui::Id::NULL, egui::Id::NULL);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ids.0 = ui.text_edit_singleline(editor).id;
+            if open {
+                modal(ui.ctx(), "f", "", "Values", W_S, false, |ui| {
+                    let r = ui.text_edit_singleline(field);
+                    ids.1 = r.id;
+                    if auto {
+                        autofocus(ui, &r);
+                    }
+                });
+            }
+        });
+        out.textures_delta.clear();
+        ids
+    }
+
+    #[test]
+    fn an_opened_dialog_takes_the_keyboard_from_the_editor_behind_it() {
+        for auto in [true, false] {
+            let ctx = egui::Context::default();
+            let (mut e, mut f) = (String::new(), String::new());
+            let (editor, _) = focus_frame(&ctx, false, auto, &mut e, &mut f);
+            ctx.memory_mut(|m| m.request_focus(editor));
+            focus_frame(&ctx, false, auto, &mut e, &mut f);
+            assert_eq!(ctx.memory(|m| m.focused()), Some(editor));
+            let (_, field) = focus_frame(&ctx, true, auto, &mut e, &mut f);
+            let now = ctx.memory(|m| m.focused());
+            if auto {
+                assert_eq!(now, Some(field), "autofocus puts the first field first");
+            } else {
+                assert_ne!(now, Some(editor), "the editor behind lets go");
+            }
+        }
     }
 }

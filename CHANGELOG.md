@@ -10,6 +10,22 @@ long write-up of each phase with screenshots is in the git history of
 ## [Unreleased]
 
 ### Added
+- Assistant header: the model chip opens a provider / model menu (Claude
+  API models, each agent CLI and its models, Ollama, OpenAI-compatible),
+  so switching no longer needs Settings. Demo `assistant-models` →
+  `x10-assistant-models.png`.
+- Agent CLIs: a Model per CLI (`--model`, Claude Code offers sonnet /
+  opus / haiku / fable) and a Config folder per CLI (`CLAUDE_CONFIG_DIR`,
+  `CODEX_HOME`, …) for a login made in a terminal that sets it; status
+  check, runs and Log in in Terminal all use it. An expired login
+  ("OAuth session expired") is now recognised: the error says which
+  folder DBreak used and shows Log in in Terminal / Settings buttons.
+- Dialogs take the keyboard when they open: the first field is focused
+  (Parameters, source editor, Describe for AI, connection import, export
+  migration, the databases filter), and in any other dialog the editor
+  behind lets go, so Tab and typing stay in the dialog. The dialog's × is
+  out of the Tab order. The Parameters window is now a standard dialog
+  (Enter runs, Esc cancels).
 - X17 (P4) session grants: Settings → MCP → the timer button beside a
   source lets agents do more there for 15, 30 or 60 minutes (propose DML,
   or DML / DDL), past the access mode on purpose: agents still only
@@ -77,6 +93,9 @@ long write-up of each phase with screenshots is in the git history of
   call `(no token)`.
 
 ### Changed
+- Toasts: the icon sits on the first line of a message that wraps.
+- Claude API model list adds claude-sonnet-5-6, claude-opus-5-6 and
+  claude-haiku-5-5.
 - Settings → MCP: the source column shows the engine's short name (`pg`,
   full name on hover) so the X17 (P4) grant controls fit.
 - X17 (P2) defaults (decision D5): staging sources without a privacy

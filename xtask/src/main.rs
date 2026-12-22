@@ -181,6 +181,7 @@ const SHOTS: &[Shot] = &[
         &[("DBREAK_WINDOW", "1440x960")],
     ),
     s("settings-ai-cli", "x10-settings-ai-cli", PG),
+    s("assistant-models", "x10-assistant-models", PG),
     // W1
     s("highlight", "w1-highlight", PG),
     s("confirm", "w1-confirm", PG),

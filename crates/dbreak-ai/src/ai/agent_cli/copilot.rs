@@ -101,6 +101,7 @@ pub fn plan(i: &PlanIn<'_>) -> Plan {
         args.push("--allow-tool".into());
         args.push(SERVER_NAME.into());
     }
+    args.extend(super::model_args(i.model));
     Plan {
         args,
         env: Vec::new(),

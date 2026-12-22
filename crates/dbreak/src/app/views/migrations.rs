@@ -1235,11 +1235,12 @@ impl DBreakApp {
                         }
                         ui.end_row();
                         ui.label("Name");
-                        ui.add(
+                        let r = ui.add(
                             egui::TextEdit::singleline(&mut dlg.name)
                                 .hint_text(w::hint("add_coupons"))
                                 .desired_width(260.0),
                         );
+                        crate::ui::dialog::autofocus(ui, &r);
                         ui.end_row();
                     });
                 ui.add_space(S2);

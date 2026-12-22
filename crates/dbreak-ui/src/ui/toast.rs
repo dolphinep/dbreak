@@ -1,6 +1,6 @@
 //! Toasts: short messages bottom-right that hide by themselves.
 
-use egui::{Align2, CornerRadius, Frame, Margin, RichText, Stroke, vec2};
+use egui::{Align2, CornerRadius, Frame, Margin, Stroke, vec2};
 
 use super::tokens::{RADIUS, S2, S3, STATUS_BAR_H, pal_ctx};
 use super::widgets::{icon, icon_button};
@@ -86,8 +86,19 @@ impl Toasts {
                         .inner_margin(Margin::symmetric(S3 as i8, S2 as i8))
                         .show(ui, |ui| {
                             ui.set_width(340.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(glyph).size(17.0).color(color));
+                            // Top-aligned row: the icon sits on the first text line, not on
+                            // the middle of a message that wraps to several lines.
+                            ui.horizontal_top(|ui| {
+                                let line_h = ui.text_style_height(&egui::TextStyle::Body);
+                                let (rect, _) = ui
+                                    .allocate_exact_size(vec2(20.0, line_h), egui::Sense::hover());
+                                ui.painter().text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    glyph,
+                                    egui::FontId::proportional(17.0),
+                                    color,
+                                );
                                 let short: String =
                                     t.text.lines().take(4).collect::<Vec<_>>().join("\n");
                                 ui.allocate_ui_with_layout(

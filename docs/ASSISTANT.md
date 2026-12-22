@@ -18,7 +18,12 @@ it on puts the cursor in its input. Inline edit stays on ⌘I in the console.
 
 ## Providers
 
-Settings → AI → Provider.
+Settings → AI → Provider. To switch quickly, click the model chip in the
+Assistant's header (`Claude Code · opus`, `claude-sonnet-5-5`, …): it lists
+the Claude API models, each enabled agent CLI with its models, the Ollama
+models DBreak has seen and the OpenAI-compatible model, and links to
+Settings → AI for the rest. A narrow panel hides the chip; the sparkle
+icon opens the same menu.
 
 | Provider | Endpoint | Key | Tools |
 |---|---|---|---|
@@ -48,6 +53,22 @@ Settings → AI → second row, "Your subscription, through its official CLI".
 DBreak starts the agent CLI you installed and logged in to, as a
 subprocess, and asks it one question at a time. The answer streams into
 the chat like any other provider; tool calls show as the usual cards.
+
+**Model.** Settings → AI → Model (or the header menu) passes
+`--model <name>` to the CLI; empty = the CLI's own default. Claude Code
+offers `sonnet`, `opus`, `haiku`, `fable`; any name the CLI accepts can be
+typed.
+
+**Config folder and expired logins.** A CLI keeps its login in its config
+folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`,
+`GEMINI_CLI_HOME`). DBreak started from the Dock does not have a variable
+your terminal sets, so a login made in a terminal (or in another app's
+profile) that sets one is not the login DBreak's runs see, and logging in
+again there does not fix "OAuth session expired". Either log in with
+Settings → AI → Log in in Terminal (or the button under the error, which
+types the command with the same folder), or put that folder in Settings →
+AI → Config folder. DBreak passes the folder name only and never reads
+inside it.
 
 **What DBreak never touches.** It never reads, stores or forwards the
 CLI's login: it does not open `~/.claude*`, `~/.codex`, `~/.copilot` or
