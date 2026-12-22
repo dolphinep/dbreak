@@ -671,6 +671,7 @@ mod tests {
                 privacy: crate::workspace::AiPrivacy::SchemaOnly,
                 see: crate::workspace::AgentSee::Listed,
                 act: crate::workspace::AgentAct::ProposeDdl,
+                granted: None,
                 shown: None,
             }]
         }

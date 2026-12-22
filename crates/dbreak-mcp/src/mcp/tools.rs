@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::driver::{Dialect, Page, TableInfo};
 use crate::workspace::{AgentAct, AgentSee, AiPrivacy};
+use dbreak_config::mcp_grants::McpGrant;
 
 pub const DEFAULT_LIMIT: usize = 100;
 pub const MAX_LIMIT: usize = 1000;
@@ -48,13 +49,29 @@ pub struct SourceInfo {
     /// X17 (P2): the agent setting, before the access mode caps it
     /// ([`SourceInfo::agent_act`]).
     pub act: AgentAct,
+    /// X17 (P4): a live session grant (`<ws>/mcp-grants.toml`), with its act
+    /// already capped by the client's limit ([`super::scope::ScopedDb`]).
+    pub granted: Option<McpGrant>,
 }
 
 impl SourceInfo {
-    /// X17 (P2): what an agent may do: the lower of the agent setting and
-    /// the access mode.
-    pub fn agent_act(&self) -> AgentAct {
+    /// X17 (P2): what an agent may do without a grant: the lower of the
+    /// agent setting and the access mode.
+    pub fn base_act(&self) -> AgentAct {
         self.act.min(AgentAct::of_access(self.mode))
+    }
+
+    /// X17 (P4): what an agent may do now: the base, raised by a live
+    /// session grant. A grant goes past the access mode on purpose: agents
+    /// only propose, and Apply checks the access mode again.
+    pub fn agent_act(&self) -> AgentAct {
+        let base = self.base_act();
+        self.granted.as_ref().map_or(base, |g| base.max(g.act))
+    }
+
+    /// X17 (P4): the grant, when it is what lets the agent do more now.
+    pub fn grant_in_use(&self) -> Option<&McpGrant> {
+        self.granted.as_ref().filter(|g| g.act > self.base_act())
     }
 }
 
@@ -794,9 +811,15 @@ pub fn call_by(
                 e.rows = rows;
                 e.withheld = o.withheld;
                 if name == "propose_change" {
-                    e.proposal = serde_json::from_str::<Value>(&o.text)
-                        .ok()
+                    let v = serde_json::from_str::<Value>(&o.text).ok();
+                    e.proposal = v
+                        .as_ref()
                         .and_then(|v| v["proposal_id"].as_str().map(str::to_owned));
+                    // X17 (P4): a note, not a refusal (the outcome stays ok).
+                    e.reason = v
+                        .as_ref()
+                        .and_then(|v| v["session_grant_until"].as_str())
+                        .map(|u| format!("session grant until {u}"));
                 }
             }
             Err(err) => e = e.with_reason(&err.to_string()),
@@ -863,6 +886,10 @@ fn source_json(s: &SourceInfo) -> Value {
     });
     if let Some(p) = &s.parent {
         v["parent"] = json!(p);
+    }
+    // X17 (P4): `agent_may` is raised for a while; say until when.
+    if let Some(g) = s.grant_in_use() {
+        v["agent_may_until"] = json!(g.until_label());
     }
     v
 }
@@ -1097,16 +1124,30 @@ fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<T
                 p.count(super::proposals::StmtKind::Ddl),
                 p.count(super::proposals::StmtKind::Dml),
             );
+            // X17 (P4): the reply and the audit line say when a session
+            // grant let it through.
+            let grant_until = info.grant_in_use().map(McpGrant::until_label);
+            let granted = grant_until
+                .as_ref()
+                .map(|u| format!(" (session grant until {u})"))
+                .unwrap_or_default();
+            let mut reply = json!({
+                "proposal_id": p.id,
+                "status": "pending",
+                "open_in_app": true,
+                "ddl_statements": ddl,
+                "dml_statements": dml,
+                "note": "Nothing ran. The user reviews it in DBreak (Proposed changes) and applies or discards it.",
+            });
+            if let Some(u) = &grant_until {
+                reply["session_grant_until"] = json!(u);
+            }
             Ok(ToolOut::new(
-                pretty(json!({
-                    "proposal_id": p.id,
-                    "status": "pending",
-                    "open_in_app": true,
-                    "ddl_statements": ddl,
-                    "dml_statements": dml,
-                    "note": "Nothing ran. The user reviews it in DBreak (Proposed changes) and applies or discards it.",
-                })),
-                format!("proposal {}: {ddl} DDL, {dml} DML, pending review", p.id),
+                pretty(reply),
+                format!(
+                    "proposal {}: {ddl} DDL, {dml} DML, pending review{granted}",
+                    p.id
+                ),
             ))
         }
         "get_proposal" => {
@@ -1213,6 +1254,7 @@ mod tests {
                     privacy: AiPrivacy::SchemaAndSamples,
                     see: AgentSee::Listed,
                     act: AgentAct::ProposeDdl,
+                    granted: None,
                     shown: None,
                 },
                 SourceInfo {
@@ -1229,6 +1271,7 @@ mod tests {
                     privacy: AiPrivacy::SchemaAndSamples,
                     see: AgentSee::Listed,
                     act: AgentAct::ProposeDdl,
+                    granted: None,
                     shown: None,
                 },
                 SourceInfo {
@@ -1245,6 +1288,7 @@ mod tests {
                     privacy: AiPrivacy::SchemaOnly,
                     see: AgentSee::Listed,
                     act: AgentAct::ProposeDdl,
+                    granted: None,
                     shown: None,
                 },
                 SourceInfo {
@@ -1261,6 +1305,7 @@ mod tests {
                     privacy: AiPrivacy::Nothing,
                     see: AgentSee::Listed,
                     act: AgentAct::ProposeDdl,
+                    granted: None,
                     shown: None,
                 },
             ]
@@ -1860,6 +1905,7 @@ mod tests {
             privacy: AiPrivacy::SchemaAndSamples,
             see: AgentSee::Listed,
             act: AgentAct::ProposeDdl,
+            granted: None,
             shown: None,
         }
     }

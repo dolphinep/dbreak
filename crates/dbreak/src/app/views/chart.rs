@@ -287,6 +287,10 @@ impl DBreakApp {
     /// "Ask about this result": columns + types, the statement, and sample
     /// rows only when Settings → Assistant allows sharing them.
     pub(super) fn ask_about_result(&mut self, tab: usize) {
+        if let Some(why) = self.ai_off_here() {
+            self.notify(ToastKind::Info, why);
+            return;
+        }
         if self.ai_privacy() == wsp::AiPrivacy::Nothing {
             self.notify(
                 ToastKind::Info,

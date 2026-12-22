@@ -113,7 +113,9 @@ Everything DBreak does today, area by area. The short version is in the
   (schema and samples / schema only / nothing) and what they may do (read,
   propose DML, propose DDL); prod starts at schema only + read. Named HTTP
   clients get their own token, a list of sources and their own limit, and
-  can be revoked one by one.
+  can be revoked one by one. A session grant lets agents propose on one
+  source (prod too) for 15–60 minutes and ends by itself; hiding a source
+  from agents turns the in-app AI off for it as well.
 - **Around it:** a built-in terminal.
 
 ![What the agent can see: per-source rules and Preview as agent on prod](screenshots/x17-mcp-panel.png)

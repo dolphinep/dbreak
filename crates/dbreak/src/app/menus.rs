@@ -340,7 +340,17 @@ impl DBreakApp {
                 Some(key),
             ));
         }
-        if item(ui, icon::SPARKLE, "Describe for AI…") {
+        // X17 (P5): off (with the reason) for a source hidden from agents.
+        let ai_off = self.sources[si].ds.ai_off();
+        let hit = ui
+            .add_enabled(
+                !ai_off,
+                egui::Button::new(format!("{}  Describe for AI…", icon::SPARKLE)),
+            )
+            .on_disabled_hover_text("AI is off for this source: it is hidden from agents")
+            .clicked();
+        if hit {
+            ui.close();
             acts.push(ExplorerAct::Describe(si, s.clone(), n.clone()));
         }
         ui.separator();

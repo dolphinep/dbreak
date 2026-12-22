@@ -226,6 +226,49 @@ follow the table above. `list_sources` entries gain `agent_may` (the
 effective Act). A refusal names the setting that caused it ("agents may
 only read `x` … its agent setting is `read`").
 
+### Session grants (X17)
+
+Settings → MCP → "What the agent can see": the timer button beside a
+source's **Preview as agent** lets agents do more there for 15, 30 or 60
+minutes ("propose DML on prod for 30 min"); the row shows
+`propose DML · until 11:18` and an × that ends it early. When the time
+runs out it ends by itself.
+
+* A grant lifts the source's **Act**, past its access mode too (that is
+  its point on a read-only prod source). Agents still only propose: Apply
+  in DBreak checks the access mode again, so on a read-only source you
+  still Allow writes first, and DDL is still refused on `read-write`.
+* It never unhides a source (`hidden` stays hidden), never changes Data,
+  and never lifts a named client's own limit.
+* It covers every MCP server of the workspace: the app's HTTP server, the
+  Assistant and agent CLIs, and `dbreak --mcp`, which read
+  `<workspace>/mcp-grants.toml` (0600, written whole) again whenever it
+  changes. `until` is wall-clock time, capped at 8 hours from when it was
+  made whatever the file says; a broken file grants nothing.
+* `list_sources` shows `agent_may_until` while a grant raises
+  `agent_may`; a proposal made under a grant says `session_grant_until`.
+* The audit log has a line when a grant is made (`grant`), ended by hand
+  or run out (`grant_end`), and the proposals it let through carry
+  "session grant until …". A grant someone writes into the file by hand
+  gets a `grant` line too ("found in mcp-grants.toml") the first time
+  the app sees it.
+* Known limits: a proposal made under a grant stays in the list after
+  the grant ends (Apply still asks and checks the access mode), and the
+  grant is not stored with it.
+
+### AI off for a source (X17)
+
+`see = "hidden"` also turns AI off for that source inside DBreak: while
+a console is bound to it, the Assistant does not send (the note under the
+input says why), ⌘I does not open, and Suggest indexes, Ask about this
+result and the generator's "ask the Assistant" send nothing, not even
+the console text. Describe for AI is disabled in its explorer menu. Use
+`privacy = "nothing"` instead when the Assistant may still help with the
+SQL text but should get nothing from the database. A reply still running
+when the source turns hidden is stopped. Known limit: the Assistant's chat
+history is one thread, so turns about a source you hide later can still go
+out with a question about another source; clear the chat after hiding.
+
 ## Clients (X17)
 
 Settings → MCP → Clients gives each app its own name, the data sources it

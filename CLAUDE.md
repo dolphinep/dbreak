@@ -339,6 +339,16 @@ opened database of a server source; databases saved through `save_db_filter`); `
 menu and the row's "(N hidden)" hint (`show_hint_id`); `set_show_all` applies the toggle at once. `source_body` filters by
 `shows_table` before the text filter; `server_body` shows hidden databases while `show_all`. MCP ignores all of it (view
 preference, `docs/MCP.md`). Demo `explorer-pick` (→ `x18-explorer-pick[-light].png`, choice in memory, read-only).
+**X17 (P4) session grants:** `dbreak-config` `mcp_grants.rs` (`<ws>/mcp-grants.toml`, 0600 via `mcp_clients::write_private`;
+`until` = Unix seconds, `live` caps at `MAX_SECS` (8 h) and refuses `granted` in the future; a child id inherits its
+server's grant) · `DbBackend::with_grants(dir)` (reads the file on each call; a broken file = no grant) fills
+`SourceInfo.granted`; `agent_act()` = max(`base_act()`, grant) — past the access mode on purpose, Apply re-checks it;
+`ScopedDb` caps the grant by the client's act too. Every backend that serves agents passes it (in-app HTTP, Assistant
+`ro_db`, preview, `dbreak --mcp`). App `views/mcp_grants_ui.rs` (`grant_apply`, `mcp_prune_grants` every 5 s from
+`tick_mcp`, audit tools `grant` / `grant_end`). Demo `mcp-grant` (→ `x17-mcp-grant.png`, grants + audit in a temp folder,
+one proposal into a memory store). **X17 (P5):** `DataSource::ai_off()` (= `see = hidden`); `ai_off_for(si)` /
+`ai_off_here()` gate every AI send (`ai_send_as`, ⌘I `inline_open` / `inline_ask`, `suggest_indexes`,
+`ask_about_result`, the generator's ask); a new AI entry point must check it before building any prompt.
 **X14 pickers:** theme role `placeholder` (optional key, `theme::derive_placeholder` when missing, same rule in
 `gen_presets.py`); **every `hint_text` takes `w::hint("…")`** (italic + placeholder colour; test
 `every_hint_uses_the_placeholder_role`). Finite choices are pure data in `crates/dbreak-erd/src/erd/pickers.rs`

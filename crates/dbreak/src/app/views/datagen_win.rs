@@ -455,6 +455,19 @@ impl DBreakApp {
         if open {
             self.dialogs.gen_win = Some(g);
         }
+        // X17 (P5): the generator's source may have AI off (the active
+        // console's is checked again by ai_send_as).
+        let off = prompt.as_ref().and_then(|_| {
+            self.src_index(&source_id)
+                .and_then(|si| self.ai_off_for(si))
+        });
+        let prompt = match off {
+            Some(why) => {
+                self.notify(ToastKind::Info, why);
+                None
+            }
+            None => prompt,
+        };
         if let Some(p) = prompt {
             self.show_assistant = true;
             self.focus_assistant = true;

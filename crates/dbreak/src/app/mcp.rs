@@ -64,6 +64,9 @@ pub(super) struct McpState {
     pub auth: Option<Arc<mcp::scope::ClientAuth>>,
     /// X17 (P3): the HTTP clients form.
     pub clients: mcp_clients_ui::ClientsUi,
+    /// X17 (P4): the session grants as last read, and when they were last
+    /// pruned.
+    pub grants: mcp_grants_ui::GrantsUi,
 }
 
 /// X15 (A3): how often the app closes idle Assistant / MCP sessions.
@@ -84,6 +87,7 @@ impl McpState {
         });
         Self {
             clients: Default::default(),
+            grants: Default::default(),
             auth,
             settings,
             http: None,
@@ -134,6 +138,7 @@ impl DBreakApp {
     /// Start / stop the HTTP server to match the setting; move MCP log
     /// lines into the Output panel. Every frame.
     pub(super) fn tick_mcp(&mut self) {
+        self.mcp_prune_grants();
         if let Some(a) = &self.mcp.audit {
             a.set_enabled(self.mcp.settings.audit);
         }
@@ -195,6 +200,10 @@ impl DBreakApp {
             mcp::backend::DbBackend::new(sources).with_proposals(self.proposals.clone());
         if let Some(a) = &self.mcp.audit {
             backend = backend.with_audit(a.clone());
+        }
+        // X17 (P4): session grants made in Settings → MCP.
+        if let Some(dir) = self.grants_dir() {
+            backend = backend.with_grants(dir);
         }
         let db: Arc<dyn mcp::tools::Db> = Arc::new(backend);
         self.mcp.db = Some(db.clone());

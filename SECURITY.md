@@ -55,6 +55,10 @@ Do not open a public issue. We aim to answer within a week.
   host, user, database, path or SQL; log lines are added only when you tick
   the box, with source names, hosts, users, databases, files and the home
   folder replaced. Demo and screenshot runs write no log file.
+* **Session grants.** "Allow more" in Settings → MCP raises what agents
+  may do on one source for 15–60 minutes (never past 8 hours), written to
+  `<workspace>/mcp-grants.toml` (0600) and the audit log. Agents still
+  only propose; Apply checks the access mode again.
 * **MCP audit log.** Every MCP tool call is appended to
   `<workspace>/mcp-audit.jsonl` (0600, rotated at 10 MB, 5 files): the
   statement with passwords redacted, the outcome and a row count, never a

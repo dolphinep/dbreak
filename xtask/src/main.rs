@@ -382,6 +382,8 @@ const SHOTS: &[Shot] = &[
     s("mcp-audit", "x17-mcp-audit", PG),
     // X17 (P3): named clients (temp folder, one revoked, a fresh token)
     s("mcp-clients", "x17-mcp-clients", PG),
+    // X17 (P4): a session grant on prod and a proposal made under it
+    s("mcp-grant", "x17-mcp-grant", PG),
     env(s("", "v1-shell-light", PG), AUTORUN_LIGHT),
     env(s("", "x2-catppuccin", PG), AUTORUN_MOCHA),
     env(s("", "x2-dracula", PG), AUTORUN_DRACULA),

@@ -20,6 +20,7 @@ use crate::driver::{
     self as db, ConnectionInfo, DbHandle, Dialect, Page, Request, Response, RunMode, TableInfo,
 };
 use crate::workspace::{self as wsp, DataSource, Group};
+use dbreak_config::mcp_grants::{McpGrant, McpGrants};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -134,12 +135,33 @@ pub struct Source {
 /// by source id, called only when that source connects, never at start.
 pub type PasswordLookup = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
+/// X17 (P4): the grants file of one workspace. Read on every lookup (a
+/// few hundred bytes): no cache can then keep a revoked or lowered grant
+/// alive on a file system with coarse modification times.
+struct Grants {
+    dir: std::path::PathBuf,
+}
+
+impl Grants {
+    fn active(&self, id: &str, server: Option<&str>, now: i64) -> Option<McpGrant> {
+        if !McpGrants::path(&self.dir).exists() {
+            return None;
+        }
+        McpGrants::load(&self.dir)
+            .active_in(id, server, now)
+            .cloned()
+    }
+}
+
 pub struct DbBackend {
     sources: Vec<Source>,
     proposals: Option<std::sync::Arc<super::proposals::ProposalStore>>,
     /// X17 (P1): where every tool call is written.
     audit: Option<std::sync::Arc<super::audit::AuditLog>>,
     password_lookup: Option<PasswordLookup>,
+    /// X17 (P4): the workspace folder whose `mcp-grants.toml` raises what
+    /// agents may do for a while; none = no grants (tests, previews).
+    grants: Option<Grants>,
     sessions: Mutex<Pool<Session>>,
     next_id: Mutex<u64>,
     /// X15 review R15: the open sessions as last listed, returned while a
@@ -154,6 +176,7 @@ impl DbBackend {
             proposals: None,
             audit: None,
             password_lookup: None,
+            grants: None,
             sessions: Mutex::new(Pool::new(MAX_SESSIONS, SESSION_IDLE)),
             next_id: Mutex::new(1),
             listed: Mutex::new(Vec::new()),
@@ -229,6 +252,14 @@ impl DbBackend {
         self
     }
 
+    /// X17 (P4): honour the session grants in `dir`'s `mcp-grants.toml`
+    /// (read on every call, so a grant or its revoke in the app applies to
+    /// the next one).
+    pub fn with_grants(mut self, dir: std::path::PathBuf) -> Self {
+        self.grants = Some(Grants { dir });
+        self
+    }
+
     /// Review S1: where a Save-mode source without a password in memory
     /// gets one, on its first connect (`dbreak --mcp`).
     pub fn with_password_lookup(mut self, lookup: PasswordLookup) -> Self {
@@ -289,6 +320,14 @@ impl DbBackend {
                 .find(|s| s.ds.id == pid)
                 .map(|s| s.ds.name.clone())
         });
+        // X17 (P4): only a database of a server source in this backend
+        // inherits the server's grant.
+        let granted = self.grants.as_ref().and_then(|g| {
+            let server = parent
+                .as_ref()
+                .and_then(|_| wsp::split_child_id(&ds.id).map(|(p, _)| p));
+            g.active(&ds.id, server, dbreak_config::mcp_grants::now())
+        });
         // X15 (C1): only a server source filters its databases.
         let shown = ds
             .databases
@@ -316,6 +355,7 @@ impl DbBackend {
             shown,
             see: ds.agent_see(),
             act: ds.agent_act_setting(),
+            granted,
         }
     }
 
@@ -593,6 +633,91 @@ mod tests {
             },
             password: String::new(),
         }
+    }
+
+    /// X17 (P4): a session grant lifts what agents may do on one source,
+    /// past the access mode, for its time only; it never unhides a source,
+    /// never lifts a client's limit, and the file is read again on change.
+    #[test]
+    fn session_grants_lift_act_for_a_while_only() {
+        use crate::workspace::{AgentAct, AgentSee, Group};
+        use dbreak_config::mcp_clients::McpClients;
+        use dbreak_config::mcp_grants::{McpGrants, now};
+        use serde_json::{Value, json};
+        let dir = std::env::temp_dir().join(format!("dbreak-grant-be-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut prod = sqlite_memory("prod");
+        prod.ds.group = Group::Prod;
+        prod.ds.set_access(crate::workspace::AccessMode::ReadOnly);
+        let mut ghost = sqlite_memory("ghost");
+        ghost.ds.ai.see = Some(AgentSee::Hidden);
+        let backend: Arc<dyn Db> = Arc::new(
+            DbBackend::new(vec![prod, ghost, sqlite_memory("dev")])
+                .with_proposals(Arc::new(super::super::proposals::ProposalStore::memory()))
+                .with_grants(dir.clone()),
+        );
+        let call = |db: &dyn Db, tool: &str, v: Value| {
+            super::super::tools::call_full(db, tool, v.as_object().unwrap())
+                .map(|o| o.text)
+                .map_err(|e| e.to_string())
+        };
+        let propose =
+            json!({ "source": "prod", "reason": "fix", "statements": ["update t set a = 1"] });
+        let prod_may = |db: &dyn Db| -> Value {
+            let list: Value =
+                serde_json::from_str(&call(db, "list_sources", json!({})).unwrap()).unwrap();
+            list.as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["name"] == "prod")
+                .cloned()
+                .unwrap()
+        };
+        // No file: prod is read (read-only access mode, D5 default).
+        assert_eq!(prod_may(backend.as_ref())["agent_may"], "read");
+        assert!(call(backend.as_ref(), "propose_change", propose.clone()).is_err());
+
+        // Grant propose DML for 30 min: past the read-only mode.
+        let mut g = McpGrants::default();
+        g.grant("prod", AgentAct::ProposeDml, 30, now());
+        g.grant("ghost", AgentAct::ProposeDdl, 30, now());
+        g.save(&dir).unwrap();
+        let e = prod_may(backend.as_ref());
+        assert_eq!(e["agent_may"], "propose_dml");
+        assert!(e["agent_may_until"].is_string(), "{e}");
+        let out = call(backend.as_ref(), "propose_change", propose.clone()).unwrap();
+        assert!(out.contains("session_grant_until"), "{out}");
+        // DDL stays out: the grant is DML only.
+        let ddl = json!({ "source": "prod", "reason": "r", "statements": ["drop table t"] });
+        assert!(call(backend.as_ref(), "propose_change", ddl).is_err());
+        // A grant does not unhide a source.
+        let hidden = json!({ "source": "ghost", "sql": "select 1" });
+        assert!(call(backend.as_ref(), "run_query", hidden).is_err());
+
+        // A client limited to read stays at read, grant or not.
+        let mut clients = McpClients::default();
+        clients.add("ro", None, Some(AgentAct::Read)).unwrap();
+        let scoped = super::super::scope::ScopedDb {
+            inner: backend.clone(),
+            client: Arc::new(clients.clients[0].clone()),
+        };
+        assert_eq!(prod_may(&scoped)["agent_may"], "read");
+        assert!(call(&scoped, "propose_change", propose.clone()).is_err());
+
+        // Revoked (the file changes): back to read at once.
+        let mut g = McpGrants::load(&dir);
+        g.revoke("prod", now());
+        g.save(&dir).unwrap();
+        assert_eq!(prod_may(backend.as_ref())["agent_may"], "read");
+        // Run out: an expired entry grants nothing.
+        let mut g = McpGrants::default();
+        let mut old = g.grant("prod", AgentAct::ProposeDml, 30, now() - 3600);
+        old.until = now() - 1;
+        g.grants = vec![old];
+        g.save(&dir).unwrap();
+        assert_eq!(prod_may(backend.as_ref())["agent_may"], "read");
+        assert!(call(backend.as_ref(), "propose_change", propose).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// X17 (P2): See × Data × Act × access through the real tool layer:

@@ -82,6 +82,8 @@ mod keymap_page;
 mod mcp;
 #[path = "views/mcp_clients_ui.rs"]
 mod mcp_clients_ui;
+#[path = "views/mcp_grants_ui.rs"]
+mod mcp_grants_ui;
 #[path = "views/mcp_panel.rs"]
 mod mcp_panel;
 mod menus;

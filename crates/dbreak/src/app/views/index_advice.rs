@@ -169,6 +169,10 @@ impl DBreakApp {
             self.notify(ToastKind::Info, "index advice needs a data source");
             return;
         };
+        if let Some(why) = self.ai_off_for(si) {
+            self.notify(ToastKind::Info, why);
+            return;
+        }
         let src = &self.sources[si];
         if !src.ds.agent_privacy().schema() {
             self.notify(
@@ -221,6 +225,22 @@ impl DBreakApp {
 
     /// Collect the reply; parse + pre-check when it is complete.
     pub(super) fn index_advice_poll(&mut self) {
+        // X17 (P5, review): stop when the source turns AI off meanwhile.
+        let off = self
+            .index_advice
+            .as_ref()
+            .filter(|a| a.job.is_some())
+            .and_then(|a| self.src_index(&a.source_id))
+            .and_then(|si| self.ai_off_for(si));
+        if let Some(why) = off
+            && let Some(adv) = self.index_advice.as_mut()
+        {
+            if let Some(j) = adv.job.take() {
+                j.stop();
+            }
+            adv.result = Some(Err(format!("stopped: {why}")));
+            return;
+        }
         let Some(adv) = self.index_advice.as_mut() else {
             return;
         };

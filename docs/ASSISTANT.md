@@ -248,9 +248,12 @@ the default for the group.
 | `nothing` | — | no | no | refused with a privacy error | — |
 
 X17: a source whose **Agents see** is `hidden` (`docs/MCP.md` → Agent
-permissions) counts as `nothing` for the Assistant too: no schema, no
-rows, no tools. **Agents may** caps the Assistant's `propose_change` like
-any MCP client's.
+permissions) turns AI off for it: while the active console is bound to
+it, nothing is sent at all (no chat turn, no ⌘I, no index advice, no Ask
+about this result; Describe for AI is disabled). `nothing` still lets
+you chat about the SQL text without schema or rows. **Agents may** caps
+the Assistant's `propose_change` like any MCP client's, and a session
+grant (`docs/MCP.md` → Session grants) raises it for a while.
 
 The rule is applied at the tool boundary (`call_full`: `privacy_gate`, then
 `privacy_filter`), so the in-app agent, the stdio MCP server and the HTTP

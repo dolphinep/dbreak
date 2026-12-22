@@ -49,6 +49,7 @@ impl DBreakApp {
                         "mcp-panel",
                         "mcp-audit",
                         "mcp-clients",
+                        "mcp-grant",
                         "erd",
                         "erd-light",
                         "erd-focus",

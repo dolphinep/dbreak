@@ -36,6 +36,11 @@ enum Act {
 impl DBreakApp {
     /// ⌘I: open the prompt on the selection, else the statement at the caret.
     pub(super) fn inline_open(&mut self, _ctx: &egui::Context, sel: Sel) {
+        // X17 (P5): no prompt at all for a source with AI off.
+        if let Some(why) = self.ai_off_here() {
+            self.notify(ToastKind::Info, why);
+            return;
+        }
         let ci = self.active;
         let text = &self.consoles[ci].editor;
         let range = if sel.is_empty() {
@@ -84,6 +89,13 @@ impl DBreakApp {
         };
         let instruction = st.prompt.trim().to_owned();
         if instruction.is_empty() || st.job.is_some() {
+            return;
+        }
+        // X17 (P5): the console may have been bound to such a source since.
+        if let Some(why) = self.ai_off_here() {
+            if let Some(st) = self.inline.as_mut() {
+                st.error = Some(why);
+            }
             return;
         }
         let user = inline::prompt(&instruction, &st.original);

@@ -30,6 +30,10 @@ impl ScopedDb {
         }
         if let Some(cap) = self.client.act {
             i.act = i.act.min(cap);
+            // X17 (P4): a session grant never lifts the client's own limit.
+            if let Some(g) = &mut i.granted {
+                g.act = g.act.min(cap);
+            }
         }
         i
     }

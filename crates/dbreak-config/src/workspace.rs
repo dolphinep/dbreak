@@ -357,7 +357,9 @@ impl AgentSee {
         match self {
             AgentSee::Listed => "in list_sources: agents find it by themselves",
             AgentSee::OnRequest => "not listed; usable when you give the agent its name",
-            AgentSee::Hidden => "agents get \"no data source\", as if it did not exist",
+            AgentSee::Hidden => {
+                "agents get \"no data source\", as if it did not exist; the Assistant, ⌘I and the other AI actions are off for it"
+            }
         }
     }
 
@@ -758,6 +760,14 @@ impl DataSource {
         } else {
             self.ai_privacy()
         }
+    }
+
+    /// X17 (P5): AI is off for this source: hidden from agents, so the
+    /// Assistant, ⌘I, index advice, Ask about this result and the
+    /// generator's AI pick send nothing at all while it is the target (not
+    /// even the console text), and MCP answers as if it did not exist.
+    pub fn ai_off(&self) -> bool {
+        self.agent_see() == AgentSee::Hidden
     }
 
     /// X17 (P2): whether agents see this source (the setting, else the

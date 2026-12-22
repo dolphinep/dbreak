@@ -301,6 +301,23 @@ impl DBreakApp {
             })
     }
 
+    /// X17 (P5): why AI is off for source `si`, if it is.
+    pub(super) fn ai_off_for(&self, si: usize) -> Option<String> {
+        let s = self.sources.get(si)?;
+        s.ds.ai_off().then(|| {
+            format!(
+                "AI is off for {}: it is hidden from agents (source settings → Agents see)",
+                s.ds.name
+            )
+        })
+    }
+
+    /// X17 (P5): why AI is off for the active console, if it is.
+    pub(super) fn ai_off_here(&self) -> Option<String> {
+        self.console_source(self.active)
+            .and_then(|si| self.ai_off_for(si))
+    }
+
     /// X9 (4): the AI privacy of the active console's source.
     pub(super) fn ai_privacy(&self) -> wsp::AiPrivacy {
         self.console_source(self.active)
@@ -442,6 +459,10 @@ impl DBreakApp {
         if let Some(a) = &self.mcp.audit {
             backend = backend.with_audit(a.clone());
         }
+        // X17 (P4): session grants apply to the Assistant as well.
+        if let Some(dir) = self.grants_dir() {
+            backend = backend.with_grants(dir);
+        }
         let db: Arc<dyn crate::mcp::tools::Db> = Arc::new(backend);
         self.assistant
             .ro_dbs
@@ -468,6 +489,11 @@ impl DBreakApp {
     pub(super) fn ai_send_as(&mut self, prompt: String, shown: Option<String>) -> bool {
         let prompt = prompt.trim().to_owned();
         if prompt.is_empty() || self.assistant.job.is_some() {
+            return false;
+        }
+        // X17 (P5): nothing leaves for a source with AI off.
+        if let Some(why) = self.ai_off_here() {
+            self.notify(ToastKind::Info, why);
             return false;
         }
         self.show_assistant = true;
@@ -585,6 +611,18 @@ impl DBreakApp {
         let Some(job) = &self.assistant.job else {
             return;
         };
+        // X17 (P5, review): a reply still running stops when its console's
+        // source turns AI off (hidden from agents) meanwhile: no further
+        // tool round reaches it.
+        if let Some(why) = self.ai_off_here() {
+            job.stop();
+            self.assistant.job = None;
+            if let Some(m) = self.assistant.messages.last_mut() {
+                m.streaming = false;
+                m.error = Some(format!("stopped: {why}"));
+            }
+            return;
+        }
         let mut finished = false;
         let mut tools_off = false;
         let mut tool_log: Vec<String> = Vec::new();
@@ -1116,6 +1154,8 @@ impl DBreakApp {
                     self.assistant.focus_input = false;
                 }
                 let enter = r.has_focus() && crate::keymap::take(ui.ctx(), Cmd::AssistantSend);
+                // X17 (P5): Send is off while the console's source has AI off.
+                let off = self.ai_off_here();
                 ui.horizontal(|ui| {
                     // X11: the note is elided (full text on hover) so it
                     // never runs under the Send / Stop button.
@@ -1124,18 +1164,19 @@ impl DBreakApp {
                     if room > 40.0 {
                         ui.scope(|ui| {
                             ui.set_max_width(room);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(format!(
-                                        "{}  sends schema + console of {}",
-                                        icon::LOCK_SIMPLE,
-                                        self.source_name(self.active)
-                                    ))
+                            let note = match &off {
+                                Some(why) => RichText::new(format!("{}  {why}", icon::PROHIBIT))
                                     .size(FS_SMALL)
-                                    .color(p.text_faint),
-                                )
-                                .truncate(),
-                            );
+                                    .color(p.yolk_text),
+                                None => RichText::new(format!(
+                                    "{}  sends schema + console of {}",
+                                    icon::LOCK_SIMPLE,
+                                    self.source_name(self.active)
+                                ))
+                                .size(FS_SMALL)
+                                .color(p.text_faint),
+                            };
+                            ui.add(egui::Label::new(note).truncate());
                         });
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1146,12 +1187,12 @@ impl DBreakApp {
                             ui.spinner();
                         } else if w::primary_button(
                             ui,
-                            !self.assistant.input.trim().is_empty(),
+                            !self.assistant.input.trim().is_empty() && off.is_none(),
                             icon::PAPER_PLANE_RIGHT,
                             "Send",
                         )
                         .clicked()
-                            || enter
+                            || (enter && off.is_none())
                         {
                             send = Some(std::mem::take(&mut self.assistant.input));
                         }

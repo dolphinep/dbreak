@@ -117,6 +117,8 @@ pub fn run_headless(ws_name: &str, client: Option<&str>) -> McpResult<()> {
         if pref.mcp.audit {
             backend = backend.with_audit(Arc::new(audit::AuditLog::new(&dir)));
         }
+        // X17 (P4): session grants made in the app apply here too.
+        backend = backend.with_grants(dir);
     }
     let mut db: Arc<dyn tools::Db> = Arc::new(backend);
     // X17 (P3): `--client <name>`: that client's sources and Act ceiling.

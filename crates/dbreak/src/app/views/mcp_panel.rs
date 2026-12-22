@@ -142,6 +142,10 @@ impl DBreakApp {
         );
         ui.add_space(S1);
         let mut preview = None;
+        // X17 (P4): live session grants, read before the rows borrow self.
+        let grants = self.mcp_grants();
+        let now = dbreak_config::mcp_grants::now();
+        let mut grant_act = None;
         egui::Grid::new("mcp-see")
             .striped(true)
             .num_columns(6)
@@ -153,7 +157,10 @@ impl DBreakApp {
                 ui.end_row();
                 for s in self.sources.iter().filter(|s| s.parent.is_none()) {
                     let ds = &s.ds;
-                    ui.label(format!("{}  ·  {}", ds.name, ds.kind.label()));
+                    // X17 (P4): the engine as its short badge, so the grant
+                    // controls fit beside Preview.
+                    ui.label(format!("{}  ·  {}", ds.name, ds.kind.short()))
+                        .on_hover_text(ds.kind.label());
                     ui.label(ds.group.label());
                     let see = ds.agent_see();
                     let listed = match (see, &ds.databases, ds.server_level()) {
@@ -177,13 +184,34 @@ impl DBreakApp {
                     };
                     ui.label(RichText::new(privacy.label()).color(data_color));
                     let act = ds.agent_act();
-                    let r = ui.label(act.label());
-                    if act < ds.agent_act_setting() {
-                        r.on_hover_text(format!(
-                            "agent setting {}, capped by the {} access mode",
-                            ds.agent_act_setting().label(),
+                    let granted = grants
+                        .active(&ds.id, now)
+                        .filter(|g| g.act > act && see != wsp::AgentSee::Hidden);
+                    if let Some(g) = granted {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · until {}",
+                                g.act.label().trim_start_matches("read + "),
+                                g.until_label()
+                            ))
+                            .color(p.yolk),
+                        )
+                        .on_hover_text(format!(
+                            "session grant: agents may {} until {}, then {} again (ends by itself). Apply still checks the {} access mode.",
+                            g.act.label(),
+                            g.until_label(),
+                            act.label(),
                             ds.access().label()
                         ));
+                    } else {
+                        let r = ui.label(act.label());
+                        if act < ds.agent_act_setting() {
+                            r.on_hover_text(format!(
+                                "agent setting {}, capped by the {} access mode",
+                                ds.agent_act_setting().label(),
+                                ds.access().label()
+                            ));
+                        }
                     }
                     let busy = self
                         .mcp
@@ -191,17 +219,35 @@ impl DBreakApp {
                         .preview
                         .as_ref()
                         .is_some_and(|pv| pv.source == ds.name && pv.rx.is_some());
-                    if ui
-                        .add_enabled(!busy, egui::Button::new("Preview as agent").small())
-                        .clicked()
-                    {
-                        preview = Some(ds.id.clone());
-                    }
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(!busy, egui::Button::new("Preview as agent").small())
+                            .clicked()
+                        {
+                            preview = Some(ds.id.clone());
+                        }
+                        if granted.is_some() {
+                            if ui
+                                .small_button(icon::X)
+                                .on_hover_text("End the grant: back to what the source settings allow, now")
+                                .clicked()
+                            {
+                                grant_act = Some(mcp_grants_ui::GrantAct::End {
+                                    id: ds.id.clone(),
+                                });
+                            }
+                        } else {
+                            Self::grant_menu(ui, &ds.id, see, act, &mut grant_act);
+                        }
+                    });
                     ui.end_row();
                 }
             });
         if let Some(id) = preview {
             self.mcp_start_preview(&id);
+        }
+        if let Some(a) = grant_act {
+            self.grant_apply(a);
         }
         self.preview_body(ui);
         ui.add_space(S3);
@@ -216,10 +262,14 @@ impl DBreakApp {
         // Memory only, like the server: the keychain is never read here.
         let password = self.secrets.peek(s.secret_id()).unwrap_or_default();
         let name = s.ds.name.clone();
-        let backend = mcp::backend::DbBackend::new(vec![mcp::backend::Source {
+        let mut backend = mcp::backend::DbBackend::new(vec![mcp::backend::Source {
             ds: s.ds.clone(),
             password,
         }]);
+        // X17 (P4): the preview shows a live session grant too.
+        if let Some(dir) = self.grants_dir() {
+            backend = backend.with_grants(dir);
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.ctx.clone();
         let source = name.clone();
@@ -412,7 +462,12 @@ fn audit_row(ui: &mut egui::Ui, p: &Palette, e: &Entry) {
     if let Some(reason) = &e.reason {
         r.on_hover_text(reason);
     }
-    let sql = e.sql.as_deref().unwrap_or("");
+    // X17 (P4): a grant line has no statement; its note goes there.
+    let sql = e
+        .sql
+        .as_deref()
+        .or(e.reason.as_deref().filter(|_| e.outcome == Outcome::Ok))
+        .unwrap_or("");
     let r = ui.label(
         small(dbreak_core::text::clip(
             &dbreak_core::text::one_line(sql),
@@ -554,11 +609,41 @@ impl DBreakApp {
                 let _ = std::fs::remove_dir_all(&dir);
                 let log = Arc::new(mcp::audit::AuditLog::new(&dir));
                 self.mcp.audit = Some(log.clone());
-                let backend = mcp::backend::DbBackend::new(sources).with_audit(log);
+                let mut backend = mcp::backend::DbBackend::new(sources).with_audit(log);
+                let mut calls = demo_calls();
+                // X17 (P4) demo `mcp-grant`: prod may propose DML for 30
+                // minutes (grants file in the temp folder), and an agent
+                // proposes one UPDATE under it (queued in memory, never run).
+                if mode == "mcp-grant" {
+                    self.mcp.grants.demo_dir = Some(dir.clone());
+                    let prod = self.sources.iter().find(|s| s.ds.group == Group::Prod);
+                    if let Some(id) = prod.map(|s| s.ds.id.clone()) {
+                        self.grant_apply(mcp_grants_ui::GrantAct::Grant {
+                            id,
+                            act: wsp::AgentAct::ProposeDml,
+                            minutes: 30,
+                        });
+                    }
+                    backend = backend
+                        .with_grants(dir.clone())
+                        .with_proposals(Arc::new(mcp::proposals::ProposalStore::memory()));
+                    calls.push((
+                        Caller {
+                            via: "stdio",
+                            client: Some("claude-code".into()),
+                        },
+                        "propose_change",
+                        json!({
+                            "source": "breakfast-prod",
+                            "reason": "mark order 42 shipped",
+                            "statements": ["update shop.orders set status = 'shipped' where id = 42"],
+                        }),
+                    ));
+                }
                 let (tx, rx) = std::sync::mpsc::channel();
                 let ctx = self.ctx.clone();
                 crate::logging::spawn("mcp-demo", move || {
-                    for (caller, tool, args) in demo_calls() {
+                    for (caller, tool, args) in calls {
                         let args = args.as_object().cloned().unwrap_or_default();
                         let _ = mcp::tools::call_by(&backend, tool, &args, &caller);
                     }
@@ -584,6 +669,10 @@ impl DBreakApp {
                     self.demo_state = DemoStep::Ready;
                 } else if mode == "mcp-clients" {
                     self.mcp_clients_demo();
+                    self.demo_state = DemoStep::Ready;
+                } else if mode == "mcp-grant" {
+                    // The grant shows in the table and the audit log.
+                    self.toasts.clear();
                     self.demo_state = DemoStep::Ready;
                 } else {
                     let prod = self.sources.iter().find(|s| s.ds.group == Group::Prod);

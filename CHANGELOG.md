@@ -10,6 +10,23 @@ long write-up of each phase with screenshots is in the git history of
 ## [Unreleased]
 
 ### Added
+- X17 (P4) session grants: Settings → MCP → the timer button beside a
+  source lets agents do more there for 15, 30 or 60 minutes (propose DML,
+  or DML / DDL), past the access mode on purpose: agents still only
+  propose and Apply checks the access mode again. The row shows
+  `propose DML · until 11:18` with an × to end it; it ends by itself.
+  Never unhides a source, never lifts a client's limit. Shared by every
+  MCP server of the workspace through `<ws>/mcp-grants.toml` (0600, wall
+  clock, 8 h cap, re-read on change); `list_sources` adds
+  `agent_may_until`, proposals `session_grant_until`; audit lines `grant`
+  / `grant_end` and "session grant until …" on proposals.
+  Demo `mcp-grant` → `x17-mcp-grant.png`.
+- X17 (P5) AI off per source: `Agents see = hidden` now also turns the
+  in-app AI off for that source: the Assistant does not send (the note
+  under the input says why), ⌘I does not open, Suggest indexes, Ask about
+  this result and the generator's AI pick send nothing (not even the
+  console text), Describe for AI is disabled.
+
 - README front door: a short "What it does" list led by the MCP
   permissions story, an animated `docs/screenshots/x17-mcp.gif` (the three
   X17 demo shots, built by `demo/mcp-gif.sh` with ffmpeg), and the full
@@ -60,6 +77,8 @@ long write-up of each phase with screenshots is in the git history of
   call `(no token)`.
 
 ### Changed
+- Settings → MCP: the source column shows the engine's short name (`pg`,
+  full name on hover) so the X17 (P4) grant controls fit.
 - X17 (P2) defaults (decision D5): staging sources without a privacy
   setting are now `schema_only` (rows stay in DBreak), and agents may
   propose DML only on staging and nothing on prod unless you raise it per

@@ -78,26 +78,8 @@ impl McpClients {
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(dir)?;
         let body = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let path = Self::path(dir);
-        let tmp = dir.join(format!(".{FILE}.{}.tmp", std::process::id()));
-        {
-            use std::io::Write as _;
-            let mut o = std::fs::OpenOptions::new();
-            o.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                o.mode(0o600);
-            }
-            let mut f = o.open(&tmp)?;
-            f.write_all(body.as_bytes())?;
-            f.sync_all()?;
-        }
-        std::fs::rename(&tmp, &path).inspect_err(|_| {
-            std::fs::remove_file(&tmp).ok();
-        })
+        write_private(dir, FILE, &body)
     }
 
     /// A live client already has this name (ignoring case).
@@ -141,6 +123,33 @@ impl McpClients {
     pub fn any(&self) -> bool {
         !self.clients.is_empty()
     }
+}
+
+/// Write `body` to `dir/file` whole: a 0600 temp file, synced, then renamed
+/// over the old one (X17: the clients and grants files).
+pub(crate) fn write_private(dir: &Path, file: &str, body: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(file);
+    let tmp = dir.join(format!(".{file}.{}.tmp", std::process::id()));
+    {
+        use std::io::Write as _;
+        // A leftover (or planted) temp file is removed first, and the new one
+        // must be created here: never written through a symlink, always 0600.
+        std::fs::remove_file(&tmp).ok();
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        let mut f = o.open(&tmp)?;
+        f.write_all(body.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, &path).inspect_err(|_| {
+        std::fs::remove_file(&tmp).ok();
+    })
 }
 
 /// `dbk_` + 32 random bytes as hex.
