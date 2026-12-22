@@ -10,6 +10,11 @@ long write-up of each phase with screenshots is in the git history of
 ## [Unreleased]
 
 ### Added
+- README front door: a short "What it does" list led by the MCP
+  permissions story, an animated `docs/screenshots/x17-mcp.gif` (the three
+  X17 demo shots, built by `demo/mcp-gif.sh` with ffmpeg), and the full
+  feature list with every screenshot moved to `docs/FEATURES.md`. Install
+  points at the 0.1.0 release and the landing page.
 - X18 explorer folders and order: drag a saved data source up or down in
   the explorer (a line shows where it lands), into a folder or out of it;
   folders are one level deep, named by you, open / closed like any node
