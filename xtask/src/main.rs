@@ -714,10 +714,11 @@ fn mac_bundle(bin: &Path, out: &Path, stem: &str, version: &str) -> Result<(), S
         INFO_PLIST.replace("@VERSION@", version),
     )
     .map_err(io)?;
-    // Icon: best effort from docs/logo-mark.png (256 px) with sips + iconutil.
+    // Icon: best effort from docs/app-icon.png (1024 px, white tile on Apple's
+    // icon grid; regenerate it from docs/app-icon.svg) with sips + iconutil.
     let iconset = out.join("dbreak.iconset");
     std::fs::create_dir_all(&iconset).map_err(io)?;
-    let logo = root().join("docs/logo-mark.png");
+    let logo = root().join("docs/app-icon.png");
     let mut icon_ok = true;
     for (px, file) in [
         (16, "icon_16x16.png"),
@@ -727,6 +728,9 @@ fn mac_bundle(bin: &Path, out: &Path, stem: &str, version: &str) -> Result<(), S
         (128, "icon_128x128.png"),
         (256, "icon_128x128@2x.png"),
         (256, "icon_256x256.png"),
+        (512, "icon_256x256@2x.png"),
+        (512, "icon_512x512.png"),
+        (1024, "icon_512x512@2x.png"),
     ] {
         icon_ok &= Command::new("sips")
             .args(["-z", &px.to_string(), &px.to_string()])

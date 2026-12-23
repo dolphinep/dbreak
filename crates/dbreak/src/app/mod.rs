@@ -1405,7 +1405,7 @@ fn find_table_tab<'a>(
 }
 
 /// The DBreak mark without its tile (docs/logo-mark.png, 256 px), for the
-/// top bar and the About window; the tiled logo is the window icon.
+/// top bar and the About window; the app icon is docs/app-icon.png.
 fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     let img = image::load_from_memory(include_bytes!("../../../../docs/logo-mark.png")).ok()?;
     let img = img.into_rgba8();

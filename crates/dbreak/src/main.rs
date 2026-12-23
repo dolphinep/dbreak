@@ -18,7 +18,8 @@ use dbreak_ui::{keymap, theme};
 
 mod app;
 
-/// The DBreak mark (docs/logo.png), decoded at start for the window icon.
+/// The app icon (docs/app-icon.png: the mark on a white tile, Apple's icon
+/// grid), decoded at start for the window / Dock icon.
 /// The first window size: 1280×820, or `DBREAK_WINDOW=1180x820` (X6b, for
 /// checking layouts at other widths in screenshot runs).
 fn window_size() -> [f32; 2] {
@@ -32,7 +33,7 @@ fn window_size() -> [f32; 2] {
 }
 
 fn window_icon() -> egui::IconData {
-    let bytes = include_bytes!("../../../docs/logo.png");
+    let bytes = include_bytes!("../../../docs/app-icon.png");
     match image::load_from_memory(bytes) {
         Ok(img) => {
             let img = img.into_rgba8();

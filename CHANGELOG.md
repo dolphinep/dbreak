@@ -19,6 +19,9 @@ long write-up of each phase with screenshots is in the git history of
 - macOS app menu: **DBreak → Check for Updates…**, and **About DBreak**
   now opens DBreak's own About window (version, commit, diagnostics)
   instead of the system panel; menu titles say "DBreak", not "dbreak".
+- New app icon: the pancake mark on a white tile, sized on Apple's icon
+  grid (`docs/app-icon.svg` → `.png`). The Dock, Finder and window icons
+  are now the same picture (Finder used the bare mark before).
 - `cargo xtask install [--to <folder>]` builds and installs `DBreak.app`
   (default `/Applications`); `cargo xtask update-feed --version <v>`
   writes a local GitHub-shaped feed (`DBREAK_UPDATE_FEED=file://…`) to try
