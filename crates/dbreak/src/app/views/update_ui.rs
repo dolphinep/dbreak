@@ -214,11 +214,14 @@ impl DBreakApp {
                             0.0
                         };
                         ui.label(format!("Downloading DBreak {}…", offer.version));
-                        ui.add(egui::ProgressBar::new(frac).text(format!(
-                            "{:.1} / {:.1} MB",
-                            got as f64 / 1e6,
-                            total as f64 / 1e6
-                        )));
+                        let text = if total > 0 {
+                            format!("{:.1} / {:.1} MB", got as f64 / 1e6, total as f64 / 1e6)
+                        } else {
+                            format!("{:.1} MB", got as f64 / 1e6)
+                        };
+                        let bar = egui::ProgressBar::new(frac).text(text);
+                        // Size unknown (the release-page fallback): a moving bar.
+                        ui.add(if total > 0 { bar } else { bar.animate(true) });
                         ui.label(
                             RichText::new(
                                 "Then: checked against the release's SHA256SUMS, copied next to \
@@ -265,15 +268,13 @@ impl DBreakApp {
                 crate::ui::dialog::footer(ui, |ui| match &self.dialogs.update.state {
                     State::Available(o) => {
                         if blocker.is_none() && o.asset.is_some() {
-                            let mb = o.asset.as_ref().map_or(0, |a| a.2) as f64 / 1e6;
-                            if crate::ui::dialog::primary(
-                                ui,
-                                &format!("Download and install ({mb:.0} MB)"),
-                                true,
-                                false,
-                            )
-                            .clicked()
-                            {
+                            let bytes = o.asset.as_ref().map_or(0, |a| a.2);
+                            let label = if bytes > 0 {
+                                format!("Download and install ({:.0} MB)", bytes as f64 / 1e6)
+                            } else {
+                                "Download and install".to_owned()
+                            };
+                            if crate::ui::dialog::primary(ui, &label, true, false).clicked() {
                                 act = Do::Install;
                             }
                         }

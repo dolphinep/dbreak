@@ -352,7 +352,7 @@ one proposal into a memory store). **X17 (P5):** `DataSource::ai_off()` (= `see 
 **Software update (`app/update.rs` + `views/update_ui.rs`):** only when asked (About → Check for updates…, macOS menu
 DBreak → Check for Updates… (`app/mac_menu.rs`: objc2 target on winit's app menu; About DBreak opens our About window; `poll` per frame),
 palette `Action::CheckUpdates`, `dbreak --update` = `update::run_cli`); never at start, never in demo / screenshot runs
-(demo `update` fills an offer → `x16-update.png`). Feed = GitHub `releases/latest` or `DBREAK_UPDATE_FEED` (`file://`
+(demo `update` fills an offer → `x16-update.png`). Feed = GitHub `releases/latest` (on 403 / 429 = the API's hourly limit: `latest_tag` from the `RELEASES_PAGE` redirect → `offer_from_tag`, size 0 = unknown) or `DBREAK_UPDATE_FEED` (`file://`
 allowed for tests); macOS asset must match `SHA256SUMS`, `hdiutil attach` + `ditto` next to the bundle + `swap`
 (two renames, old kept on failure), `relaunch_after_exit`. Local end-to-end: `cargo xtask install --to /tmp/x`, then
 `cargo xtask update-feed --version 0.1.1-local` (`DBREAK_VERSION` → `build.rs` + dist names), then run that app with

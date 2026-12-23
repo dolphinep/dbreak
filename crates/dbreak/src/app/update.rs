@@ -18,8 +18,12 @@ use sha2::{Digest, Sha256};
 
 /// The latest published release (drafts and pre-releases are not listed).
 pub(crate) const FEED: &str = "https://api.github.com/repos/dolphinep/dbreak/releases/latest";
-/// Where people download by hand.
+/// Where people download by hand; also the fallback when the API refuses
+/// (60 unauthenticated calls per hour per IP, shared by everyone behind
+/// one office address): it redirects to `/releases/tag/<tag>`.
 pub(crate) const RELEASES_PAGE: &str = "https://github.com/dolphinep/dbreak/releases/latest";
+/// Release files by tag: `<DOWNLOADS>/<tag>/<asset>` (not rate-limited).
+const DOWNLOADS: &str = "https://github.com/dolphinep/dbreak/releases/download";
 /// The checksum file every release carries (`release.yml`).
 pub(crate) const SUMS: &str = "SHA256SUMS";
 /// Largest download accepted (the universal `.dmg` is ~60 MB).
@@ -159,6 +163,32 @@ pub(crate) fn offer_from(json: &str, current: &Version) -> Result<Option<Offer>,
     }))
 }
 
+/// The fallback offer from a bare tag (no API: no title, notes or size;
+/// the asset URLs follow GitHub's fixed download layout). Pure.
+pub(crate) fn offer_from_tag(tag: &str, current: &Version) -> Result<Option<Offer>, String> {
+    let version = Version::parse(tag)
+        .ok_or_else(|| format!("the latest release has no version tag ({tag})"))?;
+    if !version.newer_than(current) {
+        return Ok(None);
+    }
+    let url = |name: &str| format!("{DOWNLOADS}/{tag}/{name}");
+    Ok(Some(Offer {
+        title: format!("DBreak {version}"),
+        notes: String::new(),
+        page: format!("https://github.com/dolphinep/dbreak/releases/tag/{tag}"),
+        asset: asset_name().map(|n| (n.to_owned(), url(n), 0)),
+        sums_url: Some(url(SUMS)),
+        version,
+    }))
+}
+
+/// `…/releases/tag/v0.1.2` (the redirect of `RELEASES_PAGE`) → `v0.1.2`.
+pub(crate) fn tag_from_location(location: &str) -> Option<String> {
+    let tag = location.split("/releases/tag/").nth(1)?;
+    let tag = tag.split(['?', '#', '/']).next()?;
+    (!tag.is_empty()).then(|| tag.to_owned())
+}
+
 /// The hex digest `SHA256SUMS` gives for `name` (`<hex>  <name>` lines). Pure.
 pub(crate) fn sum_for(sums: &str, name: &str) -> Option<String> {
     sums.lines().find_map(|l| {
@@ -181,20 +211,31 @@ pub(crate) fn current() -> Version {
 /// GET `url` (http(s) or `file://`), at most `max` bytes, reporting
 /// progress; `cancel` stops it.
 fn fetch(url: &str, max: u64, got: &AtomicU64, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    fetch_status(url, max, got, cancel).map_err(|(_, e)| e)
+}
+
+/// `fetch` that also says the HTTP status of a refused request.
+fn fetch_status(
+    url: &str,
+    max: u64,
+    got: &AtomicU64,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, (Option<u16>, String)> {
+    let plain = |e: String| (None, e);
     if let Some(path) = url.strip_prefix("file://") {
-        let b = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        let b = std::fs::read(path).map_err(|e| plain(format!("{path}: {e}")))?;
         got.store(b.len() as u64, Ordering::Relaxed);
         return Ok(b);
     }
     if !url.starts_with("https://") {
-        return Err(format!("refusing a non-https update URL: {url}"));
+        return Err(plain(format!("refusing a non-https update URL: {url}")));
     }
     dbreak_driver::runtime().block_on(async {
         let client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(15))
             .user_agent(concat!("dbreak/", env!("CARGO_PKG_VERSION")))
             .build()
-            .map_err(|e| format!("http client: {e}"))?;
+            .map_err(|e| plain(format!("http client: {e}")))?;
         let mut resp = client
             .get(url)
             .header(
@@ -203,19 +244,27 @@ fn fetch(url: &str, max: u64, got: &AtomicU64, cancel: &AtomicBool) -> Result<Ve
             )
             .send()
             .await
-            .map_err(|e| format!("{url}: {e}"))?;
+            .map_err(|e| plain(format!("{url}: {e}")))?;
         if !resp.status().is_success() {
-            return Err(format!("{url}: HTTP {}", resp.status()));
+            let code = resp.status().as_u16();
+            return Err((Some(code), format!("{url}: HTTP {}", resp.status())));
         }
         let mut out = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|e| format!("{url}: {e}"))? {
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| plain(format!("{url}: {e}")))?
+        {
             if cancel.load(Ordering::Relaxed) {
-                return Err("stopped".into());
+                return Err(plain("stopped".into()));
             }
             out.extend_from_slice(&chunk);
             got.store(out.len() as u64, Ordering::Relaxed);
             if out.len() as u64 > max {
-                return Err(format!("{url}: larger than {} MB", max / 1024 / 1024));
+                return Err(plain(format!(
+                    "{url}: larger than {} MB",
+                    max / 1024 / 1024
+                )));
             }
         }
         Ok(out)
@@ -224,13 +273,44 @@ fn fetch(url: &str, max: u64, got: &AtomicU64, cancel: &AtomicBool) -> Result<Ve
 
 /// Ask the feed (blocking: call it off the UI thread).
 pub(crate) fn check() -> Result<Option<Offer>, String> {
-    let body = fetch(
-        &feed_url(),
+    let feed = feed_url();
+    let body = fetch_status(
+        &feed,
         4 * 1024 * 1024,
         &AtomicU64::new(0),
         &AtomicBool::new(false),
-    )?;
-    offer_from(&String::from_utf8_lossy(&body), &current())
+    );
+    match body {
+        Ok(body) => offer_from(&String::from_utf8_lossy(&body), &current()),
+        // The API's hourly limit (403 / 429): ask the release page instead.
+        Err((Some(403 | 429), why)) if feed == FEED => {
+            tracing::info!("update feed refused ({why}); using the release page");
+            offer_from_tag(&latest_tag()?, &current())
+        }
+        Err((_, e)) => Err(e),
+    }
+}
+
+/// The latest release's tag from where `RELEASES_PAGE` redirects to.
+fn latest_tag() -> Result<String, String> {
+    dbreak_driver::runtime().block_on(async {
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .user_agent(concat!("dbreak/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| format!("http client: {e}"))?;
+        let resp = client
+            .head(RELEASES_PAGE)
+            .send()
+            .await
+            .map_err(|e| format!("{RELEASES_PAGE}: {e}"))?;
+        resp.headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(tag_from_location)
+            .ok_or_else(|| format!("{RELEASES_PAGE}: no release found (HTTP {})", resp.status()))
+    })
 }
 
 /// The `.app` this process runs from (`…/DBreak.app/Contents/MacOS/dbreak`).
@@ -548,5 +628,32 @@ mod tests {
         assert!(swap(&app, &dir.join("missing.app")).is_err());
         assert!(app.join("Contents/v").is_file());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// When the API is out of calls, the tag from the release page's
+    /// redirect becomes an offer with GitHub's download URLs.
+    #[test]
+    fn a_bare_tag_makes_an_offer_with_download_urls() {
+        assert_eq!(
+            tag_from_location("https://github.com/dolphinep/dbreak/releases/tag/v0.2.0").as_deref(),
+            Some("v0.2.0")
+        );
+        assert_eq!(
+            tag_from_location("https://github.com/dolphinep/dbreak/releases"),
+            None
+        );
+        let cur = Version::parse("0.1.0").unwrap();
+        let o = offer_from_tag("v0.2.0", &cur).unwrap().unwrap();
+        assert_eq!(o.version, Version::parse("0.2.0").unwrap());
+        assert_eq!(
+            o.sums_url.as_deref(),
+            Some("https://github.com/dolphinep/dbreak/releases/download/v0.2.0/SHA256SUMS")
+        );
+        if let (Some(name), Some((n, url, size))) = (asset_name(), &o.asset) {
+            assert_eq!(n, name);
+            assert!(url.ends_with(&format!("/download/v0.2.0/{name}")));
+            assert_eq!(*size, 0, "size unknown without the API");
+        }
+        assert_eq!(offer_from_tag("v0.1.0", &cur).unwrap(), None);
     }
 }

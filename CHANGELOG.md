@@ -16,6 +16,9 @@ long write-up of each phase with screenshots is in the git history of
   `SHA256SUMS`, copied next to the app, swapped in; any failure keeps the
   old app), then Restart now. `dbreak --update` does it from a terminal.
   Other systems get the release page. Demo `update` → `x16-update.png`.
+  When GitHub's API refuses (its 60 calls per hour per IP, shared by an
+  office), the check reads the latest tag from the release page's redirect
+  and downloads from the fixed release URLs (no notes or size then).
 - macOS app menu: **DBreak → Check for Updates…**, and **About DBreak**
   now opens DBreak's own About window (version, commit, diagnostics)
   instead of the system panel; menu titles say "DBreak", not "dbreak".
