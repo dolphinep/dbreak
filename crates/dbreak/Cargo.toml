@@ -61,6 +61,8 @@ mysql_async.workspace = true
 rfd.workspace = true
 # V6 assistant: Claude Messages API + Ollama over HTTP (rustls, chunked reads).
 reqwest.workspace = true
+# Software update: the downloaded file is checked against SHA256SUMS.
+sha2.workspace = true
 # V6 MCP server: stdio + Streamable HTTP (served with hyper on 127.0.0.1).
 rmcp.workspace = true
 hyper.workspace = true

@@ -15,6 +15,7 @@ impl DBreakApp {
         let mut done = false;
         let mut copy = false;
         let mut logs = false;
+        let mut updates = false;
         let shown = crate::ui::dialog::modal(
             ctx,
             "about",
@@ -83,6 +84,13 @@ impl DBreakApp {
                             logs = true;
                         }
                     });
+                    if ui
+                        .button(format!("{}  Check for updates…", icon::ARROW_CIRCLE_UP))
+                        .on_hover_text("asks GitHub for the latest release (only now, when you click)")
+                        .clicked()
+                    {
+                        updates = true;
+                    }
                     ui.checkbox(
                         &mut self.dialogs.about_with_log,
                         RichText::new(format!(
@@ -108,6 +116,10 @@ impl DBreakApp {
         }
         if logs {
             self.open_logs_folder();
+        }
+        if updates {
+            self.dialogs.about_open = false;
+            self.open_updates();
         }
         if done || shown.cancel {
             self.dialogs.about_open = false;

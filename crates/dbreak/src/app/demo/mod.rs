@@ -7,6 +7,7 @@ use super::*;
 /// two in step); `ddl:<table>` and `table:<name>` take a parameter.
 pub(super) const MODES: &[&str] = &[
     "about",
+    "update",
     "access-modes",
     "aggregate",
     "ai-error",
@@ -470,6 +471,13 @@ impl DBreakApp {
             if self.demo_state == DemoStep::Start && !self.tables().is_empty() {
                 self.cheat_sheet = true;
                 self.demo_state = DemoStep::Ready;
+            }
+            return;
+        }
+        // Software update window with an offer filled in (no network).
+        if mode == "update" {
+            if !self.tables().is_empty() {
+                self.update_demo();
             }
             return;
         }

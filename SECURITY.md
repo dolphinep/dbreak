@@ -10,7 +10,17 @@ Do not open a public issue. We aim to answer within a week.
 
 * **No telemetry.** DBreak only talks to your databases (directly or
   through the SSH tunnel you set up) and the AI provider you configure.
-  It sends no usage data, crash reports or update checks anywhere.
+  It sends no usage data or crash reports anywhere, and never checks for
+  updates by itself: **About → Check for updates…** (or `dbreak --update`)
+  makes one request to GitHub for the latest release, only when you ask.
+
+* **Software update** (macOS, from `DBreak.app`): the `.dmg` is downloaded
+  over HTTPS from the GitHub release and must match that release's
+  `SHA256SUMS`, or nothing is installed. The new `DBreak.app` is copied
+  next to the running one and swapped in with two renames; any failure
+  leaves the old app in place. The checksum catches a broken download,
+  not a compromised release (releases are not signed by Apple yet). Other
+  systems get the release page.
 
 * **Passwords** are stored in the OS keychain (service `dbreak`) or, when
   the keychain is unavailable or you choose it, in `~/.config/dbreak/secrets.enc`

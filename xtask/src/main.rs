@@ -26,6 +26,7 @@
 #![expect(clippy::print_stdout, reason = "a CLI that reports on stdout")]
 
 mod bench;
+mod install;
 mod live;
 
 use std::path::{Path, PathBuf};
@@ -186,6 +187,7 @@ const SHOTS: &[Shot] = &[
     s("highlight", "w1-highlight", PG),
     s("confirm", "w1-confirm", PG),
     s("about", "w1-about", PG),
+    s("update", "x16-update", PG),
     env(
         s("export", "w1-export", PG),
         &[("DBREAK_EXPORT_DIR", "/tmp")],
@@ -406,13 +408,15 @@ fn main() -> ExitCode {
         Some("check") => check(),
         Some("shots") => shots(&args[1..]),
         Some("dist") => dist(&args[1..]),
+        Some("install") => install::install(&args[1..]),
+        Some("update-feed") => install::update_feed(&args[1..]),
         Some("crate-graph") => crate_graph(),
         Some("bench") => bench::bench(&args[1..]),
         Some("live") => live::live(&args[1..]),
         Some("sweep") => sweep(&args[1..]),
         _ => {
             println!(
-                "usage: cargo xtask check\n       cargo xtask shots [--run (<mode>… | --all)] [--out <dir>] [--debug | --bin <path>] [--duckdb] [--timeout <secs>]\n       cargo xtask dist [--bin <path>] [--duckdb]\n       cargo xtask crate-graph\n       cargo xtask bench [--bin <path> | --debug] [--quick] [--runs <n>]\n       cargo xtask live [--engine <name>…] [--no-start]\n       cargo xtask sweep [--max-gb <n>]"
+                "usage: cargo xtask check\n       cargo xtask shots [--run (<mode>… | --all)] [--out <dir>] [--debug | --bin <path>] [--duckdb] [--timeout <secs>]\n       cargo xtask dist [--bin <path>] [--duckdb]\n       cargo xtask install [--duckdb] [--to <folder>]\n       cargo xtask update-feed --version <v> [--duckdb]\n       cargo xtask crate-graph\n       cargo xtask bench [--bin <path> | --debug] [--quick] [--runs <n>]\n       cargo xtask live [--engine <name>…] [--no-start]\n       cargo xtask sweep [--max-gb <n>]"
             );
             Err("unknown task".into())
         }
@@ -645,7 +649,11 @@ fn dist(args: &[String]) -> Result<(), String> {
         }
     };
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    let version = env!("CARGO_PKG_VERSION");
+    // `update-feed` builds a "newer" app with DBREAK_VERSION (build.rs reads it too).
+    let version_env = std::env::var("DBREAK_VERSION")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let version = version_env.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"));
     let os = std::env::consts::OS;
     let arch = if universal {
         "universal"

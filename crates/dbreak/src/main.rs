@@ -69,7 +69,7 @@ fn workspace_arg() -> Result<(String, bool, Option<String>), String> {
             name = v.to_owned();
         } else if a == "--help" || a == "-h" {
             println!(
-                "usage: dbreak [--workspace <name>] [--mcp [--client <name>]]\n  --mcp     serve the workspace's data sources read-only over MCP (stdio), no window\n  --client  as a client from Settings -> MCP -> clients (its sources and limits)"
+                "usage: dbreak [--workspace <name>] [--mcp [--client <name>]] | --update\n  --update  check GitHub for a newer release and, on macOS, install it over this DBreak.app\n  --mcp     serve the workspace's data sources read-only over MCP (stdio), no window\n  --client  as a client from Settings -> MCP -> clients (its sources and limits)"
             );
             std::process::exit(0);
         } else {
@@ -103,6 +103,11 @@ impl Drop for SshChildren {
 
 fn main() -> eframe::Result {
     app::bench::mark_start();
+    // `dbreak --update`: the in-app update from a terminal, no window.
+    if std::env::args().nth(1).as_deref() == Some("--update") {
+        logging::init();
+        std::process::exit(app::update::run_cli());
+    }
     let args = workspace_arg();
     if matches!(args, Ok((_, true, _))) {
         logging::init_headless_mcp();

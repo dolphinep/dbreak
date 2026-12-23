@@ -349,7 +349,13 @@ server's grant) · `DbBackend::with_grants(dir)` (reads the file on each call; a
 one proposal into a memory store). **X17 (P5):** `DataSource::ai_off()` (= `see = hidden`); `ai_off_for(si)` /
 `ai_off_here()` gate every AI send (`ai_send_as`, ⌘I `inline_open` / `inline_ask`, `suggest_indexes`,
 `ask_about_result`, the generator's ask); a new AI entry point must check it before building any prompt.
-**Dialog focus:** `dialog::modal` drops the focus of the widget behind it on the first frame unless the body
+**Software update (`app/update.rs` + `views/update_ui.rs`):** only when asked (About → Check for updates…,
+palette `Action::CheckUpdates`, `dbreak --update` = `update::run_cli`); never at start, never in demo / screenshot runs
+(demo `update` fills an offer → `x16-update.png`). Feed = GitHub `releases/latest` or `DBREAK_UPDATE_FEED` (`file://`
+allowed for tests); macOS asset must match `SHA256SUMS`, `hdiutil attach` + `ditto` next to the bundle + `swap`
+(two renames, old kept on failure), `relaunch_after_exit`. Local end-to-end: `cargo xtask install --to /tmp/x`, then
+`cargo xtask update-feed --version 0.1.1-local` (`DBREAK_VERSION` → `build.rs` + dist names), then run that app with
+`DBREAK_UPDATE_FEED=file://…/target/update-feed/release.json … --update`. **Dialog focus:** `dialog::modal` drops the focus of the widget behind it on the first frame unless the body
 calls `dialog::autofocus(ui, &first_field)` (do that in every dialog with a text field); the × is not focusable.
 Popups with a filter field focus it once (`DbPicker.focus_search`). **X14 pickers:** theme role `placeholder` (optional key, `theme::derive_placeholder` when missing, same rule in
 `gen_presets.py`); **every `hint_text` takes `w::hint("…")`** (italic + placeholder colour; test

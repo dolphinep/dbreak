@@ -117,6 +117,8 @@ mod termview;
 mod titlebar;
 #[path = "views/toolwin.rs"]
 mod toolwin;
+#[path = "views/update_ui.rs"]
+mod update_ui;
 #[path = "views/welcome.rs"]
 mod welcome;
 #[path = "views/workspaces.rs"]
@@ -151,6 +153,7 @@ mod results_ui;
 #[cfg(feature = "demo")]
 #[path = "demo/screenshot.rs"]
 mod screenshot;
+pub(crate) mod update;
 use action::{ChainAction, ConsoleAction};
 use assistant::{Ask, Assistant};
 use commit_preview::CommitPreview;
@@ -1176,6 +1179,7 @@ impl DBreakApp {
         self.parse_tick(&ctx);
         self.keymap(&ctx);
         self.about_window(&ctx);
+        self.update_window(&ctx);
         self.keymap_window(&ctx);
         self.export_window(&ctx);
         self.import_window(&ctx);

@@ -10,6 +10,17 @@ long write-up of each phase with screenshots is in the git history of
 ## [Unreleased]
 
 ### Added
+- Software update: About → Check for updates… (and the palette) asks
+  GitHub for the latest release, only when you click. On macOS from
+  `DBreak.app`: Download and install (checked against the release's
+  `SHA256SUMS`, copied next to the app, swapped in; any failure keeps the
+  old app), then Restart now. `dbreak --update` does it from a terminal.
+  Other systems get the release page. Demo `update` → `x16-update.png`.
+- `cargo xtask install [--to <folder>]` builds and installs `DBreak.app`
+  (default `/Applications`); `cargo xtask update-feed --version <v>`
+  writes a local GitHub-shaped feed (`DBREAK_UPDATE_FEED=file://…`) to try
+  an update without publishing. `DBREAK_VERSION` at build time sets the
+  version About shows.
 - Assistant header: the model chip opens a provider / model menu (Claude
   API models, each agent CLI and its models, Ollama, OpenAI-compatible),
   so switching no longer needs Settings. Demo `assistant-models` →

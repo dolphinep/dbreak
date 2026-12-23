@@ -66,6 +66,12 @@ straight away. Check a download with `shasum -a 256 -c SHA256SUMS
 --ignore-missing` (Linux: `sha256sum`). **About DBreak** (click the logo)
 shows the version and commit.
 
+**Update:** About → **Check for updates…** (or the command palette). On
+macOS it downloads the new release, checks it against `SHA256SUMS`,
+replaces `DBreak.app` and restarts; `dbreak --update` does the same from a
+terminal. DBreak never checks on its own. From source:
+`cargo xtask install` builds and puts `DBreak.app` in `/Applications`.
+
 ### First launch on macOS
 
 Releases are not signed by Apple yet, so macOS blocks the first launch:

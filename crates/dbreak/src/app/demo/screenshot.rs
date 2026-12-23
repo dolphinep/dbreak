@@ -76,6 +76,7 @@ impl DBreakApp {
                         "welcome-sample",
                         "cheat-sheet",
                         "about",
+                        "update",
                         "confirm",
                         "layout",
                         "terminal",

@@ -1,8 +1,8 @@
 //! X16: what this binary is — version, commit, optional engines — for About
 //! and Copy diagnostics. The commit comes from `build.rs`.
 
-/// `0.1.0`
-pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// `0.1.0` (`DBREAK_VERSION` at build time when set, see `build.rs`)
+pub(crate) const VERSION: &str = env!("DBREAK_VERSION");
 /// Short commit (`unknown` when built without git).
 pub(crate) const GIT_SHA: &str = env!("DBREAK_GIT_SHA");
 

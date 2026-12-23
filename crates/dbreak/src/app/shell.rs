@@ -1950,6 +1950,12 @@ impl DBreakApp {
             ),
             cmd(icon::INFO, "About DBreak", "", Action::About),
             cmd(
+                icon::ARROW_CIRCLE_UP,
+                "Check for updates…",
+                "",
+                Action::CheckUpdates,
+            ),
+            cmd(
                 icon::STETHOSCOPE,
                 "Copy diagnostics (for a bug report)",
                 "",
@@ -2418,6 +2424,7 @@ impl DBreakApp {
             Action::Ask(a) => self.ask(a),
             Action::CopyConnCommand => self.copy_connection_command(ctx),
             Action::About => self.dialogs.about_open = true,
+            Action::CheckUpdates => self.open_updates(),
             Action::CopyDiagnostics => self.copy_diagnostics(ctx, false),
             Action::OpenLogs => self.open_logs_folder(),
             Action::GotoColumn(s, t, c) => {
@@ -2560,6 +2567,7 @@ pub(super) enum Action {
     OpenExternalTerminal,
     CopyConnCommand,
     About,
+    CheckUpdates,
 }
 
 pub(super) fn table_icon(kind: &str) -> &'static str {
