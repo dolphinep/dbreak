@@ -16,6 +16,9 @@ long write-up of each phase with screenshots is in the git history of
   `SHA256SUMS`, copied next to the app, swapped in; any failure keeps the
   old app), then Restart now. `dbreak --update` does it from a terminal.
   Other systems get the release page. Demo `update` → `x16-update.png`.
+- macOS app menu: **DBreak → Check for Updates…**, and **About DBreak**
+  now opens DBreak's own About window (version, commit, diagnostics)
+  instead of the system panel; menu titles say "DBreak", not "dbreak".
 - `cargo xtask install [--to <folder>]` builds and installs `DBreak.app`
   (default `/Applications`); `cargo xtask update-feed --version <v>`
   writes a local GitHub-shaped feed (`DBREAK_UPDATE_FEED=file://…`) to try

@@ -66,7 +66,8 @@ straight away. Check a download with `shasum -a 256 -c SHA256SUMS
 --ignore-missing` (Linux: `sha256sum`). **About DBreak** (click the logo)
 shows the version and commit.
 
-**Update:** About → **Check for updates…** (or the command palette). On
+**Update:** About → **Check for updates…** (on macOS also the menu bar:
+**DBreak → Check for Updates…**, or the command palette). On
 macOS it downloads the new release, checks it against `SHA256SUMS`,
 replaces `DBreak.app` and restarts; `dbreak --update` does the same from a
 terminal. DBreak never checks on its own. From source:

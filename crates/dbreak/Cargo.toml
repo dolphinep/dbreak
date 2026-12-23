@@ -73,6 +73,12 @@ futures-util.workspace = true
 bytes.workspace = true
 regex.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The app menu items About DBreak / Check for Updates… (`app/mac_menu.rs`).
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-app-kit.workspace = true
+
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["eframe"] }
 # X15 review: the fake PostgreSQL server for reconnect tests.

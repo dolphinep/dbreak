@@ -11,6 +11,10 @@ repository = "https://github.com/dolphinep/dbreak"
 publish = false
 
 [workspace.dependencies]
+# macOS app menu (About DBreak, Check for Updates…): same versions winit already pulls in.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
 # Workspace crates.
 dbreak-ai = { path = "crates/dbreak-ai", version = "0.1.0" }
 dbreak-mcp = { path = "crates/dbreak-mcp", version = "0.1.0" }

@@ -145,6 +145,7 @@ mod diagnostics;
 mod edits;
 #[path = "state/groups.rs"]
 mod groups;
+mod mac_menu;
 mod responses;
 #[path = "state/results.rs"]
 mod results_state;
@@ -1133,6 +1134,12 @@ impl DBreakApp {
             self.log(line, false);
         }
         self.drain_responses();
+        // macOS app menu: About DBreak / Check for Updates… (no-op elsewhere).
+        match mac_menu::poll(ui.ctx()) {
+            Some(mac_menu::MenuPick::About) => self.dialogs.about_open = true,
+            Some(mac_menu::MenuPick::CheckUpdates) => self.open_updates(),
+            None => {}
+        }
         self.apply_session_timers();
         // Review #23: Settings → SSH applies to tunnels opened from now on.
         dbreak_driver::ssh_system::set_use_control_master(self.ssh_settings.use_control_master);
