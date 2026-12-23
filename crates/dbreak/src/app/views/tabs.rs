@@ -1541,4 +1541,70 @@ mod tests {
         assert_eq!(mono_file, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Opening a table from the explorer adds a table tab only: its hidden
+    /// host console gets no tab and no file and goes with its last table;
+    /// asking for the source's console later shows it.
+    #[test]
+    fn an_explorer_table_opens_without_a_console_tab() {
+        let mut h = harness(&[]);
+        h.run_steps(2);
+        let si = {
+            let a = h.state_mut().as_mut().unwrap();
+            let ds = DataSource {
+                id: "lite".into(),
+                name: "lite".into(),
+                kind: crate::workspace::Kind::Sqlite,
+                path: ":memory:".into(),
+                ..Default::default()
+            };
+            a.sources.push(SourceState::new(ds, false, &a.ctx.clone()));
+            a.sources.len() - 1
+        };
+        let host_of = |h: &Harness<'_, Option<DBreakApp>>| {
+            let a = h.state().as_ref().unwrap();
+            a.consoles
+                .iter()
+                .find(|c| c.source == "lite")
+                .map(|c| (c.uid, c.table_host, c.file.clone()))
+        };
+        let table = h
+            .state_mut()
+            .as_mut()
+            .unwrap()
+            .open_table_of(si, "main", "t", false);
+        h.run_steps(3);
+        let (host, hidden, file) = host_of(&h).expect("a console holds the table");
+        assert!(hidden && file.is_none(), "a hidden host without a file");
+        {
+            let a = h.state().as_ref().unwrap();
+            let tree = a.dock.as_ref().unwrap().main_surface();
+            assert!(tree.find_tab(&Tab::Table(table.unwrap())).is_some());
+            assert!(
+                tree.find_tab(&Tab::Console(host)).is_none(),
+                "no console tab"
+            );
+        }
+        // Closing the table closes its host.
+        let a = h.state_mut().as_mut().unwrap();
+        a.on_tab_close(Tab::Table(table.unwrap()));
+        h.run_steps(2);
+        assert!(host_of(&h).is_none(), "the host went with its last table");
+        // A command that needs the source's console shows the host.
+        let a = h.state_mut().as_mut().unwrap();
+        a.open_table_of(si, "main", "t", false);
+        let ci = a.console_for_source(si);
+        let uid = a.consoles[ci].uid;
+        assert!(!a.consoles[ci].table_host);
+        h.run_steps(3);
+        let a = h.state().as_ref().unwrap();
+        assert!(
+            a.dock
+                .as_ref()
+                .unwrap()
+                .main_surface()
+                .find_tab(&Tab::Console(uid))
+                .is_some()
+        );
+    }
 }

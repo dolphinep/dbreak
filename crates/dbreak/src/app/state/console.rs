@@ -73,6 +73,10 @@ pub(super) struct Console {
     pub(super) source: String,
     /// File under `queries/` (None in demo runs).
     pub(super) file: Option<String>,
+    /// Made only to hold tables opened from the explorer: no dock tab, no
+    /// file, closed with its last table. Shown (and given a file) once
+    /// something wants this source's console (`console_for_source`).
+    pub(super) table_host: bool,
     /// Text as last written to the file; `changed_at` starts the debounce.
     pub(super) saved_text: String,
     pub(super) changed_at: Option<f64>,
@@ -140,6 +144,7 @@ impl Console {
             connecting: false,
             source: String::new(),
             file: None,
+            table_host: false,
             saved_text: text.clone(),
             changed_at: None,
             guard_block: None,

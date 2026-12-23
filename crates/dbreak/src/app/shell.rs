@@ -437,10 +437,17 @@ impl DBreakApp {
     /// window tabs, History / Output / Record / Assistant visibility, and
     /// which result is in front.
     fn sync_dock(&mut self) {
+        self.prune_table_hosts();
         let Some(mut dock) = self.dock.take() else {
             return;
         };
-        let consoles: HashSet<u64> = self.consoles.iter().map(|c| c.uid).collect();
+        // Hidden table hosts have no tab of their own.
+        let consoles: HashSet<u64> = self
+            .consoles
+            .iter()
+            .filter(|c| !c.table_host)
+            .map(|c| c.uid)
+            .collect();
         let tables: HashSet<u64> = self
             .consoles
             .iter()
@@ -458,7 +465,7 @@ impl DBreakApp {
         });
         let tree = dock.main_surface_mut();
 
-        for c in &self.consoles {
+        for c in self.consoles.iter().filter(|c| !c.table_host) {
             if tree.find_tab(&Tab::Console(c.uid)).is_none() {
                 match find(tree, |t| matches!(t, Tab::Console(_))) {
                     Some((n, _)) => insert_into(tree, n, Tab::Console(c.uid), true),

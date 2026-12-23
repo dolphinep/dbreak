@@ -110,6 +110,12 @@ long write-up of each phase with screenshots is in the git history of
   call `(no token)`.
 
 ### Changed
+- Double-clicking a table in the explorer opens just the table tab. The
+  console that holds it stays hidden (no tab, no `queries/` file) and
+  closes with its last table; it appears when a command needs the
+  source's console (Show DDL, …).
+- Grid headers show a faint sort mark (↕, brighter on hover) on columns
+  that are not sorted, so the header reads as clickable.
 - Toasts: the icon sits on the first line of a message that wraps.
 - Claude API model list adds claude-sonnet-5-6, claude-opus-5-6 and
   claude-haiku-5-5.

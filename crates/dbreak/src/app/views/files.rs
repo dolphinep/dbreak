@@ -203,20 +203,24 @@ impl DBreakApp {
     /// Add a console (file `<name>.sql` when the workspace is on disk) and
     /// make it active; connects it when its source is live.
     pub(super) fn push_console(&mut self, name: String, text: String, source: String) {
-        let mut c = Console::new(shell::new_uid(), name.clone(), self.ctx.clone(), text);
+        self.push_console_as(name, text, source, false);
+    }
+
+    /// A hidden console that only holds explorer tables of `source`
+    /// (`Console::table_host`).
+    pub(super) fn push_table_host(&mut self, source: String) {
+        let name = self.unique_console_name();
+        self.push_console_as(name, String::new(), source, true);
+    }
+
+    fn push_console_as(&mut self, name: String, text: String, source: String, table_host: bool) {
+        let mut c = Console::new(shell::new_uid(), name, self.ctx.clone(), text);
         c.source = source;
-        if let Some(dir) = self.queries_dir() {
-            let file = format!("{name}.sql");
-            let path = dir.join(&file);
-            if !path.exists() {
-                std::fs::create_dir_all(&dir).log_warn("create the queries dir");
-                std::fs::write(&path, &c.editor).log_warn("write the new console file");
-            }
-            c.saved_text = c.editor.clone();
-            c.file = Some(file);
-            self.query_scan_at = f64::NEG_INFINITY;
-        }
+        c.table_host = table_host;
         self.consoles.push(c);
+        if !table_host {
+            self.give_console_file(self.consoles.len() - 1);
+        }
         self.active = self.consoles.len() - 1;
         self.focus_console = Some(self.consoles[self.active].uid);
         let ci = self.active;
@@ -225,6 +229,47 @@ impl DBreakApp {
         {
             self.ensure_console(ci);
             self.connect_source(si);
+        }
+    }
+
+    /// Write `queries/<name>.sql` for console `ci` (when the workspace is on
+    /// disk) so its text is saved from now on.
+    fn give_console_file(&mut self, ci: usize) {
+        let Some(dir) = self.queries_dir() else {
+            return;
+        };
+        let c = &mut self.consoles[ci];
+        let file = format!("{}.sql", c.name);
+        let path = dir.join(&file);
+        if !path.exists() {
+            std::fs::create_dir_all(&dir).log_warn("create the queries dir");
+            std::fs::write(&path, &c.editor).log_warn("write the new console file");
+        }
+        c.saved_text = c.editor.clone();
+        c.file = Some(file);
+        self.query_scan_at = f64::NEG_INFINITY;
+    }
+
+    /// Turn a hidden table host into a normal console (dock tab + file).
+    pub(super) fn reveal_console(&mut self, ci: usize) {
+        if std::mem::take(&mut self.consoles[ci].table_host) {
+            self.give_console_file(ci);
+        }
+    }
+
+    /// Close hidden table hosts whose last table is gone.
+    pub(super) fn prune_table_hosts(&mut self) {
+        while let Some(ci) = self
+            .consoles
+            .iter()
+            .position(|c| c.table_host && !c.tabs.iter().any(|t| t.in_editor_area()))
+        {
+            if self.consoles.len() <= 1 {
+                // Never close the last console: show it instead.
+                self.reveal_console(ci);
+                break;
+            }
+            self.close_console(ci);
         }
     }
 
@@ -331,7 +376,11 @@ impl DBreakApp {
         let files: Vec<String> = if on_disk {
             self.query_files.clone()
         } else {
-            self.consoles.iter().map(|c| c.name.clone()).collect()
+            self.consoles
+                .iter()
+                .filter(|c| !c.table_host)
+                .map(|c| c.name.clone())
+                .collect()
         };
         let mut new = false;
         w::panel_header(ui, "Queries", |ui| {

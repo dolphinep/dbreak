@@ -431,7 +431,7 @@ impl DBreakApp {
     ) -> Option<u64> {
         let id = self.sources[si].ds.id.clone();
         if new_tab || !self.activate_table_tab(&id, schema, name) {
-            self.console_for_source(si);
+            self.table_host_for_source(si);
             self.open_table_new_tab(schema.to_owned(), name.to_owned());
         }
         self.focus_result

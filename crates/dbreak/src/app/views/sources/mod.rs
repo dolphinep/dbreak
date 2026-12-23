@@ -1249,6 +1249,15 @@ impl DBreakApp {
 
     /// A console bound to source `si`: the active one, another one, or new.
     pub(super) fn console_for_source(&mut self, si: usize) -> usize {
+        let ci = self.table_host_for_source(si);
+        self.reveal_console(ci);
+        ci
+    }
+
+    /// The console that holds `si`'s explorer tables: the active one when it
+    /// is bound to `si`, else any console of `si`, else a hidden table host
+    /// (opening a table never adds a console tab).
+    pub(super) fn table_host_for_source(&mut self, si: usize) -> usize {
         let id = self.sources[si].ds.id.clone();
         if self.consoles[self.active].source == id {
             return self.active;
@@ -1258,7 +1267,7 @@ impl DBreakApp {
             self.focus_console = Some(self.consoles[ci].uid);
             return ci;
         }
-        self.new_console_bound(&id);
+        self.push_table_host(id);
         self.active
     }
 

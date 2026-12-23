@@ -356,7 +356,7 @@ palette `Action::CheckUpdates`, `dbreak --update` = `update::run_cli`); never at
 allowed for tests); macOS asset must match `SHA256SUMS`, `hdiutil attach` + `ditto` next to the bundle + `swap`
 (two renames, old kept on failure), `relaunch_after_exit`. Local end-to-end: `cargo xtask install --to /tmp/x`, then
 `cargo xtask update-feed --version 0.1.1-local` (`DBREAK_VERSION` → `build.rs` + dist names), then run that app with
-`DBREAK_UPDATE_FEED=file://…/target/update-feed/release.json … --update`. **Dialog focus:** `dialog::modal` drops the focus of the widget behind it on the first frame unless the body
+`DBREAK_UPDATE_FEED=file://…/target/update-feed/release.json … --update`. **Explorer tables** open through `table_host_for_source` (a source's console, else a hidden `Console.table_host`: no dock tab, no file, `prune_table_hosts` closes it with its last table); `console_for_source` = the same + `reveal_console` (callers that want the console shown). **Dialog focus:** `dialog::modal` drops the focus of the widget behind it on the first frame unless the body
 calls `dialog::autofocus(ui, &first_field)` (do that in every dialog with a text field); the × is not focusable.
 Popups with a filter field focus it once (`DbPicker.focus_search`). **X14 pickers:** theme role `placeholder` (optional key, `theme::derive_placeholder` when missing, same rule in
 `gen_presets.py`); **every `hint_text` takes `w::hint("…")`** (italic + placeholder colour; test

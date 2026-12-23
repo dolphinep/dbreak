@@ -1377,6 +1377,9 @@ fn header_cell(
     } = *h;
     let p = pal(ui);
     let col = &page.columns[c];
+    // An unsorted column still shows a faint sort mark (brighter on hover)
+    // so the header reads as clickable.
+    let hot = ui.rect_contains_pointer(ui.max_rect());
     let names = |ui: &mut egui::Ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.horizontal(|ui| {
@@ -1420,6 +1423,13 @@ fn header_cell(
                             .color(p.accent_text),
                     );
                 }
+            } else {
+                let tint = if hot { p.text_dim } else { p.text_faint };
+                ui.label(
+                    RichText::new(icon::CARET_UP_DOWN)
+                        .size(FS_SMALL)
+                        .color(tint),
+                );
             }
         });
         if !col.type_name.is_empty() {
