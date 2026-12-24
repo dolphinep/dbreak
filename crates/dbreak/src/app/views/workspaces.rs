@@ -62,7 +62,7 @@ impl DBreakApp {
                     ui.label(RichText::new(&self.ws_name).size(12.5));
                     ui.label(
                         RichText::new(icon::CARET_DOWN)
-                            .size(11.0)
+                            .size(FS_SMALL)
                             .color(p.text_faint),
                     );
                 });
@@ -241,28 +241,28 @@ impl DBreakApp {
         let Some(mut dlg) = self.rename_ws.take() else {
             return;
         };
-        let mut open = true;
         let mut go = false;
+        let mut cancel = false;
         let problem = self
             .ws_root
             .as_deref()
             .and_then(|r| wsp::new_name_problem(r, dlg.name.trim()))
             .filter(|_| dlg.name.trim() != self.ws_name);
-        egui::Window::new(format!("{}  Rename workspace", icon::PENCIL_SIMPLE))
-            .id(egui::Id::unique("rename_workspace"))
-            .fade_in(false)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
+        let shown = crate::ui::dialog::modal(
+            ctx,
+            "rename_workspace",
+            icon::PENCIL_SIMPLE,
+            "Rename workspace",
+            crate::ui::dialog::W_S,
+            false,
+            |ui| {
                 let p = pal(ui);
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut dlg.name)
                         .hint_text(w::hint("client-a"))
-                        .desired_width(260.0),
+                        .desired_width(f32::INFINITY),
                 );
-                r.request_focus();
+                crate::ui::dialog::autofocus(ui, &r);
                 if let Some(e) = problem.as_ref().or(dlg.error.as_ref()) {
                     ui.label(RichText::new(e).size(FS_SMALL).color(p.danger));
                 } else {
@@ -272,14 +272,17 @@ impl DBreakApp {
                             .color(p.text_faint),
                     );
                 }
-                ui.add_space(S2);
                 let ok = problem.is_none() && dlg.name.trim() != self.ws_name;
-                if w::primary_button(ui, ok, icon::CHECK, "Rename").clicked()
-                    || (ok && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-                {
-                    go = true;
-                }
-            });
+                crate::ui::dialog::footer(ui, |ui| {
+                    if crate::ui::dialog::primary_keyed(ui, "Rename", ok, false) {
+                        go = true;
+                    }
+                    if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            },
+        );
         if go {
             let to = dlg.name.trim().to_owned();
             match self.rename_this_workspace(ctx, &to) {
@@ -287,7 +290,7 @@ impl DBreakApp {
                 Err(e) => dlg.error = Some(e),
             }
         }
-        if open && !ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if !(cancel || shown.cancel) {
             self.rename_ws = Some(dlg);
         }
     }
@@ -386,7 +389,7 @@ mod tests {
             .unwrap()
             .name = "shop-2026".into();
         h.run_steps(2);
-        h.get_by_label(&format!("{}  Rename", icon::CHECK)).click();
+        h.get_by_label("Rename").click();
         h.run_steps(3);
         let a = h.state().as_ref().unwrap();
         assert!(a.rename_ws.is_none());
@@ -463,7 +466,7 @@ mod tests {
             h.run_steps(2);
         };
         set_name(&mut h, "shop-2");
-        h.get_by_label(&format!("{}  Rename", icon::CHECK)).click();
+        h.get_by_label("Rename").click();
         h.run_steps(3);
         let a = h.state().as_ref().unwrap();
         assert!(a.rename_ws.is_some(), "the window stays open");
@@ -476,7 +479,7 @@ mod tests {
 
         other.kill().unwrap();
         other.wait().unwrap();
-        h.get_by_label(&format!("{}  Rename", icon::CHECK)).click();
+        h.get_by_label("Rename").click();
         h.run_steps(3);
         let a = h.state().as_ref().unwrap();
         assert!(a.rename_ws.is_none());

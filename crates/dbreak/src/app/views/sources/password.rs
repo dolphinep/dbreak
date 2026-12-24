@@ -56,7 +56,7 @@ pub(super) fn password_rows(
     if e.pw_kind == wsp::PwKind::Command {
         label(ui, p, "Command");
         cell(ui, |ui| {
-            field(
+            let r = field(
                 ui,
                 p,
                 &mut e.inline,
@@ -71,6 +71,10 @@ pub(super) fn password_rows(
             .on_hover_text(
                 "runs through sh -c (cmd /C on Windows) on every connect; the first line it prints is the password",
             );
+            // Enter in this multi-line field is a new line, not Save & connect.
+            let id = r.id;
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(editor::multiline_id(), id));
             errors_under(ui, p, &e.inline, errs, &[Field::PasswordCommand]);
         });
         ui.end_row();

@@ -945,9 +945,7 @@ impl DBreakApp {
                     } else {
                         "Open timeline".to_owned()
                     };
-                    if crate::ui::dialog::primary(ui, &label, ready, false).clicked()
-                        || (ready && crate::ui::dialog::confirm_key(ui, false))
-                    {
+                    if crate::ui::dialog::primary_keyed(ui, &label, ready, false) {
                         open = true;
                     }
                     if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
@@ -1256,7 +1254,7 @@ impl DBreakApp {
                         plan.files.len(),
                         if plan.files.len() == 1 { "" } else { "s" }
                     );
-                    if crate::ui::dialog::primary(ui, &label, ready, false).clicked() {
+                    if crate::ui::dialog::primary_keyed(ui, &label, ready, false) {
                         write = true;
                     }
                     if crate::ui::dialog::secondary(ui, "Cancel").clicked() {

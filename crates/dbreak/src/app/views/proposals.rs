@@ -401,8 +401,7 @@ impl DBreakApp {
                     } else {
                         format!("Apply {on} of {}…", prop.statements.len())
                     };
-                    if crate::ui::dialog::primary(ui, &label, on > 0 && !applying, danger).clicked()
-                    {
+                    if crate::ui::dialog::primary_keyed(ui, &label, on > 0 && !applying, danger) {
                         answer = Some(Answer::Apply);
                     }
                     if crate::ui::dialog::secondary(ui, "Discard").clicked() {

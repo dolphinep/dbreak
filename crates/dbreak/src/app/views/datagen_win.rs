@@ -420,6 +420,9 @@ impl DBreakApp {
                     }
                 });
             });
+        if open && self.dialogs.confirm.is_none() && crate::ui::dialog::esc_closes(ctx) {
+            open = false;
+        }
         if auto {
             let tables: Vec<(String, String)> = g
                 .plan
@@ -488,7 +491,7 @@ impl DBreakApp {
         {
             match std::fs::write(&path, s) {
                 Ok(()) => self.notify(ToastKind::Info, format!("Saved {}", path.display())),
-                Err(e) => self.notify(ToastKind::Error, format!("save failed: {e}")),
+                Err(e) => self.notify(ToastKind::Error, format!("generated data not saved: {e}")),
             }
         }
         if let Some(stmts) = stmts {

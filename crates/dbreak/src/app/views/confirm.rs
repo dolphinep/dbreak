@@ -68,6 +68,9 @@ pub(super) enum ConfirmWhat {
         source: String,
         checked: BTreeSet<String>,
     },
+    /// v0.2 UX: something kept only on this machine that cannot be brought
+    /// back (no SQL).
+    Forget(Forget),
     /// X9 (4): apply the checked statements of an AI proposal.
     ApplyProposal {
         id: String,
@@ -76,6 +79,17 @@ pub(super) enum ConfirmWhat {
         idx: Vec<usize>,
         statements: Vec<String>,
     },
+}
+
+/// What [`ConfirmWhat::Forget`] removes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Forget {
+    /// The saved console `queries/<file>`.
+    Query(String),
+    /// The query history (favorites stay).
+    History,
+    /// The Assistant conversation.
+    Conversation,
 }
 
 pub(super) struct Confirm {
@@ -421,6 +435,9 @@ impl DBreakApp {
                 }
                 let label = match c.what {
                     ConfirmWhat::DeleteSource { .. } => "Delete data source".to_owned(),
+                    ConfirmWhat::Forget(Forget::Query(_)) => "Delete console".to_owned(),
+                    ConfirmWhat::Forget(Forget::History) => "Clear history".to_owned(),
+                    ConfirmWhat::Forget(Forget::Conversation) => "Clear conversation".to_owned(),
                     ConfirmWhat::HideDatabases { .. } => "Hide and close".to_owned(),
                     ConfirmWhat::Submit { .. } => "Submit changes".to_owned(),
                     ConfirmWhat::Commit { .. } => "Commit".to_owned(),
@@ -517,11 +534,49 @@ impl DBreakApp {
                     self.delete_source(si);
                 }
             }
+            ConfirmWhat::Forget(Forget::Query(file)) => self.delete_query(&file),
+            ConfirmWhat::Forget(Forget::History) => self.clear_history(),
+            ConfirmWhat::Forget(Forget::Conversation) => self.assistant.clear(),
             ConfirmWhat::HideDatabases { source, checked } => {
                 self.apply_db_filter(&source, &checked);
                 self.dialogs.db_picker = None;
             }
         }
+    }
+}
+
+impl DBreakApp {
+    /// v0.2 UX: ask before `f` is removed for good.
+    pub(super) fn confirm_forget(&mut self, f: Forget) {
+        let (title, reason, detail) = match &f {
+            Forget::Query(file) => (
+                "Delete console?",
+                "The file is deleted from the workspace's queries folder. This cannot be undone."
+                    .to_owned(),
+                format!("queries/{file}"),
+            ),
+            Forget::History => (
+                "Clear query history?",
+                "Every history entry of this workspace is forgotten. Favorites stay.".to_owned(),
+                format!("{} entries", with_commas(self.history.entries.len())),
+            ),
+            Forget::Conversation => (
+                "Clear the conversation?",
+                "The Assistant's messages and tool results in this window are removed.".to_owned(),
+                format!("{} messages", self.assistant.messages.len()),
+            ),
+        };
+        self.dialogs.confirm = Some(Confirm {
+            what: ConfirmWhat::Forget(f),
+            title: title.into(),
+            reason,
+            sql: detail,
+            rows: None,
+            source_id: String::new(),
+            findings: Vec::new(),
+            offer_skip: false,
+            skip: false,
+        });
     }
 }
 

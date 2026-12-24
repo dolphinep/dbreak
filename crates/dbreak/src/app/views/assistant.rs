@@ -1356,8 +1356,8 @@ impl DBreakApp {
                 });
             });
 
-        if clear && !running {
-            self.assistant.clear();
+        if clear && !running && !self.assistant.messages.is_empty() {
+            self.confirm_forget(confirm::Forget::Conversation);
         }
         if stop && let Some(j) = &self.assistant.job {
             j.stop();

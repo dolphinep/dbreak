@@ -368,7 +368,7 @@ impl DBreakApp {
         }
         if t.kind == "TABLE" {
             ui.separator();
-            if danger_item(ui, icon::CURSOR_TEXT, "Rename…") {
+            if danger_item(ui, icon::PENCIL_SIMPLE, "Rename…") {
                 acts.push(ExplorerAct::Rename(si, s.clone(), n.clone()));
             }
             if danger_item(ui, icon::ERASER, "Truncate…") {
@@ -570,7 +570,7 @@ impl DBreakApp {
         };
         let p = crate::ui::tokens::pal_ctx(ctx);
         let mut go: Option<bool> = None;
-        egui::Window::new(format!("{}  Rename table", icon::CURSOR_TEXT))
+        egui::Window::new(format!("{}  Rename table", icon::PENCIL_SIMPLE))
             .id(egui::Id::unique("rename_table"))
             .fade_in(false)
             .collapsible(false)

@@ -186,6 +186,16 @@ enum Act {
 }
 
 impl DBreakApp {
+    /// Forget every history entry (favorites stay); after the confirmation.
+    pub(super) fn clear_history(&mut self) {
+        self.history.entries.clear();
+        self.history.compact = false;
+        if self.persist {
+            save_history(&self.history.entries);
+        }
+        self.log("query history cleared", false);
+    }
+
     pub(super) fn favorites_path(&self) -> Option<std::path::PathBuf> {
         self.ws_dir.as_ref().map(|d| d.join("favorites.toml"))
     }
@@ -232,12 +242,8 @@ impl DBreakApp {
             }
             w::badge(ui, &with_commas(count), p.text_dim, p.surface2);
         });
-        if clear {
-            self.history.entries.clear();
-            self.history.compact = false;
-            if self.persist {
-                save_history(&self.history.entries);
-            }
+        if clear && count > 0 {
+            self.confirm_forget(confirm::Forget::History);
         }
         // Search + regex toggle.
         ui.horizontal(|ui| {

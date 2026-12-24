@@ -996,7 +996,7 @@ fn path_card(ui: &mut egui::Ui, v: &mut ErdView, si: usize, acts: &mut Vec<ErdAc
     ui.label(
         RichText::new(format!("{}  Path", icon::PATH))
             .family(semibold())
-            .size(15.0)
+            .size(crate::ui::tokens::FS_HEADING)
             .color(p.text),
     );
     let Some((sql, chain)) = v.path_sql.clone() else {
@@ -1845,7 +1845,7 @@ fn side_pane(ui: &mut egui::Ui, v: &mut ErdView, si: usize, acts: &mut Vec<ErdAc
                 ui.label(
                     RichText::new(&t.name)
                         .family(semibold())
-                        .size(15.0)
+                        .size(crate::ui::tokens::FS_HEADING)
                         .color(p.text),
                 );
             });

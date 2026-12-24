@@ -622,7 +622,7 @@ impl DBreakApp {
                                         egui::Label::new(
                                             RichText::new(format!("{}", h.line + 1))
                                                 .monospace()
-                                                .size(11.0)
+                                                .size(FS_SMALL)
                                                 .color(p.text_faint),
                                         ),
                                     );

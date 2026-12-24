@@ -110,7 +110,7 @@ impl DBreakApp {
                                     if on && ui
                                     .add(
                                         egui::Button::new(
-                                            RichText::new(icon::PUSH_PIN).size(11.0).color(
+                                            RichText::new(icon::PUSH_PIN).size(FS_SMALL).color(
                                                 if t.pinned {
                                                     p.accent_text
                                                 } else {
@@ -137,7 +137,7 @@ impl DBreakApp {
                                             .add(
                                                 egui::Button::new(
                                                     RichText::new(icon::X)
-                                                        .size(11.0)
+                                                        .size(FS_SMALL)
                                                         .color(p.text_faint),
                                                 )
                                                 .frame(false),

@@ -505,9 +505,7 @@ impl DBreakApp {
                     });
                 crate::ui::dialog::footer(ui, |ui| {
                     let n = c.rows.iter().filter(|r| r.pick && !r.dup).count();
-                    if crate::ui::dialog::primary(ui, &format!("Import {n}"), n > 0, false)
-                        .clicked()
-                    {
+                    if crate::ui::dialog::primary_keyed(ui, &format!("Import {n}"), n > 0, false) {
                         import = true;
                     }
                     if crate::ui::dialog::secondary(ui, "Cancel").clicked() {

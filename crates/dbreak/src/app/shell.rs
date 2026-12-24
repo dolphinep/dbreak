@@ -1167,7 +1167,7 @@ impl DBreakApp {
                     ui.label(RichText::new(label).size(12.5));
                     ui.label(
                         RichText::new(icon::CARET_DOWN)
-                            .size(11.0)
+                            .size(FS_SMALL)
                             .color(p.text_faint),
                     );
                 });

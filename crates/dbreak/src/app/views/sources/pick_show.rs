@@ -514,7 +514,7 @@ impl DBreakApp {
                     } else {
                         icon::CARET_RIGHT
                     })
-                    .size(11.0)
+                    .size(FS_SMALL)
                     .color(p.text_faint),
                 )
                 .frame(false),

@@ -34,6 +34,12 @@ fn row_key_id() -> egui::Id {
 }
 
 /// The height of a single-line field, as [`field`] last drew one.
+/// The multi-line field of the form (the password command), if drawn: Enter
+/// there types a new line instead of confirming the dialog.
+pub(super) fn multiline_id() -> egui::Id {
+    egui::Id::unique("source_editor_multiline")
+}
+
 fn field_h_id() -> egui::Id {
     egui::Id::unique("source_editor_field_h")
 }
@@ -809,8 +815,12 @@ fn agent_rows(ui: &mut egui::Ui, e: &mut SourceEditor, p: &Palette) {
 fn footer(ui: &mut egui::Ui, e: &SourceEditor, out: &mut EditorOut) {
     crate::ui::dialog::footer(ui, |ui| {
         let testing = matches!(e.test, TestState::Running(_));
+        let typing_lines = ui
+            .ctx()
+            .data(|d| d.get_temp::<egui::Id>(multiline_id()))
+            .is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
         if crate::ui::dialog::primary(ui, "Save & connect", true, false).clicked()
-            || crate::ui::dialog::confirm_key(ui, false)
+            || (!typing_lines && crate::ui::dialog::confirm_key(ui, false))
         {
             out.do_save = true;
             out.do_connect = true;

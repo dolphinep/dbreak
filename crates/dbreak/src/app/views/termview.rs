@@ -379,6 +379,7 @@ impl DBreakApp {
             ui.add_space(S2);
             ui.label(
                 RichText::new("No terminal open")
+                    .family(crate::ui::tokens::semibold())
                     .size(14.0)
                     .color(p.text_dim),
             );

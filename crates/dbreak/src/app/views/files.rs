@@ -492,7 +492,7 @@ impl DBreakApp {
                                 start_rename = Some(f.clone());
                                 ui.close();
                             }
-                            if ui.button(format!("{}  Delete", icon::TRASH)).clicked() {
+                            if ui.button(format!("{}  Delete…", icon::TRASH)).clicked() {
                                 delete = Some(f.clone());
                                 ui.close();
                             }
@@ -555,7 +555,7 @@ impl DBreakApp {
             }
         }
         if let Some(f) = delete {
-            self.delete_query(&f);
+            self.confirm_forget(confirm::Forget::Query(f));
         }
     }
 
@@ -649,42 +649,57 @@ impl DBreakApp {
         let Some(mut name) = self.new_workspace.take() else {
             return;
         };
-        let mut open = true;
         let mut go = false;
-        egui::Window::new(format!("{}  New workspace", icon::FOLDER_SIMPLE))
-            .id(egui::Id::unique("new_workspace"))
-            .fade_in(false)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
+        let mut cancel = false;
+        let exists = self.ws_root.as_deref().is_some_and(|r| {
+            wsp::valid_name(name.trim()) && wsp::workspace_dir(r, name.trim()).exists()
+        });
+        let shown = crate::ui::dialog::modal(
+            ctx,
+            "new_workspace",
+            icon::FOLDER_SIMPLE_PLUS,
+            "New workspace",
+            crate::ui::dialog::W_S,
+            false,
+            |ui| {
+                let p = pal(ui);
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut name)
                         .hint_text(w::hint("client-a"))
-                        .desired_width(260.0),
+                        .desired_width(f32::INFINITY),
                 );
-                r.request_focus();
-                ui.label(
-                    RichText::new(
-                        "its own data sources, layout and queries; opens in a new window",
+                crate::ui::dialog::autofocus(ui, &r);
+                let (text, color) = if !name.trim().is_empty() && !wsp::valid_name(name.trim()) {
+                    ("letters, digits, - and _ only (at most 64)", p.danger)
+                } else if exists {
+                    (
+                        "a workspace of this name exists: it opens in a new window",
+                        p.text_dim,
                     )
-                    .size(FS_SMALL)
-                    .color(pal(ui).text_faint),
-                );
-                ui.add_space(S2);
-                if w::primary_button(
-                    ui,
-                    wsp::valid_name(&name),
-                    icon::FOLDER_SIMPLE,
-                    "Create & open",
-                )
-                .clicked()
-                    || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
-                {
-                    go = true;
-                }
-            });
+                } else {
+                    (
+                        "its own data sources, layout and queries; opens in a new window",
+                        p.text_faint,
+                    )
+                };
+                ui.label(RichText::new(text).size(FS_SMALL).color(color));
+                crate::ui::dialog::footer(ui, |ui| {
+                    let label = if exists { "Open" } else { "Create & open" };
+                    if crate::ui::dialog::primary_keyed(
+                        ui,
+                        label,
+                        wsp::valid_name(name.trim()),
+                        false,
+                    ) {
+                        go = true;
+                    }
+                    if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            },
+        );
+        let name = name.trim().to_owned();
         if go && wsp::valid_name(&name) {
             // X15 (C2): an existing name opens that workspace instead.
             if let Some(root) = &self.ws_root
@@ -696,7 +711,7 @@ impl DBreakApp {
             self.switch_workspace(ctx, &name.clone(), true);
             return;
         }
-        if open && !ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if !(cancel || shown.cancel) {
             self.new_workspace = Some(name);
         }
     }

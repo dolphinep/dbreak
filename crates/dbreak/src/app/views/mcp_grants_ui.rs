@@ -155,7 +155,7 @@ impl DBreakApp {
             },
         };
         if let Err(e) = grants.save(&dir) {
-            self.notify(ToastKind::Error, format!("could not save the grant: {e}"));
+            self.notify(ToastKind::Error, format!("grant not saved: {e}"));
             return;
         }
         self.mcp.grants.loaded = None;

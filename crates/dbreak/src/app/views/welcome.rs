@@ -367,7 +367,7 @@ impl DBreakApp {
                         });
                     });
                 crate::ui::dialog::footer(ui, |ui| {
-                    if crate::ui::dialog::primary(ui, "Done", true, false).clicked() {
+                    if crate::ui::dialog::primary_keyed(ui, "Done", true, false) {
                         close = true;
                     }
                     if crate::ui::dialog::secondary(ui, "Edit keymap…").clicked() {

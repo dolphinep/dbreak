@@ -1393,8 +1393,8 @@ impl DBreakApp {
                 };
                 let msg = format!("Statement {} failed ({what}): {e}", i + 1);
                 ds.error = Some(msg.clone());
+                // `log` with an error also toasts it (one toast, with the reason).
                 self.log(msg, true);
-                self.notify(ToastKind::Error, "Apply failed");
             }
         }
         if let Some(si) = self.src_index(&source) {
@@ -2786,7 +2786,7 @@ fn design_summary(ui: &mut egui::Ui, ds: &mut DesignState) {
     ui.label(
         RichText::new(format!("{}  {}", icon::PENCIL_RULER, ds.doc.name))
             .family(semibold())
-            .size(15.0)
+            .size(crate::ui::tokens::FS_HEADING)
             .color(p.text),
     );
     ui.label(
@@ -2910,7 +2910,7 @@ fn fk_editor(ui: &mut egui::Ui, ds: &mut DesignState, tid: u32, fid: u32) -> Opt
     ui.label(
         RichText::new(format!("{}  Foreign key", icon::LINK))
             .family(semibold())
-            .size(15.0)
+            .size(crate::ui::tokens::FS_HEADING)
             .color(p.text),
     );
     ui.add_space(S1);
@@ -3138,7 +3138,11 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
                     let r = ui.add(egui::TextEdit::singleline(&mut ix.name).desired_width(170.0));
                     field(r, &mut key);
                     ui.checkbox(&mut ix.unique, "unique");
-                    if ui.add(egui::Button::new(icon::TRASH).small()).clicked() {
+                    if ui
+                        .add(egui::Button::new(icon::TRASH).small())
+                        .on_hover_text("drop this index")
+                        .clicked()
+                    {
                         drop_idx = Some(ix.id);
                     }
                 });

@@ -266,7 +266,7 @@ pub(super) fn filter_bar(
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new(icon::X).size(11.0).color(p.text_dim),
+                                    RichText::new(icon::X).size(FS_SMALL).color(p.text_dim),
                                 )
                                 .frame(false),
                             )

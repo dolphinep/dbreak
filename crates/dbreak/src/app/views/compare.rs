@@ -307,6 +307,9 @@ impl DBreakApp {
                     }
                 });
             });
+        if open && self.dialogs.confirm.is_none() && crate::ui::dialog::esc_closes(ctx) {
+            open = false;
+        }
         if go {
             let left = match dlg.left_design.take() {
                 Some((name, doc)) => Side::Design { name, doc },

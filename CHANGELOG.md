@@ -9,6 +9,12 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### Fixed
+- Enter in the multi-line password Command field typed a new line *and*
+  pressed Save & connect.
+- The theme editor no longer keeps a palette in memory for every frame a
+  colour is dragged (live preview at most every 150 ms).
+
 ### Security
 - Read-only sessions (MCP, the Assistant, read-only sources) now let the
   server count the statements before running: PostgreSQL and MySQL prepare
@@ -29,6 +35,17 @@ long write-up of each phase with screenshots is in the git history of
 - DBreak opens the workspace you used last instead of `default` (with several
   windows open, the last one you worked in). `--workspace <name>` still picks
   one; `dbreak --mcp` without it still serves `default`.
+- Deleting a saved console, clearing the query history and clearing the
+  Assistant conversation ask first (none of them can be undone).
+- New workspace / Rename workspace are standard dialogs: scrim, Cancel,
+  Enter / Esc; New workspace says when the name exists (it opens that one).
+- Dialogs whose primary button shows ↵ now answer Enter (Update, cheat
+  sheet, Keymap, migrations, connection import, AI proposals with ⌘↵);
+  Compare and Generate data close with Esc.
+- Consistency: Rename uses the same pencil icon everywhere, icon-only
+  buttons got tooltips, the command palette's scrim uses the theme's
+  overlay colour, font sizes use the type scale, a failed Apply shows one
+  toast with the reason instead of two.
 - Workspace menu: another workspace's row opens a submenu, **Open here**
   (replaces this window) or **Open in new window**, instead of a row click plus
   a small icon.

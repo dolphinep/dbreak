@@ -171,7 +171,12 @@ impl DBreakApp {
                         .desired_width(f32::INFINITY),
                 );
                 crate::ui::dialog::footer(ui, |ui| {
-                    if crate::ui::dialog::primary(ui, "Save", true, false).clicked() {
+                    // The glossary is multi-line: ⌘↵ saves, ↵ is a new line.
+                    if crate::ui::dialog::primary(ui, "Save", true, false)
+                        .on_hover_text("⌘↵")
+                        .clicked()
+                        || crate::ui::dialog::command_enter(ui)
+                    {
                         save = true;
                     }
                     if crate::ui::dialog::secondary(ui, "Cancel").clicked() {

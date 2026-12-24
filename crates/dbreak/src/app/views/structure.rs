@@ -602,8 +602,8 @@ impl DBreakApp {
                 };
                 let msg = format!("Statement {} failed ({what}): {e}", i + 1);
                 v.error = Some(msg.clone());
+                // `log` with an error also toasts it (one toast, with the reason).
                 self.log(msg, true);
-                self.notify(ToastKind::Error, "Apply failed");
             }
         }
         if let Some(si) = self.src_index(&source) {
@@ -1158,7 +1158,11 @@ fn checks_section(ui: &mut egui::Ui, p: &Palette, v: &mut StructView, live: &[(S
                     .color(p.text),
             );
             ui.label(RichText::new("new").size(FS_SMALL).color(p.success));
-            if ui.small_button(icon::X).clicked() {
+            if ui
+                .small_button(icon::X)
+                .on_hover_text("remove this pending check")
+                .clicked()
+            {
                 remove = Some(i);
             }
         });

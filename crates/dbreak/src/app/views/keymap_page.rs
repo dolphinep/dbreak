@@ -348,7 +348,7 @@ impl DBreakApp {
             |ui| {
                 self.keymap_body(ui, list_h);
                 crate::ui::dialog::footer(ui, |ui| {
-                    if crate::ui::dialog::primary(ui, "Done", true, false).clicked() {
+                    if crate::ui::dialog::primary_keyed(ui, "Done", true, false) {
                         open = false;
                     }
                 });

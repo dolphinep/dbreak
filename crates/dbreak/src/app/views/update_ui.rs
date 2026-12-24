@@ -274,7 +274,7 @@ impl DBreakApp {
                             } else {
                                 "Download and install".to_owned()
                             };
-                            if crate::ui::dialog::primary(ui, &label, true, false).clicked() {
+                            if crate::ui::dialog::primary_keyed(ui, &label, true, false) {
                                 act = Do::Install;
                             }
                         }
@@ -291,7 +291,7 @@ impl DBreakApp {
                         }
                     }
                     State::Ready { .. } => {
-                        if crate::ui::dialog::primary(ui, "Restart now", true, false).clicked() {
+                        if crate::ui::dialog::primary_keyed(ui, "Restart now", true, false) {
                             act = Do::Restart;
                         }
                         if crate::ui::dialog::secondary(ui, "Later").clicked() {
@@ -299,7 +299,7 @@ impl DBreakApp {
                         }
                     }
                     State::Failed(_) => {
-                        if crate::ui::dialog::primary(ui, "Try again", true, false).clicked() {
+                        if crate::ui::dialog::primary_keyed(ui, "Try again", true, false) {
                             act = Do::Check;
                         }
                         if crate::ui::dialog::secondary(ui, "Release page").clicked() {
@@ -310,7 +310,7 @@ impl DBreakApp {
                         }
                     }
                     _ => {
-                        if crate::ui::dialog::primary(ui, "Done", true, false).clicked() {
+                        if crate::ui::dialog::primary_keyed(ui, "Done", true, false) {
                             act = Do::Close;
                         }
                     }

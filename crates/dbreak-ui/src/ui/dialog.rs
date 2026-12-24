@@ -174,6 +174,21 @@ pub fn primary(ui: &mut Ui, label: &str, enabled: bool, danger: bool) -> Respons
     r.on_hover_text(if danger { "⌘↵" } else { "↵" })
 }
 
+/// [`primary`] that also answers its key ([`confirm_key`]: ↵, or ⌘↵ when
+/// `danger`), so the hint it shows is true. Only in dialogs without a
+/// multi-line text field.
+pub fn primary_keyed(ui: &mut Ui, label: &str, enabled: bool, danger: bool) -> bool {
+    let clicked = primary(ui, label, enabled, danger).clicked();
+    clicked || (enabled && confirm_key(ui, danger))
+}
+
+/// Esc closes a window that is not a [`modal`] (Compare, Generate data):
+/// true once per press, and only when no popup (a combo list) is open —
+/// that Esc closes the popup first.
+pub fn esc_closes(ctx: &egui::Context) -> bool {
+    !egui::Popup::is_any_open(ctx) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+}
+
 /// A secondary button ("Cancel", "Done", "Downloads").
 pub fn secondary(ui: &mut Ui, label: &str) -> Response {
     ui.add(egui::Button::new(label).min_size(egui::vec2(72.0, 28.0)))

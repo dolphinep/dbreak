@@ -86,7 +86,7 @@ impl CommandPalette {
                     .anchor(Align2::CENTER_TOP, vec2(0.0, 72.0))
                     .fade_in(false),
             )
-            .backdrop_color(egui::Color32::from_black_alpha(70))
+            .backdrop_color(crate::ui::tokens::active().overlay)
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_width(560.0);

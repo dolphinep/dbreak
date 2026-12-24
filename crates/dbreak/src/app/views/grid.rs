@@ -1203,7 +1203,11 @@ fn special_editor(
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
                     ui.horizontal(|ui| {
-                        if ui.small_button(icon::CARET_LEFT).clicked() {
+                        if ui
+                            .small_button(icon::CARET_LEFT)
+                            .on_hover_text("previous month")
+                            .clicked()
+                        {
                             month = ce::shift_month(cy, cm, -1);
                         }
                         let name = chrono::NaiveDate::from_ymd_opt(cy, cm, 1)
@@ -1213,7 +1217,11 @@ fn special_editor(
                             [150.0, 18.0],
                             egui::Label::new(RichText::new(name).family(semibold())),
                         );
-                        if ui.small_button(icon::CARET_RIGHT).clicked() {
+                        if ui
+                            .small_button(icon::CARET_RIGHT)
+                            .on_hover_text("next month")
+                            .clicked()
+                        {
                             month = ce::shift_month(cy, cm, 1);
                         }
                     });
