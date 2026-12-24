@@ -20,6 +20,11 @@
 //!   on (`Context::enable_accesskit`, what a connected screen reader turns
 //!   on), then quit.
 //!
+//! - `DBREAK_BENCH_CYCLE=n`: with `BENCH_TABLE`, close the table tab and open
+//!   it again `n` times (each time once its page is in), printing the
+//!   process RSS before the first cycle and every 25, then stay open idle.
+//!   A leak shows as RSS that keeps climbing after the first few cycles.
+//!
 //! The first result (console or table) is always reported when any of the
 //! switches is set.
 
@@ -77,6 +82,9 @@ pub(super) struct Bench {
     fetched: bool,
     next_report: usize,
     done: bool,
+    /// `BENCH_CYCLE`: how many close + reopen rounds, and how many ran.
+    cycle: Option<usize>,
+    cycled: usize,
 }
 
 impl Bench {
@@ -88,7 +96,9 @@ impl Bench {
         });
         let fetch = crate::env::var("BENCH_FETCH").and_then(|n| n.parse().ok());
         let frame_target = crate::env::var("BENCH_FRAMES").and_then(|n| n.parse().ok());
+        let cycle = crate::env::var("BENCH_CYCLE").and_then(|n| n.parse().ok());
         Self {
+            cycle,
             on: exit_after_first_frame
                 || table.is_some()
                 || fetch.is_some()
@@ -172,6 +182,27 @@ impl DBreakApp {
                 t.elapsed_ms
             );
         }
+        if let Some(n) = self.bench.cycle {
+            let k = self.bench.cycled;
+            if k.is_multiple_of(25) || k == n {
+                eprintln!(
+                    "dbreak bench: cycle {k}/{n}, RSS {} KB",
+                    rss_kb().unwrap_or(0)
+                );
+            }
+            if k >= n {
+                eprintln!("dbreak bench: cycles done (idle now, read the RSS and kill me)");
+                self.bench.done = true;
+                return;
+            }
+            self.bench.cycled += 1;
+            if let Some((schema, name)) = self.bench.table.clone() {
+                self.close_result(ci, i);
+                self.prune_table_hosts();
+                self.open_table(schema, name);
+            }
+            return;
+        }
         let Some(target) = self.bench.fetch else {
             return;
         };
@@ -245,6 +276,15 @@ impl DBreakApp {
             }
         }
     }
+}
+
+/// This process's resident set in KB (`ps`; bench runs only).
+fn rss_kb() -> Option<u64> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
 /// `mean … p50 … p95 … max …` of frame times in ms.

@@ -66,7 +66,16 @@ pub(super) struct ThemeEditor {
     pub work: Theme,
     pub section: TSec,
     pub name: String,
+    /// v0.2 memory: an edit waiting to go live (`live_at` = when the last
+    /// one did). Every distinct palette made live stays in memory for the
+    /// run (`tokens::apply` interns it), so dragging a colour applies at most
+    /// every [`LIVE_EVERY`] seconds instead of every frame.
+    pub live_due: bool,
+    pub live_at: f64,
 }
+
+/// Seconds between live previews while a colour is being dragged.
+const LIVE_EVERY: f64 = 0.15;
 
 #[derive(Default)]
 pub(super) struct SettingsPage {
@@ -617,6 +626,8 @@ impl DBreakApp {
             original: t.clone(),
             work: t,
             section: TSec::Ui,
+            live_due: false,
+            live_at: 0.0,
         });
     }
 
@@ -754,9 +765,18 @@ impl DBreakApp {
                 });
             preview(&mut cols[1], &ed.work);
         });
-        if changed {
-            self.themes.current = ed.work.clone();
-            self.themes.dirty = true;
+        ed.live_due |= changed;
+        let now = ui.input(|i| i.time);
+        if ed.live_due {
+            if now - ed.live_at >= LIVE_EVERY {
+                ed.live_due = false;
+                ed.live_at = now;
+                self.themes.current = ed.work.clone();
+                self.themes.dirty = true;
+            } else {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(LIVE_EVERY));
+            }
         }
         if save {
             let mut t = ed.work.clone();
