@@ -333,6 +333,32 @@ impl DBreakApp {
                     .clicked();
             }
         });
+        // Back from a terminal (the window got the focus again) while not
+        // logged in: ask again, so a login done meanwhile shows up.
+        let focused = ui.input(|i| i.focused);
+        let was = ui.ctx().data_mut(|d| {
+            let slot = d.get_temp_mut_or(egui::Id::unique("cli_settings_focused"), focused);
+            std::mem::replace(slot, focused)
+        });
+        let logged_in = |st: Option<&detect::Status>| {
+            st.is_some_and(|s| matches!(s.login, detect::Login::LoggedIn(_)))
+        };
+        if focused && !was && !logged_in(self.assistant.cli.status.get(&kind)) {
+            refresh = true;
+        }
+        if self
+            .assistant
+            .cli
+            .status
+            .get(&kind)
+            .is_some_and(|s| s.program.is_some() && !logged_in(Some(s)))
+        {
+            ui.label(small(&login_folder_hint(
+                kind,
+                self.cli_config_dir(kind).as_deref(),
+                std::env::var_os(kind.config_env()).is_some() && self.demo.is_none(),
+            )));
+        }
         if refresh {
             self.assistant.cli.status.remove(&kind);
             self.cli_refresh(kind);
@@ -577,5 +603,44 @@ impl DBreakApp {
             }
             _ => {}
         }
+    }
+}
+
+/// Under a "not logged in" status: which folder DBreak checks, and how to
+/// point it at the one a login in another terminal went to (a terminal that
+/// sets `CLAUDE_CONFIG_DIR` & co. logs in somewhere else). Pure.
+pub(super) fn login_folder_hint(
+    kind: CliKind,
+    dir: Option<&std::path::Path>,
+    inherited: bool,
+) -> String {
+    let env = kind.config_env();
+    let checks = match dir {
+        Some(d) => format!("DBreak checks the folder {}", d.display()),
+        None if inherited => format!("DBreak checks the {env} it was started with"),
+        None => "DBreak checks the CLI's default folder".to_owned(),
+    };
+    format!(
+        "{checks}. Logged in from another terminal and still see this? That terminal may \
+         log in to another folder: run `echo ${env}` there and put the path it prints in \
+         Config folder below (no output = the default folder: use Log in in Terminal here)."
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hint names the folder DBreak checks and the variable to compare.
+    #[test]
+    fn the_login_hint_names_the_folder_and_the_variable() {
+        let k = CliKind::ClaudeCode;
+        let set = login_folder_hint(k, Some(std::path::Path::new("/tmp/cc")), false);
+        assert!(
+            set.contains("/tmp/cc") && set.contains("echo $CLAUDE_CONFIG_DIR"),
+            "{set}"
+        );
+        assert!(login_folder_hint(k, None, false).contains("default folder"));
+        assert!(login_folder_hint(k, None, true).contains("started with"));
     }
 }

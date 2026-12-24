@@ -117,6 +117,12 @@ long write-up of each phase with screenshots is in the git history of
   console that holds it stays hidden (no tab, no `queries/` file) and
   closes with its last table; it appears when a command needs the
   source's console (Show DDL, …).
+- Workspace menu: the whole row of another workspace opens it in a new
+  window (not just its name); the button at the right still opens it here.
+- Settings → AI, agent CLI not logged in: says which folder DBreak checks
+  and how to point Config folder at a terminal that logs in elsewhere
+  (`echo $CLAUDE_CONFIG_DIR`); the status is checked again when DBreak
+  gets focus back, so a login in another window shows up without a click.
 - Grid headers show a faint sort mark (↕, brighter on hover) on columns
   that are not sorted, so the header reads as clickable.
 - Toasts: the icon sits on the first line of a message that wraps.

@@ -110,29 +110,37 @@ impl DBreakApp {
                 });
                 continue;
             }
-            ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::Button::new(format!("{}  {name}", icon::FOLDER_SIMPLE))
-                            .frame_when_inactive(false),
-                    )
-                    .on_hover_text("open in a new window")
-                    .clicked()
-                {
-                    act = Some(WsAct::OpenNew(name.clone()));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if w::icon_button(
-                        ui,
-                        icon::ARROW_SQUARE_IN,
-                        &format!("Open {name} here (this window closes)"),
-                    )
-                    .clicked()
-                    {
-                        act = Some(WsAct::OpenHere(name.clone()));
-                    }
-                });
-            });
+            // The whole row opens it in a new window; the icon at the end
+            // opens it here (drawn after the row, so it gets its own click).
+            let h = ui.spacing().interact_size.y;
+            let (rect, row) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::click());
+            if row.hovered() {
+                ui.painter()
+                    .rect_filled(rect, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
+            }
+            let mut here = false;
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(rect.shrink2(egui::vec2(ui.spacing().button_padding.x, 0.0)))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| {
+                    ui.label(format!("{}  {name}", icon::FOLDER_SIMPLE));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        here = w::icon_button(
+                            ui,
+                            icon::ARROW_SQUARE_IN,
+                            &format!("Open {name} here (this window closes)"),
+                        )
+                        .clicked();
+                    });
+                },
+            );
+            if here {
+                act = Some(WsAct::OpenHere(name.clone()));
+            } else if row.on_hover_text("open in a new window").clicked() {
+                act = Some(WsAct::OpenNew(name.clone()));
+            }
         }
         ui.separator();
         if ui
