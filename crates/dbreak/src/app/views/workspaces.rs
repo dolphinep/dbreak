@@ -1,6 +1,7 @@
 //! X15 (C2): the workspace chip in the top bar. A click opens a menu of
-//! every workspace (most recently opened first): another one opens in a new
-//! window (or here, replacing this window), New workspace…, Rename… (this
+//! every workspace (most recently opened first): another one's row opens a
+//! submenu, Open here (replaces this window) or Open in new window,
+//! New workspace…, Rename… (this
 //! window's workspace) and Open folder. The recent order is the shared
 //! `recent-workspaces.json` at the config root; the window title is
 //! "DBreak — <workspace>" (plain "DBreak" for `default`).
@@ -88,6 +89,23 @@ impl DBreakApp {
         }
     }
 
+    /// With several windows open, the one used last is the workspace the
+    /// next plain start opens: a window that gains focus goes first in the
+    /// recent list (persisting runs only; `ws_root` is `None` otherwise).
+    pub(super) fn track_last_workspace(&self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.focused);
+        let was = ctx.data_mut(|d| {
+            let slot = d.get_temp_mut_or(egui::Id::unique("ws_window_focused"), focused);
+            std::mem::replace(slot, focused)
+        });
+        if focused
+            && !was
+            && let Some(root) = &self.ws_root
+        {
+            wsp::touch_recent(root, &self.ws_name);
+        }
+    }
+
     /// The chip's menu (also drawn by tests on its own).
     pub(super) fn workspace_menu(&self, ui: &mut egui::Ui) -> Option<WsAct> {
         let p = pal(ui);
@@ -110,37 +128,24 @@ impl DBreakApp {
                 });
                 continue;
             }
-            // The whole row opens it in a new window; the icon at the end
-            // opens it here (drawn after the row, so it gets its own click).
-            let h = ui.spacing().interact_size.y;
-            let (rect, row) =
-                ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::click());
-            if row.hovered() {
-                ui.painter()
-                    .rect_filled(rect, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
-            }
-            let mut here = false;
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(rect.shrink2(egui::vec2(ui.spacing().button_padding.x, 0.0)))
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                |ui| {
-                    ui.label(format!("{}  {name}", icon::FOLDER_SIMPLE));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        here = w::icon_button(
-                            ui,
-                            icon::ARROW_SQUARE_IN,
-                            &format!("Open {name} here (this window closes)"),
-                        )
-                        .clicked();
-                    });
-                },
-            );
-            if here {
-                act = Some(WsAct::OpenHere(name.clone()));
-            } else if row.on_hover_text("open in a new window").clicked() {
-                act = Some(WsAct::OpenNew(name.clone()));
-            }
+            // The whole row opens a submenu with both ways to open it:
+            // replace this window, or a window of its own beside it.
+            ui.menu_button(format!("{}  {name}", icon::FOLDER_SIMPLE), |ui| {
+                if ui
+                    .button(format!("{}  Open here", icon::ARROW_SQUARE_IN))
+                    .on_hover_text(format!("{name} replaces {} in this window", self.ws_name))
+                    .clicked()
+                {
+                    act = Some(WsAct::OpenHere(name.clone()));
+                }
+                if ui
+                    .button(format!("{}  Open in new window", icon::ARROW_SQUARE_OUT))
+                    .on_hover_text(format!("{} stays open in this window", self.ws_name))
+                    .clicked()
+                {
+                    act = Some(WsAct::OpenNew(name.clone()));
+                }
+            });
         }
         ui.separator();
         if ui

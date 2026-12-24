@@ -48,13 +48,14 @@ fn window_icon() -> egui::IconData {
     }
 }
 
-/// `--workspace <name>` (or `--workspace=<name>`); `default` otherwise.
+/// `--workspace <name>` (or `--workspace=<name>`); `None` = not given (the
+/// window opens the last workspace, `--mcp` the default one).
 /// `--mcp`: run the MCP server on stdio instead of the window; X17 (P3)
 /// `--client <name>`: as that named client (its sources and Act ceiling).
 #[expect(clippy::print_stdout, reason = "--help belongs on stdout")]
-fn workspace_arg() -> Result<(String, bool, Option<String>), String> {
+fn workspace_arg() -> Result<(Option<String>, bool, Option<String>), String> {
     let mut args = std::env::args().skip(1);
-    let mut name = workspace::DEFAULT_WORKSPACE.to_owned();
+    let mut name = None;
     let mut mcp = false;
     let mut client = None;
     while let Some(a) = args.next() {
@@ -65,9 +66,9 @@ fn workspace_arg() -> Result<(String, bool, Option<String>), String> {
         } else if let Some(v) = a.strip_prefix("--client=") {
             client = Some(v.to_owned());
         } else if a == "--workspace" || a == "-w" {
-            name = args.next().ok_or("--workspace needs a name")?;
+            name = Some(args.next().ok_or("--workspace needs a name")?);
         } else if let Some(v) = a.strip_prefix("--workspace=") {
-            name = v.to_owned();
+            name = Some(v.to_owned());
         } else if a == "--help" || a == "-h" {
             println!(
                 "usage: dbreak [--workspace <name>] [--mcp [--client <name>]] | --update\n  --update  check GitHub for a newer release and, on macOS, install it over this DBreak.app\n  --mcp     serve the workspace's data sources read-only over MCP (stdio), no window\n  --client  as a client from Settings -> MCP -> clients (its sources and limits)"
@@ -77,7 +78,7 @@ fn workspace_arg() -> Result<(String, bool, Option<String>), String> {
             return Err(format!("unknown argument {a:?} (try --help)"));
         }
     }
-    if !workspace::valid_name(&name) {
+    if let Some(name) = name.as_deref().filter(|n| !workspace::valid_name(n)) {
         return Err(format!(
             "workspace name {name:?}: use letters, digits, - and _ only"
         ));
@@ -110,9 +111,10 @@ fn main() -> eframe::Result {
         std::process::exit(app::update::run_cli());
     }
     let args = workspace_arg();
+    let demo = env::var("DEMO").is_some() || env::var("SCREENSHOT").is_some();
     if matches!(args, Ok((_, true, _))) {
         logging::init_headless_mcp();
-    } else if env::var("DEMO").is_some() || env::var("SCREENSHOT").is_some() {
+    } else if demo {
         // Demo / screenshot runs leave the owner's log files alone.
         logging::init();
     } else {
@@ -124,8 +126,16 @@ fn main() -> eframe::Result {
     }
     let _ssh_children = SshChildren;
     let ws = match args {
-        Ok((n, false, _)) => n,
+        Ok((Some(n), false, _)) => n,
+        // A plain start reopens the workspace used last (demo / screenshot
+        // runs never read the saved state).
+        Ok((None, false, _)) => match workspace::config_root() {
+            Some(root) if !demo => workspace::last_workspace(&root),
+            _ => workspace::DEFAULT_WORKSPACE.to_owned(),
+        },
         Ok((n, true, client)) => {
+            // MCP clients name the workspace they want; never "the last one".
+            let n = n.unwrap_or_else(|| workspace::DEFAULT_WORKSPACE.to_owned());
             if let Err(e) = mcp::run_headless(&n, client.as_deref()) {
                 eprintln!("dbreak mcp: {e}");
                 std::process::exit(1);

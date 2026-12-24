@@ -1403,6 +1403,15 @@ pub fn touch_recent(root: &Path, name: &str) {
     save_recent(root, v);
 }
 
+/// The workspace a plain start (no `--workspace`) opens: the most recently
+/// opened one that is still on disk, else [`DEFAULT_WORKSPACE`].
+pub fn last_workspace(root: &Path) -> String {
+    load_recent(root)
+        .into_iter()
+        .find(|n| workspace_dir(root, n).is_dir())
+        .unwrap_or_else(|| DEFAULT_WORKSPACE.to_owned())
+}
+
 /// X15 (C2): `names` with the recent ones first (most recent first), the
 /// rest in their own (sorted) order.
 pub fn by_recent(names: &[String], recent: &[String]) -> Vec<String> {
@@ -2692,6 +2701,19 @@ database = "d"
         let root = std::env::temp_dir().join(format!("dbreak-ws-{}-{name}", std::process::id()));
         std::fs::remove_dir_all(&root).ok();
         root
+    }
+
+    /// A plain start opens the most recent workspace still on disk.
+    #[test]
+    fn a_plain_start_opens_the_last_workspace_still_on_disk() {
+        let root = scratch_root("last");
+        assert_eq!(last_workspace(&root), DEFAULT_WORKSPACE, "nothing yet");
+        create_workspace(&root, "shop").unwrap();
+        touch_recent(&root, "shop");
+        assert_eq!(last_workspace(&root), "shop");
+        touch_recent(&root, "gone");
+        assert_eq!(last_workspace(&root), "shop", "a deleted one is skipped");
+        std::fs::remove_dir_all(&root).ok();
     }
 
     /// X15 (C2): create, rename (refusing invalid, taken and `default`

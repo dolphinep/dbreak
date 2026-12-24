@@ -32,8 +32,9 @@ Everything DBreak does today, area by area. The short version is in the
   [SECRETS.md](SECRETS.md)); prod guard
   and read-only sources, consoles saved as `.sql` files, snippets, several
   workspaces: a chip in the top bar shows this window's one and lists the
-  others most recently used first (open in a new window or here, new,
-  rename, show the folder); the window title names it. In the explorer, drag sources
+  others most recently used first (each opens here, replacing this window,
+  or in a new window; new, rename, show the folder); the window title names
+  it, and a plain start reopens the workspace used last. In the explorer, drag sources
   to reorder them, group them in folders, and pick the databases, schemas
   and tables each source shows.
 - **Console:** context-aware suggestions (scope with aliases / CTEs /

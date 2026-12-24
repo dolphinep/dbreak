@@ -1140,6 +1140,7 @@ impl DBreakApp {
             Some(mac_menu::MenuPick::CheckUpdates) => self.open_updates(),
             None => {}
         }
+        self.track_last_workspace(ui.ctx());
         self.apply_session_timers();
         // Review #23: Settings → SSH applies to tunnels opened from now on.
         dbreak_driver::ssh_system::set_use_control_master(self.ssh_settings.use_control_master);

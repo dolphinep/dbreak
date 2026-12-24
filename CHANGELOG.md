@@ -9,6 +9,14 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### Changed
+- DBreak opens the workspace you used last instead of `default` (with several
+  windows open, the last one you worked in). `--workspace <name>` still picks
+  one; `dbreak --mcp` without it still serves `default`.
+- Workspace menu: another workspace's row opens a submenu, **Open here**
+  (replaces this window) or **Open in new window**, instead of a row click plus
+  a small icon.
+
 ## [0.1.1] - 2026-12-24
 
 DBreak can now update itself: About → Check for updates… (on macOS also
