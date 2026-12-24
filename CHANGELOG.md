@@ -9,6 +9,12 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-25
+
+A security fix for read-only sessions (MCP, the Assistant, read-only
+sources): update soon. On 0.1.1, About DBreak → Check for updates…
+installs it.
+
 ### Fixed
 - Enter in the multi-line password Command field typed a new line *and*
   pressed Save & connect.

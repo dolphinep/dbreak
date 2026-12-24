@@ -1328,7 +1328,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "dbreak"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1384,7 +1384,7 @@ dependencies = [
 
 [[package]]
 name = "dbreak-ai"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dbreak-core",
  "reqwest",
@@ -1397,7 +1397,7 @@ dependencies = [
 
 [[package]]
 name = "dbreak-config"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -1417,7 +1417,7 @@ dependencies = [
 
 [[package]]
 name = "dbreak-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "regex",
@@ -1432,7 +1432,7 @@ dependencies = [
 
 [[package]]
 name = "dbreak-driver"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bytes",
  "dbreak-config",
@@ -1452,7 +1452,7 @@ dependencies = [
 
 [[package]]
 name = "dbreak-erd"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "dbreak-config",
@@ -1472,7 +1472,7 @@ dependencies = [
 
 [[package]]
 name = "dbreak-mcp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bytes",
  "chrono",
@@ -1496,7 +1496,7 @@ dependencies = [
 
 [[package]]
 name = "dbreak-term"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "portable-pty",
  "thiserror 2.0.21",
@@ -1506,7 +1506,7 @@ dependencies = [
 
 [[package]]
 name = "dbreak-ui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dbreak-core",
  "dbreak-erd",
@@ -7696,7 +7696,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "yoke"
