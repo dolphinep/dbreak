@@ -358,6 +358,31 @@ fn refuse_write(read_only: bool, sql: &str) -> DbResult<()> {
     Ok(())
 }
 
+/// v0.2 security: duckdb-rs runs every statement but the last of a text
+/// as soon as it is prepared, and DuckDB has no read-only mode, so a
+/// read-only session must know the text is one statement. DuckDB's own
+/// parser counts them (`json_serialize_sql`, SELECTs only); anything it
+/// cannot serialize runs only when nothing in it could be lexed differently
+/// from DBreak's splitter ([`crate::sql::plain_single`]).
+fn one_statement(c: &Connection, sql: &str) -> DbResult<()> {
+    let counted: Result<(Option<bool>, Option<i64>), _> = c.query_row(
+        "select (j->>'error')::boolean, json_array_length(j->'statements') \
+         from (select json_serialize_sql(?)::json as j)",
+        [sql],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    );
+    match counted {
+        Ok((Some(false), Some(1))) => Ok(()),
+        Ok((Some(false), Some(_))) => bail!(
+            "refused: DuckDB reads this as more than one statement; read-only sessions run one statement at a time"
+        ),
+        _ if crate::sql::plain_single(sql) => Ok(()),
+        _ => bail!(
+            "refused: DuckDB cannot check this statement on its own; in a read-only session write it without comments, `$` or backslashes"
+        ),
+    }
+}
+
 // ------------------------------------------------------------------ cursor
 
 /// X9: rows of one batch and whether more follow.
@@ -773,18 +798,26 @@ impl Driver for DuckDriver {
         }
         let sql = sql.to_owned();
         let params = params.to_vec();
-        if mode == RunMode::Stream && DUCKDB.is_read(&sql) {
-            let conn = self.conn.clone();
-            return Box::pin(async move {
+        let check = self.read_only.then(|| {
+            let s = sql.clone();
+            self.blocking(move |c| one_statement(c, &s))
+        });
+        Box::pin(async move {
+            if let Some(check) = check {
+                check.await?;
+            }
+            if mode == RunMode::Stream && DUCKDB.is_read(&sql) {
+                let conn = self.conn.clone();
                 let (outcome, cursor) = tokio::task::spawn_blocking(move || {
                     open_cursor(conn, sql, params, offset, page_size)
                 })
                 .await??;
                 self.cursor = cursor;
-                Ok(outcome)
-            });
-        }
-        self.blocking(move |c| run_blocking(c, &sql, &params, offset, page_size, mode))
+                return Ok(outcome);
+            }
+            self.blocking(move |c| run_blocking(c, &sql, &params, offset, page_size, mode))
+                .await
+        })
     }
     fn fetch_more(&mut self, offset: usize, page_size: usize) -> DbFuture<'_, Page> {
         Box::pin(async move {
@@ -915,6 +948,35 @@ pub fn describe(e: &DriverError) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v0.2 security review #3: a read-only session runs nothing DuckDB's
+    /// parser sees as more than one statement, whatever DBreak's splitter
+    /// thinks (nested comments hide the tail from it).
+    #[test]
+    fn read_only_sessions_refuse_hidden_second_statements() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("create table t (a int); insert into t values (1)")
+            .unwrap();
+        for ok in [
+            "select * from t",
+            "select a /* a comment */ from t -- tail",
+            "select 'x;y' as s",
+            "show tables",
+        ] {
+            assert!(one_statement(&c, ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "select 1 /* /* */ ' */; delete from t; --'",
+            "select 1; select 2",
+            "select 1 /* x */; delete from t",
+        ] {
+            assert!(one_statement(&c, bad).is_err(), "{bad}");
+        }
+        let n: i64 = c
+            .query_row("select count(*) from t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1, "nothing ran");
+    }
 
     #[test]
     fn a_failed_clone_does_not_leave_an_unused_instance() {

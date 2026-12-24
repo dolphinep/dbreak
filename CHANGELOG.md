@@ -9,6 +9,22 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+### Security
+- Read-only sessions (MCP, the Assistant, read-only sources) now let the
+  server count the statements before running: PostgreSQL and MySQL prepare
+  the text, DuckDB parses it, and anything they see as more than one
+  statement is refused. Before, a statement crafted so that DBreak's splitter
+  and the server disagreed (nested `/* */` comments in PostgreSQL, `#`
+  comments, `--1` or backslash escapes in MySQL, `E''` strings) could hide a
+  write after a SELECT. Found in the v0.2 self-review; live tests
+  `live_read_only.rs`.
+- MCP refuses `U&"…"` names and PostgreSQL functions a read-only
+  transaction does not stop (`dblink*`, `pg_terminate_backend`,
+  `pg_cancel_backend`, `pg_reload_conf`, `query_to_xml` …). `docs/MCP.md`
+  now says the database role is the real boundary.
+- Agent CLI status checks run in the per-user scratch folder, not the shared
+  temp folder.
+
 ### Changed
 - DBreak opens the workspace you used last instead of `default` (with several
   windows open, the last one you worked in). `--workspace <name>` still picks

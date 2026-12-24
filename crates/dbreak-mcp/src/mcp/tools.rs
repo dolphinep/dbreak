@@ -325,6 +325,26 @@ const FILE_READERS: &[&str] = &[
     "lo_export",
 ];
 
+/// v0.2 security review #4: PostgreSQL functions a read-only transaction
+/// does not stop (another connection, other sessions, the server config) or
+/// that run SQL passed as text.
+const SIDE_EFFECTS: &[&str] = &[
+    "dblink",
+    "dblink_exec",
+    "dblink_send_query",
+    "dblink_connect",
+    "dblink_connect_u",
+    "pg_terminate_backend",
+    "pg_cancel_backend",
+    "pg_reload_conf",
+    "pg_rotate_logfile",
+    "pg_promote",
+    "query_to_xml",
+    "query_to_xml_and_xmlschema",
+    "query_to_xmlschema",
+    "cursor_to_xml",
+];
+
 /// A call of `name` in `text` (lower case, comments removed): the name as a
 /// whole word, quoted or not, then optional spaces and `(` (review #40:
 /// `glob ('~/**')`).
@@ -434,6 +454,19 @@ pub fn check_read_only(d: &dyn Dialect, sql: &str) -> McpResult<String> {
         return Err(format!(
             "refused: `{}` reads files; DBreak MCP only reads tables",
             f.trim_end_matches('(')
+        )
+        .into());
+    }
+    // Review v0.2 #4: `U&"pg\005Fread\005Ffile"` spells any name past the
+    // checks above.
+    if bare.contains("u&\"") {
+        return Err(
+            "refused: `U&\"…\"` names are not allowed; DBreak MCP checks names as written".into(),
+        );
+    }
+    if let Some(f) = SIDE_EFFECTS.iter().find(|f| calls_fn(&bare, f)) {
+        return Err(format!(
+            "refused: `{f}` acts outside this read-only query; DBreak MCP only reads"
         )
         .into());
     }
@@ -1592,6 +1625,13 @@ mod tests {
             "select * from read_text('/home/u/.ssh/id_rsa')",
             "select load_file('/etc/passwd')",
             "select pg_read_file('pg_hba.conf')",
+            // Review v0.2 #4: names spelled with U& escapes, side effects a
+            // read-only transaction does not stop.
+            "select U&\"pg\\005Fread\\005Ffile\"('/etc/passwd')",
+            "select dblink_exec('dbname=x', 'delete from t')",
+            "select pg_terminate_backend(123)",
+            "select \"pg_cancel_backend\" (123)",
+            "select query_to_xml('delete from t returning *', true, true, '')",
             "begin",
             "",
             "  ;  ",

@@ -28,6 +28,9 @@ pub struct PgDriver {
     /// X12: the database this session is in (the maintenance database a
     /// server source picked, else the source's own).
     database: String,
+    /// v0.2 security: `set_read_only(true)` is in effect; `run` then refuses
+    /// text the server parses as more than one command.
+    read_only: bool,
 }
 
 /// X9 (2): the savepoint name DBreak sets before a cut read in a transaction.
@@ -50,6 +53,7 @@ impl PgDriver {
             cursor: None,
             savepoint: false,
             database,
+            read_only: info.read_only,
         })
     }
 
@@ -119,7 +123,8 @@ impl Driver for PgDriver {
     ) -> DbFuture<'a, RunOutcome> {
         Box::pin(async move {
             self.cursor = None;
-            let (outcome, cursor) = run(&self.client, sql, offset, page_size, mode).await?;
+            let (outcome, cursor) =
+                run(&self.client, sql, offset, page_size, mode, self.read_only).await?;
             self.cursor = cursor;
             Ok(outcome)
         })
@@ -247,6 +252,7 @@ impl Driver for PgDriver {
                 if on { "on" } else { "off" }
             );
             self.client.simple_query(&sql).await?;
+            self.read_only = on;
             Ok(())
         })
     }
@@ -756,6 +762,12 @@ async fn load_schema(client: &Client) -> DbResult<Vec<TableInfo>> {
     Ok(tables)
 }
 
+/// The server refused to prepare `sql` because it holds several commands.
+fn is_multi_command(e: &tokio_postgres::Error) -> bool {
+    e.as_db_error()
+        .is_some_and(|d| d.message().contains("multiple commands"))
+}
+
 /// Run `sql` on the shared connection and return one page (see [`RunMode`]).
 /// Rows are read in text format; the statement is never rewritten here.
 async fn run(
@@ -764,6 +776,7 @@ async fn run(
     offset: usize,
     page_size: usize,
     mode: RunMode,
+    read_only: bool,
 ) -> DbResult<(RunOutcome, Option<PgCursor>)> {
     use futures_util::StreamExt;
     // Column types come from a prepare (cheap); it fails for non-queries,
@@ -774,6 +787,16 @@ async fn run(
             .iter()
             .map(|c| c.type_().name().to_owned())
             .collect(),
+        // v0.2 security: the simple query protocol below runs every command
+        // in the text. DBreak's checks split statements with their own lexer;
+        // where it and the server disagree (nested comments, E'' escapes …)
+        // the server's word wins: a read-only session never runs text the
+        // server sees as several commands.
+        Err(e) if read_only && is_multi_command(&e) => {
+            bail!(
+                "refused: the server reads this as more than one statement; read-only sessions run one statement at a time"
+            );
+        }
         Err(_) => Vec::new(),
     };
 

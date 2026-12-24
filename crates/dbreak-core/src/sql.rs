@@ -76,6 +76,17 @@ pub fn split(script: &str) -> Vec<Statement> {
     out
 }
 
+/// v0.2 security: `sql` is one statement with nothing any engine could lex
+/// differently from [`split`]: no comment markers (`--`, `#`, `/*`), no
+/// dollar quotes, no backslashes (MySQL / `E''` escapes). For read-only
+/// sessions whose server cannot count the statements itself.
+pub fn plain_single(sql: &str) -> bool {
+    !sql.contains(['#', '$', '\\'])
+        && !sql.contains("--")
+        && !sql.contains("/*")
+        && split(sql).len() <= 1
+}
+
 /// The closing `$` of a dollar-quote tag (`$$`, `$tag$`) opening at
 /// `bytes[i]`, or None. A `$` right after an identifier character is part
 /// of that identifier (PostgreSQL / SQLite / DuckDB lex `a$b$` as one name),
@@ -1446,6 +1457,22 @@ pub fn redact_values(msg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_single_accepts_only_text_every_engine_lexes_alike() {
+        assert!(plain_single("select * from t where a = 'x;y'"));
+        assert!(plain_single("select 1;"));
+        for bad in [
+            "select 1; select 2",
+            "select 1 # '\n; delete from t",
+            "select 1 --1; delete from t",
+            "select 'a\\' , ' ; delete from t; -- '",
+            "select $a$ ; delete from t; $a$",
+            "select 1 /* /* */ ' */; delete from t; --'",
+        ] {
+            assert!(!plain_single(bad), "{bad}");
+        }
+    }
 
     /// S5c #70: a `;` or `:name` inside a backtick-quoted (MySQL / SQLite)
     /// identifier neither splits the statement nor becomes a parameter.

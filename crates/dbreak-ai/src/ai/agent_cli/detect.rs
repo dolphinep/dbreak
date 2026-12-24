@@ -149,7 +149,17 @@ fn quick(
     secs: u64,
     env: &[(String, String)],
 ) -> AiResult<(bool, String)> {
-    let cwd = std::env::temp_dir();
+    // v0.2 review: the per-user scratch base, not the shared temp folder
+    // (a CLI reads project instruction files from its working folder and
+    // its parents); the temp folder only when that cannot be made.
+    let cwd = {
+        let base = super::default_scratch();
+        if super::private_base(&base).is_ok() {
+            base
+        } else {
+            std::env::temp_dir()
+        }
+    };
     let extra: Vec<PathBuf> = program
         .parent()
         .map(Path::to_path_buf)

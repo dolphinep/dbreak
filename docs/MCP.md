@@ -340,3 +340,22 @@ box shows the last 200 calls, filtered by source and way in.
 
 Every row above is also in the audit table in `SAFETY.md`. The invariant:
 **AI never executes writes; only a click in the app applies.**
+
+How a read is kept a read, in layers:
+
+1. DBreak's own check (`check_read_only`): one statement, a read keyword
+   first, no write or session words, no file readers, no functions that act
+   outside the query (`dblink*`, `pg_terminate_backend`, `query_to_xml` …),
+   no `U&"…"` names, no MySQL executable comments.
+2. The server counts the statements (v0.2): a read-only session lets
+   PostgreSQL / MySQL prepare the text first and DuckDB parse it, and refuses
+   anything they see as more than one statement. DBreak's splitter cannot
+   be fooled into running a hidden second statement by nested comments,
+   `#` comments or backslash escapes it reads differently from the server.
+3. The session itself is read-only (PostgreSQL `default_transaction_read_only`,
+   set again before every query; MySQL `SET SESSION TRANSACTION READ ONLY`;
+   SQLite opened read-only; DuckDB refused before running).
+
+These are checks on text, so the real boundary is the database role: give
+the source an account that can only read what agents may see (no superuser,
+no `pg_read_server_files`, no `FILE` privilege in MySQL).

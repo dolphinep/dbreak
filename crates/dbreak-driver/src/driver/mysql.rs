@@ -154,6 +154,8 @@ pub struct MysqlDriver {
     /// X9: a stream-cut result left unread on `conn` (mysql_async keeps
     /// the pending result on the connection; the server waits on the socket).
     cursor: Option<MyCursor>,
+    /// v0.2 security: `set_read_only(true)` is in effect (see `one_statement`).
+    read_only: bool,
 }
 
 /// X9: what continuing an open result needs.
@@ -285,6 +287,7 @@ impl MysqlDriver {
             _tunnel: tunnel,
             opts,
             cursor: None,
+            read_only: info.read_only,
         })
     }
 }
@@ -311,6 +314,33 @@ fn kill_query(opts: Opts, id: u32) {
             tracing::warn!("cancel failed: {e}");
         }
     });
+}
+
+/// v0.2 security: mysql_async turns on multi-statements and the text
+/// protocol runs every statement in `sql`. DBreak's checks split with their
+/// own lexer, which does not read `#` comments, `--` without a space or
+/// backslash escapes the way MySQL does; so a read-only session first lets
+/// the server prepare `sql`, which refuses more than one statement. A
+/// statement MySQL cannot prepare (ER_UNSUPPORTED_PS) runs only when nothing
+/// in it could be lexed differently ([`sql::plain_single`]).
+async fn one_statement(conn: &mut Conn, sql: &str) -> DbResult<()> {
+    const ER_UNSUPPORTED_PS: u16 = 1295;
+    match conn.prep(sql).await {
+        Ok(stmt) => {
+            conn.close(stmt).await.log_warn("close the check statement");
+            Ok(())
+        }
+        Err(mysql_async::Error::Server(e)) if e.code == ER_UNSUPPORTED_PS => {
+            if dbreak_core::sql::plain_single(sql) {
+                Ok(())
+            } else {
+                bail!(
+                    "refused: MySQL cannot check this statement on its own; in a read-only session write it without comments, `$` or backslashes"
+                )
+            }
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 async fn run(
@@ -897,6 +927,9 @@ impl Driver for MysqlDriver {
     ) -> DbFuture<'a, RunOutcome> {
         Box::pin(async move {
             self.cursor = None;
+            if self.read_only {
+                one_statement(&mut self.conn, sql).await?;
+            }
             let (outcome, cursor) =
                 run(&mut self.conn, sql, params, offset, page_size, mode).await?;
             self.cursor = cursor;
@@ -979,10 +1012,11 @@ impl Driver for MysqlDriver {
     fn set_read_only(&mut self, on: bool) -> DbFuture<'_, ()> {
         Box::pin(async move {
             let mode = if on { "READ ONLY" } else { "READ WRITE" };
-            Ok(self
-                .conn
+            self.conn
                 .query_drop(format!("SET SESSION TRANSACTION {mode}"))
-                .await?)
+                .await?;
+            self.read_only = on;
+            Ok(())
         })
     }
     fn export<'a>(
