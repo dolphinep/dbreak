@@ -9,6 +9,12 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-24
+
+DBreak can now update itself: About → Check for updates… (on macOS also
+DBreak → Check for Updates…), or `dbreak --update`. From 0.1.0, download this
+release once by hand; later releases install from inside the app.
+
 ### Added
 - Software update: About → Check for updates… (and the palette) asks
   GitHub for the latest release, only when you click. On macOS from

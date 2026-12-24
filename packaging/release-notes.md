@@ -1,5 +1,7 @@
 An open-source database IDE for PostgreSQL, MySQL, MariaDB, SQLite and DuckDB, with an MCP server you can trust with real databases. What changed: [CHANGELOG.md](https://github.com/dolphinep/dbreak/blob/main/CHANGELOG.md).
 
+Already on 0.1.1 or later? **About DBreak → Check for updates…** (macOS: **DBreak → Check for Updates…**) downloads and installs a new release for you.
+
 ## Download
 
 | | File |
