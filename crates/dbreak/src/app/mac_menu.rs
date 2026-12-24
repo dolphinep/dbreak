@@ -11,6 +11,10 @@
 
 /// A click in the app menu, handled by the frame that polls it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "only the macOS app menu makes picks")
+)]
 pub(crate) enum MenuPick {
     About,
     CheckUpdates,
