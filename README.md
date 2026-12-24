@@ -1,52 +1,94 @@
-<img src="docs/logo.svg" alt="DBreak" width="96" align="right">
+<p align="center">
+  <a href="https://dbreak.breakfastz.dev">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/brand/banner-dark.png">
+      <img src="docs/brand/banner-light.png" alt="dbreak: the database IDE you can trust your AI agent with. PostgreSQL, MySQL, SQLite, DuckDB. Open source, native Rust, no telemetry." width="100%">
+    </picture>
+  </a>
+</p>
 
-# DBreak
+<p align="center">
+  <a href="https://github.com/dolphinep/dbreak/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/dolphinep/dbreak?style=flat-square&color=d9651f&label=release"></a>
+  <a href="https://github.com/dolphinep/dbreak/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/dolphinep/dbreak/ci.yml?branch=main&style=flat-square&label=CI"></a>
+  <img alt="macOS, Linux, Windows" src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-555?style=flat-square">
+  <img alt="Written in Rust" src="https://img.shields.io/badge/rust-egui-555?style=flat-square&logo=rust">
+  <a href="#license"><img alt="MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-555?style=flat-square"></a>
+</p>
 
-**An open-source database IDE with an MCP server you can trust with real databases.**
-Agents read what you allow and only propose changes. You click Apply
-([MCP](docs/MCP.md), [safety](docs/SAFETY.md)). No telemetry ([SECURITY.md](SECURITY.md)).
+<p align="center">
+  <a href="https://github.com/dolphinep/dbreak/releases/latest"><b>Download</b></a> ·
+  <a href="https://dbreak.breakfastz.dev">Website</a> ·
+  <a href="docs/FEATURES.md">Features</a> ·
+  <a href="docs/MCP.md">MCP</a> ·
+  <a href="#documentation">Docs</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-A database IDE written in Rust (eframe / egui), built as a learning project
-for the breakfastz channel: an independent reimplementation of how DataGrip
-behaves. In the first episode (R0) we decompiled DataGrip's database plugin
-on our own machine to study *how it behaves* — that study is part of the
-video. None of that decompiled code, its names or its text went into this
-repository: every line here is new Rust, written from what we observed, from
-using the product and from its public documentation. We rebuilt the parts we
-like one release at a time.
+---
 
-> DBreak is not affiliated with or endorsed by JetBrains. DataGrip is a
-> trademark of JetBrains s.r.o. No JetBrains code, assets or text are included.
+**DBreak** is an open-source database IDE with an **MCP server you can trust
+with real databases**. Claude Code, Cursor or Codex read only what you allow,
+and every change they want is a *proposal* you Apply by hand
+([MCP](docs/MCP.md), [safety](docs/SAFETY.md)). It is a native Rust app, starts
+in about 0.2 s and sends no telemetry ([SECURITY.md](SECURITY.md)).
 
-![DBreak: the shell with three tables beside the console, a result in the bottom pane and a linter finding](docs/screenshots/w1-layout.png)
+<p align="center">
+  <img src="docs/screenshots/x17-mcp.gif" alt="Agent permissions: what the agent can see per source, a refused DELETE on prod in the audit log, and per-client tokens" width="100%">
+</p>
 
-## What it does
+## Why DBreak
 
-- **MCP you can trust with prod.** `dbreak --mcp` (stdio) or loopback HTTP
-  gives Claude Code, Cursor or Codex read-only tools. Per source you decide
-  what agents see, what data they get and what they may propose; prod starts
-  at schema only + read. Writes are only ever proposals you Apply by hand.
-  Every call goes to an audit log (no row values), and each HTTP client gets
-  its own token and scope ([MCP](docs/MCP.md)).
-- **Your SQL is sent as written.** No hidden `LIMIT`; prod guard, read-only
-  sources, a linter for `DELETE` without `WHERE`, and a preview of every
-  commit ([safety](docs/SAFETY.md)).
-- **PostgreSQL, MySQL / MariaDB, SQLite, DuckDB** (CSV / Parquet / JSON as
-  tables), SSH tunnels through your own `ssh`, passwords in the OS keychain
-  or a password command, import from DataGrip / DBeaver / TablePlus.
-- **A console that knows your schema:** joins from foreign keys, real column
-  values, snippets, formatter, multi-caret, Explain as a graph with plan compare.
-- **A data grid for real edits:** staged changes in one transaction, filter
-  row, foreign-key jumps, JSON tree, charts, import / export, test-data generator.
-- **ERD as code:** a DBML pane live beside the diagram, Design mode with DDL
-  per dialect, schema compare, a timeline of your migration folder.
-- **An assistant on your terms:** Claude, Ollama, any OpenAI-compatible
-  server, or your own Claude Code / Codex / Copilot CLI login. It reads, it
-  never writes.
-- **Fast and native:** Rust + egui, the first frame in about 0.2 s ([benchmarks](BENCHMARKS.md)), 11 themes,
-  your own themes hot-reloaded, no telemetry.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>MCP you can trust with prod</h3>
+      Per source you decide what agents see, what data they get and what they
+      may propose. Prod starts at schema only + read. Every call lands in an
+      audit log (no row values), and each client gets its own token and scope.
+      <br><br><img src="docs/screenshots/x9-proposal-preview.png" alt="An agent's proposed change waiting for Apply">
+    </td>
+    <td width="50%" valign="top">
+      <h3>Your SQL is sent as written</h3>
+      No hidden <code>LIMIT</code>. Prod guard, read-only sources, a linter for
+      <code>DELETE</code> without <code>WHERE</code>, and a preview of every
+      commit before it runs.
+      <br><br><img src="docs/screenshots/x9-commit-preview.png" alt="Commit preview listing the exact statements">
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>A console that knows your schema</h3>
+      Joins from foreign keys, real column values, snippets, a formatter,
+      multi-caret editing, and Explain as a graph with plan compare.
+      <br><br><img src="docs/screenshots/x1-suggest-join.png" alt="Completion suggesting a join condition from a foreign key">
+    </td>
+    <td width="50%" valign="top">
+      <h3>A data grid for real edits</h3>
+      Staged changes in one transaction, a filter row, foreign-key jumps, a
+      JSON tree, charts, import / export and a test-data generator.
+      <br><br><img src="docs/screenshots/x1-filter-row.png" alt="Data grid with the filter row">
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>ERD as code</h3>
+      A DBML pane live beside the diagram, Design mode with DDL per dialect,
+      schema compare and a timeline of your migration folder.
+      <br><br><img src="docs/screenshots/x4-code.png" alt="ERD with the DBML code pane">
+    </td>
+    <td width="50%" valign="top">
+      <h3>An assistant on your terms</h3>
+      Claude, Ollama, any OpenAI-compatible server, or your own Claude Code /
+      Codex / Copilot CLI login. It reads, it never writes.
+      <br><br><img src="docs/screenshots/x10-assistant-cli.png" alt="Assistant answering through the Claude Code CLI">
+    </td>
+  </tr>
+</table>
 
-![Agent permissions: what the agent can see per source, a refused DELETE on prod in the audit log, and per-client tokens](docs/screenshots/x17-mcp.gif)
+**Engines:** PostgreSQL, MySQL / MariaDB, SQLite and DuckDB (CSV, Parquet and
+JSON files as tables). SSH tunnels through your own `ssh`, passwords in the OS
+keychain or a password command, connections imported from DataGrip, DBeaver or
+TablePlus. 11 themes, plus your own, hot-reloaded.
 
 Everything, area by area, with screenshots: **[docs/FEATURES.md](docs/FEATURES.md)**.
 
@@ -55,27 +97,22 @@ Everything, area by area, with screenshots: **[docs/FEATURES.md](docs/FEATURES.m
 Download from [Releases](https://github.com/dolphinep/dbreak/releases/latest)
 or [dbreak.breakfastz.dev](https://dbreak.breakfastz.dev):
 
-| | File |
+| Platform | File |
 |---|---|
 | macOS 11+ (Apple Silicon and Intel) | `DBreak-macos-universal.dmg` |
 | Linux x86_64 | `DBreak-linux-x86_64.AppImage` or `.tar.gz` |
 | Windows x64 (experimental) | `DBreak-windows-x64.zip` |
 
-Every release build includes DuckDB, so CSV, Parquet and JSON files open
-straight away. Check a download with `shasum -a 256 -c SHA256SUMS
---ignore-missing` (Linux: `sha256sum`). **About DBreak** (click the logo)
-shows the version and commit.
+Every release includes DuckDB. Check a download with `shasum -a 256 -c
+SHA256SUMS --ignore-missing` (Linux: `sha256sum`).
 
-**Update:** About → **Check for updates…** (on macOS also the menu bar:
-**DBreak → Check for Updates…**, or the command palette). On
-macOS it downloads the new release, checks it against `SHA256SUMS`,
-replaces `DBreak.app` and restarts; `dbreak --update` does the same from a
-terminal. DBreak never checks on its own. From source:
-`cargo xtask install` builds and puts `DBreak.app` in `/Applications`.
+**Updating:** About → **Check for updates…** (on macOS also **DBreak → Check
+for Updates…** in the menu bar). On macOS it downloads the new release,
+checks it against `SHA256SUMS`, replaces `DBreak.app` and restarts;
+`dbreak --update` does the same from a terminal. DBreak never checks on its own.
 
-### First launch on macOS
-
-Releases are not signed by Apple yet, so macOS blocks the first launch:
+<details>
+<summary><b>First launch on macOS</b> (the app is not signed by Apple yet)</summary>
 
 1. Open the `.dmg` and drag DBreak to Applications.
 2. Open DBreak once. macOS says it cannot verify it. Click **Done**.
@@ -83,91 +120,146 @@ Releases are not signed by Apple yet, so macOS blocks the first launch:
    (macOS 14 and older: right-click DBreak in Applications → **Open** → **Open**.)
 
 Or in Terminal: `xattr -dr com.apple.quarantine /Applications/DBreak.app`.
-Linux: `chmod +x` the AppImage. Windows: SmartScreen → **More info → Run anyway**.
 
-### Build from source
+Linux: `chmod +x` the AppImage. Windows: SmartScreen → **More info → Run anyway**.
+</details>
+
+## Quick start
+
+1. **Open DBreak.** The Welcome tab lets you connect a database (or paste a
+   `postgres://` / `mysql://` URL), **Try the sample shop** (a SQLite file, no
+   server, no Docker), import connections from DataGrip, DBeaver or TablePlus
+   (never their passwords), or open a CSV / Parquet / JSON file.
+2. **Connect your agent.** Settings → MCP shows ready-to-paste snippets. For
+   Claude Code over stdio:
+
+   ```sh
+   claude mcp add dbreak -- /Applications/DBreak.app/Contents/MacOS/dbreak --mcp
+   ```
+
+3. **Decide what it may do.** In each data source: **Agents see** (listed, on
+   request, hidden), **AI privacy** (schema + samples, schema only, nothing)
+   and **Agents may** (read, propose DML, propose DDL). Prod starts at schema
+   only + read. Proposals wait in DBreak until you Apply them
+   ([docs/MCP.md](docs/MCP.md)).
+
+The usual libpq variables work too: `PGHOST=… PGUSER=… PGDATABASE=… dbreak`
+adds an unsaved `env` source and connects it at start. `--workspace <name>`
+(`-w`) opens another workspace.
+
+<details>
+<summary><b>Keyboard shortcuts</b></summary>
+
+Cmd+? (Cmd+Shift+/) shows every shortcut, and Settings → Keymap rebinds them
+([docs/KEYMAP.md](docs/KEYMAP.md)).
+
+| | |
+|---|---|
+| Cmd+K | command palette |
+| Cmd+Enter | run (in a result: Submit) |
+| Cmd+I | edit the selection or statement with AI (inline diff) |
+| Cmd+Shift+I | Assistant: write a query |
+| Cmd+T / Cmd+W | new console / close result |
+| Cmd+B / Cmd+J | side panel / tool window |
+| Cmd+Shift+E / H / O | explain / history / output |
+| Ctrl+Space | complete |
+| Cmd+, | settings |
+
+**Explorer:** arrows / Enter / Esc, Cmd+R or F5 refreshes the selected node,
+Cmd+Shift+L locates the active tab's table.
+**ERD:** F fit · + / - zoom · Esc clear selection · ctrl+scroll / pinch zoom ·
+shift-click add to selection · two tables selected = join path + Copy JOIN ·
+Cmd+Alt+P present (← / → tables, Esc exits). Design mode: click a line or its
+`1:N` label to edit it · R new relation · Enter edit the selected line ·
+1 / 2 / 3 = 1:1 / 1:N / N:M and N = required while it is open · Shift+F flip ·
+Tab / Shift+Tab walk the lines of a table.
+**Result:** Cmd+F find · Cmd+C copy as TSV · Cmd+V paste cells · Cmd+Shift+V
+paste as new rows · Cmd+Alt+F filter row · Cmd+A select all · Enter cell viewer ·
+Cmd+N new row · Cmd+Delete delete rows · arrows / Shift+arrows move / extend.
+</details>
+
+<details>
+<summary><b>Build from source</b></summary>
 
 With a recent stable Rust (see `rust-toolchain.toml`):
 
 ```sh
 git clone https://github.com/dolphinep/dbreak
 cd dbreak
-cargo build --release      # binary: target/release/dbreak
+cargo run --release           # or: cargo xtask install  (puts DBreak.app in /Applications)
 ```
 
-`cargo xtask dist` builds a smaller, stripped binary into `target/dist/`
-(on macOS also an ad-hoc signed `DBreak.app`, a `.zip` and a `.dmg`;
-`--universal` joins arm64 and x86_64, `--duckdb` adds DuckDB; a Homebrew
-cask template waits in `packaging/homebrew/`, not published yet). Pushing a
-`v*` tag runs `.github/workflows/release.yml`, which builds all three
-platforms and opens a draft release.
-Engines and the SSH tunnel are cargo features of `dbreak-driver` (PostgreSQL,
-MySQL, SQLite and ssh on by default; DuckDB is opt-in with `--features duckdb`
-because its bundled C++ doubles the binary and adds ~2 min to a cold build), and `cargo build -p dbreak --no-default-features` leaves out the
-demo / screenshot mode (`cargo xtask dist` and the release workflow always build that way, so
-`DBREAK_DEMO` does nothing in a shipped binary).
-
-Linux needs `libxkbcommon-dev libgl1-mesa-dev libssl-dev libdbus-1-dev`.
-macOS is the daily driver; Linux builds in CI; Windows builds in CI but the
-terminal and some paths are untested there.
-
-## Run
-
-```sh
-cargo run --release
-```
-
-The first start shows the Welcome tab: connect a database (or paste a
-`postgres://` / `mysql://` URL), **Try the sample shop** (a SQLite file of
-orders, customers and products written to the workspace's `samples/`
-folder; no server, no Docker), import connections from DataGrip, DBeaver or
-TablePlus (never their passwords), or open a CSV / Parquet / JSON file. The
-usual libpq variables still work: setting `PGHOST` adds an unsaved `env` source
-and connects it at start:
-
-```sh
-PGHOST=localhost PGPORT=5432 PGUSER=me PGPASSWORD=secret PGDATABASE=mydb cargo run --release
-```
-
-`--workspace <name>` (or `-w`) opens a workspace other than `default`; `--mcp` runs the MCP server on stdio instead of the window.
+- `cargo xtask dist` builds a smaller, stripped binary into `target/dist/`
+  (on macOS also an ad-hoc signed `DBreak.app`, a `.zip` and a `.dmg`;
+  `--universal` joins arm64 and x86_64, `--duckdb` adds DuckDB).
+- Engines and the SSH tunnel are cargo features of `dbreak-driver`
+  (PostgreSQL, MySQL, SQLite and ssh on by default). DuckDB is opt-in with
+  `--features duckdb`: its bundled C++ doubles the binary and adds ~2 min to a
+  cold build.
+- `cargo build -p dbreak --no-default-features` leaves out the demo /
+  screenshot mode. `cargo xtask dist` and the release workflow always build
+  that way, so `DBREAK_DEMO` does nothing in a shipped binary.
+- Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds all
+  three platforms and opens a draft release. A Homebrew cask template waits in
+  `packaging/homebrew/`, not published yet.
+- Linux needs `libxkbcommon-dev libgl1-mesa-dev libssl-dev libdbus-1-dev`.
+  macOS is the daily driver; Linux builds in CI; Windows builds in CI but the
+  terminal and some paths are untested there.
 
 Developer switches (`DBREAK_DEMO`, `DBREAK_SCREENSHOT`, bench switches …) are
-listed in `CONTRIBUTING.md`.
-
-Keys: Cmd+? (Cmd+Shift+/) every shortcut · Cmd+, settings · Cmd+Enter run (in a result: Submit) · Cmd+I edit the selection or statement with AI (inline diff) · Cmd+Shift+I assistant: write a query (Cmd+Enter sends; its own Assistant row in the Keymap) · Cmd+K palette · Cmd+B side panel · Cmd+T new console · Cmd+W close result · Cmd+Shift+H history · Cmd+Shift+E explain · Cmd+Shift+O output · Cmd+J collapse / expand the tool window · Ctrl+Space complete · in the explorer: arrows / Enter / Esc, Cmd+R or F5 refresh the selected node, Cmd+Shift+L locate the active tab's table (`docs/KEYMAP.md`).
-In an ERD: F fit (the selection, if any) · + / - zoom · Esc clear selection · ctrl+scroll / pinch zoom · shift-click add to selection · two tables selected = join path + Copy JOIN · Cmd+Alt+P present (← / → tables, Esc exits). Design mode: click a line or its `1:N` label to edit it · R new relation · Enter edit the selected line · 1 / 2 / 3 = 1:1 / 1:N / N:M and N = required while it is open · Shift+F flip · Tab / Shift+Tab walk the lines of a table.
-In a result: Cmd+F find · Cmd+C copy as TSV · Cmd+V paste cells · Cmd+Shift+V paste as new rows · Cmd+Alt+F filter row · Cmd+A select all · Enter cell viewer · Cmd+N new row · Cmd+Delete delete rows · arrows / Shift+arrows move / extend.
-
-## Status
-
-A personal project, in active development, built in phases (R1–R5, V1–V6,
-W1–W4, X0–X18 done; 0.1.0 is the first release). Expect rough edges; saved file formats
-are migrated when they change. See `CHANGELOG.md` for what each phase added
-and `docs/PLAN.md` for what is next.
+listed in [CONTRIBUTING.md](CONTRIBUTING.md).
+</details>
 
 ## Documentation
 
-- `docs/FEATURES.md` — every feature, with screenshots.
-- `CHANGELOG.md` — what changed, phase by phase.
-- `docs/EXTENDING.md` — recipes for adding a theme, exporter, engine and more.
-- `ARCHITECTURE.md` — code map, data flow, invariants.
-- `CONTRIBUTING.md` — toolchain, quality gate, demo databases, screenshots.
-- `SECURITY.md` — reporting a vulnerability, threat notes.
-- `docs/SECRETS.md` — password modes, password command, connection import, the encrypted file.
-- `docs/ENGINES.md` — engine matrix, conformance results, DuckDB notes, SQL Server evaluation.
-- `docs/SSH.md` — system ssh vs built-in tunnels, Test connection stages, troubleshooting.
-- `docs/CONNECTIONS.md` — what opens a connection, idle close, reconnect rules, settings.
-- `docs/SAFETY.md` — your SQL is sent as written; row limits, access modes, commit preview.
-- `BENCHMARKS.md` — launch time, memory and big results on one machine.
-- `docs/THEMES.md` — theme file format, tokens, VS Code import, preset licences.
-- `docs/DBML.md` — ERD as code: supported DBML, mapping to SQL per dialect.
-- `docs/MIGRATIONS.md` — migration folders, timeline, export, what is ignored.
-- `docs/SNIPPETS.md` — snippet files, placeholders, built-ins, postfix completions.
-- `docs/devlog.md` — the build diary behind the videos.
+| Using DBreak | Connecting | Extending and project |
+|---|---|---|
+| [Features](docs/FEATURES.md), with screenshots | [MCP server](docs/MCP.md) | [Extending](docs/EXTENDING.md): theme, exporter, engine … |
+| [Safety](docs/SAFETY.md): SQL sent as written | [Engines](docs/ENGINES.md) and conformance | [Architecture](ARCHITECTURE.md) |
+| [Assistant](docs/ASSISTANT.md) and agent CLIs | [Connections](docs/CONNECTIONS.md): idle close, reconnect | [Contributing](CONTRIBUTING.md) |
+| [Keymap](docs/KEYMAP.md) | [SSH](docs/SSH.md) tunnels | [Security](SECURITY.md) |
+| [Themes](docs/THEMES.md) and VS Code import | [Secrets](docs/SECRETS.md): passwords, import | [Benchmarks](BENCHMARKS.md) |
+| [DBML](docs/DBML.md): ERD as code | | [Changelog](CHANGELOG.md) |
+| [Migrations](docs/MIGRATIONS.md) timeline | | [Devlog](docs/devlog.md): the build diary |
+| [Snippets](docs/SNIPPETS.md) | | |
 
-## Fonts
+## Status
 
-All under the SIL Open Font License 1.1, licence files next to the fonts:
+A personal project in active development, built in phases (R1–R5, V1–V6,
+W1–W4, X0–X18 done); 0.1.0 was the first release. Expect rough edges; saved
+file formats are migrated when they change. See [CHANGELOG.md](CHANGELOG.md)
+for what changed and [docs/PLAN.md](docs/PLAN.md) for what is next. Bugs and
+ideas: [open an issue](https://github.com/dolphinep/dbreak/issues).
+
+### Background
+
+DBreak was built as a learning project for the breakfastz channel: an
+independent reimplementation of how DataGrip behaves. In the first episode
+(R0) we decompiled DataGrip's database plugin on our own machine to study *how
+it behaves*, and that study is part of the video. None of that decompiled
+code, its names or its text went into this repository: every line here is new
+Rust, written from what we observed, from using the product and from its
+public documentation. We rebuilt the parts we like one release at a time.
+
+> DBreak is not affiliated with or endorsed by JetBrains. DataGrip is a
+> trademark of JetBrains s.r.o. No JetBrains code, assets or text are included.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 (`LICENSE-APACHE`)
+- MIT license (`LICENSE-MIT`)
+
+at your option. Unless you explicitly state otherwise, any contribution
+intentionally submitted for inclusion in DBreak shall be dual licensed as
+above, without any additional terms or conditions.
+
+<details>
+<summary><b>Fonts and icons</b></summary>
+
+All fonts are under the SIL Open Font License 1.1, with licence files next to
+the fonts:
 
 - IBM Plex Sans Regular and SemiBold (`assets/fonts/OFL-IBM-Plex.txt`),
   the default UI font (Settings → Appearance → UI font), unmodified.
@@ -188,17 +280,7 @@ All under the SIL Open Font License 1.1, licence files next to the fonts:
 - Anuphan Regular and SemiBold (`assets/fonts/OFL-Anuphan.txt`), UI font
   choice; as the UI font it also draws Thai everywhere. Unmodified.
 
-Sources and details: `assets/fonts/README.md`.
-
-Icons: Phosphor (regular) via the `egui-phosphor` crate, MIT.
-
-## License
-
-Licensed under either of
-
-- Apache License, Version 2.0 (`LICENSE-APACHE`)
-- MIT license (`LICENSE-MIT`)
-
-at your option. Unless you explicitly state otherwise, any contribution
-intentionally submitted for inclusion in DBreak shall be dual licensed as
-above, without any additional terms or conditions.
+Sources and details: `assets/fonts/README.md`. Icons: Phosphor (regular) via
+the `egui-phosphor` crate, MIT. The banner is `docs/brand/banner.html`,
+rendered by `docs/brand/render.sh`.
+</details>

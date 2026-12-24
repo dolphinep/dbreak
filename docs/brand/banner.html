@@ -1,0 +1,96 @@
+<!doctype html>
+<!--
+  README banner + GitHub social preview, rendered to PNG by render.sh.
+  ?theme=dark|light  &kind=banner (1280x400) | social (1280x640)
+  Colours, wordmark and fonts follow the landing page (site/src/styles/site.css,
+  wordmark A / D16). Screenshots come from the demo modes (docs/screenshots).
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; src: url(../../site/public/fonts/Inter-Regular.woff2); font-weight: 400; }
+@font-face { font-family: Inter; src: url(../../site/public/fonts/Inter-SemiBold.woff2); font-weight: 600; }
+@font-face { font-family: JBM; src: url(../../site/public/fonts/JetBrainsMono-Medium.woff2); font-weight: 500; }
+
+:root {
+  --paper: #ffffff; --paper2: #f6f8fa; --ink: #1f2328; --soft: #59636e; --com: #8c959f;
+  --rule: #e3e6ea; --kw: #2f5bea; --yolk: #d9651f; --dot: rgba(31, 35, 40, 0.07);
+  --glow: rgba(217, 101, 31, 0.10); --shadow: 0 30px 80px rgba(31, 35, 40, 0.22), 0 0 0 1px rgba(31, 35, 40, 0.08);
+}
+.dark {
+  --paper: #0d1117; --paper2: #151b23; --ink: #e6edf3; --soft: #9da7b3; --com: #7d8590;
+  --rule: #262c36; --kw: #79a6ff; --yolk: #f08a3c; --dot: rgba(230, 237, 243, 0.06);
+  --glow: rgba(240, 138, 60, 0.16); --shadow: 0 30px 80px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(230, 237, 243, 0.10);
+}
+* { box-sizing: border-box; margin: 0; }
+html, body { width: var(--w); height: var(--h); overflow: hidden; }
+body {
+  position: relative; background: var(--paper); color: var(--ink);
+  font: 400 16px/1.5 Inter, sans-serif; -webkit-font-smoothing: antialiased;
+}
+.bg {
+  position: absolute; inset: 0;
+  background:
+    radial-gradient(ellipse 60% 80% at 78% 30%, var(--glow), transparent 70%),
+    radial-gradient(var(--dot) 1.2px, transparent 1.3px) 0 0 / 22px 22px;
+}
+.bg::after { /* fade the dots out toward the text */
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(90deg, var(--paper) 0%, var(--paper) 30%, transparent 62%);
+}
+.bar { position: absolute; left: 0; right: 0; top: 0; height: 6px; background: var(--yolk); }
+
+.text { position: absolute; left: 72px; top: 0; bottom: 0; display: flex; flex-direction: column; justify-content: center; width: 560px; z-index: 2; }
+.lock { display: flex; align-items: center; gap: 18px; }
+.lock img { width: 84px; height: 84px; margin-left: -8px; }
+.wm { font: 500 64px/1 JBM, monospace; letter-spacing: -0.045em; display: flex; align-items: center; }
+.caret { display: inline-block; width: 0.5em; height: 0.95em; margin-left: 2px; background: var(--yolk); }
+.tag { margin-top: 22px; font: 600 27px/1.25 Inter, sans-serif; letter-spacing: -0.02em; }
+.tag em { font-style: normal; color: var(--yolk); }
+.meta { margin-top: 18px; font: 500 15px/1.75 JBM, monospace; color: var(--com); }
+.meta b { font-weight: 500; color: var(--soft); }
+
+.shot {
+  position: absolute; z-index: 1; border-radius: 12px; overflow: hidden; box-shadow: var(--shadow);
+  transform: perspective(2200px) rotateY(-14deg) rotateX(4deg) rotate(1deg); transform-origin: left center;
+}
+.shot img { display: block; width: 100%; }
+
+/* banner 1280x400 */
+.banner { --w: 1280px; --h: 400px; }
+.banner .shot { left: 690px; top: 46px; width: 700px; }
+
+/* social preview 1280x640 (GitHub crops nothing; keep 40px margins) */
+.social { --w: 1280px; --h: 640px; }
+.social .text { width: 600px; left: 80px; }
+.social .wm { font-size: 76px; }
+.social .lock img { width: 100px; height: 100px; }
+.social .tag { font-size: 34px; margin-top: 28px; }
+.social .meta { font-size: 18px; margin-top: 24px; }
+.social .shot { left: 700px; top: 90px; width: 820px; }
+</style>
+</head>
+<body>
+<div class="bg"></div>
+<div class="bar"></div>
+<div class="text">
+  <div class="lock">
+    <img src="../app-icon.png" alt="">
+    <div class="wm">dbreak<span class="caret"></span></div>
+  </div>
+  <p class="tag">The database IDE you can trust<br>your <em>AI agent</em> with.</p>
+  <p class="meta"><b>--</b> PostgreSQL · MySQL · SQLite · DuckDB<br><b>--</b> open source · native Rust · no telemetry</p>
+</div>
+<div class="shot"><img id="shot" alt=""></div>
+<script>
+  const q = new URLSearchParams(location.search);
+  const dark = q.get("theme") !== "light";
+  document.documentElement.className = dark ? "dark" : "";
+  document.body.classList.add(q.get("kind") === "social" ? "social" : "banner");
+  document.getElementById("shot").src = dark
+    ? "../screenshots/w1-layout.png"
+    : "../screenshots/v1-shell-light.png";
+</script>
+</body>
+</html>
