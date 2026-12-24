@@ -971,6 +971,7 @@ impl DBreakApp {
         self.sync_dock();
         let mut dock = self.dock.take().unwrap_or_else(|| default_dock(1));
         let style = dock_style(ui.style(), p);
+        let before = self.tab_toggles();
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.bg))
             .show(ui, |ui| {
@@ -982,19 +983,38 @@ impl DBreakApp {
                     .show_leaf_close_all_buttons(false)
                     .show_inside(ui, &mut viewer);
             });
-        // Tabs closed with their x update the toggles.
+        // Tabs closed with their x update the toggles. A toggle a tab's own
+        // button changed during this frame (Assistant → Settings → AI) is
+        // kept: its tab is placed by the next `sync_dock`.
         let tree = dock.main_surface();
-        self.history.show = tree.find_tab(&Tab::History).is_some();
-        self.show_log = tree.find_tab(&Tab::Output).is_some();
-        self.show_find = tree.find_tab(&Tab::Find).is_some();
-        self.show_settings = tree.find_tab(&Tab::Settings).is_some();
-        self.show_welcome = tree.find_tab(&Tab::Welcome).is_some();
-        self.show_record = tree.find_tab(&Tab::Record).is_some();
-        self.show_assistant = tree.find_tab(&Tab::Assistant).is_some();
+        let has = TOGGLE_TABS.map(|t| tree.find_tab(&t).is_some());
+        let after = settle_toggles(before, self.tab_toggles(), has);
+        [
+            self.history.show,
+            self.show_log,
+            self.show_find,
+            self.show_settings,
+            self.show_welcome,
+            self.show_record,
+            self.show_assistant,
+        ] = after;
         self.dock = Some(dock);
 
         self.toasts.show(&ctx);
         self.save_layout_if_changed(&ctx);
+    }
+
+    /// The tab toggles `sync_dock` places, in `TOGGLE_TABS` order.
+    fn tab_toggles(&self) -> [bool; 7] {
+        [
+            self.history.show,
+            self.show_log,
+            self.show_find,
+            self.show_settings,
+            self.show_welcome,
+            self.show_record,
+            self.show_assistant,
+        ]
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
@@ -2892,8 +2912,37 @@ impl TabViewer for Viewer<'_> {
     }
 }
 
+/// The tabs behind `DBreakApp::tab_toggles`, same order.
+const TOGGLE_TABS: [Tab; 7] = [
+    Tab::History,
+    Tab::Output,
+    Tab::Find,
+    Tab::Settings,
+    Tab::Welcome,
+    Tab::Record,
+    Tab::Assistant,
+];
+
+/// Toggles after the dock drew: a tab closed with its x turns its toggle off,
+/// but a toggle changed while the dock drew (a button inside a tab) wins, as
+/// its tab is only placed by the next `sync_dock`.
+fn settle_toggles(before: [bool; 7], now: [bool; 7], has: [bool; 7]) -> [bool; 7] {
+    std::array::from_fn(|i| if now[i] == before[i] { has[i] } else { now[i] })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tab_opened_from_inside_the_dock_survives_the_frame_end() {
+        let off = [false; 7];
+        let mut now = off;
+        now[3] = true; // Settings, asked for by the Assistant's button
+        assert!(settle_toggles(off, now, off)[3]);
+        // A tab closed with its x turns its toggle off.
+        let on = [true; 7];
+        assert_eq!(settle_toggles(on, on, off), off);
+    }
+
     use super::*;
 
     /// A settings.json from a newer build with a font face this build does

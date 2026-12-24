@@ -123,6 +123,10 @@ long write-up of each phase with screenshots is in the git history of
   and how to point Config folder at a terminal that logs in elsewhere
   (`echo $CLAUDE_CONFIG_DIR`); the status is checked again when DBreak
   gets focus back, so a login in another window shows up without a click.
+- Log in in Terminal (Settings → AI and under a login error) types
+  `env -u CLAUDE_CONFIG_DIR claude auth login` (the CLI's own variable)
+  when no Config folder is set, so the login lands in the default folder
+  DBreak checks even if the shell inherited another one.
 - Grid headers show a faint sort mark (↕, brighter on hover) on columns
   that are not sorted, so the header reads as clickable.
 - Toasts: the icon sits on the first line of a message that wraps.
@@ -134,6 +138,11 @@ long write-up of each phase with screenshots is in the git history of
   setting are now `schema_only` (rows stay in DBreak), and agents may
   propose DML only on staging and nothing on prod unless you raise it per
   source. Dev is unchanged.
+
+### Fixed
+- Buttons inside a tab that open another tab (the Assistant's
+  Settings → AI, …) did nothing: the frame end read the dock before the
+  new tab was placed and turned the toggle off again.
 
 ## [0.1.0] - 2026-12-19
 

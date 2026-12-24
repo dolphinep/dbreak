@@ -253,7 +253,9 @@ impl DBreakApp {
                 kind.config_env(),
                 d.to_string_lossy().replace('\'', "'\\''")
             ),
-            None => cmd,
+            // No folder set: the default one, even if the shell inherited
+            // the variable (a terminal app that sets it for its own tabs).
+            None => format!("env -u {} {cmd}", kind.config_env()),
         };
         let before = self.term.tabs.len();
         self.spawn_term(termview::TermSpec {
