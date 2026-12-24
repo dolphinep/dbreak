@@ -146,6 +146,46 @@ one at a time when asked for, and only the newest 500 history lines are
 decoded. The keychain is not touched at start (secrets are read when a
 source connects).
 
+## v0.2 memory pass (25 Dec 2026, v0.1.1 + fixes, same machine)
+
+`cargo xtask bench --quick` on the release build: first frame 161 ms
+(launch to exit 226 ms), idle RSS 146 MB, 100k console rows: first page
+213 ms, all loaded 413 ms, 45 B per row, RSS 159 MB (169 MB at X9 (2)).
+Release binary 67.4 MB (61.3 MB at X9 (2): MCP permissions, updates,
+agent CLIs since). Startup steps are where X9 (2) left them (DBreak's own
+work ~10 ms of ~160 ms).
+
+**Where the idle memory is** (`footprint` / `heap`, no data source, 8 s
+after start): footprint 152–193 MB, of which the malloc heap is ~24–30 MB.
+The rest is the window: IOSurface 95 MB (the GL swap chain at 2× of a
+1400×900 window), CG Image 32 MB, graphics driver memory. The heap is
+mostly egui (font atlas source, galleys) and the Objective-C runtime.
+
+**Idle CPU:** 0.24 s of CPU in the first 40 s, none after the first
+frames: no repaint loop while nothing happens.
+
+**Leak check** (`DBREAK_BENCH_CYCLE=n` with `DBREAK_BENCH_TABLE=public.menu`:
+close the table tab and open it again, n times):
+
+| cycles | RSS | heap (`heap`, all zones) |
+|---|---|---|
+| 0 | 151.6 MB | — |
+| 1 | 160.2 MB | 30.5 MB, 59,398 blocks |
+| 25 | 171.6 MB | — |
+| 100 | 173.5 MB | — |
+| 200 | 175.1 MB | — |
+| 600 | 170.3 MB | 35.6 MB, 65,103 blocks |
+
+RSS settles after the first ~25 tables (allocator warm-up). The heap grows
+~8.6 KB per open (≈ 10 blocks): one Output line and one history entry
+each, both capped (`LOG_MAX_LINES` 5,000, the history limit), so it stops
+there. No unbounded leak in table open / close.
+
+**Fixed:** every distinct palette made live is interned for the run (so
+`pal()` can hand out `&'static`); the theme editor made one per frame
+while a colour was dragged (~0.5 KB each). It now previews at most every
+150 ms.
+
 ## How to run them
 
 ```sh
@@ -176,6 +216,9 @@ psql … -c "create table public.bench_1m as select g as id, md5(g::text) as has
 $E $PG DBREAK_BENCH_TABLE=public.bench_1m DBREAK_BENCH_PAGE=1000 DBREAK_BENCH_FETCH=1000000 $B
 $E $PG DBREAK_BENCH_TABLE=public.bench_1m DBREAK_BENCH_PAGE=1000 DBREAK_BENCH_FETCH=1000000 \
   DBREAK_BENCH_ORDER=id $B            # keyset paging
+
+# leak check: close + reopen a table n times, RSS printed every 25
+$E $PG DBREAK_BENCH_TABLE=public.menu DBREAK_BENCH_CYCLE=600 $B
 
 # frame time (AccessKit tree off, then on), after loading n rows, with Find open
 $E $PG DBREAK_BENCH_TABLE=public.bench_1m DBREAK_BENCH_PAGE=1000 DBREAK_BENCH_FRAMES=300 \
