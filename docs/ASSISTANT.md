@@ -125,6 +125,8 @@ its built-in tools (shell, files, web) differs, and the table says
 exactly what is done (review W1):
 
 * **Claude Code**: `--strict-mcp-config` loads only DBreak's server;
+  `--setting-sources user` leaves project settings out (your own stay: a
+  login helper or proxy may be set there, and so do hooks in them);
   `--tools ""` turns every built-in tool off.
 * **Codex CLI**: `--ignore-user-config` (Codex 0.174+) leaves
   `$CODEX_HOME/config.toml` out of the run, so the user's own
@@ -161,7 +163,7 @@ Headless `dbreak --mcp` is unchanged.
 
 | CLI | Command | Built-ins off | Per-run server | Login status | Verified |
 |---|---|---|---|---|---|
-| Claude Code | `claude -p --output-format stream-json --include-partial-messages --no-session-persistence --max-turns N`, prompt on stdin | `--tools ""`, `--strict-mcp-config`, `--permission-mode dontAsk` | `--mcp-config <run>/mcp.json --allowedTools mcp__dbreak` | `claude auth status --json` | real run (below) + fixtures |
+| Claude Code | `claude -p --output-format stream-json --include-partial-messages --no-session-persistence --max-turns N`, prompt on stdin | `--tools ""`, `--strict-mcp-config`, `--setting-sources user`, `--permission-mode dontAsk` | `--mcp-config <run>/mcp.json --allowedTools mcp__dbreak` | `claude auth status --json` | real run (below) + fixtures |
 | Codex CLI | `codex exec --json --ephemeral --ignore-user-config --sandbox read-only -C <run> -`, prompt on stdin | `--ignore-user-config` (no user `mcp_servers`), `--disable shell_tool --disable unified_exec`, `approval_policy="never"`, `web_search="disabled"` | `-c mcp_servers.dbreak.url=…` + `bearer_token_env_var="DBREAK_MCP_BEARER"` (the bearer is in the child env, never on the command line) | `codex login status` | real run reached the model (below) + fixtures |
 | GitHub Copilot CLI | `copilot -p <prompt> --output-format json` | `--disable-builtin-mcps`, `--excluded-tools=<every built-in tool>`, `--deny-tool` `shell` `write` `read` `url` `memory`, `--no-custom-instructions` (user MCP servers may start; their tools are not allowed) | `--additional-mcp-config @<run>/mcp.json --allow-tool dbreak` | none | fixtures only (not installed here) |
 | Gemini CLI (**off by default**) | `gemini --output-format stream-json --skip-trust --allowed-mcp-server-names dbreak -p …` in `<run>/work`, prompt on stdin | `tools.exclude` in `<run>/work/.gemini/settings.json` | `mcpServers.dbreak` (`httpUrl` + header, trusted) in the same file | none | fixtures only |

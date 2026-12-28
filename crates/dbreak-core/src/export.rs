@@ -607,6 +607,10 @@ impl Writer {
         let fields: Vec<String> = row
             .iter()
             .map(|c| match c {
+                // The user's own text: quoted when it must be, never guarded.
+                None if self.opts.null_as.contains([sep, '"', '\n', '\r']) => {
+                    format!("\"{}\"", self.opts.null_as.replace('"', "\"\""))
+                }
                 None => self.opts.null_as.clone(),
                 Some(v) if v.is_empty() => "\"\"".into(),
                 Some(v) => {

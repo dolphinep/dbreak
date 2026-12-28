@@ -62,6 +62,8 @@ struct Body {
     begin: bool,
     /// The word before was `end`; `end if` closes no block.
     end: bool,
+    /// The token before was a `.`: `new.end` is a column.
+    dot: bool,
     held: Vec<usize>,
 }
 
@@ -81,7 +83,8 @@ impl Body {
     }
 
     fn token(&mut self, f: Flavor, kind: Kind, text: &str) {
-        let is = |w: &str| kind == Kind::Word && text.eq_ignore_ascii_case(w);
+        let column = std::mem::replace(&mut self.dot, kind == Kind::Dot);
+        let is = |w: &str| kind == Kind::Word && !column && text.eq_ignore_ascii_case(w);
         if !self.seen {
             self.seen = kind != Kind::Other;
             self.create = is("create");
@@ -745,7 +748,14 @@ fn class_words(f: Flavor, w: &[Spoken]) -> Class {
         // Review #29: only the words `to stdout` (PostgreSQL), not any
         // `stdout` (a column or alias in the copied query): the rows come
         // back to the client.
-        "copy" if pair("to", "stdout") => Class::READ,
+        // (outside the parentheses: `copy (select 1 as to, stdout …) to 'f'`).
+        "copy"
+            if w.windows(2).any(|p| {
+                p[0].word == "to" && p[1].word == "stdout" && p[0].depth == 0 && p[1].depth == 0
+            }) =>
+        {
+            read_or_lock()
+        }
         // `COPY … FROM` writes rows; `COPY … TO 'file'` writes a file on the
         // server.
         "copy" => Class::new(Effect::Dml, false),
@@ -1122,6 +1132,8 @@ fn secrets_in(f: Flavor, sql: &str, base: usize, hide: &mut Vec<Range<usize>>) {
             }
             Kind::Word => {
                 let w = spelled(raw);
+                // `SET PASSWORD FOR 'user'@'host' = '…'`.
+                all |= w.ends_with("password") && recent == ["set"];
                 all |= w == "secret" && recent.iter().rev().take(5).any(|x| x == "create");
                 recent.push(w);
             }
@@ -1443,12 +1455,28 @@ mod tests {
         assert_eq!(c, Class::new(Effect::Dml, false));
         assert_eq!(
             class_of(PG, "copy (select * from t for update) to stdout"),
-            Class::READ
+            Class::new(Effect::Lock, false)
+        );
+        assert_eq!(
+            class_of(
+                PG,
+                "copy (select 'x' as to, stdout from (select 1 as stdout) s) to '/tmp/f'"
+            ),
+            Class::new(Effect::Dml, false)
         );
         assert_eq!(
             class_of(PG, "copy (select * from orders) to stdout"),
             Class::READ
         );
+    }
+
+    #[test]
+    fn a_column_named_end_does_not_close_a_trigger_body() {
+        let sql = "create trigger t after insert on ev begin \
+                   update log set last = new.end; delete from queue; end; select 1";
+        let parts = split(Flavor::Sqlite, sql);
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert_eq!(parts[1].text, "select 1");
     }
 
     #[test]
@@ -1501,6 +1529,14 @@ mod tests {
             (
                 "alter user bob password $$hunter2$$",
                 "alter user bob password $$***$$",
+            ),
+            (
+                "SET PASSWORD FOR 'app'@'%' = 'hunter2'",
+                "SET PASSWORD FOR '***'@'***' = '***'",
+            ),
+            (
+                "update t set password = 'x', name = 'bob'",
+                "update t set password = '***', name = 'bob'",
             ),
             (
                 "create user u identified by \"hunter2\"",

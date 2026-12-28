@@ -383,6 +383,36 @@ fn calls_fn(text: &str, name: &str) -> bool {
     false
 }
 
+/// `text` starts with a dotted name DuckDB reads as a file when no such table
+/// exists: `secrets.csv`, `"my data".parquet`, `a.json.gz`.
+fn names_a_file(text: &str) -> bool {
+    const READ: &[&str] = &[
+        "csv", "tsv", "txt", "parquet", "json", "jsonl", "ndjson", "geojson", "gz", "zst", "xlsx",
+        "avro", "db", "ddb", "duckdb", "sqlite", "sqlite3",
+    ];
+    let mut rest = text;
+    let mut parts = 0;
+    loop {
+        let (part, after) = if let Some(q) = rest.strip_prefix('"') {
+            let Some(end) = q.find('"') else { return false };
+            (&q[..end], &q[end + 1..])
+        } else {
+            let end = rest
+                .find(|c: char| c.is_ascii() && !c.is_ascii_alphanumeric() && c != '_' && c != '$')
+                .unwrap_or(rest.len());
+            rest.split_at(end)
+        };
+        if part.is_empty() {
+            return false;
+        }
+        parts += 1;
+        match after.trim_start().strip_prefix('.') {
+            Some(r) => rest = r.trim_start(),
+            None => return parts > 1 && READ.contains(&part),
+        }
+    }
+}
+
 /// Does DuckDB statement `lower` (lower case, comments removed) name a file
 /// where a table goes? DuckDB reads one for a quoted path in any table
 /// position: `FROM 'x.csv'`, `JOIN`, `TABLE "x.csv"`, `DESCRIBE 'x.csv'`,
@@ -390,7 +420,8 @@ fn calls_fn(text: &str, name: &str) -> bool {
 /// H19). Rather than list the places, a quoted text that looks like a path
 /// (`.`, `/`, `\`, `~`) is refused everywhere except as a plain value: a
 /// single- or dollar-quoted string after an operator, `(` or a word such as
-/// LIKE. A string right after FROM / JOIN is refused whatever it says.
+/// LIKE, in a list of values. A string right after FROM / JOIN is refused
+/// whatever it says, and so is an unquoted `secrets.csv` in a table position.
 fn duckdb_file_scan(lower: &str) -> bool {
     /// Words a string value can follow.
     const VALUE_AFTER: &[&str] = &[
@@ -427,16 +458,43 @@ fn duckdb_file_scan(lower: &str) -> bool {
         "x",
         "b",
     ];
+    /// An opening parenthesis where a table may stand.
+    const FROM_PAREN: &str = "from (";
+    /// After `prev` comes a table.
+    fn table_next(prev: &str) -> bool {
+        matches!(
+            prev,
+            "from"
+                | "join"
+                | "lateral"
+                | "table"
+                | "describe"
+                | "desc"
+                | "show"
+                | "summarize"
+                | "pivot"
+                | "unpivot"
+                | ","
+                | ":"
+                | FROM_PAREN
+        )
+    }
     let b = lower.as_bytes();
     let pathy = |s: &str| s.contains(['.', '/', '\\', '~']);
     // The last token before the current one: a word, or one character.
     let mut prev = String::new();
+    // For the statement and each open parenthesis: values stand here (a
+    // select list, a condition, arguments), not tables.
+    let mut in_values = vec![false];
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
         if c.is_ascii_whitespace() {
             i += 1;
             continue;
+        }
+        if table_next(&prev) && names_a_file(&lower[i..]) {
+            return true;
         }
         if c.is_ascii_alphanumeric() || c == b'_' || !c.is_ascii() {
             let s = i;
@@ -446,6 +504,15 @@ fn duckdb_file_scan(lower: &str) -> bool {
                 i += 1;
             }
             let word = &lower[s..i];
+            if prev != "."
+                && let Some(here) = in_values.last_mut()
+            {
+                match word {
+                    "select" | "where" | "group" | "having" | "order" | "limit" => *here = true,
+                    "from" | "join" => *here = false,
+                    _ => {}
+                }
+            }
             // `e'…'`: the prefix belongs to the string.
             if !(word == "e" && b.get(i) == Some(&b'\'')) {
                 word.clone_into(&mut prev);
@@ -490,18 +557,26 @@ fn duckdb_file_scan(lower: &str) -> bool {
             _ => None,
         };
         let Some((body, ident)) = quoted else {
+            let values = in_values.last() == Some(&true);
+            let table = c == b'(' && table_next(&prev);
+            match c {
+                b'(' => in_values.push(!table),
+                b')' if in_values.len() > 1 => {
+                    in_values.pop();
+                }
+                _ => {}
+            }
             prev.clear();
-            prev.push(char::from(c));
+            prev.push_str(match c {
+                b'(' if table => FROM_PAREN,
+                // The next item of a list of values, `{'k': 'v'}`.
+                b',' | b':' if values => "in",
+                _ => &lower[i..=i],
+            });
             i += 1;
             continue;
         };
-        // `TABLE 'x'`, `DESCRIBE 'x'` and `SUMMARIZE 'x'` read a file too.
-        if !ident
-            && matches!(
-                prev.as_str(),
-                "from" | "join" | "table" | "describe" | "desc" | "summarize"
-            )
-        {
+        if !ident && table_next(&prev) && !matches!(prev.as_str(), "," | ":") {
             return true;
         }
         let value = !ident
@@ -580,7 +655,8 @@ pub fn check_read_only(d: &dyn Dialect, sql: &str) -> McpResult<String> {
     if d.name() == "DuckDB" {
         if duckdb_file_scan(&bare) {
             return Err(
-                "refused: a quoted file path reads a file; DBreak MCP only reads tables".into(),
+                "refused: a file name in place of a table reads the file; DBreak MCP only reads tables"
+                    .into(),
             );
         }
         // Review H19: both take SQL / a table name as text.
@@ -1787,6 +1863,25 @@ mod tests {
             "select * from t, '~/x.csv'",
             // Review #40.
             "table 'creds'",
+            "select * from t where a in (select x from u, '~/x.csv')",
+            "select * from t where a in ('a.b', 'c.d') and b in (select 1 from '~/x')",
+            "select * from ('/x/secrets.csv' cross join range(1))",
+            "select * from (( '/x/secrets.csv' cross join range(1)))",
+            "select * from t, ('~/x.csv' cross join range(1))",
+            "select * from t, lateral ('~/x.csv' cross join range(1))",
+            "pivot ('~/x.csv' cross join range(1)) on a",
+            "pivot 'x.csv' on a",
+            "select 1 from t: 'x.csv'",
+            "select 1 from t: ('x.csv' cross join range(1))",
+            // A name DuckDB takes for a file when there is no such table.
+            "select * from secrets.csv",
+            "from secrets.csv",
+            "table secrets.parquet",
+            "describe secrets.csv",
+            "select * from \"my secrets\" . csv",
+            "select * from secrets.\"csv\"",
+            "select * from range(1) t, a.json.gz",
+            "select 'a', 'b.c' from t where x in ('a.b', 'c.d') union all from secrets.csv",
             "describe 'creds'",
             "with a as (table 'x.csv') select * from a",
             "select * from glob ('~/**')",
@@ -1803,6 +1898,11 @@ mod tests {
             "select * from cafe_sales",
             "select * from \"main\".\"Cafe Sales\"",
             "select 'from a.csv' as note",
+            "select * from (select 'a.csv' as f) t where f in ('a.csv', 'b.csv')",
+            "select concat('a.csv', ('b.csv' || 'x')) from t",
+            "select coalesce(x, 'n.a'), 'b.c', {'k': 'v.w'}, ['a.b', 'c.d'] from t",
+            "select t.json, t.csv from main.orders t where t.json = 'a.b' order by t.csv",
+            "select * from a join b on a.json = b.json and b.host = 'x.io'",
             "select * from t where name glob 'a*'",
             "select 'a', 'b' from t -- from 'x.csv'",
         ] {

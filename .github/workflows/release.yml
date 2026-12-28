@@ -173,7 +173,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # What changed = this version's section of CHANGELOG.md.
+          awk -v v="## [${GITHUB_REF_NAME#v}]" \
+            'index($0, "## [") == 1 { on = index($0, v) == 1; next } on' \
+            CHANGELOG.md > changes.md
+          grep -q '[^[:space:]]' changes.md || {
+            echo "CHANGELOG.md has no section for ${GITHUB_REF_NAME#v}" >&2; exit 1; }
+          { cat packaging/release-notes.md; printf '\n## What changed\n'; cat changes.md; } > notes.md
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
             --title "DBreak ${GITHUB_REF_NAME#v}" \
-            --notes-file packaging/release-notes.md \
+            --notes-file notes.md \
             out/*

@@ -139,6 +139,13 @@ fn is_create_index(sql: &str) -> bool {
     )
 }
 
+/// Whether `sql` names `column` (quoted or not).
+fn mentions(sql: &str, column: &str) -> bool {
+    Lexer::new(sql, Flavor::default())
+        .filter(|t| matches!(t.kind, Kind::Word | Kind::Quoted))
+        .any(|t| same(sql[t.range].trim_matches('`'), column))
+}
+
 /// The table a `CREATE INDEX` names after `ON`, as `find` takes it.
 fn target(sql: &str) -> Option<String> {
     let mut on = false;
@@ -186,6 +193,9 @@ pub fn precheck(
                 .find(|c| !t.columns.iter().any(|tc| same(&tc.name, c)))
             {
                 return Some(format!("no column {c} in {}.{}", t.schema, t.name));
+            }
+            if let Some(c) = s.columns.iter().find(|c| !mentions(&s.create_sql, c)) {
+                return Some(format!("the SQL does not index {c}"));
             }
             // Existing indexes, plus primary-key / unique constraints.
             let mut existing: Vec<(String, Vec<String>)> = t
@@ -298,6 +308,7 @@ mod tests {
         );
         assert_eq!(on("create index i on shop.\"Pay ments\" (status)"), 0);
         assert_eq!(on("create index i on nowhere (status)"), 0);
+        assert_eq!(on("create index i on shop.orders (placed_at)"), 0);
     }
 
     #[test]

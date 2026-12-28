@@ -41,7 +41,7 @@ pub(crate) fn set_at_risk(_yes: bool) {}
 mod mac {
     use super::MenuPick;
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, NSObject, Sel};
+    use objc2::runtime::{AnyClass, AnyObject, Imp, NSObject, Sel};
     use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
     use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
     use objc2_foundation::{NSObjectProtocol, NSString};
@@ -56,8 +56,8 @@ mod mac {
     static PICK: AtomicU8 = AtomicU8::new(NONE);
     static INSTALLED: AtomicBool = AtomicBool::new(false);
     /// Quit would lose work (review H16): AppKit's `terminate:` ends the
-    /// process without asking the window, so Quit is ours and only calls it
-    /// when nothing is at risk.
+    /// process without asking the window, so it is held back while anything
+    /// is at risk ([`held_back`]).
     static AT_RISK: AtomicBool = AtomicBool::new(false);
 
     pub(crate) fn set_at_risk(yes: bool) {
@@ -71,6 +71,62 @@ mod mac {
         PICK.store(what, Ordering::SeqCst);
         if let Some(ctx) = CTX.get() {
             ctx.request_repaint();
+        }
+    }
+
+    /// Quitting would lose work: the window asks instead.
+    fn held_back(app: &NSApplication) -> bool {
+        if !AT_RISK.load(Ordering::SeqCst) {
+            return false;
+        }
+        // The question needs a window that is drawn.
+        for w in app.windows() {
+            if w.isMiniaturized() {
+                w.deminiaturize(None);
+            }
+        }
+        picked(QUIT);
+        true
+    }
+
+    /// `applicationShouldTerminate:`, what AppKit asks for every way out:
+    /// Quit in the Dock, logging out, another app.
+    /// 0 = `NSTerminateCancel`, 1 = `NSTerminateNow`.
+    extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) -> usize {
+        MainThreadMarker::new().map_or(1, |mtm| {
+            usize::from(!held_back(&NSApplication::sharedApplication(mtm)))
+        })
+    }
+
+    /// Teach winit's application delegate `applicationShouldTerminate:`,
+    /// which it does not answer itself (when it one day does, its own stays:
+    /// nothing is replaced).
+    fn answer_terminate(app: &NSApplication) {
+        let Some(delegate) = app.delegate() else {
+            return;
+        };
+        let object: &AnyObject = (*delegate).as_ref();
+        let class: *const AnyClass = object.class();
+        // SAFETY: the function has the signature the type string names
+        // (NSUInteger, self, _cmd, object) and lives as long as the process;
+        // adding a method to a class that has none by that name is allowed
+        // at any time, and this is the main thread.
+        let added = unsafe {
+            objc2::ffi::class_addMethod(
+                class.cast_mut(),
+                sel!(applicationShouldTerminate:),
+                std::mem::transmute::<
+                    extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> usize,
+                    Imp,
+                >(should_terminate),
+                c"Q@:@".as_ptr(),
+            )
+        };
+        if added.as_bool() {
+            // AppKit looks at what a delegate answers when it is set.
+            app.setDelegate(Some(&delegate));
+        } else {
+            tracing::warn!("Quit from the Dock will not ask about unsaved work");
         }
     }
 
@@ -102,17 +158,9 @@ mod mac {
             #[unsafe(method(dbreakQuit:))]
             fn quit(&self, sender: Option<&AnyObject>) {
                 let app = NSApplication::sharedApplication(self.mtm());
-                if !AT_RISK.load(Ordering::SeqCst) {
+                if !held_back(&app) {
                     app.terminate(sender);
-                    return;
                 }
-                // The question needs a window that is drawn.
-                for w in app.windows() {
-                    if w.isMiniaturized() {
-                        w.deminiaturize(None);
-                    }
-                }
-                picked(QUIT);
             }
         }
     );
@@ -197,6 +245,7 @@ mod mac {
                 }
             }
         }
+        answer_terminate(&app);
         // One target per process, alive until exit.
         std::mem::forget(target);
         true

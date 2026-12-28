@@ -9,6 +9,93 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+Two whole-codebase reviews, fixed item by item. Most of it is about not
+losing work, not writing twice or to the wrong place, and schema changes
+that touch only what you changed.
+
+### Added
+- Quitting (⌘Q, the Dock, logging out), closing a tab, disconnecting or moving a console to
+  another source asks first when a transaction is open or grid edits are
+  staged.
+- Two windows on one workspace merge what each changed in `workspace.toml`;
+  a console file another window or program changed is left alone and yours is
+  saved beside it (`<name>_2.sql`).
+- A settings, workspace or design file that cannot be read is kept as
+  `<name>.bad`, never replaced by an empty one.
+- Settings → AI says so when a provider URL is plain `http://` to another
+  machine.
+- Icon buttons have names for screen readers.
+
+### Changed
+- One SQL lexer for splitting, classifying, parameters, formatting, linting,
+  completion and highlighting, with the rules of each engine. `CREATE TRIGGER`
+  / `PROCEDURE … BEGIN … END` runs as one statement, `:name` inside `$$ … $$`
+  is not a parameter, and Format keeps `0x1F`, `1_000_000`, `@@` and `<->`
+  whole.
+- After a reconnect that lost session state (`SET`, temp tables …) the
+  waiting request is **not** sent: DBreak says so and you run it again.
+- A result tab reloads, pages, counts and exports only what reads, only on the
+  source it came from, and only as the access mode allows.
+- Transaction state comes from the engine where it can (MySQL's status flag,
+  `COMMIT AND CHAIN`, a failed `COMMIT`).
+- MySQL "prefer" TLS goes plain only when the server has no TLS.
+- Exports: SQL is written in the source's own dialect, JSON keeps every
+  digit, long numbers go to Excel as text.
+- CSV import: `Y` / `N` stay words in text columns, a time zone offset makes a
+  `timestamptz` column, a value longer than its column is refused, not cut;
+  MySQL empties a table with `DELETE FROM`, inside the transaction.
+- Paste: `""` is empty text, `<null>` as text stays text, a transposed grid
+  pastes what it shows.
+- Less work per frame (layout, settings, workspace and Problems are compared
+  only when something changed).
+- HTTP uses the TLS of the OS, 1.2 or newer, like the database connections;
+  libraries updated (russh 0.67, rusqlite 0.44, resvg 0.51, reqwest 0.13 …)
+  and 21 unused dependencies dropped.
+
+### Fixed
+- Crashes with Thai text in completion, rename, "Explain this plan" and the
+  parse check.
+- Statements left over from a script that stopped at an error no longer run
+  with the next Run.
+- Results of `UNION` / `GROUP BY` / `HAVING` are not editable (edits went to
+  the first table).
+- A Submit that worked but could not reload no longer says "rolled back".
+- PostgreSQL shows the real error inside a transaction, not `25P02`.
+- Design / Compare / Structure: only objects the design read or applied are
+  dropped; MySQL column changes keep collation, `on update` and generation
+  expressions; partial, expression, covering and prefix indexes are made
+  again word for word; drops go before renames; undo after Apply renames
+  back; free text that would run as several statements is a note, never run.
+- DBML: tables on one line are rewritten whole; a rename keeps inline refs.
+- SQL import: a failed `ALTER` leaves the design as it was, positions are
+  right in files with Thai text.
+- Generated data fits column lengths, precision and `CHECK` bounds.
+- The terminal no longer freezes the window on a long paste, and closed
+  shells are ended; closing an SSH tunnel does not stall other sessions; a
+  cancelled MySQL export cannot cancel the next statement.
+- MCP: a slow query on one source no longer blocks the others.
+- The last page of a table is numbered as the last one.
+- Windows: the home folder is found without `HOME`, helper programs flash no
+  console window.
+
+### Security
+- A write hidden behind `#` (MySQL), nested comments (PostgreSQL, DuckDB) or
+  `EXPLAIN` options is no longer taken for a read; read-only MySQL / DuckDB
+  sessions check an export's text like a run.
+- AI privacy follows the source a result came from; without rows, database
+  errors reach the model as a code and a fixed sentence.
+- Agents on DuckDB cannot read files by naming one in place of a table, quoted
+  (`'x.csv'`) or not (`from secrets.csv`); lists of values with dots in them
+  (`in ('a.com', 'b.com')`) are no longer refused.
+- DuckDB settings that write files or open the instance up count as writes
+  when their name is quoted too, and so does a PostgreSQL `COPY … TO 'file'`
+  whose query mentions `to, stdout`.
+- MCP over HTTP: only sessions this server opened, limits on body size,
+  connections and header time.
+- Log files are readable by you only; passwords no longer show in URL errors
+  or MCP log lines, and history and audit hide more kinds of them.
+- Updater: HTTPS only, size limits, the release page only from this repo.
+
 ## [0.1.2] - 2026-12-25
 
 A security fix for read-only sessions (MCP, the Assistant, read-only

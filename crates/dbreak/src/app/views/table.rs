@@ -851,7 +851,13 @@ pub(super) fn pager(
         .map(|e| format!("≈ {} est.", with_commas(e as usize)));
     let pages = (size_now > 0 && precise && total > 0).then(|| {
         let pages = total.div_ceil(size_now.max(1));
-        let cur = offset / size_now.max(1) + 1;
+        // "Last page" shows the last full page of rows, so it need not start
+        // on a multiple of the size.
+        let cur = if last >= total {
+            pages
+        } else {
+            offset / size_now.max(1) + 1
+        };
         format!("page {cur} of {}", with_commas(pages))
     });
     let more = format!("Fetch {} more", with_commas(size_now.max(1)));

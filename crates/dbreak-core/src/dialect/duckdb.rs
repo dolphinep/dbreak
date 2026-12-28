@@ -202,7 +202,13 @@ impl Dialect for Duckdb {
             }
             Some("pragma") => Class::new(Effect::Ddl, false),
             // Settings that write files or open the instance up.
-            Some("set" | "reset") if w.iter().any(|x| GUARDED_SETTINGS.contains(&x.as_str())) => {
+            // The whole text: the name may be quoted, which is no word.
+            Some("set" | "reset")
+                if {
+                    let lower = sql.to_ascii_lowercase();
+                    GUARDED_SETTINGS.iter().any(|s| lower.contains(s))
+                } =>
+            {
                 Class::new(Effect::Ddl, false)
             }
             // Review #29: DuckDB has no `TO STDOUT`; every COPY reads a file
@@ -275,6 +281,8 @@ mod tests {
             "set log_query_path = '/tmp/x'",
             "SET GLOBAL enable_external_access = true",
             "reset enable_external_access",
+            "set \"enable_external_access\" = true",
+            "SET \"Profiling_Output\" = '/tmp/x'",
         ] {
             assert!(!d.is_read(sql), "{sql}");
         }

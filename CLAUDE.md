@@ -454,6 +454,17 @@ Headless (VPS, no display): `sudo apt install xvfb mesa-utils libgl1-mesa-dri` t
 `xvfb-run -a -s "-screen 0 2560x1640x24" env LIBGL_ALWAYS_SOFTWARE=1 ./target/release/dbreak`.
 eframe needs a GL context; without Xvfb it exits at start.
 
+**Review round (28 Dec 2026), rules that came out of it:** files are written only through `dbreak_config::files`
+(`write_atomic` / `write_private`; `read` tells missing from unreadable, `keep_bad` keeps a broken file as `<name>.bad`);
+`to_toml` / `to_json` return a `Result`, never write a default · workspace.toml is a three-way `wsp::merge`
+(`ws_base`) · anything that would drop an open transaction or staged edits goes through `views/leave.rs` · what a result
+tab sends again passes one gate (source, read only, access mode) · AI privacy is the *result's* source
+(`tab_privacy`), never the console's of the moment · designs drop only what they read or applied (`known` / `own_all`),
+an index keeps its own text (`index_def`), DDL from free text goes through `ddl_gen::only_single` · MCP sessions lock per
+source · home folder = `dbreak_core::home::{dir, label}` (never `HOME` by hand), helper programs =
+`dbreak_core::process::no_window` · HTTP clients start from `dbreak_ai::http_builder()` · CI runs
+`cargo xtask live --no-start --strict` (a closed port or an engine without a test fails), the shipped build and the MSRV.
+
 ## Workspace (X0, 6 Dec 2026)
 Virtual Cargo workspace (resolver 3; tag `pre-workspace` = the single-crate state): the nine crates listed under
 Rules → Workspace layers (`crates/dbreak` = the app, binary `dbreak`; `cargo run` from the root) and `xtask`

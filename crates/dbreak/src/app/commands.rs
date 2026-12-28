@@ -359,7 +359,10 @@ impl DBreakApp {
         if let Some(why) = self.tab_moved(ci, tab) {
             return Some(why);
         }
-        if !self.dialect_of(ci).is_read(sql) {
+        // `select … for update` locks rows but changes none: the access mode
+        // below decides.
+        let class = self.dialect_of(ci).class_of(sql);
+        if !matches!(class.effect, sql::Effect::Read | sql::Effect::Lock) {
             return Some(
                 "this statement writes, and this would run it again: run it from the editor".into(),
             );
