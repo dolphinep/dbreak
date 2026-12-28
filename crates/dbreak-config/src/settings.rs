@@ -120,13 +120,15 @@ impl Settings {
 /// it does not know) falls back to its default alone; every other setting
 /// is kept (see [`lenient`]).
 pub fn load<T: Serialize + DeserializeOwned + Default>(dir: &Path) -> T {
-    let Ok(text) = std::fs::read_to_string(dir.join(SETTINGS_FILE)) else {
+    let path = dir.join(SETTINGS_FILE);
+    let Some(text) = crate::files::read_text(&path) else {
         return T::default();
     };
     match serde_json::from_str::<serde_json::Value>(&text) {
         Ok(v) => lenient(v),
         Err(e) => {
             tracing::warn!("{SETTINGS_FILE} is not JSON ({e}); using the defaults");
+            crate::files::keep_bad(&path);
             T::default()
         }
     }
@@ -243,10 +245,7 @@ pub fn save<T: Serialize>(dir: &Path, settings: &T) {
             return;
         }
     };
-    if let Err(e) = std::fs::create_dir_all(dir) {
-        tracing::warn!("create the config dir: {e}");
-    }
-    if let Err(e) = std::fs::write(dir.join(SETTINGS_FILE), body) {
+    if let Err(e) = crate::files::write_atomic(&dir.join(SETTINGS_FILE), body) {
         tracing::warn!("{SETTINGS_FILE} not saved: {e}");
     }
 }

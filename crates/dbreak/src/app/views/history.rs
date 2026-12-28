@@ -32,10 +32,8 @@ struct FavFile {
     favorites: Vec<Favorite>,
 }
 
-pub(super) fn parse_favorites(text: &str) -> Vec<Favorite> {
-    toml::from_str::<FavFile>(text)
-        .map(|f| f.favorites)
-        .unwrap_or_default()
+fn read_favorites(text: &str) -> Result<Vec<Favorite>, toml::de::Error> {
+    toml::from_str::<FavFile>(text).map(|f| f.favorites)
 }
 
 pub(super) fn favorites_toml(v: &[Favorite]) -> String {
@@ -202,8 +200,15 @@ impl DBreakApp {
 
     pub(super) fn load_favorites(&mut self) {
         self.history.favorites = match self.favorites_path() {
-            Some(p) if self.persist => std::fs::read_to_string(p)
-                .map(|t| parse_favorites(&t))
+            Some(p) if self.persist => dbreak_config::files::read_text(&p)
+                .map(|t| {
+                    read_favorites(&t).unwrap_or_else(|e| {
+                        // The next star would write over it.
+                        dbreak_config::files::keep_bad(&p);
+                        tracing::warn!("favorites.toml unreadable: {e}");
+                        Vec::new()
+                    })
+                })
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
@@ -214,7 +219,8 @@ impl DBreakApp {
             return;
         }
         if let Some(p) = self.favorites_path()
-            && let Err(e) = std::fs::write(&p, favorites_toml(&self.history.favorites))
+            && let Err(e) =
+                dbreak_config::files::write_atomic(&p, favorites_toml(&self.history.favorites))
         {
             tracing::warn!("favorites not saved: {e}");
         }
@@ -883,8 +889,8 @@ mod tests {
         ];
         let text = favorites_toml(&v);
         assert!(text.contains("[[favorite]]"), "{text}");
-        assert_eq!(parse_favorites(&text), v);
-        assert!(parse_favorites("not toml [[").is_empty());
+        assert_eq!(read_favorites(&text).unwrap(), v);
+        assert!(read_favorites("not toml [[").is_err());
     }
 
     #[test]

@@ -97,8 +97,7 @@ pub(super) fn load_settings(dir: &std::path::Path) -> Settings {
 }
 
 fn write_config(dir: &std::path::Path, file: &str, body: &str) {
-    std::fs::create_dir_all(dir).log_warn("create the config dir");
-    if let Err(e) = std::fs::write(dir.join(file), body) {
+    if let Err(e) = dbreak_config::files::write_atomic(&dir.join(file), body) {
         tracing::warn!("{file} not saved: {e}");
     }
 }
@@ -1242,7 +1241,7 @@ impl DBreakApp {
             }
         });
         if let Some(id) = pick {
-            self.bind_console(self.active, &id);
+            self.ask_bind(self.active, &id);
         }
         if let Some(a) = act {
             let ctx = ui.ctx().clone();
@@ -2321,7 +2320,7 @@ impl DBreakApp {
             Action::CloseResult => {
                 let ci = self.active;
                 let ti = self.consoles[ci].active_tab;
-                self.close_result(ci, ti);
+                self.ask_close_result(ci, ti);
             }
             Action::ToggleHistory => self.history.show = !self.history.show,
             Action::ToggleOutput => self.show_log = !self.show_log,
@@ -2388,7 +2387,8 @@ impl DBreakApp {
             },
             Action::Disconnect => {
                 if let Some(si) = self.console_source(self.active) {
-                    self.disconnect_source(si);
+                    let id = self.sources[si].ds.id.clone();
+                    self.leave(ctx, leave::Leave::Disconnect(id));
                 }
             }
             Action::NewSource => self.open_editor_new(),
@@ -2397,7 +2397,7 @@ impl DBreakApp {
                     self.open_editor(si);
                 }
             }
-            Action::UseSource(id) => self.bind_console(self.active, &id),
+            Action::UseSource(id) => self.ask_bind(self.active, &id),
             Action::AllowWrites => {
                 if let Some(si) = self.console_source(self.active) {
                     self.guard_confirm = Some((self.sources[si].ds.id.clone(), None));

@@ -400,12 +400,9 @@ impl ProposalStore {
         let Some(dir) = &self.dir else {
             return Ok(());
         };
-        std::fs::create_dir_all(dir).map_err(|e| format!("proposals folder: {e}"))?;
         let text = serde_json::to_string_pretty(p).map_err(|e| e.to_string())?;
-        // Write then rename: a reader never sees half a file.
-        let tmp = dir.join(format!(".{}.json.partial", p.id));
-        std::fs::write(&tmp, text).map_err(|e| format!("proposal file: {e}"))?;
-        std::fs::rename(&tmp, dir.join(format!("{}.json", p.id)))
+        // Whole or not at all, and 0600: the SQL may hold the user's data.
+        dbreak_config::files::write_private(&dir.join(format!("{}.json", p.id)), text)
             .map_err(|e| format!("proposal file: {e}").into())
     }
 

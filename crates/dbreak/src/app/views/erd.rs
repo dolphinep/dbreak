@@ -316,8 +316,7 @@ fn pos_path(ws: &std::path::Path, source: &str) -> std::path::PathBuf {
 }
 
 fn read_positions(ws: &std::path::Path, source: &str) -> PosFile {
-    std::fs::read_to_string(pos_path(ws, source))
-        .ok()
+    dbreak_config::files::read_text(&pos_path(ws, source))
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
@@ -463,11 +462,9 @@ impl DBreakApp {
             file.insert(v.scope.key(), pos);
         }
         let path = pos_path(&ws, &v.source);
-        std::fs::create_dir_all(path.parent().unwrap_or(&ws))
-            .log_warn("create the ERD positions dir");
         match serde_json::to_string_pretty(&file) {
             Ok(body) => {
-                if let Err(e) = std::fs::write(&path, body) {
+                if let Err(e) = dbreak_config::files::write_atomic(&path, body) {
                     tracing::warn!("ERD positions not saved: {e}");
                 }
             }

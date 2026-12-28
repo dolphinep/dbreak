@@ -18,15 +18,20 @@
 pub(crate) enum MenuPick {
     About,
     CheckUpdates,
+    /// Quit chosen while the last frame said work is at risk.
+    Quit,
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use mac::poll;
+pub(crate) use mac::{poll, set_at_risk};
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn poll(_ctx: &egui::Context) -> Option<MenuPick> {
     None
 }
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn set_at_risk(_yes: bool) {}
 
 #[cfg(target_os = "macos")]
 #[expect(
@@ -46,9 +51,19 @@ mod mac {
     const NONE: u8 = 0;
     const ABOUT: u8 = 1;
     const UPDATES: u8 = 2;
+    const QUIT: u8 = 3;
 
     static PICK: AtomicU8 = AtomicU8::new(NONE);
     static INSTALLED: AtomicBool = AtomicBool::new(false);
+    /// Quit would lose work (review H16): AppKit's `terminate:` ends the
+    /// process without asking the window, so Quit is ours and only calls it
+    /// when nothing is at risk.
+    static AT_RISK: AtomicBool = AtomicBool::new(false);
+
+    pub(crate) fn set_at_risk(yes: bool) {
+        AT_RISK.store(yes, Ordering::SeqCst);
+    }
+
     /// Wakes an idle egui so the click is handled at once.
     static CTX: OnceLock<egui::Context> = OnceLock::new();
 
@@ -82,6 +97,23 @@ mod mac {
             fn check_updates(&self, _sender: Option<&AnyObject>) {
                 picked(UPDATES);
             }
+
+            // SAFETY: as above.
+            #[unsafe(method(dbreakQuit:))]
+            fn quit(&self, sender: Option<&AnyObject>) {
+                let app = NSApplication::sharedApplication(self.mtm());
+                if !AT_RISK.load(Ordering::SeqCst) {
+                    app.terminate(sender);
+                    return;
+                }
+                // The question needs a window that is drawn.
+                for w in app.windows() {
+                    if w.isMiniaturized() {
+                        w.deminiaturize(None);
+                    }
+                }
+                picked(QUIT);
+            }
         }
     );
 
@@ -99,6 +131,7 @@ mod mac {
         match PICK.swap(NONE, Ordering::SeqCst) {
             ABOUT => Some(MenuPick::About),
             UPDATES => Some(MenuPick::CheckUpdates),
+            QUIT => Some(MenuPick::Quit),
             _ => None,
         }
     }
@@ -143,6 +176,16 @@ mod mac {
             &target,
         );
         app_menu.insertItem_atIndex(&updates, about_at + 1);
+
+        if let Some(item) = find(&app_menu, sel!(terminate:)).and_then(|i| app_menu.itemAtIndex(i))
+        {
+            // SAFETY: Target answers `dbreakQuit:` and lives as long as the
+            // process (below). ⌘Q stays on the item.
+            unsafe {
+                item.setTarget(Some(&target));
+                item.setAction(Some(sel!(dbreakQuit:)));
+            }
+        }
 
         // "Hide dbreak" / "Quit dbreak": winit uses the executable's name.
         for i in 0..app_menu.numberOfItems() {

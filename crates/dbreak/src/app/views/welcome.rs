@@ -281,7 +281,7 @@ impl DBreakApp {
                 SAMPLE_QUERY.to_owned(),
                 crate::editing::Sel::caret(at),
             );
-            self.bind_console(ci, &id);
+            self.ask_bind(ci, &id);
         } else {
             let name = self.unique_console_name();
             self.push_console(name, SAMPLE_QUERY.to_owned(), id.clone());
@@ -314,7 +314,7 @@ impl DBreakApp {
                 false,
             );
         }
-        self.bind_console(self.active, DEMO_ID);
+        self.ask_bind(self.active, DEMO_ID);
         self.show_welcome = false;
     }
 

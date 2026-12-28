@@ -6,6 +6,7 @@
 
 pub mod connimport;
 pub mod env;
+pub mod files;
 pub mod history;
 pub mod mcp_clients;
 pub mod mcp_grants;

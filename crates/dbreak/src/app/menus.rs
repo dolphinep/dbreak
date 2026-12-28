@@ -668,13 +668,19 @@ impl DBreakApp {
     /// "Delete…" on a data source: the confirmation dialog.
     pub(super) fn request_delete_source(&mut self, si: usize) {
         let ds = &self.sources[si].ds;
+        let risks = self.source_tx_risks(&ds.id);
         self.dialogs.confirm = Some(Confirm {
             what: confirm::ConfirmWhat::DeleteSource { id: ds.id.clone() },
             title: "Delete data source?".into(),
             reason: format!(
                 "Remove {} from this workspace and forget its saved password. \
-                 The database itself is not touched.",
-                ds.name
+                 The database itself is not touched.{}",
+                ds.name,
+                if risks.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Rolled back with it: {}.", risks.join("; "))
+                }
             ),
             sql: format!(
                 "-- removed from workspace.toml\n{} ({}, {})",

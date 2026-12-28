@@ -7,7 +7,6 @@ use egui::{Color32, CornerRadius, Event, Key, Margin, RichText, Sense};
 
 use super::*;
 use crate::keymap::{self as km, Area, Chord, Cmd, DEFS, Keymap};
-use crate::logging::LogErr;
 
 #[derive(Default)]
 pub(super) struct KeymapPage {
@@ -26,13 +25,18 @@ pub(super) fn load_keymap(ctx: &egui::Context, persist: bool) -> Option<String> 
     if !persist {
         return None;
     }
-    let text = std::fs::read_to_string(keymap_path()?).ok()?;
+    let path = keymap_path()?;
+    let text = dbreak_config::files::read_text(&path)?;
     match Keymap::from_toml(&text) {
         Ok(k) => {
             km::install(ctx, k);
             None
         }
-        Err(e) => Some(format!("keymap.toml not read (defaults in use): {e}")),
+        Err(e) => {
+            // The next change on the Keymap page writes the file.
+            dbreak_config::files::keep_bad(&path);
+            Some(format!("keymap.toml not read (defaults in use): {e}"))
+        }
     }
 }
 
@@ -74,10 +78,7 @@ impl DBreakApp {
         let Some(p) = keymap_path() else {
             return;
         };
-        if let Some(dir) = p.parent() {
-            std::fs::create_dir_all(dir).log_warn("create the keymap dir");
-        }
-        if let Err(e) = std::fs::write(&p, k.to_toml()) {
+        if let Err(e) = dbreak_config::files::write_atomic(&p, k.to_toml()) {
             self.log(format!("keymap not saved: {e}"), true);
         }
     }

@@ -231,6 +231,7 @@ impl DBreakApp {
         }
         self.ws_name = to.to_owned();
         self.ws_dir = Some(dir);
+        self.mcp_workspace_moved();
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title(to)));
         self.log(format!("workspace {from} renamed to {to}"), false);
         Ok(())

@@ -15,9 +15,9 @@ use crate::erd::ddl_gen::{self, Statement};
 use crate::erd::design::{Change, DTable, Design, End, FkAction, PType, diff, singular};
 use crate::erd::geom::{self as eg, Shown};
 use crate::erd::model::Cardinality;
-use crate::logging::LogErr;
 use crate::ui::canvas::{Canvas, Drag, Mode};
 use crate::ui::tokens::semibold;
+use dbreak_config::files::write_atomic;
 
 /// Undo steps kept per design.
 const UNDO_DEPTH: usize = 200;
@@ -448,7 +448,7 @@ impl DBreakApp {
                 let v = &mut self.erd.views[vi];
                 let mut ds = DesignState::new(doc);
                 // X4: the .dbml beside it is the source when present.
-                if let Ok(text) = std::fs::read_to_string(dbml_path(&path)) {
+                if let Some(text) = dbreak_config::files::read_text(&dbml_path(&path)) {
                     let (cp, d) = design_code::CodePane::from_text(text, &ds.doc);
                     if let Some(d) = d {
                         ds.doc = d;
@@ -487,11 +487,8 @@ impl DBreakApp {
                 None => return,
             },
         };
-        if let Some(d) = path.parent() {
-            std::fs::create_dir_all(d).log_warn("create the design dir");
-        }
         let dbml_path = dbml_path(&path);
-        match std::fs::write(&path, body).and_then(|()| std::fs::write(&dbml_path, dbml)) {
+        match write_atomic(&path, body).and_then(|()| write_atomic(&dbml_path, dbml)) {
             Ok(()) => {
                 if let Some(ds) = self.erd.views[vi].design.as_mut() {
                     ds.saved_rev = ds.rev;
@@ -501,6 +498,22 @@ impl DBreakApp {
                 }
             }
             Err(e) => self.notify(ToastKind::Error, format!("design not saved: {e}")),
+        }
+    }
+
+    /// Quitting within the autosave delay must not lose the last edit.
+    pub(super) fn flush_designs(&mut self) {
+        if self.ws_dir.is_none() {
+            return;
+        }
+        for vi in 0..self.erd.views.len() {
+            if self.erd.views[vi]
+                .design
+                .as_ref()
+                .is_some_and(|d| d.rev != d.saved_rev)
+            {
+                self.save_design(vi, true);
+            }
         }
     }
 

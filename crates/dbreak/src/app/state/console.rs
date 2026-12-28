@@ -80,6 +80,14 @@ pub(super) struct Console {
     /// Text as last written to the file; `changed_at` starts the debounce.
     pub(super) saved_text: String,
     pub(super) changed_at: Option<f64>,
+    /// Review M4: the file's bytes (hashed) as this window last read or
+    /// wrote them; other bytes there now = another program changed it.
+    pub(super) on_disk: Option<u64>,
+    /// Review H15: why this console's file must not be written (it could
+    /// not be read, nor kept aside).
+    pub(super) no_write: Option<String>,
+    /// The last automatic save failed (said once, not every second).
+    pub(super) save_failed: bool,
     /// Statements the prod guard refused, waiting for "allow writes".
     pub(super) guard_block: Option<GuardBlock>,
     pub(super) editor: String,
@@ -147,6 +155,9 @@ impl Console {
             table_host: false,
             saved_text: text.clone(),
             changed_at: None,
+            on_disk: None,
+            no_write: None,
+            save_failed: false,
             guard_block: None,
             editor: text,
             cursor: None,

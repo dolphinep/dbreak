@@ -403,8 +403,7 @@ impl DBreakApp {
         match self.themes.dir.clone() {
             Some(dir) => {
                 let path = dir.join(format!("{id}.toml"));
-                let res = std::fs::create_dir_all(&dir)
-                    .and_then(|()| std::fs::write(&path, th::to_toml(&t)));
+                let res = dbreak_config::files::write_atomic(&path, th::to_toml(&t));
                 match res {
                     Ok(()) => {
                         t.meta.origin = th::Origin::User(path.clone());

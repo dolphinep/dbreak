@@ -79,6 +79,8 @@ mod index_advice;
 mod inline_ai;
 #[path = "views/keymap_page.rs"]
 mod keymap_page;
+#[path = "views/leave.rs"]
+mod leave;
 mod mcp;
 #[path = "views/mcp_clients_ui.rs"]
 mod mcp_clients_ui;
@@ -324,6 +326,15 @@ pub struct DBreakApp {
     /// X15 (C2): the Rename workspace window.
     rename_ws: Option<workspaces::RenameWs>,
     ws_saved: String,
+    /// Review M4: `workspace.toml` as this window last read or wrote it.
+    ws_base: wsp::WorkspaceFile,
+    /// Review H15: `workspace.toml` could not be read nor kept: never
+    /// written in this run.
+    ws_blocked: bool,
+    /// The last save of `workspace.toml` failed (said once).
+    ws_save_failed: bool,
+    /// Review H16: the user confirmed closing the window with work in it.
+    leave_ok: bool,
     sources: Vec<SourceState>,
     /// X18: the explorer's folders of saved sources, in order (empty ones
     /// too; `folders` in workspace.toml).
@@ -510,6 +521,13 @@ impl DBreakApp {
             .as_deref()
             .map(files::read_workspace)
             .unwrap_or_default();
+        let files::ReadWorkspace {
+            file: ws_file,
+            error: ws_error,
+            blocked: ws_blocked,
+        } = ws_file;
+        let ws_base = ws_file.clone();
+        let mut file_notes: Vec<String> = ws_error.into_iter().collect();
         // X8: demo / screenshot runs keep passwords in memory only. Otherwise
         // the OS keychain, or the master-password file when there is none
         // (DBREAK_NO_KEYCHAIN=1, a keyring error) or Settings → Security
@@ -651,13 +669,15 @@ impl DBreakApp {
         let mut consoles: Vec<Console> = Vec::new();
         if let Some(q) = &queries {
             for e in &ws_file.consoles {
-                let text = std::fs::read_to_string(q.join(&e.file)).unwrap_or_default();
+                let loaded = files::ConsoleText::read(&q.join(&e.file));
                 let mut c = Console::new(
                     e.uid,
                     e.file.trim_end_matches(".sql").to_owned(),
                     ctx.clone(),
-                    text,
+                    loaded.text.clone(),
                 );
+                loaded.apply(&mut c);
+                file_notes.extend(loaded.note);
                 c.file = Some(e.file.clone());
                 c.source = if has(&e.source) {
                     e.source.clone()
@@ -669,14 +689,23 @@ impl DBreakApp {
         }
         if consoles.is_empty() {
             let file = "console.sql".to_owned();
-            let text = queries
+            let there = queries
                 .as_ref()
-                .and_then(|q| std::fs::read_to_string(q.join(&file)).ok())
-                .unwrap_or(default_text.clone());
-            let mut c = Console::new(1, "console".into(), ctx.clone(), text);
+                .map(|q| q.join(&file))
+                .filter(|p| p.exists());
+            let loaded = match &there {
+                Some(p) => files::ConsoleText::read(p),
+                None => files::ConsoleText {
+                    text: default_text.clone(),
+                    ..Default::default()
+                },
+            };
+            let mut c = Console::new(1, "console".into(), ctx.clone(), loaded.text.clone());
+            loaded.apply(&mut c);
+            file_notes.extend(loaded.note);
             if let Some(q) = &queries {
-                if !q.join(&file).exists() {
-                    std::fs::write(q.join(&file), &c.editor)
+                if there.is_none() {
+                    dbreak_config::files::write_atomic(&q.join(&file), &c.editor)
                         .log_warn("write the first console file");
                 }
                 c.file = Some(file);
@@ -782,6 +811,10 @@ impl DBreakApp {
             ctx,
             ws_name,
             ws_saved: String::new(),
+            ws_base,
+            ws_blocked,
+            ws_save_failed: false,
+            leave_ok: false,
             ws_lock: ws_dir.as_deref().map(wsp::WorkspaceLock::take),
             ws_dir: ws_dir.clone(),
             ws_root,
@@ -845,6 +878,21 @@ impl DBreakApp {
             app.tabs.restore(rows, dock.main_surface());
         }
         app.load_favorites();
+        for note in file_notes {
+            app.log(note, true);
+        }
+        if let Some(d) = app.ws_dir.clone()
+            && !wsp::lock_holders(&d).is_empty()
+        {
+            app.log(
+                format!(
+                    "workspace {} is open in another DBreak window too: each window keeps the \
+                     other's saved changes, its own show the others' after a restart",
+                    app.ws_name
+                ),
+                false,
+            );
+        }
         // X15 (C3): the files of `custom` font faces (warnings to Output).
         if app.themes.appearance.ui_face == crate::ui::fonts::UiFace::Custom
             || app.themes.appearance.mono_face == crate::ui::fonts::MonoFace::Custom
@@ -907,17 +955,23 @@ impl DBreakApp {
         self.new_console_bound(&id);
     }
 
-    fn close_console(&mut self, i: usize) {
+    /// Close console `i`; `false` = it stays (the last one, or its text
+    /// could not be saved: review H16, never thrown away silently).
+    fn close_console(&mut self, i: usize) -> bool {
         if self.consoles.len() <= 1 {
-            return;
+            return false;
         }
         // Flush the file before the console goes.
-        if let (Some(dir), Some(file)) = (self.queries_dir(), self.consoles[i].file.clone())
+        if self.queries_dir().is_some()
+            && let Some(file) = self.consoles[i].file.clone()
             && self.consoles[i].editor != self.consoles[i].saved_text
-            && let Err(e) = std::fs::write(dir.join(&file), &self.consoles[i].editor)
+            && let Err(e) = self.write_console(i)
         {
-            tracing::warn!("console {file} not saved on close: {e}");
-            self.log(format!("console {file} not saved on close: {e}"), true);
+            self.log(
+                format!("{file} not saved ({e}), so its console stays open: Save as… first"),
+                true,
+            );
+            return false;
         }
         // egui keeps the editor's undo history (copies of the text) per id.
         editor::forget_text_edit(&self.ctx, editor::editor_id(self.consoles[i].uid));
@@ -931,6 +985,7 @@ impl DBreakApp {
         if self.active >= self.consoles.len() {
             self.active = self.consoles.len() - 1;
         }
+        true
     }
 
     fn push_history(&mut self, ci: usize, sql_text: &str) -> u64 {
@@ -1084,6 +1139,7 @@ impl eframe::App for DBreakApp {
         }
         let ctx = self.ctx.clone();
         self.autosave_consoles(&ctx, true);
+        self.flush_designs();
         self.save_workspace_if_changed();
         // Out of the workspace's `.lock` (also on drop; this is the exit
         // eframe always runs).
@@ -1138,6 +1194,10 @@ impl DBreakApp {
         match mac_menu::poll(ui.ctx()) {
             Some(mac_menu::MenuPick::About) => self.dialogs.about_open = true,
             Some(mac_menu::MenuPick::CheckUpdates) => self.open_updates(),
+            // Review H16: ⌘Q goes through the same gate as the window's ×.
+            Some(mac_menu::MenuPick::Quit) => {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             None => {}
         }
         self.track_last_workspace(ui.ctx());
@@ -1197,6 +1257,7 @@ impl DBreakApp {
         self.export_migration_window(&ctx);
         self.confirm_window(&ctx);
         self.commit_preview_window(&ctx);
+        self.gate_quit(&ctx);
         self.proposals_window(&ctx);
         self.describe_window(&ctx);
         self.related_window(&ctx);

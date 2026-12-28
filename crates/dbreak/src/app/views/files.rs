@@ -8,24 +8,113 @@ use egui::{RichText, Sense};
 use super::*;
 use crate::logging::LogErr;
 use crate::workspace::{self as wsp, ConsoleEntry, Snippet, SnippetsFile, WorkspaceFile};
+use dbreak_config::files;
 
 /// Auto-save a console this long after the last keystroke.
 const AUTOSAVE_SECS: f64 = 1.0;
 
-pub(super) fn read_workspace(dir: &Path) -> WorkspaceFile {
-    let path = dir.join("workspace.toml");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return WorkspaceFile::default();
+/// `workspace.toml` as read at start.
+#[derive(Default)]
+pub(super) struct ReadWorkspace {
+    pub file: WorkspaceFile,
+    /// What went wrong, for Output.
+    pub error: Option<String>,
+    /// Review H15: the file could be neither read nor kept aside, so this
+    /// run never writes it.
+    pub blocked: bool,
+}
+
+pub(super) fn read_workspace(dir: &Path) -> ReadWorkspace {
+    let path = dir.join(WORKSPACE_FILE);
+    let (error, copy) = match files::read(&path) {
+        files::Found::Missing => return ReadWorkspace::default(),
+        files::Found::Text(text) => match WorkspaceFile::from_toml(&text) {
+            Ok(file) => {
+                return ReadWorkspace {
+                    file,
+                    ..Default::default()
+                };
+            }
+            Err(e) => (e.to_string(), files::keep_bad(&path)),
+        },
+        files::Found::Unreadable { error, copy } => (error, copy),
     };
-    match WorkspaceFile::from_toml(&text) {
-        Ok(w) => w,
-        Err(e) => {
-            // Keep the broken file around instead of overwriting it.
-            let bad = dir.join("workspace.toml.bad");
-            std::fs::copy(&path, &bad).log_warn("keep a copy of the broken workspace.toml");
-            tracing::error!("workspace.toml unreadable ({e}); copied to workspace.toml.bad");
-            WorkspaceFile::default()
+    ReadWorkspace {
+        file: WorkspaceFile::default(),
+        blocked: copy.is_none(),
+        error: Some(match &copy {
+            Some(c) => format!(
+                "{WORKSPACE_FILE} could not be read ({error}): started without its data sources. \
+                 The file is kept as {}; repair it and put it back",
+                c.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            None => format!(
+                "{WORKSPACE_FILE} could not be read ({error}) nor copied: it is left as it is, \
+                 and changes to data sources are not saved in this run"
+            ),
+        }),
+    }
+}
+
+const WORKSPACE_FILE: &str = "workspace.toml";
+
+fn hash_of(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut h = std::hash::DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
+/// A console file as opened (review H15: unreadable is not empty).
+#[derive(Default)]
+pub(super) struct ConsoleText {
+    pub text: String,
+    pub on_disk: Option<u64>,
+    pub no_write: Option<String>,
+    pub note: Option<String>,
+}
+
+impl ConsoleText {
+    pub fn read(path: &Path) -> Self {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        match files::read(path) {
+            files::Found::Missing => Self::default(),
+            files::Found::Text(text) => Self {
+                on_disk: Some(hash_of(text.as_bytes())),
+                text,
+                ..Default::default()
+            },
+            files::Found::Unreadable {
+                copy: Some(copy), ..
+            } => {
+                let bytes = std::fs::read(path).unwrap_or_default();
+                Self {
+                    text: String::from_utf8_lossy(&bytes).into_owned(),
+                    on_disk: Some(hash_of(&bytes)),
+                    no_write: None,
+                    note: Some(format!(
+                        "{name} is not UTF-8 text: unreadable characters show as \u{fffd}. The \
+                         original is kept as {}",
+                        copy.file_name().unwrap_or_default().to_string_lossy()
+                    )),
+                }
+            }
+            files::Found::Unreadable { error, copy: None } => Self {
+                note: Some(format!("{name} could not be read: {error}")),
+                no_write: Some(format!("it could not be read: {error}")),
+                ..Default::default()
+            },
         }
+    }
+
+    /// Give console `c` its file state (its text is already in).
+    pub fn apply(&self, c: &mut Console) {
+        c.on_disk = self.on_disk;
+        c.no_write.clone_from(&self.no_write);
     }
 }
 
@@ -44,13 +133,17 @@ pub(super) fn all_snippets(
         && let Some(root) = user_root
     {
         let path = root.join("snippets.toml");
-        match std::fs::read_to_string(&path) {
-            Ok(text) => match sn::parse(&text) {
+        match files::read(&path) {
+            files::Found::Text(text) => match sn::parse(&text) {
                 Ok(v) => user = v,
                 Err(e) => tracing::warn!("snippets.toml unreadable: {e}"),
             },
-            Err(_) => {
-                std::fs::write(&path, sn::TEMPLATE).log_warn("write the snippets template");
+            files::Found::Missing => {
+                files::write_atomic(&path, sn::TEMPLATE).log_warn("write the snippets template");
+            }
+            // Review W5: never written over with the template.
+            files::Found::Unreadable { error, .. } => {
+                tracing::warn!("snippets.toml unreadable: {error}");
             }
         }
     }
@@ -66,15 +159,19 @@ pub(super) fn load_snippets(dir: Option<&Path>) -> Vec<Snippet> {
         return wsp::default_snippets();
     };
     let path = dir.join("snippets.toml");
-    match std::fs::read_to_string(&path) {
-        Ok(text) => match toml::from_str::<SnippetsFile>(&text) {
+    match files::read(&path) {
+        files::Found::Text(text) => match toml::from_str::<SnippetsFile>(&text) {
             Ok(f) => f.snippets,
             Err(e) => {
                 tracing::warn!("snippets.toml unreadable: {e}");
                 wsp::default_snippets()
             }
         },
-        Err(_) => {
+        files::Found::Unreadable { error, .. } => {
+            tracing::warn!("snippets.toml unreadable: {error}");
+            wsp::default_snippets()
+        }
+        files::Found::Missing => {
             let f = SnippetsFile {
                 snippets: wsp::default_snippets(),
             };
@@ -82,7 +179,7 @@ pub(super) fn load_snippets(dir: Option<&Path>) -> Vec<Snippet> {
                 let body = format!(
                     "# Snippets: type the abbreviation in a console and press Tab.\n\n{body}"
                 );
-                std::fs::write(&path, body).log_warn("write the default snippets file");
+                files::write_atomic(&path, body).log_warn("write the default snippets file");
             }
             f.snippets
         }
@@ -134,29 +231,105 @@ impl DBreakApp {
         let Some(dir) = self.ws_dir.clone() else {
             return;
         };
-        let body = self.workspace_file().to_toml();
-        if body == self.ws_saved {
+        let ours = self.workspace_file();
+        let body = ours.to_toml();
+        if body == self.ws_saved || self.ws_blocked {
             return;
         }
-        std::fs::create_dir_all(&dir).log_warn("create the workspace dir");
-        let text =
-            format!("# DBreak workspace. Passwords are in the OS keychain, never here.\n\n{body}");
-        match std::fs::write(dir.join("workspace.toml"), text) {
-            Ok(()) => self.ws_saved = body,
-            Err(e) => tracing::warn!("workspace.toml not saved: {e}"),
+        let path = dir.join(WORKSPACE_FILE);
+        // Review M4: another window on this workspace may have saved too.
+        let disk = match files::read(&path) {
+            files::Found::Text(t) => match WorkspaceFile::from_toml(&t) {
+                Ok(f) => Some(f),
+                Err(_) => {
+                    files::keep_bad(&path);
+                    None
+                }
+            },
+            _ => None,
+        };
+        let merged = match &disk {
+            Some(d) => wsp::merge(&self.ws_base, d, &ours),
+            None => ours.clone(),
+        };
+        let text = format!(
+            "# DBreak workspace. Passwords are in the OS keychain, never here.\n\n{}",
+            merged.to_toml()
+        );
+        match files::write_atomic(&path, text) {
+            Ok(()) => {
+                self.ws_saved = body;
+                self.ws_base = ours;
+                self.ws_save_failed = false;
+            }
+            Err(e) => {
+                if !std::mem::replace(&mut self.ws_save_failed, true) {
+                    self.log(format!("{WORKSPACE_FILE} not saved: {e}"), true);
+                }
+            }
         }
+    }
+
+    /// Write console `ci`'s text to its file. A file another program changed
+    /// since is left alone: the text goes to a new file beside it, which
+    /// becomes the console's (returned). `Err` = nothing was written.
+    pub(super) fn write_console(&mut self, ci: usize) -> Result<Option<String>, String> {
+        let dir = self.queries_dir().ok_or("no workspace on disk")?;
+        let c = &self.consoles[ci];
+        let file = c.file.clone().ok_or("the console has no file")?;
+        if let Some(why) = &c.no_write {
+            return Err(why.clone());
+        }
+        let text = c.editor.clone();
+        let theirs = std::fs::read(dir.join(&file)).ok().map(|b| hash_of(&b));
+        let ours = hash_of(text.as_bytes());
+        let clash = theirs.is_some_and(|t| t != ours && c.on_disk.is_some_and(|d| d != t));
+        let target = if clash {
+            let stem = file.trim_end_matches(".sql");
+            (2..)
+                .map(|n| format!("{stem}_{n}.sql"))
+                .find(|f| !dir.join(f).exists())
+                .unwrap_or_else(|| file.clone())
+        } else {
+            file.clone()
+        };
+        files::write_atomic(&dir.join(&target), &text).map_err(|e| e.to_string())?;
+        let c = &mut self.consoles[ci];
+        c.saved_text = text;
+        c.changed_at = None;
+        c.on_disk = Some(ours);
+        c.save_failed = false;
+        if !clash {
+            return Ok(None);
+        }
+        c.name = target.trim_end_matches(".sql").to_owned();
+        c.file = Some(target.clone());
+        self.query_scan_at = f64::NEG_INFINITY;
+        self.log(
+            format!(
+                "queries/{file} was changed by another window or program: it is left alone, this \
+                 console is saved as queries/{target}"
+            ),
+            false,
+        );
+        self.notify(
+            ToastKind::Info,
+            format!("{file} changed on disk: saved as {target}"),
+        );
+        Ok(Some(target))
     }
 
     /// Write consoles whose text changed more than a second ago.
     pub(super) fn autosave_consoles(&mut self, ctx: &egui::Context, force: bool) {
-        let Some(dir) = self.queries_dir() else {
+        if self.queries_dir().is_none() {
             return;
-        };
+        }
         let now = ctx.input(|i| i.time);
-        for c in &mut self.consoles {
-            let Some(file) = c.file.clone() else {
+        for ci in 0..self.consoles.len() {
+            let c = &mut self.consoles[ci];
+            if c.file.is_none() {
                 continue;
-            };
+            }
             if c.editor == c.saved_text {
                 c.changed_at = None;
                 continue;
@@ -167,13 +340,17 @@ impl DBreakApp {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
                 continue;
             }
-            std::fs::create_dir_all(&dir).log_warn("create the queries dir");
-            match std::fs::write(dir.join(&file), &c.editor) {
-                Ok(()) => {
-                    c.saved_text = c.editor.clone();
-                    c.changed_at = None;
+            if let Err(e) = self.write_console(ci) {
+                let c = &mut self.consoles[ci];
+                // Tried again a second later, said once.
+                c.changed_at = Some(now);
+                if !std::mem::replace(&mut c.save_failed, true) {
+                    let file = c.file.clone().unwrap_or_default();
+                    self.log(
+                        format!("{file} not saved: {e}. Save as… keeps the text elsewhere"),
+                        true,
+                    );
                 }
-                Err(e) => tracing::warn!("{file} not saved: {e}"),
             }
         }
     }
@@ -241,9 +418,12 @@ impl DBreakApp {
         let c = &mut self.consoles[ci];
         let file = format!("{}.sql", c.name);
         let path = dir.join(&file);
-        if !path.exists() {
-            std::fs::create_dir_all(&dir).log_warn("create the queries dir");
-            std::fs::write(&path, &c.editor).log_warn("write the new console file");
+        if !path.exists()
+            && files::write_atomic(&path, &c.editor)
+                .log_warn("write the new console file")
+                .is_some()
+        {
+            c.on_disk = Some(hash_of(c.editor.as_bytes()));
         }
         c.saved_text = c.editor.clone();
         c.file = Some(file);
@@ -269,7 +449,9 @@ impl DBreakApp {
                 self.reveal_console(ci);
                 break;
             }
-            self.close_console(ci);
+            if !self.close_console(ci) {
+                break;
+            }
         }
     }
 
@@ -287,10 +469,16 @@ impl DBreakApp {
         let Some(dir) = self.queries_dir() else {
             return;
         };
-        let text = std::fs::read_to_string(dir.join(file)).unwrap_or_default();
+        let loaded = ConsoleText::read(&dir.join(file));
         let name = file.trim_end_matches(".sql").to_owned();
         let source = self.active_source.clone();
-        self.push_console(name, text, source);
+        self.push_console(name, loaded.text.clone(), source);
+        if let Some(c) = self.consoles.last_mut() {
+            loaded.apply(c);
+        }
+        if let Some(note) = loaded.note {
+            self.log(note, true);
+        }
     }
 
     pub(super) fn rename_query(&mut self, old: &str, new_name: &str) -> Result<(), String> {
@@ -304,13 +492,15 @@ impl DBreakApp {
             return Err(format!("{new_file} already exists"));
         }
         // Save pending text first so nothing is lost in the move.
-        if let Some(c) = self
+        if let Some(ci) = self
             .consoles
             .iter()
-            .find(|c| c.file.as_deref() == Some(old))
+            .position(|c| c.file.as_deref() == Some(old) && c.editor != c.saved_text)
+            && let Some(other) = self.write_console(ci)?
         {
-            std::fs::write(dir.join(old), &c.editor)
-                .log_warn("flush the console before renaming it");
+            return Err(format!(
+                "{old} was changed by another window; this console is {other} now"
+            ));
         }
         std::fs::rename(dir.join(old), dir.join(&new_file)).map_err(|e| e.to_string())?;
         for c in self
@@ -320,7 +510,6 @@ impl DBreakApp {
         {
             c.file = Some(new_file.clone());
             c.name = stem.clone();
-            c.saved_text = c.editor.clone();
         }
         self.query_scan_at = f64::NEG_INFINITY;
         Ok(())
@@ -339,6 +528,8 @@ impl DBreakApp {
                 self.notify(ToastKind::Error, "keep at least one console open");
                 return;
             }
+            // Its text goes with the file: nothing to save first.
+            self.consoles[ci].saved_text = self.consoles[ci].editor.clone();
             self.close_console(ci);
         }
         if let Err(e) = std::fs::remove_file(dir.join(file)) {

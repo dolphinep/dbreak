@@ -93,16 +93,8 @@ pub fn append(path: &Path, e: &HistoryEntry) {
 
 /// Replace the whole file with `h` (compaction; an empty slice clears it).
 pub fn rewrite(path: &Path, h: &[HistoryEntry]) {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).log_warn("create the history dir");
-    }
     let body: String = h.iter().filter_map(line).collect();
-    let written = private_options()
-        .truncate(true)
-        .write(true)
-        .open(path)
-        .and_then(|mut f| f.write_all(body.as_bytes()));
-    if let Err(e) = written {
+    if let Err(e) = crate::files::write_private(path, body) {
         tracing::warn!("history not saved: {e}");
     }
 }

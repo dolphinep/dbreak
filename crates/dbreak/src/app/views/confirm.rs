@@ -71,6 +71,8 @@ pub(super) enum ConfirmWhat {
     /// v0.2 UX: something kept only on this machine that cannot be brought
     /// back (no SQL).
     Forget(Forget),
+    /// Review H16: closing, quitting, disconnecting … with work open.
+    Leave(leave::Leave),
     /// X9 (4): apply the checked statements of an AI proposal.
     ApplyProposal {
         id: String,
@@ -361,7 +363,7 @@ impl DBreakApp {
             return;
         };
         let p = crate::ui::tokens::pal_ctx(ctx);
-        let danger = !c.findings.is_empty() || prod;
+        let danger = !c.findings.is_empty() || prod || matches!(c.what, ConfirmWhat::Leave(_));
         let mut answer: Option<bool> = None;
         let title = c.title.clone();
         let shown = crate::ui::dialog::modal(
@@ -433,7 +435,8 @@ impl DBreakApp {
                             .color(p.text_faint),
                     );
                 }
-                let label = match c.what {
+                let label = match &c.what {
+                    ConfirmWhat::Leave(l) => l.labels().1.to_owned(),
                     ConfirmWhat::DeleteSource { .. } => "Delete data source".to_owned(),
                     ConfirmWhat::Forget(Forget::Query(_)) => "Delete console".to_owned(),
                     ConfirmWhat::Forget(Forget::History) => "Clear history".to_owned(),
@@ -534,6 +537,7 @@ impl DBreakApp {
                     self.delete_source(si);
                 }
             }
+            ConfirmWhat::Leave(l) => self.do_leave(ctx, l),
             ConfirmWhat::Forget(Forget::Query(file)) => self.delete_query(&file),
             ConfirmWhat::Forget(Forget::History) => self.clear_history(),
             ConfirmWhat::Forget(Forget::Conversation) => self.assistant.clear(),
@@ -551,8 +555,16 @@ impl DBreakApp {
         let (title, reason, detail) = match &f {
             Forget::Query(file) => (
                 "Delete console?",
-                "The file is deleted from the workspace's queries folder. This cannot be undone."
-                    .to_owned(),
+                format!(
+                    "The file is deleted from the workspace's queries folder. This cannot be \
+                     undone.{}",
+                    self.consoles
+                        .iter()
+                        .position(|c| c.file.as_deref() == Some(file))
+                        .and_then(|ci| self.console_unsaved(ci))
+                        .map(|why| format!(" Its console also loses: {why}."))
+                        .unwrap_or_default()
+                ),
                 format!("queries/{file}"),
             ),
             Forget::History => (

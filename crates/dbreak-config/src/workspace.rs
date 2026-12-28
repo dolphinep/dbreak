@@ -1069,6 +1069,68 @@ pub struct WorkspaceFile {
     pub consoles: Vec<ConsoleEntry>,
 }
 
+/// Review M4: what to write when `workspace.toml` was changed by another
+/// window since this one last read or wrote it. `base` = the file as this
+/// window last knew it, `disk` = as it is now, `ours` = what this window
+/// would write. Each source (by id) and console (by file) the other window
+/// added, changed or removed keeps its change; where both changed the same
+/// one, ours wins. The active source and the order are ours.
+pub fn merge(base: &WorkspaceFile, disk: &WorkspaceFile, ours: &WorkspaceFile) -> WorkspaceFile {
+    if disk == base {
+        return ours.clone();
+    }
+    let mut out = WorkspaceFile {
+        active_source: ours.active_source.clone(),
+        folders: merge_list(&base.folders, &disk.folders, &ours.folders, |f| f.as_str()),
+        sources: merge_list(&base.sources, &disk.sources, &ours.sources, |s| {
+            s.id.as_str()
+        }),
+        consoles: merge_list(&base.consoles, &disk.consoles, &ours.consoles, |c| {
+            c.file.as_str()
+        }),
+    };
+    // Both windows number their consoles' dock tabs from the same start.
+    let mut used = std::collections::BTreeSet::new();
+    let mut next = out.consoles.iter().map(|c| c.uid).max().unwrap_or(0) + 1;
+    for c in &mut out.consoles {
+        if !used.insert(c.uid) {
+            c.uid = next;
+            used.insert(next);
+            next += 1;
+        }
+    }
+    out
+}
+
+fn merge_list<T: Clone + PartialEq>(
+    base: &[T],
+    disk: &[T],
+    ours: &[T],
+    key: impl Fn(&T) -> &str,
+) -> Vec<T> {
+    let find = |list: &[T], k: &str| list.iter().find(|x| key(x) == k).cloned();
+    let mut out: Vec<T> = Vec::new();
+    for x in ours {
+        let k = key(x);
+        let untouched = find(base, k).is_some_and(|b| b == *x);
+        match find(disk, k) {
+            // Changed there only.
+            Some(d) if untouched => out.push(d),
+            // Removed there, unchanged here.
+            None if untouched => {}
+            _ => out.push(x.clone()),
+        }
+    }
+    for d in disk {
+        let k = key(d);
+        // Added there, or changed there after we dropped it.
+        if find(ours, k).is_none() && find(base, k).is_none_or(|b| b != *d) {
+            out.push(d.clone());
+        }
+    }
+    out
+}
+
 /// Reading a configuration file failed.
 /// The config crate's error for workspace / semantics / snippet files and
 /// connection URLs (review S2). `Msg` is already worded for the user.
@@ -1244,36 +1306,9 @@ pub fn load_recent(root: &Path) -> Vec<String> {
 fn save_recent(root: &Path, recent: Vec<String>) {
     let body = serde_json::to_string_pretty(&Recent { recent }).unwrap_or_default();
     std::fs::create_dir_all(root).log_warn("create the config dir");
-    if let Err(e) = write_replace(&root.join(RECENT_FILE), body.as_bytes()) {
+    if let Err(e) = crate::files::write_atomic(&root.join(RECENT_FILE), &body) {
         tracing::warn!("{RECENT_FILE} not saved: {e}");
     }
-}
-
-/// X15 review R13: write `path` whole or not at all: a temp file of this
-/// process in the same folder, then a rename over the old file, so a
-/// reader (another window) never sees half a file.
-fn write_replace(path: &Path, body: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let name = path
-        .file_name()
-        .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
-    let tmp = path.with_file_name(format!(".{name}.{}.{nanos}.tmp", std::process::id()));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .and_then(|mut f| {
-            f.write_all(body)?;
-            f.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&tmp, path));
-    if written.is_err() {
-        std::fs::remove_file(&tmp).ok();
-    }
-    written
 }
 
 /// X15 review R12: the lock file in a workspace folder: the pids of the
@@ -1339,7 +1374,7 @@ fn lock_pids(dir: &Path) -> Vec<u32> {
 
 fn write_lock(dir: &Path, pids: &[u32]) {
     let body: String = pids.iter().map(|p| format!("{p}\n")).collect();
-    if let Err(e) = write_replace(&dir.join(LOCK_FILE), body.as_bytes()) {
+    if let Err(e) = crate::files::write_atomic(&dir.join(LOCK_FILE), &body) {
         tracing::warn!("workspace lock not written: {e}");
     }
 }
@@ -2912,5 +2947,51 @@ database = "d"
             ..Default::default()
         };
         assert_eq!(lite.url(), "sqlite://demo/shop.sqlite");
+    }
+
+    /// Review M4: two windows on one workspace keep each other's changes.
+    #[test]
+    fn a_save_keeps_what_another_window_wrote() {
+        let src = |id: &str, name: &str| DataSource {
+            id: id.into(),
+            name: name.into(),
+            ..Default::default()
+        };
+        let con = |uid, file: &str| ConsoleEntry {
+            uid,
+            file: file.into(),
+            source: String::new(),
+        };
+        let base = WorkspaceFile {
+            sources: vec![src("a", "a"), src("b", "b"), src("c", "c")],
+            consoles: vec![con(1, "console.sql")],
+            ..Default::default()
+        };
+        // The other window renamed a, removed b, added d and a console.
+        let mut disk = base.clone();
+        disk.sources = vec![src("a", "a-renamed"), src("c", "c"), src("d", "d")];
+        disk.consoles.push(con(2, "theirs.sql"));
+        // This one changed c and added e and a console of the same uid.
+        let mut ours = base.clone();
+        ours.sources[2].name = "c-ours".into();
+        ours.sources.push(src("e", "e"));
+        ours.consoles.push(con(2, "ours.sql"));
+        let m = merge(&base, &disk, &ours);
+        let names: Vec<&str> = m.sources.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["a-renamed", "c-ours", "e", "d"]);
+        let files: Vec<(u64, &str)> = m
+            .consoles
+            .iter()
+            .map(|c| (c.uid, c.file.as_str()))
+            .collect();
+        assert_eq!(
+            files,
+            [(1, "console.sql"), (2, "ours.sql"), (3, "theirs.sql")]
+        );
+        // Ours deleted a source nobody else touched: it stays deleted.
+        let mut ours = base.clone();
+        ours.sources.remove(2);
+        assert_eq!(merge(&base, &disk, &ours).sources.len(), 2);
+        assert_eq!(merge(&base, &base, &ours), ours);
     }
 }

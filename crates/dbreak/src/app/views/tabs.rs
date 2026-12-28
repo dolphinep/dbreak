@@ -112,6 +112,8 @@ pub(super) enum TabOp {
     CloseRight(Tab),
     /// Close every closeable, unpinned tab of this tab's pane.
     CloseUnpinned(Tab),
+    /// Close this tab without asking (nothing at risk, or confirmed).
+    Close(Tab),
     /// Put the tab in a new pane right of its own.
     SplitRight(Tab),
     /// Next (`true`) or previous tab of the focused pane.
@@ -271,7 +273,7 @@ pub(super) fn tabs_to_close(
         TabOp::CloseOthers(t) => (t, true, false),
         TabOp::CloseRight(t) => (t, true, true),
         TabOp::CloseUnpinned(t) => (t, false, false),
-        TabOp::SplitRight(_) | TabOp::Cycle(_) => return Vec::new(),
+        TabOp::Close(_) | TabOp::SplitRight(_) | TabOp::Cycle(_) => return Vec::new(),
     };
     let Some((n, ti)) = tree.find_tab(&tab) else {
         return Vec::new();
@@ -316,13 +318,21 @@ impl DBreakApp {
                     }
                 }
             }
-            // A table tab rides its console's session: only its own edits.
-            Tab::Table(uid)
-                if self
-                    .find_result(*uid)
-                    .is_some_and(|(ci, ti)| !self.consoles[ci].tabs[ti].pending.is_empty()) =>
-            {
-                out.push("staged grid edits");
+            // A table tab rides its console's session: only its own edits,
+            // unless it is the last table of a hidden host, which goes with it.
+            Tab::Table(uid) => {
+                if let Some((ci, ti)) = self.find_result(*uid) {
+                    let c = &self.consoles[ci];
+                    if c.table_host
+                        && c.in_tx
+                        && c.tabs.iter().filter(|t| t.in_editor_area()).count() == 1
+                    {
+                        out.push("open transaction");
+                    }
+                    if !c.tabs[ti].pending.is_empty() {
+                        out.push("staged grid edits");
+                    }
+                }
             }
             Tab::Settings
                 if self
@@ -382,6 +392,13 @@ impl DBreakApp {
                                 list.join(" / ")
                             ),
                         );
+                    }
+                }
+                TabOp::Close(t) => {
+                    if self.close_tab(t) == OnCloseResponse::Close
+                        && let Some(at) = tree.find_tab(&t)
+                    {
+                        tree.remove_tab(at);
                     }
                 }
                 TabOp::SplitRight(t) => {
@@ -487,14 +504,12 @@ impl DBreakApp {
     }
 
     /// What closing `tab` does to the app (the dock removes the tab when
-    /// this says `Close`).
-    pub(super) fn on_tab_close(&mut self, tab: Tab) -> OnCloseResponse {
+    /// this says `Close`). The user's close goes through `on_tab_close`,
+    /// which asks when work would be lost.
+    pub(super) fn close_tab(&mut self, tab: Tab) -> OnCloseResponse {
         match tab {
             Tab::Console(uid) => match self.find_console(uid) {
-                Some(ci) if self.consoles.len() > 1 => {
-                    self.close_console(ci);
-                    OnCloseResponse::Close
-                }
+                Some(ci) if self.close_console(ci) => OnCloseResponse::Close,
                 _ => OnCloseResponse::Ignore,
             },
             Tab::Table(uid) => {
@@ -740,19 +755,19 @@ impl DBreakApp {
     /// ⌘S: write console `ci` to its file now; a console without one asks
     /// for a name (Save as).
     pub(super) fn save_console(&mut self, ci: usize) {
-        let (Some(dir), Some(file)) = (self.queries_dir(), self.consoles[ci].file.clone()) else {
+        let Some(file) = self.consoles[ci]
+            .file
+            .clone()
+            .filter(|_| self.queries_dir().is_some())
+        else {
             let uid = self.consoles[ci].uid;
             self.open_name_dlg(uid, true);
             return;
         };
-        std::fs::create_dir_all(&dir).log_warn("create the queries dir");
-        match std::fs::write(dir.join(&file), &self.consoles[ci].editor) {
-            Ok(()) => {
-                let c = &mut self.consoles[ci];
-                c.saved_text = c.editor.clone();
-                c.changed_at = None;
-                self.notify(ToastKind::Success, format!("saved queries/{file}"));
-            }
+        match self.write_console(ci) {
+            Ok(None) => self.notify(ToastKind::Success, format!("saved queries/{file}")),
+            // Said by `write_console`.
+            Ok(Some(_)) => {}
             Err(e) => self.notify(ToastKind::Error, format!("{file} not saved: {e}")),
         }
     }
@@ -771,13 +786,14 @@ impl DBreakApp {
         if dir.join(&file).exists() && self.consoles[ci].file.as_deref() != Some(&file) {
             return Err(format!("{file} already exists"));
         }
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        std::fs::write(dir.join(&file), &self.consoles[ci].editor).map_err(|e| e.to_string())?;
         let c = &mut self.consoles[ci];
-        c.file = Some(file.clone());
-        c.name = stem;
-        c.saved_text = c.editor.clone();
-        c.changed_at = None;
+        if c.file.as_deref() != Some(&file) {
+            c.file = Some(file.clone());
+            c.on_disk = None;
+            c.no_write = None;
+        }
+        let file = self.write_console(ci)?.unwrap_or(file);
+        self.consoles[ci].name = file.trim_end_matches(".sql").to_owned();
         self.query_scan_at = f64::NEG_INFINITY;
         Ok(file)
     }

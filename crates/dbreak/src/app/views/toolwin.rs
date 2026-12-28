@@ -182,7 +182,7 @@ impl DBreakApp {
             t.pinned = !t.pinned;
         }
         if let Some(i) = close {
-            self.close_result(ci, i);
+            self.ask_close_result(ci, i);
         }
     }
 

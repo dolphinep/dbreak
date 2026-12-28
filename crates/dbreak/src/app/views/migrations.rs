@@ -1078,7 +1078,7 @@ impl DBreakApp {
         let label = export::slug(label);
         let path = dir.join(format!("{now}_{label}.design.json"));
         let body = ds.doc.to_json();
-        match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, body)) {
+        match dbreak_config::files::write_atomic(&path, body) {
             Ok(()) => self.notify(ToastKind::Success, format!("Snapshot {label} saved")),
             Err(e) => self.notify(ToastKind::Error, format!("snapshot not saved: {e}")),
         }

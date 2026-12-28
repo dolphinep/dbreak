@@ -81,16 +81,20 @@ pub const SECRETS_FILE: &str = "secrets.enc";
 
 impl SecurityPrefs {
     pub fn load(root: &Path) -> Self {
-        std::fs::read_to_string(root.join(SECURITY_FILE))
-            .ok()
-            .and_then(|t| toml::from_str(&t).ok())
-            .unwrap_or_default()
+        let path = root.join(SECURITY_FILE);
+        let Some(text) = crate::files::read_text(&path) else {
+            return Self::default();
+        };
+        toml::from_str(&text).unwrap_or_else(|e| {
+            tracing::warn!("{SECURITY_FILE}: {e}");
+            crate::files::keep_bad(&path);
+            Self::default()
+        })
     }
 
     pub fn save(&self, root: &Path) -> std::io::Result<()> {
         let body = toml::to_string(self).map_err(std::io::Error::other)?;
-        std::fs::create_dir_all(root)?;
-        std::fs::write(root.join(SECURITY_FILE), body)
+        crate::files::write_atomic(&root.join(SECURITY_FILE), body)
     }
 }
 

@@ -1917,6 +1917,32 @@ impl DBreakApp {
             Some(si) => {
                 let was_saved = self.sources[si].saved;
                 let old_id = self.sources[si].ds.id.clone();
+                let changed = {
+                    let o = &self.sources[si].ds;
+                    o.host != ds.host
+                        || o.port != ds.port
+                        || o.user != ds.user
+                        || o.database != ds.database
+                        || o.ssl != ds.ssl
+                        || o.ssh != ds.ssh
+                        || o.password_mode != ds.password_mode
+                        || o.guarded() != ds.guarded()
+                        || o.kind != ds.kind
+                        || o.path != ds.path
+                        || o.data_files != ds.data_files
+                        || o.pre_connect != ds.pre_connect
+                } || password_changed;
+                // Review H16: saving would reconnect and roll back.
+                if changed || (!was_saved && self.sources[si].is_server()) {
+                    let risks = self.source_tx_risks(&old_id);
+                    if !risks.is_empty() {
+                        return Err(format!(
+                            "not saved: it would reconnect and roll back {}. Commit or roll back \
+                             first",
+                            risks.join("; ")
+                        ));
+                    }
+                }
                 if !was_saved {
                     // The env / demo source becomes a saved one under a new id.
                     ds.id = wsp::new_id();
@@ -1956,21 +1982,6 @@ impl DBreakApp {
                         }
                     }
                 }
-                let changed = {
-                    let o = &self.sources[si].ds;
-                    o.host != ds.host
-                        || o.port != ds.port
-                        || o.user != ds.user
-                        || o.database != ds.database
-                        || o.ssl != ds.ssl
-                        || o.ssh != ds.ssh
-                        || o.password_mode != ds.password_mode
-                        || o.guarded() != ds.guarded()
-                        || o.kind != ds.kind
-                        || o.path != ds.path
-                        || o.data_files != ds.data_files
-                        || o.pre_connect != ds.pre_connect
-                } || password_changed;
                 // A new access mode closes "allow writes for 10 minutes":
                 // it was given for the old one.
                 if self.sources[si].ds.access() != ds.access() {
@@ -2468,10 +2479,9 @@ impl DBreakApp {
                     self.connect_source(si);
                 }
                 ExplorerAct::Disconnect(si) => {
-                    // X13: an open node stays disconnected (it used to
-                    // connect again at once).
-                    self.tree.hold(&self.sources[si].ds.id);
-                    self.disconnect_source(si);
+                    let id = self.sources[si].ds.id.clone();
+                    let ctx = self.ctx.clone();
+                    self.leave(&ctx, leave::Leave::Disconnect(id));
                 }
                 ExplorerAct::Reload(si) => self.reload_schema(si),
                 ExplorerAct::Edit(si) => self.open_editor(si),

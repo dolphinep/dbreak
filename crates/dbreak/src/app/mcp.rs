@@ -250,6 +250,20 @@ impl DBreakApp {
         }
     }
 
+    /// Review M5: the workspace folder has another name. Proposals, the
+    /// audit log and the client tokens are read and written there; the old
+    /// paths would make a second, half-empty folder.
+    pub(super) fn mcp_workspace_moved(&mut self) {
+        let dir = self.ws_dir.clone();
+        self.proposals = proposals::store_for(dir.as_deref());
+        let fresh = McpState::new(self.mcp.settings.clone(), dir.as_deref());
+        self.mcp.audit = fresh.audit;
+        self.mcp.auth = fresh.auth;
+        // Both hold the old store; each is made again at its next use.
+        self.assistant.ro_dbs.clear();
+        self.restart_mcp();
+    }
+
     /// Restart after the sources changed (new passwords / sources).
     fn restart_mcp(&mut self) {
         if let Some(mut h) = self.mcp.http.take() {

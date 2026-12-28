@@ -829,7 +829,7 @@ impl DBreakApp {
     pub(super) fn apply_console(&mut self, ctx: &egui::Context, a: ConsoleAction) {
         match a {
             ConsoleAction::NewConsole => self.new_console(ctx),
-            ConsoleAction::BindSource(id) => self.bind_console(self.active, &id),
+            ConsoleAction::BindSource(id) => self.ask_bind(self.active, &id),
             ConsoleAction::RunAtCaret => {
                 self.consoles[self.active].completion = None;
                 self.execute_at_caret();

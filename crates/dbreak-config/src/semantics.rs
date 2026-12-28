@@ -71,12 +71,12 @@ impl SemanticsFile {
         }
     }
 
-    /// Write through a `.partial` file and a rename.
+    /// Write the whole file or nothing.
     pub fn save(&self, ws_dir: &Path) -> ConfigResult<()> {
-        let path = Self::path(ws_dir);
-        let tmp = ws_dir.join(format!(".{FILE}.partial"));
-        std::fs::write(&tmp, self.to_toml())?;
-        Ok(std::fs::rename(&tmp, &path)?)
+        Ok(crate::files::write_atomic(
+            &Self::path(ws_dir),
+            self.to_toml(),
+        )?)
     }
 
     /// Set one table's descriptions (blank values are removed).

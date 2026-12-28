@@ -68,18 +68,20 @@ impl McpClients {
     /// (logged).
     pub fn load(dir: &Path) -> Self {
         let path = Self::path(dir);
-        match std::fs::read_to_string(&path) {
-            Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
-                tracing::warn!("{}: {e}", path.display());
-                Self::default()
-            }),
-            Err(_) => Self::default(),
-        }
+        let Some(text) = crate::files::read_text(&path) else {
+            return Self::default();
+        };
+        toml::from_str(&text).unwrap_or_else(|e| {
+            tracing::warn!("{}: {e}", path.display());
+            // The next save would drop every client: keep the file.
+            crate::files::keep_bad(&path);
+            Self::default()
+        })
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         let body = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
-        write_private(dir, FILE, &body)
+        crate::files::write_private(&Self::path(dir), body)
     }
 
     /// A live client already has this name (ignoring case).
@@ -123,33 +125,6 @@ impl McpClients {
     pub fn any(&self) -> bool {
         !self.clients.is_empty()
     }
-}
-
-/// Write `body` to `dir/file` whole: a 0600 temp file, synced, then renamed
-/// over the old one (X17: the clients and grants files).
-pub(crate) fn write_private(dir: &Path, file: &str, body: &str) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let path = dir.join(file);
-    let tmp = dir.join(format!(".{file}.{}.tmp", std::process::id()));
-    {
-        use std::io::Write as _;
-        // A leftover (or planted) temp file is removed first, and the new one
-        // must be created here: never written through a symlink, always 0600.
-        std::fs::remove_file(&tmp).ok();
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
-        }
-        let mut f = o.open(&tmp)?;
-        f.write_all(body.as_bytes())?;
-        f.sync_all()?;
-    }
-    std::fs::rename(&tmp, &path).inspect_err(|_| {
-        std::fs::remove_file(&tmp).ok();
-    })
 }
 
 /// `dbk_` + 32 random bytes as hex.

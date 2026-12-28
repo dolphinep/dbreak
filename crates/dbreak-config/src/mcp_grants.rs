@@ -84,7 +84,7 @@ impl McpGrants {
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         let body = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
-        crate::mcp_clients::write_private(dir, FILE, &body)
+        crate::files::write_private(&Self::path(dir), body)
     }
 
     /// The live grant of source `id` at `now`: its own, else (a database

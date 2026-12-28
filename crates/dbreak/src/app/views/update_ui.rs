@@ -336,6 +336,16 @@ impl DBreakApp {
                 self.update_check();
                 std::mem::take(&mut self.dialogs.update.state)
             }
+            // Review H16: the restart ends this window; ask nothing twice,
+            // just say what holds it.
+            (Do::Restart, s) if !self.leave_risks(&leave::Leave::Quit).is_empty() => {
+                let risks = self.leave_risks(&leave::Leave::Quit);
+                self.notify(
+                    ToastKind::Error,
+                    format!("not restarted, open work: {}", risks.join("; ")),
+                );
+                s
+            }
             (Do::Restart, State::Ready { offer, app }) => match upd::relaunch_after_exit(&app) {
                 Ok(()) => {
                     self.log(
