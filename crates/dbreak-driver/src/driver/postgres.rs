@@ -599,7 +599,9 @@ async fn load_schema(client: &Client) -> DbResult<Vec<TableInfo>> {
                 .map(|n| n.round() as i64),
         })
         .collect();
-    let index_of = |oid: u32, tables: &[TableInfo]| tables.iter().position(|t| t.oid == oid);
+    let by_oid: std::collections::HashMap<u32, usize> =
+        tables.iter().enumerate().map(|(i, t)| (t.oid, i)).collect();
+    let index_of = |oid: u32| by_oid.get(&oid).copied();
 
     // Primary-key members first, so columns can be flagged while loading.
     // Key columns come as attribute numbers and are named once the columns
@@ -629,7 +631,7 @@ async fn load_schema(client: &Client) -> DbResult<Vec<TableInfo>> {
         if kind == ConstraintKind::Primary {
             pk_cols.insert(oid, own.clone());
         }
-        if let Some(i) = index_of(oid, &tables) {
+        if let Some(i) = index_of(oid) {
             let fk = kind == ConstraintKind::Foreign;
             let action = |k: String| {
                 if fk {
@@ -678,7 +680,7 @@ async fn load_schema(client: &Client) -> DbResult<Vec<TableInfo>> {
     for r in &cols {
         let oid: u32 = r.get(0);
         let attnum: i16 = r.get(1);
-        let Some(i) = index_of(oid, &tables) else {
+        let Some(i) = index_of(oid) else {
             continue;
         };
         attnames.insert((oid, attnum), r.get::<_, String>(2));
@@ -707,8 +709,7 @@ async fn load_schema(client: &Client) -> DbResult<Vec<TableInfo>> {
     for (ti, ki, own, ref_oid, ref_nums) in keys {
         let oid = tables[ti].oid;
         let cols = names(oid, &own);
-        let target =
-            index_of(ref_oid, &tables).map(|j| (tables[j].schema.clone(), tables[j].name.clone()));
+        let target = index_of(ref_oid).map(|j| (tables[j].schema.clone(), tables[j].name.clone()));
         let k = &mut tables[ti].constraints[ki];
         k.columns = cols;
         if k.kind == ConstraintKind::Foreign {
@@ -733,7 +734,7 @@ async fn load_schema(client: &Client) -> DbResult<Vec<TableInfo>> {
         .await?;
     for r in &idx {
         let oid: u32 = r.get(0);
-        if let Some(i) = index_of(oid, &tables) {
+        if let Some(i) = index_of(oid) {
             let nums: Vec<i16> = r.get::<_, Option<Vec<i16>>>(5).unwrap_or_default();
             tables[i].indexes.push(IndexInfo {
                 name: r.get(1),
@@ -756,7 +757,7 @@ async fn load_schema(client: &Client) -> DbResult<Vec<TableInfo>> {
         )
         .await?;
     for r in &views {
-        if let Some(i) = index_of(r.get(0), &tables) {
+        if let Some(i) = index_of(r.get(0)) {
             tables[i].view_def = r.get(1);
         }
     }
@@ -766,7 +767,11 @@ async fn load_schema(client: &Client) -> DbResult<Vec<TableInfo>> {
 /// The server refused to prepare `sql` because it holds several commands.
 fn is_multi_command(e: &tokio_postgres::Error) -> bool {
     e.as_db_error()
-        .is_some_and(|d| d.message().contains("multiple commands"))
+        // The message is in the server's language; the C function that raises
+        // it is not (a plain syntax error comes from the parser instead).
+        .is_some_and(|d| {
+            d.routine() == Some("exec_parse_message") || d.message().contains("multiple commands")
+        })
 }
 
 /// Run `sql` on the shared connection and return one page (see [`RunMode`]).
@@ -794,10 +799,19 @@ async fn run(
         // where it and the server disagree (nested comments, E'' escapes …)
         // the server's word wins: a read-only session never runs text the
         // server sees as several commands.
-        Err(e) if read_only && is_multi_command(&e) => {
+        Err(e)
+            if read_only
+                && e.code() == Some(&tokio_postgres::error::SqlState::SYNTAX_ERROR)
+                && is_multi_command(&e) =>
+        {
             bail!(
                 "refused: the server reads this as more than one statement; read-only sessions run one statement at a time"
             );
+        }
+        // Text the server cannot parse is never sent again in a form that
+        // would run it.
+        Err(e) if read_only && e.code() == Some(&tokio_postgres::error::SqlState::SYNTAX_ERROR) => {
+            return Err(e.into());
         }
         Err(e) => {
             refused = Some(e);

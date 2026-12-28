@@ -7,6 +7,45 @@ pub struct Duckdb;
 pub static DUCKDB: Duckdb = Duckdb;
 
 /// DuckDB keywords and table functions for completion.
+/// `PRAGMA x` without a value that only shows something.
+const READ_PRAGMAS: &[&str] = &[
+    "collations",
+    "database_list",
+    "database_size",
+    "functions",
+    "metadata_info",
+    "platform",
+    "show",
+    "show_databases",
+    "show_tables",
+    "show_tables_expanded",
+    "storage_info",
+    "table_info",
+    "user_agent",
+    "version",
+];
+
+/// `SET` names that make the instance write files, read others' extensions
+/// or lift a restriction: not for a read-only session.
+const GUARDED_SETTINGS: &[&str] = &[
+    "allow_community_extensions",
+    "allow_unsigned_extensions",
+    "autoinstall_extension_repository",
+    "autoinstall_known_extensions",
+    "autoload_known_extensions",
+    "custom_extension_repository",
+    "enable_external_access",
+    "enable_logging",
+    "extension_directory",
+    "home_directory",
+    "log_query_path",
+    "logging_storage",
+    "profile_output",
+    "profiling_output",
+    "secret_directory",
+    "temp_directory",
+];
+
 const KEYWORDS: &[&str] = &[
     "select",
     "from",
@@ -153,8 +192,19 @@ impl Dialect for Duckdb {
         match w.first().map(String::as_str) {
             Some("describe" | "desc" | "summarize" | "from" | "pivot" | "unpivot") => Class::READ,
             // Review #14: `pragma x(v)` sets too.
-            Some("pragma") if !crate::sql::pragma_sets(self.flavor(), sql) => Class::READ,
+            // Without a value only the ones that list something are reads:
+            // `pragma force_checkpoint` writes the file.
+            Some("pragma")
+                if !crate::sql::pragma_sets(self.flavor(), sql)
+                    && w.get(1).is_some_and(|p| READ_PRAGMAS.contains(&p.as_str())) =>
+            {
+                Class::READ
+            }
             Some("pragma") => Class::new(Effect::Ddl, false),
+            // Settings that write files or open the instance up.
+            Some("set" | "reset") if w.iter().any(|x| GUARDED_SETTINGS.contains(&x.as_str())) => {
+                Class::new(Effect::Ddl, false)
+            }
             // Review #29: DuckDB has no `TO STDOUT`; every COPY reads a file
             // into a table or writes one (`'/dev/stdout'` is a file too).
             Some("copy") => Class::new(Effect::Dml, false),
@@ -207,6 +257,28 @@ impl Dialect for Duckdb {
 mod tests {
     use crate::dialect::dialect;
     use crate::model::{Engine, TypeKind};
+
+    #[test]
+    fn only_listing_pragmas_and_harmless_settings_are_reads() {
+        let d = dialect(Engine::Duckdb);
+        for sql in [
+            "pragma database_list",
+            "PRAGMA version;",
+            "set threads = 4",
+            "set timezone = 'Asia/Bangkok'",
+        ] {
+            assert!(d.is_read(sql), "{sql}");
+        }
+        for sql in [
+            "pragma force_checkpoint",
+            "pragma enable_profiling",
+            "set log_query_path = '/tmp/x'",
+            "SET GLOBAL enable_external_access = true",
+            "reset enable_external_access",
+        ] {
+            assert!(!d.is_read(sql), "{sql}");
+        }
+    }
 
     #[test]
     fn duckdb_dialect() {
