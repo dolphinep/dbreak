@@ -45,6 +45,10 @@ impl vt100::Callbacks for Hooks {
         params: &[&[u16]],
         c: char,
     ) {
+        // One read's worth of queries; nothing real asks for more at once.
+        if self.replies.len() > 4096 {
+            return;
+        }
         let first = params.first().and_then(|p| p.first()).copied().unwrap_or(0);
         match (i1, c, first) {
             // DSR 6: cursor position report (1-based).

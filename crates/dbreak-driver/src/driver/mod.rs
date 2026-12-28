@@ -1626,7 +1626,7 @@ impl<R: Fn()> Worker<R> {
                                 std::fs::remove_file(&partial)
                                     .log_warn("remove the partial export after cancel");
                             } else {
-                                std::fs::rename(&partial, &path)?;
+                                std::fs::rename(&partial, &path).map_err(DriverError::LocalFile)?;
                             }
                             Ok((rows, cancelled))
                         });
@@ -1643,9 +1643,12 @@ impl<R: Fn()> Worker<R> {
                             elapsed_ms: started.elapsed().as_millis(),
                         },
                         Err(e) => {
-                            // Only reached when the user's own transaction
-                            // was open and the engine aborted it.
-                            s.rollback_after_error(rt, extra);
+                            // The user's own transaction was open and the
+                            // engine aborted it; a file that could not be
+                            // written leaves it as it was.
+                            if !matches!(e, DriverError::LocalFile(_)) {
+                                s.rollback_after_error(rt, extra);
+                            }
                             Response::Error {
                                 id: Some(id),
                                 message: describe(&e),

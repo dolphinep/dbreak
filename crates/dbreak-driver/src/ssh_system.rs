@@ -34,7 +34,7 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::{DbResult, DriverError};
@@ -73,6 +73,10 @@ struct Live {
 /// them without unsafe code or PIDs).
 static LIVE: LazyLock<Mutex<HashMap<u64, Live>>> = LazyLock::new(Default::default);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Tunnels being stopped on threads of their own: [`shutdown`] waits for
+/// them, or the app would exit before their ssh is killed.
+static STOPPING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
 
 /// The `ssh.use_control_master` setting (default on): whether a tunnel may
 /// ride on a ControlMaster the user already runs.
@@ -210,6 +214,11 @@ pub fn cancel_args(
 fn target_args(ssh: &SshTunnel) -> DbResult<Vec<String>> {
     let dest = destination(ssh)?;
     let mut a = Vec::new();
+    // The same file the built-in client checks host keys against.
+    if let Some(p) = crate::env::var_os("KNOWN_HOSTS") {
+        a.push("-o".into());
+        a.push(format!("UserKnownHostsFile=\"{}\"", p.to_string_lossy()));
+    }
     if ssh.port != 22 && ssh.port != 0 {
         a.push("-p".into());
         a.push(ssh.port.to_string());
@@ -282,9 +291,30 @@ impl Drop for SystemTunnel {
     fn drop(&mut self) {
         let live = LIVE.lock().ok().and_then(|mut m| m.remove(&self.id));
         if let Some(l) = live {
-            stop(l);
+            stop_aside(l);
         }
     }
+}
+
+/// [`stop`] on a thread of its own: a tunnel may drop on a worker of the
+/// async runtime, and `ssh -O cancel` can take seconds.
+fn stop_aside(l: Live) {
+    let (count, changed) = &STOPPING;
+    *count.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+    crate::logging::spawn("ssh-stop", move || {
+        stop(l);
+        *count.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        changed.notify_all();
+    });
+}
+
+/// Wait until every closed tunnel is really gone, `limit` at most.
+pub fn wait_stopped(limit: Duration) -> bool {
+    let (count, changed) = &STOPPING;
+    let guard = count.lock().unwrap_or_else(|e| e.into_inner());
+    changed
+        .wait_timeout_while(guard, limit, |n| *n > 0)
+        .is_ok_and(|(_, t)| !t.timed_out())
 }
 
 fn stop(mut l: Live) {
@@ -351,7 +381,11 @@ pub fn shutdown() -> usize {
     };
     let n = tunnels.len();
     for l in tunnels {
-        stop(l);
+        stop_aside(l);
+    }
+    // Side by side, and each has its own limit for the cancel.
+    if !wait_stopped(CANCEL_TIMEOUT + Duration::from_secs(1)) {
+        tracing::warn!("system ssh: a tunnel did not stop in time");
     }
     n
 }
@@ -946,6 +980,7 @@ exec sleep 30
             let _ = listener.recv_timeout(Duration::from_secs(10));
             assert!(!fake.dir.join("cancel").exists());
             drop(t);
+            assert!(wait_stopped(CANCEL_TIMEOUT));
             let cancel = std::fs::read_to_string(fake.dir.join("cancel")).ok();
             if use_master {
                 assert_eq!(
@@ -989,6 +1024,7 @@ exec sleep 30
             Some(port)
         );
         drop(t);
+        assert!(wait_stopped(CANCEL_TIMEOUT));
         let cancel = std::fs::read_to_string(fake.dir.join("cancel")).unwrap_or_default();
         assert!(
             cancel.starts_with(&format!("-O cancel -L 127.0.0.1:{port}:db:5432")),

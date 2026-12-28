@@ -561,6 +561,7 @@ fn ssh_control_master_live() {
         assert_eq!(held_by_child, !use_master, "who holds the forward");
         let started = Instant::now();
         drop(t);
+        assert!(ssh_system::wait_stopped(std::time::Duration::from_secs(6)));
         let close_ms = started.elapsed().as_millis();
         assert!(
             closes(port),

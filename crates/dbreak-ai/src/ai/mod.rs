@@ -447,11 +447,21 @@ pub fn spawn(
 }
 
 /// HTTP client shared by the providers: no proxy surprises, bounded connect.
+///
+/// One for the process: the rounds of an agent loop reuse its connections.
+/// Redirects are not followed: the request carries the API key in a header
+/// of its own, which would go to the new address too.
 pub(crate) fn http_client() -> AiResult<reqwest::Client> {
-    reqwest::Client::builder()
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c.clone());
+    }
+    let c = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|e| format!("http client: {e}").into())
+        .map_err(|e| format!("http client: {e}"))?;
+    Ok(CLIENT.get_or_init(|| c).clone())
 }
 
 /// How often a wait for the next chunk looks at the cancel flag.

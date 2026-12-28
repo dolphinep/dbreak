@@ -341,24 +341,24 @@ impl MysqlDriver {
 }
 
 /// X9: `KILL QUERY <id>` from a second connection, awaited (so it cannot
-/// land on the next statement of the session).
+/// land on the next statement of the session), 10 s at most.
 async fn kill_query_now(opts: Opts, id: u32) -> DbResult<()> {
-    let mut c = Conn::new(opts).await?;
-    c.query_drop(format!("KILL QUERY {id}")).await?;
-    c.disconnect().await?;
-    Ok(())
+    let kill = async {
+        let mut c = Conn::new(opts).await?;
+        c.query_drop(format!("KILL QUERY {id}")).await?;
+        c.disconnect().await?;
+        Ok(())
+    };
+    match tokio::time::timeout(Duration::from_secs(10), kill).await {
+        Ok(r) => r,
+        Err(_) => bail!("KILL QUERY timed out"),
+    }
 }
 
 /// `KILL QUERY <id>` from a second connection (MySQL has no cancel packet).
 fn kill_query(opts: Opts, id: u32) {
     crate::logging::spawn("mysql-kill-query", move || {
-        let r: DbResult<()> = crate::runtime().block_on(async {
-            let mut c = Conn::new(opts).await?;
-            c.query_drop(format!("KILL QUERY {id}")).await?;
-            c.disconnect().await?;
-            Ok(())
-        });
-        if let Err(e) = r {
+        if let Err(e) = crate::runtime().block_on(kill_query_now(opts, id)) {
             tracing::warn!("cancel failed: {e}");
         }
     });
@@ -982,16 +982,19 @@ async fn export(
         .collect();
     let kinds: Vec<TypeKind> = columns.iter().map(|c| c.kind).collect();
     if let Some(dir) = job.path.parent() {
-        std::fs::create_dir_all(dir)?;
+        std::fs::create_dir_all(dir).map_err(DriverError::LocalFile)?;
     }
-    let mut file = std::io::BufWriter::new(create_export_file(&job.path)?);
+    let mut file =
+        std::io::BufWriter::new(create_export_file(&job.path).map_err(DriverError::LocalFile)?);
     let (mut writer, head) =
         crate::export::Writer::start_with(&MYSQL, job.format.clone(), job.opts.clone(), columns)
             .map_err(DriverError::msg)?;
-    file.write_all(head.as_bytes())?;
+    file.write_all(head.as_bytes())
+        .map_err(DriverError::LocalFile)?;
     let mut batch: Vec<Vec<Option<String>>> = Vec::new();
     let mut cancelled = false;
     // Rows stream as they arrive (no client-side buffering of the result).
+    let mut failed = None;
     while let Some(row) = result.next().await? {
         batch.push(
             kinds
@@ -1001,7 +1004,10 @@ async fn export(
                 .collect(),
         );
         if batch.len() >= job.fetch.max(1) {
-            file.write_all(writer.chunk(&batch).as_bytes())?;
+            if let Err(e) = file.write_all(writer.chunk(&batch).as_bytes()) {
+                failed = Some(e);
+                break;
+            }
             batch.clear();
             progress(writer.rows());
             if job.cancel.load(Ordering::Relaxed) {
@@ -1010,22 +1016,31 @@ async fn export(
             }
         }
     }
-    if cancelled {
-        // Stop the server, then drain what is left (it ends with an error).
-        kill_query(opts.clone(), id);
+    if cancelled || failed.is_some() {
+        // Stop the server and wait until it said so (a late KILL would hit
+        // the session's next statement), then drain what is left, which
+        // ends with an error.
+        kill_query_now(opts.clone(), id)
+            .await
+            .log_warn("stop the statement of an ended export");
         result
             .drop_result()
             .await
-            .log_debug("drain a cancelled export");
+            .log_debug("drain an ended export");
+        if let Some(e) = failed {
+            return Err(DriverError::LocalFile(e));
+        }
     } else {
         result.drop_result().await?;
         if !batch.is_empty() {
-            file.write_all(writer.chunk(&batch).as_bytes())?;
+            file.write_all(writer.chunk(&batch).as_bytes())
+                .map_err(DriverError::LocalFile)?;
             progress(writer.rows());
         }
     }
-    file.write_all(&writer.finish_bytes().map_err(DriverError::msg)?)?;
-    file.flush()?;
+    file.write_all(&writer.finish_bytes().map_err(DriverError::msg)?)
+        .map_err(DriverError::LocalFile)?;
+    file.flush().map_err(DriverError::LocalFile)?;
     Ok((writer.rows(), cancelled))
 }
 

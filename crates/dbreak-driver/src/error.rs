@@ -28,6 +28,10 @@ pub enum DriverError {
     SshKey(#[from] russh::keys::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// The file an export writes to failed (disk full, a pipe that closed):
+    /// the connection and its transaction are fine.
+    #[error("writing the export file: {0}")]
+    LocalFile(std::io::Error),
     #[error(transparent)]
     Join(#[from] tokio::task::JoinError),
     /// X8: the source's password command failed (review S2: kept typed).

@@ -2,7 +2,8 @@
 //! opened on first use and kept while it is used: at most
 //! [`MAX_SESSIONS`] stay open (the least recently used closes first), and
 //! one unused for [`SESSION_IDLE`] closes at the next request. Calls are
-//! serialised per server (one statement at a time, like a console).
+//! serialised per source (one statement at a time, like a console); calls
+//! on different sources run side by side.
 //!
 //! X12: a server source (PostgreSQL / MySQL saved without a database) also
 //! answers for each of its databases, `<server> / <db>` or
@@ -12,7 +13,7 @@
 
 use super::McpResult;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use super::tools::{Db, SessionClose, SourceInfo};
@@ -34,8 +35,52 @@ pub const SESSION_IDLE: Duration = Duration::from_secs(10 * 60);
 struct Session {
     db: DbHandle,
     tables: Option<Vec<TableInfo>>,
+    /// A request got no answer in time: the session is not used again.
+    timed_out: bool,
+}
+
+impl Session {
+    /// The next response, or `None` (and no further use) after
+    /// [`QUERY_TIMEOUT`].
+    fn next(&mut self) -> Option<Response> {
+        let r = self.db.recv_timeout(QUERY_TIMEOUT);
+        self.timed_out |= r.is_none();
+        r
+    }
+}
+
+/// One source's place in the pool; its session is locked for a whole call.
+struct Slot {
     /// X15 (A4): the source's name, for the connections popup.
     name: String,
+    /// `None` until connected.
+    session: Mutex<Option<Session>>,
+    /// The handle's state as last seen, for the popup while a call runs.
+    last: Mutex<Option<db::HandleInfo>>,
+}
+
+impl Slot {
+    fn busy(&self) -> bool {
+        matches!(
+            self.session.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+
+    /// The handle's state (never waits); `None` = not connected yet.
+    fn info(&self) -> Option<db::HandleInfo> {
+        let mut last = lock(&self.last);
+        if let Ok(s) = self.session.try_lock() {
+            *last = s.as_ref().map(|s| s.db.info());
+        }
+        last.clone()
+    }
+}
+
+/// A poisoned lock (a call panicked) is still usable: a session that call
+/// left half-way answers with an error at worst.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Drop for Session {
@@ -68,6 +113,7 @@ impl<T> Pool<T> {
         self.items.len()
     }
 
+    #[cfg(test)]
     fn contains(&self, key: &str) -> bool {
         self.items.contains_key(key)
     }
@@ -133,7 +179,7 @@ pub struct Source {
 
 /// Review S1: reads a Save-mode source's password from the store (keychain)
 /// by source id, called only when that source connects, never at start.
-pub type PasswordLookup = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+pub type PasswordLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// X17 (P4): the grants file of one workspace. Read on every lookup (a
 /// few hundred bytes): no cache can then keep a revoked or lowered grant
@@ -158,18 +204,15 @@ impl Grants {
 
 pub struct DbBackend {
     sources: Vec<Source>,
-    proposals: Option<std::sync::Arc<super::proposals::ProposalStore>>,
+    proposals: Option<Arc<super::proposals::ProposalStore>>,
     /// X17 (P1): where every tool call is written.
-    audit: Option<std::sync::Arc<super::audit::AuditLog>>,
+    audit: Option<Arc<super::audit::AuditLog>>,
     password_lookup: Option<PasswordLookup>,
     /// X17 (P4): the workspace folder whose `mcp-grants.toml` raises what
     /// agents may do for a while; none = no grants (tests, previews).
     grants: Option<Grants>,
-    sessions: Mutex<Pool<Session>>,
+    sessions: Mutex<Pool<Arc<Slot>>>,
     next_id: Mutex<u64>,
-    /// X15 review R15: the open sessions as last listed, returned while a
-    /// call holds `sessions` (the popup and the status bar do not flicker).
-    listed: Mutex<Vec<super::tools::OpenSession>>,
 }
 
 impl DbBackend {
@@ -182,7 +225,6 @@ impl DbBackend {
             grants: None,
             sessions: Mutex::new(Pool::new(MAX_SESSIONS, SESSION_IDLE)),
             next_id: Mutex::new(1),
-            listed: Mutex::new(Vec::new()),
         }
     }
 
@@ -196,61 +238,32 @@ impl DbBackend {
     }
 
     /// X15 (A3): [`Db::close_idle`] as of `now` (tests pass a later clock).
-    /// Skips the round (0) while a call holds the sessions.
+    /// A session a call is using stays open until that call is done.
     pub fn close_idle_at(&self, now: Instant) -> usize {
-        let Ok(mut sessions) = self.sessions.try_lock() else {
-            return 0;
-        };
-        let gone = sessions.expire(now);
+        let mut pool = lock(&self.sessions);
+        let gone = pool.expire(now);
         for (id, _closed) in &gone {
             tracing::debug!(
                 "MCP session {id}: closed after {} s idle",
-                sessions.idle.as_secs()
+                pool.idle.as_secs()
             );
-        }
-        if !gone.is_empty() {
-            self.remember(&sessions);
         }
         gone.len()
     }
 
-    /// X15 review R14: whether a call holds the sessions right now (a
-    /// Close would answer [`SessionClose::Busy`]).
+    /// X15 review R14: whether a call is using a session right now.
     pub fn is_busy(&self) -> bool {
-        matches!(
-            self.sessions.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        )
-    }
-
-    /// The open sessions of `pool`, by name; kept as the last list seen.
-    fn remember(&self, pool: &Pool<Session>) -> Vec<super::tools::OpenSession> {
-        let mut out: Vec<_> = pool
-            .iter()
-            .map(|(id, s)| super::tools::OpenSession {
-                id: id.clone(),
-                name: s.name.clone(),
-                info: s.db.info(),
-            })
-            .collect();
-        out.sort_by(|a, b| a.name.cmp(&b.name));
-        if let Ok(mut l) = self.listed.lock() {
-            l.clone_from(&out);
-        }
-        out
+        lock(&self.sessions).iter().any(|(_, s)| s.busy())
     }
 
     /// X9 (4): where `propose_change` puts its proposals.
-    pub fn with_proposals(
-        mut self,
-        store: std::sync::Arc<super::proposals::ProposalStore>,
-    ) -> Self {
+    pub fn with_proposals(mut self, store: Arc<super::proposals::ProposalStore>) -> Self {
         self.proposals = Some(store);
         self
     }
 
     /// X17 (P1): write every tool call to `log`.
-    pub fn with_audit(mut self, log: std::sync::Arc<super::audit::AuditLog>) -> Self {
+    pub fn with_audit(mut self, log: Arc<super::audit::AuditLog>) -> Self {
         self.audit = Some(log);
         self
     }
@@ -372,54 +385,93 @@ impl DbBackend {
         }
     }
 
-    /// Run `f` with the (connected) session of `name`.
+    /// Run `f` with the (connected) session of `name`. Only that source's
+    /// session is held meanwhile: a slow query or connect on one source
+    /// never keeps calls on the others waiting.
     fn with_session<T>(
         &self,
         name: &str,
         f: impl FnOnce(&mut Session) -> McpResult<T>,
     ) -> McpResult<T> {
         let (ds, owner) = self.resolve(name)?;
-        let mut sessions = self.sessions.lock().map_err(|_| "session lock poisoned")?;
-        let now = Instant::now();
-        for (id, _closed) in sessions.expire(now) {
-            tracing::debug!(
-                "MCP session {id}: closed after {} s idle",
-                SESSION_IDLE.as_secs()
-            );
-        }
-        if !sessions.contains(&ds.id) {
-            let handle = DbHandle::spawn(|| {});
-            let mut info = ConnectionInfo::from_source(&ds, self.password(owner));
-            // MCP never writes: the session itself is read-only.
-            info.read_only = true;
-            handle.send(Request::Connect(info));
-            loop {
-                match handle.recv_timeout(CONNECT_TIMEOUT) {
-                    Some(Response::Connected(_)) => break,
-                    Some(Response::ConnectError(e)) => {
-                        return Err(format!("{}: cannot connect: {e}", ds.name).into());
-                    }
-                    Some(_) => continue,
-                    None => return Err(format!("{}: connect timed out", ds.name).into()),
+        let slot = self.slot(&ds);
+        let mut held = lock(&slot.session);
+        if held.is_none() {
+            match self.connect(&ds, owner) {
+                Ok(s) => *held = Some(s),
+                Err(e) => {
+                    drop(held);
+                    self.forget(&ds.id, &slot);
+                    return Err(e);
                 }
             }
-            let evicted = sessions.insert(
-                ds.id.clone(),
-                Session {
-                    db: handle,
-                    tables: None,
-                    name: ds.name.clone(),
-                },
-                now,
+        }
+        let s = held.as_mut().ok_or("session closed while opening")?;
+        *lock(&slot.last) = Some(s.db.info());
+        let r = f(s);
+        if s.timed_out {
+            // Its late answer would be read as the next call's.
+            *held = None;
+            drop(held);
+            self.forget(&ds.id, &slot);
+        }
+        r
+    }
+
+    /// The slot of `ds`, made when there is none, marked used now.
+    fn slot(&self, ds: &DataSource) -> Arc<Slot> {
+        let mut pool = lock(&self.sessions);
+        let now = Instant::now();
+        for (id, _closed) in pool.expire(now) {
+            tracing::debug!(
+                "MCP session {id}: closed after {} s idle",
+                pool.idle.as_secs()
             );
-            for (id, _closed) in evicted {
-                tracing::debug!("MCP session {id}: closed ({MAX_SESSIONS} open at most)");
+        }
+        if let Some(s) = pool.get_mut(&ds.id, now) {
+            return Arc::clone(s);
+        }
+        let slot = Arc::new(Slot {
+            name: ds.name.clone(),
+            session: Mutex::new(None),
+            last: Mutex::new(None),
+        });
+        for (id, _closed) in pool.insert(ds.id.clone(), Arc::clone(&slot), now) {
+            tracing::debug!("MCP session {id}: closed ({MAX_SESSIONS} open at most)");
+        }
+        slot
+    }
+
+    /// Take `slot` out of the pool, unless another took its place.
+    fn forget(&self, id: &str, slot: &Arc<Slot>) {
+        let mut pool = lock(&self.sessions);
+        if pool.iter().any(|(k, s)| k == id && Arc::ptr_eq(s, slot)) {
+            pool.remove(id);
+        }
+    }
+
+    fn connect(&self, ds: &DataSource, owner: &Source) -> McpResult<Session> {
+        let handle = DbHandle::spawn(|| {});
+        let mut info = ConnectionInfo::from_source(ds, self.password(owner));
+        // MCP never writes: the session itself is read-only.
+        info.read_only = true;
+        handle.send(Request::Connect(info));
+        loop {
+            match handle.recv_timeout(CONNECT_TIMEOUT) {
+                Some(Response::Connected(_)) => {
+                    return Ok(Session {
+                        db: handle,
+                        tables: None,
+                        timed_out: false,
+                    });
+                }
+                Some(Response::ConnectError(e)) => {
+                    return Err(format!("{}: cannot connect: {e}", ds.name).into());
+                }
+                Some(_) => continue,
+                None => return Err(format!("{}: connect timed out", ds.name).into()),
             }
         }
-        let s = sessions
-            .get_mut(&ds.id, now)
-            .ok_or("session closed while opening")?;
-        f(s)
     }
 
     fn id(&self) -> u64 {
@@ -443,26 +495,29 @@ impl Db for DbBackend {
     }
 
     fn open_sessions(&self) -> Vec<super::tools::OpenSession> {
-        match self.sessions.try_lock() {
-            Ok(sessions) => self.remember(&sessions),
-            // X15 review R15: a call holds them: the list as last seen.
-            Err(_) => self.listed.lock().map(|l| l.clone()).unwrap_or_default(),
-        }
+        let mut out: Vec<_> = lock(&self.sessions)
+            .iter()
+            .filter_map(|(id, s)| {
+                Some(super::tools::OpenSession {
+                    id: id.clone(),
+                    name: s.name.clone(),
+                    info: s.info()?,
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
     }
 
     fn close_session(&self, id: &str) -> SessionClose {
+        let mut pool = lock(&self.sessions);
         // X15 review R14: never wait for a call in progress (the UI thread).
-        let mut pool = match self.sessions.try_lock() {
-            Ok(p) => p,
-            Err(std::sync::TryLockError::WouldBlock) => return SessionClose::Busy,
-            Err(std::sync::TryLockError::Poisoned(_)) => return SessionClose::NotOpen,
-        };
-        let closed = pool.remove(id).is_some();
-        self.remember(&pool);
-        if closed {
-            SessionClose::Closed
-        } else {
-            SessionClose::NotOpen
+        if pool.iter().any(|(k, s)| k == id && s.busy()) {
+            return SessionClose::Busy;
+        }
+        match pool.remove(id) {
+            Some(_closed) => SessionClose::Closed,
+            None => SessionClose::NotOpen,
         }
     }
 
@@ -482,7 +537,7 @@ impl Db for DbBackend {
         let list = self.with_session(server, |s| {
             s.db.send(Request::ListDatabases);
             loop {
-                match s.db.recv_timeout(QUERY_TIMEOUT) {
+                match s.next() {
                     Some(Response::Databases(r)) => return r.map_err(Into::into),
                     Some(Response::Error { message, .. }) => return Err(message.into()),
                     Some(_) => continue,
@@ -504,7 +559,7 @@ impl Db for DbBackend {
             }
             s.db.send(Request::LoadSchema);
             loop {
-                match s.db.recv_timeout(QUERY_TIMEOUT) {
+                match s.next() {
                     Some(Response::Schema(t)) => {
                         s.tables = Some(t.clone());
                         return Ok(t);
@@ -530,7 +585,7 @@ impl Db for DbBackend {
                 // before it.
                 s.db.send(Request::SetReadOnly(true));
                 loop {
-                    match s.db.recv_timeout(QUERY_TIMEOUT) {
+                    match s.next() {
                         Some(Response::Tx { .. }) => break,
                         Some(Response::Error { message, .. }) => {
                             return Err(
@@ -553,7 +608,7 @@ impl Db for DbBackend {
                 mode: RunMode::Stream,
             });
             loop {
-                match s.db.recv_timeout(QUERY_TIMEOUT) {
+                match s.next() {
                     Some(Response::Rows { id: i, page, .. }) if i == id => {
                         if !page.precise {
                             // More rows exist: cancel / drain the open cursor
@@ -610,7 +665,6 @@ fn strip_prefix_ascii_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 mod tests {
     use super::*;
     use crate::workspace::{Kind, PasswordMode};
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn src(id: &str, kind: Kind, mode: PasswordMode, password: &str) -> Source {
@@ -883,31 +937,47 @@ mod tests {
         assert!(b.open_sessions().is_empty());
     }
 
-    /// X15 review R14 / R15: while a call holds the sessions, Close says
-    /// busy at once (never waits on the UI thread) and the list stays the
-    /// last one seen; once the call is done both work as usual.
+    /// X15 review R14 / R15: while a call holds a session, closing it says
+    /// busy at once (never waits on the UI thread) and it stays listed; the
+    /// other sources go on as if nothing ran.
     #[test]
-    fn a_busy_backend_answers_at_once_with_the_last_list() {
+    fn a_call_on_one_source_leaves_the_others_free() {
         let b = DbBackend::new(vec![sqlite_memory("a"), sqlite_memory("b")]);
         b.query("a", "select 1", 10).expect("a opens");
         b.query("b", "select 2", 10).expect("b opens");
         assert_eq!(b.open_sessions().len(), 2);
         assert!(!b.is_busy());
+        let names = || -> Vec<String> { b.open_sessions().into_iter().map(|s| s.name).collect() };
         {
-            // What a running call does: it holds the pool.
-            let _call = b.sessions.lock().unwrap();
+            // What a running call does: it holds its source's session.
+            let slot = b.slot(&b.sources[0].ds);
+            let _call = slot.session.lock().unwrap();
             assert!(b.is_busy());
             let t = Instant::now();
             assert_eq!(b.close_session("a"), SessionClose::Busy);
-            assert!(t.elapsed() < Duration::from_millis(100), "never waits");
-            let names: Vec<String> = b.open_sessions().into_iter().map(|s| s.name).collect();
-            assert_eq!(names, ["a", "b"], "the last list, not none");
+            assert_eq!(names(), ["a", "b"], "still listed");
+            b.query("b", "select 3", 10).expect("b answers meanwhile");
+            assert_eq!(b.close_session("b"), SessionClose::Closed);
+            assert!(t.elapsed() < Duration::from_secs(5), "never waits");
+            assert_eq!(names(), ["a"]);
         }
         assert_eq!(b.close_session("a"), SessionClose::Closed);
-        // The remembered list follows the close.
-        let _call = b.sessions.lock().unwrap();
-        let names: Vec<String> = b.open_sessions().into_iter().map(|s| s.name).collect();
-        assert_eq!(names, ["b"]);
+        assert!(names().is_empty());
+    }
+
+    /// A session whose answer came too late is not used again: the answer
+    /// would be taken for the next call's.
+    #[test]
+    fn a_session_that_timed_out_is_replaced() {
+        let b = DbBackend::new(vec![sqlite_memory("a")]);
+        b.query("a", "select 1", 10).expect("opens");
+        let r: McpResult<()> = b.with_session("a", |s| {
+            s.timed_out = true;
+            Err("timed out".into())
+        });
+        assert!(r.is_err());
+        assert!(b.open_sessions().is_empty());
+        b.query("a", "select 2", 10).expect("a new session");
     }
 
     /// X15 (A3): the headless server's sweeper closes them by itself.

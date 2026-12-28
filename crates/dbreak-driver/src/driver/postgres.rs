@@ -922,9 +922,10 @@ async fn export(
             .simple_query(&format!("DECLARE _dfz_export NO SCROLL CURSOR FOR {sql}"))
             .await?;
         if let Some(dir) = job.path.parent() {
-            std::fs::create_dir_all(dir)?;
+            std::fs::create_dir_all(dir).map_err(DriverError::LocalFile)?;
         }
-        let mut file = std::io::BufWriter::new(create_export_file(&job.path)?);
+        let mut file =
+            std::io::BufWriter::new(create_export_file(&job.path).map_err(DriverError::LocalFile)?);
         let mut writer: Option<crate::export::Writer> = None;
         let mut cancelled = false;
         loop {
@@ -970,20 +971,23 @@ async fn export(
                     columns,
                 )
                 .map_err(DriverError::msg)?;
-                file.write_all(head.as_bytes())?;
+                file.write_all(head.as_bytes())
+                    .map_err(DriverError::LocalFile)?;
                 writer = Some(w);
             }
             let w = writer.as_mut().expect("writer");
             if rows.is_empty() {
                 break;
             }
-            file.write_all(w.chunk(&rows).as_bytes())?;
+            file.write_all(w.chunk(&rows).as_bytes())
+                .map_err(DriverError::LocalFile)?;
             progress(w.rows());
         }
         if let Some(w) = &writer {
-            file.write_all(&w.finish_bytes().map_err(DriverError::msg)?)?;
+            file.write_all(&w.finish_bytes().map_err(DriverError::msg)?)
+                .map_err(DriverError::LocalFile)?;
         }
-        file.flush()?;
+        file.flush().map_err(DriverError::LocalFile)?;
         client.simple_query("CLOSE _dfz_export").await?;
         Ok((writer.map(|w| w.rows()).unwrap_or(0), cancelled))
     }
@@ -996,10 +1000,15 @@ async fn export(
             .await
             .log_warn("ROLLBACK of a read-only transaction");
     }
-    match result {
-        Err(e) if !own_tx => Err(e),
-        other => other,
+    // The file failed, not the server: the user's transaction goes on
+    // without our cursor.
+    if !own_tx && matches!(result, Err(DriverError::LocalFile(_))) {
+        client
+            .simple_query("CLOSE _dfz_export")
+            .await
+            .log_warn("close the cursor of a failed export");
     }
+    result
 }
 
 /// X6: user triggers (`pg_get_triggerdef`) and sequences (definition

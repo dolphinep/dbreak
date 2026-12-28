@@ -16,6 +16,7 @@
 //! [`Tunnel`] either way.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::{DbResult, DriverError};
 use russh::client;
@@ -28,18 +29,17 @@ pub struct Tunnel {
     pub local_port: u16,
     /// Which client holds the forward (X9 (3)).
     pub mode: SshMode,
-    accept: Option<tokio::task::JoinHandle<()>>,
+    /// Built-in mode: dropping it ends the forwarding task, which closes
+    /// its connections and the SSH session.
+    _stop: Option<tokio::sync::oneshot::Sender<()>>,
     /// System mode: the `ssh` child (killed when this drops).
     _system: Option<crate::ssh_system::SystemTunnel>,
 }
 
-impl Drop for Tunnel {
-    fn drop(&mut self) {
-        if let Some(a) = &self.accept {
-            a.abort();
-        }
-    }
-}
+/// How long the login may take: a key in the agent may wait for a touch.
+const AUTH_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the SSH server may take to reach the database.
+const CHANNEL_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Checker {
     host: String,
@@ -56,10 +56,12 @@ impl client::Handler for Checker {
         let PublicKeyOrCertificate::PublicKey { key, .. } = key else {
             bail!("SSH host certificates are not supported");
         };
-        let known = match crate::env::var_os("KNOWN_HOSTS") {
-            Some(p) => russh::keys::check_known_hosts_path(&self.host, self.port, key, p),
-            None => russh::keys::check_known_hosts(&self.host, self.port, key),
-        };
+        let (host, port, key) = (self.host.clone(), self.port, key.clone());
+        let known = tokio::task::spawn_blocking(move || match crate::env::var_os("KNOWN_HOSTS") {
+            Some(p) => russh::keys::check_known_hosts_path(&host, port, &key, p),
+            None => russh::keys::check_known_hosts(&host, port, &key),
+        })
+        .await?;
         match known {
             Ok(true) => Ok(true),
             Ok(false) => bail!(
@@ -82,7 +84,7 @@ pub async fn open(ssh: &SshTunnel, db_host: &str, db_port: u16) -> DbResult<Tunn
         return Ok(Tunnel {
             local_port: t.local_port,
             mode: SshMode::System,
-            accept: None,
+            _stop: None,
             _system: Some(t),
         });
     }
@@ -95,7 +97,7 @@ async fn open_builtin(ssh: &SshTunnel, db_host: &str, db_port: u16) -> DbResult<
     }
     let config = Arc::new(client::Config {
         inactivity_timeout: None,
-        keepalive_interval: Some(std::time::Duration::from_secs(30)),
+        keepalive_interval: Some(Duration::from_secs(30)),
         ..Default::default()
     });
     let checker = Checker {
@@ -103,31 +105,38 @@ async fn open_builtin(ssh: &SshTunnel, db_host: &str, db_port: u16) -> DbResult<
         port: ssh.port,
     };
     let mut handle = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
+        Duration::from_secs(10),
         client::connect(config, (ssh.host.as_str(), ssh.port), checker),
     )
     .await
     .map_err(|_| err!("SSH connect to {}:{} timed out", ssh.host, ssh.port))??;
 
-    let ok = if ssh.key_path.trim().is_empty() {
-        auth_agent(&mut handle, &ssh.user).await?
-    } else {
+    let login = async {
+        if ssh.key_path.trim().is_empty() {
+            return auth_agent(&mut handle, &ssh.user).await;
+        }
         let path = crate::env::expand_home(ssh.key_path.trim());
-        let key = russh::keys::load_secret_key(&path, None).map_err(|e| {
-            err!(
-                "cannot load SSH key {} (passphrase keys: use the agent): {e}",
-                path.display()
-            )
-        })?;
+        let file = path.clone();
+        let key = tokio::task::spawn_blocking(move || russh::keys::load_secret_key(&file, None))
+            .await?
+            .map_err(|e| {
+                err!(
+                    "cannot load SSH key {} (passphrase keys: use the agent): {e}",
+                    path.display()
+                )
+            })?;
         let hash = handle.best_supported_rsa_hash().await?.flatten();
-        handle
+        let r = handle
             .authenticate_publickey(
                 ssh.user.clone(),
                 PrivateKeyWithHashAlg::new(Arc::new(key), hash),
             )
-            .await?
-            .success()
+            .await?;
+        Ok::<_, DriverError>(r.success())
     };
+    let ok = tokio::time::timeout(AUTH_TIMEOUT, login)
+        .await
+        .map_err(|_| err!("SSH login as {} timed out", ssh.user))??;
     if !ok {
         bail!("SSH login as {} was refused", ssh.user);
     }
@@ -136,40 +145,65 @@ async fn open_builtin(ssh: &SshTunnel, db_host: &str, db_port: u16) -> DbResult<
     let local_port = listener.local_addr()?.port();
     let handle = Arc::new(handle);
     let target = db_host.to_owned();
-    let accept = tokio::spawn(async move {
+    let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        // Every forwarded connection belongs to this task: none outlives
+        // the tunnel.
+        let mut streams = tokio::task::JoinSet::new();
         loop {
-            let Ok((mut tcp, peer)) = listener.accept().await else {
-                break;
-            };
-            let handle = handle.clone();
-            let target = target.clone();
-            tokio::spawn(async move {
-                match handle
-                    .channel_open_direct_tcpip(
-                        target,
-                        db_port as u32,
-                        peer.ip().to_string(),
-                        peer.port() as u32,
-                    )
-                    .await
-                {
-                    Ok(ch) => {
-                        let mut stream = ch.into_stream();
-                        tokio::io::copy_bidirectional(&mut tcp, &mut stream)
-                            .await
-                            .log_debug("SSH tunnel stream closed");
+            tokio::select! {
+                // The sender is only ever dropped.
+                _ = &mut stopped => break,
+                Some(_) = streams.join_next() => {}
+                got = listener.accept() => match got {
+                    Ok((tcp, peer)) => {
+                        streams.spawn(forward(handle.clone(), target.clone(), db_port, tcp, peer));
                     }
-                    Err(e) => tracing::warn!("SSH channel failed: {e}"),
-                }
-            });
+                    Err(e) => {
+                        tracing::warn!("SSH tunnel: accept failed: {e}");
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                },
+            }
         }
+        drop(listener);
+        streams.shutdown().await;
+        handle
+            .disconnect(russh::Disconnect::ByApplication, "", "en")
+            .await
+            .log_debug("SSH disconnect");
     });
     Ok(Tunnel {
         local_port,
         mode: SshMode::Builtin,
-        accept: Some(accept),
+        _stop: Some(stop),
         _system: None,
     })
+}
+
+/// One connection to the local port, carried to the database.
+async fn forward(
+    handle: Arc<client::Handle<Checker>>,
+    target: String,
+    db_port: u16,
+    mut tcp: tokio::net::TcpStream,
+    peer: std::net::SocketAddr,
+) {
+    let open = handle.channel_open_direct_tcpip(
+        target,
+        u32::from(db_port),
+        peer.ip().to_string(),
+        u32::from(peer.port()),
+    );
+    match tokio::time::timeout(CHANNEL_TIMEOUT, open).await {
+        Ok(Ok(ch)) => {
+            tokio::io::copy_bidirectional(&mut tcp, &mut ch.into_stream())
+                .await
+                .log_debug("SSH tunnel stream closed");
+        }
+        Ok(Err(e)) => tracing::warn!("SSH channel failed: {e}"),
+        Err(_) => tracing::warn!("SSH channel to the database timed out"),
+    }
 }
 
 async fn auth_agent(handle: &mut client::Handle<Checker>, user: &str) -> DbResult<bool> {

@@ -227,7 +227,10 @@ impl AiProvider for Ollama {
                     handle(&line)?;
                 }
             }
-            if let Some(rest) = lines.finish() {
+            // A stopped reply ends mid-line.
+            if !cancel.load(Ordering::Relaxed)
+                && let Some(rest) = lines.finish()
+            {
                 handle(&rest)?;
             }
             let mut blocks = Vec::new();

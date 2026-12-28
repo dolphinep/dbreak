@@ -1327,6 +1327,7 @@ pub struct WorkspaceLock {
 impl WorkspaceLock {
     /// Put this process in `dir`'s lock file (dead pids are dropped).
     pub fn take(dir: &Path) -> WorkspaceLock {
+        let _turn = lock_turn(dir);
         let me = std::process::id();
         let mut pids: Vec<u32> = lock_pids(dir)
             .into_iter()
@@ -1351,6 +1352,7 @@ impl WorkspaceLock {
 
 impl Drop for WorkspaceLock {
     fn drop(&mut self) {
+        let _turn = lock_turn(&self.dir);
         let me = std::process::id();
         let pids: Vec<u32> = lock_pids(&self.dir)
             .into_iter()
@@ -1362,6 +1364,16 @@ impl Drop for WorkspaceLock {
             write_lock(&self.dir, &pids);
         }
     }
+}
+
+/// Held while the lock file is read and written again, so two windows
+/// opening or closing at once do not lose each other's pid: an advisory
+/// lock on the folder itself (Unix; elsewhere a folder cannot be opened and
+/// the write is best effort). The OS drops it with the file.
+fn lock_turn(dir: &Path) -> Option<std::fs::File> {
+    let f = std::fs::File::open(dir).ok()?;
+    f.lock().log_debug("lock the workspace folder");
+    Some(f)
 }
 
 fn lock_pids(dir: &Path) -> Vec<u32> {
@@ -1415,6 +1427,8 @@ pub fn pid_alive(pid: u32) -> bool {
         };
         match std::process::Command::new(kill)
             .args(["-0", &pid.to_string()])
+            // The message below is read in English.
+            .env("LC_ALL", "C")
             .stdin(std::process::Stdio::null())
             .output()
         {

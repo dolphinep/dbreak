@@ -283,6 +283,43 @@ fn mysql_live_a_read_only_export_is_one_statement() {
     rw.ok("drop table txs_ro");
 }
 
+/// A file that cannot be written is not the server's failure: the user's
+/// transaction (and the session) goes on.
+#[test]
+#[ignore = "needs DBREAK_TEST_PG / DBREAK_TEST_MYSQL"]
+fn live_an_export_that_cannot_write_its_file_keeps_the_transaction() {
+    for (var, engine) in [("TEST_PG", Engine::Postgres), ("TEST_MYSQL", Engine::Mysql)] {
+        let Some(info) = live(var, engine) else {
+            continue;
+        };
+        let mut s = S::open(info);
+        s.ok("begin");
+        s.ok("create temporary table txs_exp (a int)");
+        s.ok("insert into txs_exp values (1)");
+        // A folder cannot be made below a file.
+        let file = temp("not-a-folder");
+        std::fs::write(&file, "x").unwrap();
+        s.id += 1;
+        s.h.send(Request::Export {
+            id: s.id,
+            sql: "select * from txs_exp".into(),
+            format: Format::Csv,
+            opts: Options::default(),
+            path: file.join("out.csv"),
+            fetch: 100,
+            cancel: Arc::new(AtomicBool::new(false)),
+        });
+        let Response::Error { message, .. } = s.answer() else {
+            panic!("{engine:?}: the export must fail");
+        };
+        assert!(message.contains("export file"), "{message}");
+        assert_eq!(s.ok("select count(*) from txs_exp"), "1", "{engine:?}");
+        assert!(s.in_tx, "{engine:?}");
+        assert_eq!(s.export("select a from txs_exp"), Ok(1), "{engine:?}");
+        s.ok("rollback");
+    }
+}
+
 #[cfg(feature = "postgres")]
 #[test]
 #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]

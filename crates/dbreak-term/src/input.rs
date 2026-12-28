@@ -116,14 +116,20 @@ pub fn ctrl_byte(c: char) -> Option<u8> {
     }
 }
 
+const PASTE_END: &str = "\x1b[201~";
+
 /// Pasted text: newlines as CR (what Enter sends), wrapped in the
 /// bracketed-paste markers when the program turned them on (and with any
 /// end marker inside the text removed, so a paste cannot end early).
 pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     let body = text.replace("\r\n", "\n").replace('\n', "\r");
     if bracketed {
-        let body = body.replace("\x1b[201~", "");
-        format!("\x1b[200~{body}\x1b[201~").into_bytes()
+        // Again until none is left: removing one can join another.
+        let mut body = body;
+        while body.contains(PASTE_END) {
+            body = body.replace(PASTE_END, "");
+        }
+        format!("\x1b[200~{body}{PASTE_END}").into_bytes()
     } else {
         body.into_bytes()
     }
@@ -183,6 +189,10 @@ mod tests {
         assert_eq!(paste_bytes("a\nb\r\nc", false), b"a\rb\rc");
         assert_eq!(
             paste_bytes("x\x1b[201~y", true),
+            b"\x1b[200~xy\x1b[201~".to_vec()
+        );
+        assert_eq!(
+            paste_bytes("x\x1b[2\x1b[201~01~y", true),
             b"\x1b[200~xy\x1b[201~".to_vec()
         );
     }

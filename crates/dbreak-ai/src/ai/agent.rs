@@ -200,6 +200,11 @@ pub async fn run(
             role: Role::Assistant,
             blocks: step.blocks,
         });
+        // Stopped while the reply came in: what arrived is not an answer.
+        if cancel.load(Ordering::Relaxed) {
+            stopped(&mut out);
+            return Ok(out);
+        }
         match step.stop {
             StopReason::MaxTokens | StopReason::Refusal if !uses.is_empty() => {
                 on(AiEvent::Note(

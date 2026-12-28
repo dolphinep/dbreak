@@ -40,14 +40,30 @@ fn is_memory(info: &ConnectionInfo) -> bool {
     p.is_empty() || p == ":memory:"
 }
 
+/// `p` without links and relative parts, also before the file exists: its
+/// folder is resolved then, so the first connect (which makes the file)
+/// and the next ones agree.
+fn absolute(p: &std::path::Path) -> std::path::PathBuf {
+    if let Ok(p) = p.canonicalize() {
+        return p;
+    }
+    let dir = match p.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => std::path::Path::new("."),
+    };
+    match (dir.canonicalize(), p.file_name()) {
+        (Ok(d), Some(name)) => d.join(name),
+        _ => p.to_owned(),
+    }
+}
+
 /// Registry key: the source id for memory, the absolute path for a file.
 fn db_key(info: &ConnectionInfo) -> String {
     if is_memory(info) {
         format!("memory:{}", info.key)
     } else {
         let p = crate::env::expand_home(info.path.trim());
-        let p = p.canonicalize().unwrap_or(p);
-        format!("file:{}", p.display())
+        format!("file:{}", absolute(&p).display())
     }
 }
 
@@ -95,14 +111,32 @@ fn open_base(info: &ConnectionInfo) -> DbResult<Connection> {
 
 /// A connection to the source's instance (opened on first use).
 fn session_conn(info: &ConnectionInfo) -> DbResult<(String, Connection)> {
+    /// One opener per source: a slow open (views over large files) keeps
+    /// only its own source waiting, not the whole registry.
+    static OPENING: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+        LazyLock::new(Default::default);
+    let poisoned = |_| err!("duckdb registry lock poisoned");
     let key = db_key(info);
+    let gate = Arc::clone(
+        OPENING
+            .lock()
+            .map_err(|_| err!("duckdb registry lock poisoned"))?
+            .entry(key.clone())
+            .or_default(),
+    );
+    let _opening = gate.lock().map_err(poisoned)?;
+    let open = DBS
+        .lock()
+        .map_err(|_| err!("duckdb registry lock poisoned"))?
+        .contains_key(&key);
+    let fresh = if open { None } else { Some(open_base(info)?) };
     let mut dbs = DBS
         .lock()
         .map_err(|_| err!("duckdb registry lock poisoned"))?;
     let c = checkout(
         &mut dbs,
         &key,
-        || open_base(info),
+        || fresh.map_or_else(|| open_base(info), Ok),
         |b| b.try_clone().map_err(Into::into),
     )?;
     Ok((key, c))
@@ -699,9 +733,10 @@ fn export_blocking(
     };
     let tz: Vec<bool> = types.iter().map(|t| t.ends_with("time zone")).collect();
     if let Some(dir) = job.path.parent() {
-        std::fs::create_dir_all(dir)?;
+        std::fs::create_dir_all(dir).map_err(DriverError::LocalFile)?;
     }
-    let mut file = std::io::BufWriter::new(create_export_file(&job.path)?);
+    let mut file =
+        std::io::BufWriter::new(create_export_file(&job.path).map_err(DriverError::LocalFile)?);
     let (mut w, head) = crate::export::Writer::start_with(
         &DUCKDB,
         job.format.clone(),
@@ -709,13 +744,15 @@ fn export_blocking(
         make_columns(&names, &types),
     )
     .map_err(DriverError::msg)?;
-    file.write_all(head.as_bytes())?;
+    file.write_all(head.as_bytes())
+        .map_err(DriverError::LocalFile)?;
     let mut batch: Vec<Vec<Option<String>>> = Vec::new();
     let mut cancelled = false;
     while let Some(row) = rows.next()? {
         batch.push(row_cells(row, &tz)?);
         if batch.len() >= job.fetch.max(1) {
-            file.write_all(w.chunk(&batch).as_bytes())?;
+            file.write_all(w.chunk(&batch).as_bytes())
+                .map_err(DriverError::LocalFile)?;
             batch.clear();
             progress.send(w.rows()).log_debug("duckdb export progress");
             if job.cancel.load(Ordering::Relaxed) {
@@ -725,11 +762,13 @@ fn export_blocking(
         }
     }
     if !batch.is_empty() {
-        file.write_all(w.chunk(&batch).as_bytes())?;
+        file.write_all(w.chunk(&batch).as_bytes())
+            .map_err(DriverError::LocalFile)?;
         progress.send(w.rows()).log_debug("duckdb export progress");
     }
-    file.write_all(&w.finish_bytes().map_err(DriverError::msg)?)?;
-    file.flush()?;
+    file.write_all(&w.finish_bytes().map_err(DriverError::msg)?)
+        .map_err(DriverError::LocalFile)?;
+    file.flush().map_err(DriverError::LocalFile)?;
     Ok((w.rows(), cancelled))
 }
 

@@ -621,9 +621,10 @@ fn export_blocking(
         .map(|c| c.decl_type().map(|t| t.to_ascii_lowercase()))
         .collect();
     if let Some(dir) = job.path.parent() {
-        std::fs::create_dir_all(dir)?;
+        std::fs::create_dir_all(dir).map_err(DriverError::LocalFile)?;
     }
-    let mut file = std::io::BufWriter::new(create_export_file(&job.path)?);
+    let mut file =
+        std::io::BufWriter::new(create_export_file(&job.path).map_err(DriverError::LocalFile)?);
     let mut writer: Option<crate::export::Writer> = None;
     let mut batch: Vec<Vec<Option<String>>> = Vec::new();
     let mut cancelled = false;
@@ -645,12 +646,14 @@ fn export_blocking(
                 columns,
             )
             .map_err(DriverError::msg)?;
-            file.write_all(head.as_bytes())?;
+            file.write_all(head.as_bytes())
+                .map_err(DriverError::LocalFile)?;
             *writer = Some(w);
         }
         let w = writer.as_mut().expect("writer");
         if !batch.is_empty() {
-            file.write_all(w.chunk(batch).as_bytes())?;
+            file.write_all(w.chunk(batch).as_bytes())
+                .map_err(DriverError::LocalFile)?;
             batch.clear();
             // Progress is advisory: a gone receiver only means nobody watches.
             let _ = progress.send(w.rows());
@@ -677,9 +680,10 @@ fn export_blocking(
     }
     flush(&mut batch, &mut writer, &types)?;
     if let Some(w) = &writer {
-        file.write_all(&w.finish_bytes().map_err(DriverError::msg)?)?;
+        file.write_all(&w.finish_bytes().map_err(DriverError::msg)?)
+            .map_err(DriverError::LocalFile)?;
     }
-    file.flush()?;
+    file.flush().map_err(DriverError::LocalFile)?;
     Ok((writer.map(|w| w.rows()).unwrap_or(0), cancelled))
 }
 
