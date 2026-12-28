@@ -193,7 +193,7 @@ pub fn dialect_name(flavor: Flavor) -> &'static str {
 
 /// 1-based line of byte `at`.
 pub fn line_of(text: &str, at: usize) -> usize {
-    text[..at.min(text.len())].matches('\n').count() + 1
+    text[..text.floor_char_boundary(at)].matches('\n').count() + 1
 }
 
 #[cfg(test)]

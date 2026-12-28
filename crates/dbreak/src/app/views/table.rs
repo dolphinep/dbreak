@@ -63,6 +63,8 @@ pub(super) struct Banner {
     pub message: String,
     pub statement: Option<String>,
     pub open: bool,
+    /// A Submit failed (and was rolled back), not a reload.
+    pub submit: bool,
 }
 
 /// A whole-result export in flight.
@@ -133,7 +135,10 @@ pub(super) fn filter_bar(
     let focus_draft = t.chip_draft.focus_col.is_some();
     // Console results filtered from the filter row still show the
     // "filtering this page" tag here.
-    let active = !bar_chips.is_empty() || where_set || (!server && !t.chips.is_empty());
+    let active = !bar_chips.is_empty()
+        || where_set
+        || t.where_draft.is_some()
+        || (!server && !t.chips.is_empty());
     if !(active || t.filter_open || focus_draft) {
         return out;
     }
@@ -159,7 +164,15 @@ pub(super) fn filter_bar(
             w if w.is_empty() => "no filter".to_owned(),
             w => format!("where {w}"),
         });
-        if server && let Source::Table { filter, .. } = &mut t.source {
+        if server
+            && let Source::Table {
+                filter: applied, ..
+            } = &mut t.source
+        {
+            // Typed text applies on Enter only: a reload, the next page or
+            // the refresh after a Submit must not run half a condition.
+            let mut typed = t.where_draft.take().unwrap_or_else(|| applied.clone());
+            let filter = &mut typed;
             let has = !filter.trim().is_empty();
             // X11: the WHERE box narrows with the leaf (never past its edge).
             let where_w = (room(ui) - 72.0).clamp(80.0, 260.0);
@@ -237,6 +250,7 @@ pub(super) fn filter_bar(
                             && !out.where_enter_eaten
                         {
                             out.apply = true;
+                            applied.clone_from(filter);
                         }
                     });
                 })
@@ -244,6 +258,7 @@ pub(super) fn filter_bar(
                 .on_hover_text(
                     "free SQL WHERE, runs on the server — Enter applies · ⌃Space suggests",
                 );
+            t.where_draft = (typed != *applied).then_some(typed);
         }
         // Chips (horizontal_wrapped cannot measure a frame first: break the
         // line ourselves when one would not fit).
@@ -381,7 +396,7 @@ pub(super) fn filter_bar(
             egui::Popup::close_id(ui.ctx(), popup_id);
             out.apply = server;
         }
-        if (!t.chips.is_empty() || where_set)
+        if (!t.chips.is_empty() || where_set || t.where_draft.is_some())
             && ui
                 .add(
                     egui::Button::new(RichText::new("Clear all").size(FS_SMALL).color(p.text_dim))
@@ -394,6 +409,7 @@ pub(super) fn filter_bar(
             if let Source::Table { filter, .. } = &mut t.source {
                 filter.clear();
             }
+            t.where_draft = None;
             out.apply = server;
         }
         if !server && !t.chips.is_empty() {
@@ -677,9 +693,13 @@ pub(super) fn banner(ui: &mut egui::Ui, t: &mut ResultTab) {
             }
         }
         ui.label(
-            RichText::new("nothing was changed — the transaction was rolled back; your edits are still staged")
-                .size(FS_SMALL)
-                .color(p.text_faint),
+            RichText::new(if b.submit {
+                "nothing was changed — the transaction was rolled back; your edits are still staged"
+            } else {
+                "the rows below are from the last successful load"
+            })
+            .size(FS_SMALL)
+            .color(p.text_faint),
         );
     });
     if dismiss {

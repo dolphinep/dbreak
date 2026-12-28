@@ -1139,13 +1139,19 @@ impl DBreakApp {
                 && self.consoles[self.active].guard_block.is_some()
             {
                 if let Some(si) = self.console_source(self.active) {
-                    self.guard_confirm = Some((si, Some(self.consoles[self.active].uid)));
+                    self.guard_confirm = Some((
+                        self.sources[si].ds.id.clone(),
+                        Some(self.consoles[self.active].uid),
+                    ));
                 }
                 self.demo_state = DemoStep::Step(2);
             } else if self.demo_state == DemoStep::Step(2) && self.guard_confirm.is_some() {
                 // Press the dialog's button: same path as a click.
-                let (si, uid) = self.guard_confirm.take().unwrap_or((0, None));
-                self.allow_writes_and_rerun(si, uid);
+                if let Some((id, uid)) = self.guard_confirm.take()
+                    && let Some(si) = self.src_index(&id)
+                {
+                    self.allow_writes_and_rerun(si, uid);
+                }
             } else if self.demo_state == DemoStep::Step(2)
                 && self.consoles[self.active]
                     .tabs

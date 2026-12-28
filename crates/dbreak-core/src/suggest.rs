@@ -197,7 +197,9 @@ const CMP_OPS: &[&str] = &["=", "<>", "!=", "<", ">", "<=", ">="];
 
 fn unquote(raw: &str) -> String {
     let q = raw.as_bytes()[0];
-    let inner = &raw[1..raw.len().saturating_sub(1).max(1)];
+    // An unterminated name (still being typed) has no closing quote, and its
+    // last character may be more than one byte.
+    let inner = raw[1..].strip_suffix(q as char).unwrap_or(&raw[1..]);
     let pair = if q == b'`' { "``" } else { "\"\"" };
     inner.replace(pair, &pair[..1])
 }
@@ -2015,6 +2017,17 @@ fn qualified_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review H7: a quoted name still being typed runs to the end of the
+    /// text, which may end in a multi-byte character.
+    #[test]
+    fn unquote_takes_an_unterminated_name() {
+        assert_eq!(unquote("\"m\n-- ลบข้อมูลเก่า"), "m\n-- ลบข้อมูลเก่า");
+        assert_eq!(unquote("\"ก"), "ก");
+        assert_eq!(unquote("\"a\"\"b\""), "a\"b");
+        assert_eq!(unquote("`a``b`"), "a`b");
+        assert_eq!(unquote("\"\""), "");
+    }
 
     #[test]
     fn crafted_nesting_gets_no_suggestions_and_ends_quickly() {

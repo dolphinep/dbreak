@@ -332,7 +332,7 @@ pub struct DBreakApp {
     active_source: String,
     secrets: Secrets,
     /// (source index, console uid to re-run in) waiting for "allow writes".
-    guard_confirm: Option<(usize, Option<u64>)>,
+    guard_confirm: Option<(String, Option<u64>)>,
     /// X8: benchmark switches (`DBREAK_EXIT_AFTER_FIRST_FRAME`, …).
     bench: bench::Bench,
     /// W2c: Find in files (the tool window's `Find` tab).

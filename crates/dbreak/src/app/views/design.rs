@@ -48,6 +48,8 @@ pub(super) struct DesignState {
     changed_at: f64,
     /// Request id of a running Apply.
     pub applying: Option<u64>,
+    /// The document those statements were made from.
+    pub applied_doc: Option<Design>,
     pub error: Option<String>,
     /// X3: the relation popover pinned to a line.
     pub pop: Option<Pop>,
@@ -106,6 +108,7 @@ impl DesignState {
             saved_rev: 1,
             changed_at: 0.0,
             applying: None,
+            applied_doc: None,
             error: None,
             pop: None,
             pick: None,
@@ -129,6 +132,15 @@ impl DesignState {
             self.undo.remove(0);
         }
         self.redo.clear();
+    }
+
+    /// `sent` is in the database now: the document and every undo / redo
+    /// step are compared with it from here on.
+    fn applied(&mut self, sent: &Design) {
+        self.doc.mark_applied_as(sent);
+        for d in self.undo.iter_mut().chain(&mut self.redo) {
+            d.mark_applied_as(sent);
+        }
     }
 
     pub fn undo(&mut self) -> bool {
@@ -1341,6 +1353,7 @@ impl DBreakApp {
         );
         if let Some(ds) = self.erd.views[vi].design.as_mut() {
             ds.applying = Some(id);
+            ds.applied_doc = Some(ds.doc.clone());
             ds.error = None;
         }
         self.consoles[ci].db.send(Request::ApplyDdl {
@@ -1376,9 +1389,10 @@ impl DBreakApp {
             return;
         };
         ds.applying = None;
+        let sent = ds.applied_doc.take();
         match failed {
             None => {
-                ds.doc.mark_applied();
+                ds.applied(&sent.unwrap_or_else(|| ds.doc.clone()));
                 ds.rev += 1;
                 ds.error = None;
                 let msg = format!("Applied {total} statements");
@@ -3694,6 +3708,30 @@ fn add_obj(ds: &mut DesignState, what: Obj, tables: Vec<u32>) {
 mod tests {
     use super::*;
     use crate::driver::Engine;
+
+    /// Review H12: ⌘Z after an applied rename must rename back, never drop
+    /// the column and add an empty one.
+    #[test]
+    fn undo_after_apply_renames_back() {
+        let mut d = Design::new("d", Engine::Postgres, "public");
+        let t = d.add_table([0.0, 0.0]);
+        d.table_mut(t).unwrap().columns[0].name = "email".into();
+        d.mark_applied();
+        let mut ds = DesignState::new(d);
+        let before = ds.doc.clone();
+        ds.doc.table_mut(t).unwrap().columns[0].name = "mail".into();
+        ds.changed(before, None, 0.0);
+        let sent = ds.doc.clone();
+        ds.applied(&sent);
+        assert!(ds.undo());
+        let changes = diff(&sent, &ds.doc);
+        let sql = ddl_gen::script(&ddl_gen::ddl_for(
+            &changes,
+            crate::driver::dialect(Engine::Postgres),
+        ));
+        assert!(sql.to_lowercase().contains("rename column"), "{sql}");
+        assert!(!sql.to_lowercase().contains("drop"), "{sql}");
+    }
 
     #[test]
     fn undo_redo_and_one_step_per_field() {

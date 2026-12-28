@@ -2400,7 +2400,7 @@ impl DBreakApp {
             Action::UseSource(id) => self.bind_console(self.active, &id),
             Action::AllowWrites => {
                 if let Some(si) = self.console_source(self.active) {
-                    self.guard_confirm = Some((si, None));
+                    self.guard_confirm = Some((self.sources[si].ds.id.clone(), None));
                 }
             }
             Action::CloseWrites => {

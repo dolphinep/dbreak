@@ -166,6 +166,12 @@ pub(super) struct ResultTab {
     /// X9: a partial submit is in flight with these staged changes; the rest
     /// stay staged when it lands.
     pub(super) submitting: Option<BTreeSet<Origin>>,
+    /// The request in flight is a Submit (a failure means "rolled back"),
+    /// not a reload.
+    pub(super) write_in_flight: bool,
+    /// Text in the WHERE box that was not applied with Enter yet; the
+    /// source's `filter` stays what the rows were read with.
+    pub(super) where_draft: Option<String>,
     /// A DDL tab instead of a result (generated from the catalog model).
     pub(super) ddl: Option<String>,
     /// Hint under the DDL tab's toolbar (where the text came from).

@@ -324,6 +324,16 @@ pub fn simple_table(text: &str) -> Option<(Option<String>, String)> {
     if rest.contains(&"join") {
         return None;
     }
+    // Rows of a set operation or a grouping do not map 1:1 onto the first
+    // table: an edit would go to whatever row there has the same key.
+    if self::words(text).iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "union" | "intersect" | "except" | "minus" | "group" | "having" | "window"
+        )
+    }) {
+        return None;
+    }
     let orig = text.trim().trim_end_matches(';');
     let target_orig = orig.split_whitespace().nth(3)?;
     let mut parts = target_orig.split('.').map(unquote_ident);
@@ -1385,7 +1395,10 @@ pub fn strip_estimates(plan: &str) -> String {
     let mut i = 0;
     let mut last = 0;
     while i < b.len() {
-        let Some(k) = KEYS.iter().find(|k| lower[i..].starts_with(*k)) else {
+        let Some(k) = KEYS
+            .iter()
+            .find(|k| lower.as_bytes()[i..].starts_with(k.as_bytes()))
+        else {
             i += 1;
             continue;
         };
@@ -1457,6 +1470,14 @@ pub fn redact_values(msg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review H8: a plan with Thai text (a filter on a string).
+    #[test]
+    fn strip_estimates_takes_any_text() {
+        let plan = "Seq Scan on menu  (cost=0.00..1.00 rows=1 width=4)\n  Filter: (name = 'ผัดไทย'::text) rows=5";
+        let s = strip_estimates(plan);
+        assert!(s.contains("'ผัดไทย'::text") && s.ends_with("rows=?"), "{s}");
+    }
 
     #[test]
     fn plain_single_accepts_only_text_every_engine_lexes_alike() {
@@ -1838,6 +1859,17 @@ mod tests {
             Some((Some("public".into()), "Orders".into()))
         );
         assert_eq!(simple_table("select id from menu"), None);
+        // Review H10: rows of these are not rows of `orders`.
+        for tail in [
+            "where id < 10 union all select * from archive where id < 10",
+            "where a = 1\nEXCEPT select * from archive",
+            "where a = 1 group by id",
+            "where a = 1 having count(*) > 1",
+        ] {
+            let q = format!("select * from orders {tail}");
+            assert_eq!(simple_table(&q), None, "{q}");
+        }
+        assert!(simple_table("select * from orders where note = 'union'").is_some());
         assert_eq!(simple_table("select * from a join b on a.id = b.id"), None);
     }
 

@@ -753,13 +753,24 @@ impl Design {
     /// After the design was applied: the database now has every table and
     /// column under its design name.
     pub fn mark_applied(&mut self) {
+        let sent = self.clone();
+        self.mark_applied_as(&sent);
+    }
+
+    /// `sent` was applied, so the database now holds it: every table and
+    /// column here that `sent` has (by id) lives there under its name in
+    /// `sent`; the others do not exist there. For this document (it may have
+    /// been edited while Apply ran) and for its undo steps: undoing a rename
+    /// that was applied is then a rename back, not a drop and an add.
+    pub fn mark_applied_as(&mut self, sent: &Self) {
         for t in &mut self.tables {
-            t.origin = Some(t.qualified());
+            let there = sent.table(t.id);
+            t.origin = there.map(DTable::qualified);
             for c in &mut t.columns {
-                c.origin = Some(c.name.clone());
+                c.origin = there.and_then(|s| s.col(c.id)).map(|s| s.name.clone());
             }
         }
-        self.tracked = self.tables.iter().map(DTable::qualified).collect();
+        self.tracked = sent.tables.iter().map(DTable::qualified).collect();
     }
 
     /// A table name not used yet in the design's schema (`table`, `table_2`…).

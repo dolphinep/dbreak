@@ -80,12 +80,33 @@ impl DBreakApp {
         let text = c.editor.clone();
         let uid = c.uid;
         let tx = self.parse_chan.tx.clone();
+        let ctx = ctx.clone();
         crate::logging::spawn("parse-check", move || {
             let issues = crate::parsecheck::check(&text, flavor, caret);
             tx.send((uid, k, issues))
                 .log_warn("send parse-check result");
+            ctx.request_repaint();
         });
     }
+}
+
+/// Where to draw a finding: its start and end and the end of its line, as
+/// byte offsets that are always character boundaries of `text`. The finding
+/// may be older than `text` (the pass runs after a pause in typing), so its
+/// offsets can point past the end or into the middle of a character.
+fn spots(text: &str, at: &Range<usize>) -> (usize, usize, usize) {
+    let start = text.floor_char_boundary(at.start);
+    let end = if at.end > at.start {
+        text.floor_char_boundary(at.end)
+    } else {
+        text[start..]
+            .chars()
+            .next()
+            .filter(|c| *c != '\n')
+            .map_or(start, |c| start + c.len_utf8())
+    };
+    let line_end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+    (start, end, line_end)
 }
 
 /// Squiggles under each finding and a gutter dot on its line (red =
@@ -103,8 +124,7 @@ pub(super) fn paint(
     }
     let painter = ui.painter();
     let rect_at = |byte: usize| {
-        let b = byte.min(text.len());
-        let chars = text[..b].chars().count();
+        let chars = text[..byte].chars().count();
         out.galley
             .pos_from_cursor(egui::text::CCursor::new(chars))
             .translate(out.galley_pos.to_vec2())
@@ -116,16 +136,8 @@ pub(super) fn paint(
         } else {
             p.danger
         };
-        let end = if x.at.end > x.at.start {
-            x.at.end
-        } else {
-            text[x.at.start.min(text.len())..]
-                .chars()
-                .next()
-                .filter(|c| *c != '\n')
-                .map_or(x.at.start, |c| x.at.start + c.len_utf8())
-        };
-        let a = rect_at(x.at.start);
+        let (start, end, line_end) = spots(text, &x.at);
+        let a = rect_at(start);
         let b = rect_at(end);
         let x1 = if (b.center().y - a.center().y).abs() < 1.0 {
             b.left().max(a.left() + 6.0)
@@ -135,14 +147,11 @@ pub(super) fn paint(
         design_code::squiggle(painter, a.left(), x1, a.bottom() - 1.0, col);
         // Gutter dot at the left edge of the gutter.
         painter.circle_filled(egui::pos2(out.galley_pos.x - 38.0, a.center().y), 3.0, col);
-        let ln = crate::parsecheck::line_of(text, x.at.start);
+        let ln = crate::parsecheck::line_of(text, start);
         if x.unsupported || said.contains(&ln) {
             continue;
         }
         said.push(ln);
-        let line_end = text[x.at.start.min(text.len())..]
-            .find('\n')
-            .map_or(text.len(), |i| x.at.start + i);
         let e = rect_at(line_end);
         let msg: String = x.message.chars().take(70).collect();
         painter.text(
@@ -152,5 +161,28 @@ pub(super) fn paint(
             egui::FontId::proportional(FS_SMALL),
             col.gamma_multiply(0.8),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Typing Thai just before a finding moves its old offsets into the
+    /// middle of a character until the next pass.
+    #[test]
+    fn stale_offsets_never_split_a_character() {
+        let before = "-- หมายเหตุ \nselec 1;\nselect 2;";
+        let found = crate::parsecheck::check(before, crate::format::Flavor::Postgres, None);
+        assert!(!found.is_empty());
+        for typed in ["ก", "xก", "xxกก", ""] {
+            let text = before.replacen(" \n", &format!("{typed}\n"), 1);
+            for x in &found {
+                let (a, b, e) = spots(&text, &x.at);
+                assert!([a, b, e].iter().all(|&i| text.is_char_boundary(i)));
+                assert!(crate::parsecheck::line_of(&text, x.at.start) >= 1);
+            }
+        }
+        assert_eq!(spots("", &(5..9)), (0, 0, 0));
     }
 }

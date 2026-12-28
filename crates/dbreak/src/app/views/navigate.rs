@@ -188,6 +188,7 @@ impl DBreakApp {
             if let Source::Table { filter, .. } = &mut t.source {
                 filter.clear();
             }
+            t.where_draft = None;
             t.chips = chips;
             t.flash_on_load = true;
             self.reload_page(tab, 0);

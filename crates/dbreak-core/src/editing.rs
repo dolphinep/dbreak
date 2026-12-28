@@ -538,7 +538,8 @@ pub fn rename_targets(text: &str, caret: usize, flavor: Flavor) -> Option<Rename
             .collect()
     };
     let name = if hit.kind == Kind::Quoted && raw.len() >= 2 {
-        raw[1..raw.len() - 1].to_owned()
+        let q = raw.as_bytes()[0] as char;
+        raw[1..].strip_suffix(q).unwrap_or(&raw[1..]).to_owned()
     } else {
         raw.to_owned()
     };
@@ -755,6 +756,14 @@ pub fn add_next_occurrence(text: &str, sels: &[Sel]) -> Vec<Sel> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review H7, the rename twin: an unterminated name ending in Thai.
+    #[test]
+    fn rename_takes_an_unterminated_quoted_name() {
+        let text = "select \"ก";
+        let t = rename_targets(text, 8, Flavor::Postgres);
+        assert!(t.is_none_or(|t| t.name == "ก"));
+    }
 
     /// Text with `|` as the caret, or `[` `]` as a selection (anchor at `[`).
     fn parse(marked: &str) -> (String, Sel) {

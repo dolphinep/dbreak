@@ -231,6 +231,9 @@ impl DBreakApp {
                         ToastKind::Success,
                         format!("{statements} statements, {rows} rows {committed}"),
                     );
+                    if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
+                        t.write_in_flight = false;
+                    }
                     // X9: a partial submit keeps the unchecked edits staged:
                     // the page is patched instead of reloaded.
                     if let Some(t) = self.consoles[ci].tabs.get_mut(tab)
@@ -246,8 +249,17 @@ impl DBreakApp {
                             false,
                         );
                     } else if let Some(t) = self.consoles[ci].tabs.get_mut(tab) {
-                        // Reload the page; staged edits are cleared when it lands.
-                        t.clear_on_load = true;
+                        // The edits are in the database (or the open
+                        // transaction): nothing stays staged, whatever the
+                        // reload below does. A second Submit would write
+                        // them again.
+                        let all: BTreeSet<Origin> = (t.pending.cells.keys())
+                            .map(|(r, _)| Origin::Update(*r))
+                            .chain(t.pending.deleted.iter().map(|r| Origin::Delete(*r)))
+                            .chain((0..t.pending.inserted.len()).map(Origin::Insert))
+                            .collect();
+                        apply_submitted(t, &all);
+                        t.pending.clear();
                         t.preview = None;
                         t.error = None;
                         t.banner = None;
@@ -324,6 +336,7 @@ impl DBreakApp {
                 {
                     t.elapsed_ms = elapsed_ms;
                     t.running = false;
+                    let writing = std::mem::take(&mut t.write_in_flight);
                     t.submitting = None;
                     if t.export.as_ref().is_some_and(|e| Some(e.id) == id) {
                         t.export = None;
@@ -334,6 +347,7 @@ impl DBreakApp {
                             message: message.clone(),
                             statement,
                             open: false,
+                            submit: writing,
                         });
                     } else {
                         t.error = Some(message.clone());
@@ -501,6 +515,117 @@ mod tests {
             "console: reopened the idle connection to idle-db in",
         );
         assert_eq!(app.consoles[0].db.info().link, db::Link::Open);
+    }
+
+    fn table_tab(app: &mut DBreakApp, filter: &str) {
+        let mut rows = crate::driver::Rows::new();
+        rows.push(vec![Some("1".into()), Some("a".into())]);
+        let d = db::dialect(db::Engine::Sqlite);
+        let columns = vec![
+            db::Column::new("id", "integer", d),
+            db::Column::new("v", "text", d),
+        ];
+        app.consoles[0].tabs.push(ResultTab {
+            source: Source::Table {
+                schema: "main".into(),
+                name: "t".into(),
+                from_console: false,
+                order: Vec::new(),
+                filter: filter.into(),
+            },
+            pk: Some(vec!["id".into()]),
+            page: Some(Page {
+                columns,
+                rows,
+                offset: 0,
+                page_size: 500,
+                total: 1,
+                precise: true,
+            }),
+            ..Default::default()
+        });
+    }
+
+    /// Review H17: after a good Submit nothing stays staged even when the
+    /// reload fails (a second Submit would insert the row twice), the reload
+    /// ignores half-typed WHERE text, and the banner does not claim a
+    /// rollback.
+    #[test]
+    fn a_failed_reload_after_a_submit_leaves_nothing_staged() {
+        let ctx = egui::Context::default();
+        let mut app = DBreakApp::new_with(&ctx, "test".into(), true, false);
+        table_tab(&mut app, "id > 0");
+        let t = &mut app.consoles[0].tabs[0];
+        t.where_draft = Some("id > 0 and v =".into());
+        t.pending
+            .push_insert(vec![Some("2".into()), Some("b".into())], None);
+        t.pending.cells.insert((0, 1), Some("z".into()));
+        t.write_in_flight = true;
+        app.consoles[0].pending.insert(70, 0);
+        app.handle_console_response(
+            0,
+            Response::Submitted {
+                id: 70,
+                statements: 2,
+                rows: 2,
+                elapsed_ms: 1,
+            },
+        );
+        let t = &app.consoles[0].tabs[0];
+        assert!(t.pending.is_empty());
+        assert!(
+            t.sql.contains("id > 0") && !t.sql.contains("v ="),
+            "{}",
+            t.sql
+        );
+        let page = t.page.as_ref().unwrap();
+        assert_eq!(page.rows.text(0, 1).as_deref(), Some("z"));
+        assert_eq!(page.rows.len(), 2);
+        let id = *app.consoles[0].pending.keys().next().unwrap();
+        let error = |id| Response::Error {
+            id: Some(id),
+            message: "boom".into(),
+            elapsed_ms: 1,
+            statement: None,
+        };
+        app.handle_console_response(0, error(id));
+        let t = &mut app.consoles[0].tabs[0];
+        assert!(t.pending.is_empty());
+        assert!(!t.banner.as_ref().unwrap().submit);
+        // A Submit that fails does say so.
+        t.write_in_flight = true;
+        app.consoles[0].pending.insert(71, 0);
+        app.handle_console_response(0, error(71));
+        assert!(app.consoles[0].tabs[0].banner.as_ref().unwrap().submit);
+    }
+
+    /// Review H1: statements left by a script that stopped on an error never
+    /// run ahead of the next Run.
+    #[test]
+    fn a_new_run_drops_the_queue_of_a_stopped_script() {
+        let ctx = egui::Context::default();
+        let mut app = DBreakApp::new_with(&ctx, "test".into(), true, false);
+        let ds = DataSource {
+            id: "lite".into(),
+            name: "lite".into(),
+            kind: wsp::Kind::Sqlite,
+            path: ":memory:".into(),
+            access: Some(wsp::AccessMode::Full),
+            ..Default::default()
+        };
+        app.sources.push(SourceState::new(ds, false, &ctx));
+        app.bind_console(0, "lite");
+        app.consoles[0].queue = sql::split("delete from b; delete from c").into();
+        app.consoles[0].chain_error = Some("boom".into());
+        app.run_checked(sql::split("select 1"), Check::Confirmed);
+        let c = &app.consoles[0];
+        assert!(c.queue.is_empty());
+        assert_eq!(c.tabs.last().unwrap().sql, "select 1");
+        assert!(
+            app.log
+                .iter()
+                .any(|l| l.text.contains("2 statement(s) skipped"))
+        );
     }
 
     /// X15 review R1, through real eframe frames: a console that ran `SET`

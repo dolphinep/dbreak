@@ -81,8 +81,23 @@ impl DBreakApp {
             self.drop_unpinned(self.active);
         }
         let c = &mut self.consoles[self.active];
+        // A script that stopped on an error left its later statements in the
+        // queue (Stop / Retry / Ignore). A new run is a "Stop": those must
+        // not run ahead of what the user just asked for.
+        let skipped = if c.chain_error.take().is_some() {
+            c.chain_current = None;
+            c.ignore_errors = false;
+            std::mem::take(&mut c.queue).len()
+        } else {
+            0
+        };
         c.queue.extend(statements);
-        c.chain_error = None;
+        if skipped > 0 {
+            self.log(
+                format!("the stopped script is dropped; {skipped} statement(s) skipped"),
+                false,
+            );
+        }
         self.advance_chain(self.active);
     }
 
@@ -528,7 +543,7 @@ impl DBreakApp {
             if let Some(si) = self.console_source(self.active)
                 && !self.sources[si].writes_open()
             {
-                self.guard_confirm = Some((si, None));
+                self.guard_confirm = Some((self.sources[si].ds.id.clone(), None));
             } else {
                 self.log(
                     "this result belongs to another session; re-run it first",
@@ -576,6 +591,7 @@ impl DBreakApp {
                 // Partial submit: the unchecked edits stay staged (X9).
                 self.consoles[self.active].tabs[tab].submitting =
                     only.filter(|_| statements.len() < total);
+                self.consoles[self.active].tabs[tab].write_in_flight = true;
                 let id = self.new_request(tab);
                 self.log(
                     format!(

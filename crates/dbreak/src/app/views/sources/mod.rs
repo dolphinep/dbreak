@@ -1717,7 +1717,8 @@ impl DBreakApp {
                 });
             });
         if allow && let Some(si) = self.console_source(ci) {
-            self.guard_confirm = Some((si, Some(self.consoles[ci].uid)));
+            self.guard_confirm =
+                Some((self.sources[si].ds.id.clone(), Some(self.consoles[ci].uid)));
         }
         if dismiss {
             self.consoles[ci].guard_block = None;
@@ -1726,10 +1727,12 @@ impl DBreakApp {
 
     /// "Allow writes to <prod> for 10 minutes?" confirmation.
     pub(super) fn guard_confirm_window(&mut self, ctx: &egui::Context) {
-        let Some((si, console_uid)) = self.guard_confirm else {
+        let Some((id, console_uid)) = self.guard_confirm.clone() else {
             return;
         };
-        let Some(s) = self.sources.get(si) else {
+        // By id: sources can come and go while the window is open.
+        let found = self.src_index(&id);
+        let Some((si, s)) = found.map(|si| (si, &self.sources[si])) else {
             self.guard_confirm = None;
             return;
         };
@@ -1963,7 +1966,16 @@ impl DBreakApp {
                         || o.ssh != ds.ssh
                         || o.password_mode != ds.password_mode
                         || o.guarded() != ds.guarded()
+                        || o.kind != ds.kind
+                        || o.path != ds.path
+                        || o.data_files != ds.data_files
+                        || o.pre_connect != ds.pre_connect
                 } || password_changed;
+                // A new access mode closes "allow writes for 10 minutes":
+                // it was given for the old one.
+                if self.sources[si].ds.access() != ds.access() {
+                    self.sources[si].writes_until = None;
+                }
                 let new_id = ds.id.clone();
                 self.sources[si].ds = ds;
                 self.sources[si].saved = true;
