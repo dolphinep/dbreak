@@ -985,15 +985,23 @@ impl Session {
         if sql.is_some_and(crate::sql::session_state) {
             self.session_state = true;
         }
-        let mut now = sql.and_then(|s| crate::sql::tx_effect(s, !d.transactional_ddl()));
-        if !self.driver.has_cursor()
+        let effect = sql.and_then(|s| crate::sql::tx_effect(s, !d.transactional_ddl()));
+        let mut now = effect;
+        // A plain read outside a transaction cannot open one: no need to
+        // ask (MySQL answers with a round trip).
+        let ask = self.in_tx
+            || self.autocommit_off
+            || effect.is_some()
+            || !sql.is_some_and(|s| d.is_read(s));
+        if ask
+            && !self.driver.has_cursor()
             && let Ok(Some(engine)) = rt.block_on(self.driver.in_transaction())
         {
             now = Some(engine);
         }
         // X15 review R1: with autocommit off the next statement opens a
         // transaction again (after a COMMIT / ROLLBACK).
-        if self.autocommit_off && now.is_none() {
+        if self.autocommit_off && effect != Some(false) {
             now = Some(true);
         }
         if let Some(v) = now
@@ -1013,6 +1021,25 @@ impl Session {
 }
 
 impl Session {
+    /// Review M1: a COMMIT failed. PostgreSQL (a deferred constraint) has
+    /// ended the transaction, SQLite (busy) keeps it: ask the engine; with
+    /// no answer, roll back so both sides agree. Returns the note to show.
+    async fn after_failed_commit(&mut self, keep: bool) -> &'static str {
+        let open = self.driver.in_transaction().await.ok().flatten();
+        if keep && open == Some(true) {
+            self.in_tx = true;
+            return "COMMIT failed; the transaction is still open";
+        }
+        if open != Some(false) {
+            self.driver
+                .batch("ROLLBACK")
+                .await
+                .log_warn("ROLLBACK after a failed COMMIT");
+        }
+        self.in_tx = false;
+        "COMMIT failed; the transaction was rolled back"
+    }
+
     /// The engine aborted the open transaction after an error: roll it back
     /// (DataGrip's default for PostgreSQL) and tell the UI.
     fn rollback_after_error(&mut self, rt: &tokio::runtime::Runtime, extra: &mut Vec<Response>) {
@@ -1042,6 +1069,13 @@ pub const LOST_COMMIT_UNKNOWN: &str = "connection lost while committing — the 
 /// that had session state.
 pub const STATE_LOST: &str =
     "Reconnected — session state (SET / temp tables) was lost, run them again";
+
+/// Review H4: the answer to a request that found its connection gone while
+/// the session had state (`SET search_path`, `USE`, temp tables): on the new
+/// connection the same text could write to another schema's table, so it is
+/// not sent.
+pub const STATE_LOST_NOT_RUN: &str = "not run: the connection was lost and DBreak reconnected, but the \
+     session state (SET / USE / temp tables) is gone. Set it again, then run this again";
 
 /// X15 (A1): the note added when the connection broke under a write that
 /// was not run again.
@@ -1112,11 +1146,56 @@ fn ends_tx(req: &Request, dialect: &dyn Dialect) -> bool {
         Request::Submit { commit, .. } => *commit,
         Request::Run { sql, .. } => {
             let first = crate::sql::words(sql).into_iter().next();
-            crate::sql::tx_effect(sql, !dialect.transactional_ddl()) == Some(false)
-                && !matches!(first.as_deref(), Some("rollback" | "abort"))
+            match (
+                first.as_deref(),
+                crate::sql::tx_effect(sql, !dialect.transactional_ddl()),
+            ) {
+                (Some("rollback" | "abort"), _) => false,
+                // `COMMIT AND CHAIN` commits too.
+                (Some("commit" | "end"), Some(_)) => true,
+                (_, effect) => effect == Some(false),
+            }
         }
         _ => false,
     }
+}
+
+/// Review H4: the refusal of a request whose meaning depends on the session
+/// state a reconnect lost; `None` for requests that read the catalog or
+/// change the session itself.
+fn refuse_state_lost(req: &Request) -> Option<Response> {
+    let message = STATE_LOST_NOT_RUN.to_owned();
+    Some(match req {
+        Request::Run { id, .. } | Request::Export { id, .. } | Request::Submit { id, .. } => {
+            Response::Error {
+                id: Some(*id),
+                message,
+                elapsed_ms: 0,
+                statement: None,
+            }
+        }
+        Request::Import { id, .. } => Response::Imported {
+            id: *id,
+            rows: 0,
+            cancelled: false,
+            error: Some(message),
+            method: "INSERT",
+            elapsed_ms: 0,
+        },
+        Request::ApplyDdl {
+            id,
+            statements,
+            transactional,
+        } => Response::DdlApplied {
+            id: *id,
+            done: 0,
+            total: statements.len(),
+            failed: Some((0, message)),
+            transactional: *transactional,
+            elapsed_ms: 0,
+        },
+        _ => return None,
+    })
 }
 
 /// X15 (A1): add `note` to the error a response carries (no-op for a
@@ -1219,8 +1298,9 @@ impl<R: Fn()> Worker<R> {
 
     /// X15 (A1, A2): open the saved session again and tell the UI. On
     /// failure the session stays closed (and forgotten: the UI shows
-    /// Connect).
-    fn reconnect(&mut self, after_idle: bool) -> Result<(), String> {
+    /// Connect). `Ok(true)` = the old session's state (`SET`, temp tables)
+    /// is lost.
+    fn reconnect(&mut self, after_idle: bool) -> Result<bool, String> {
         let Some(info) = self.saved.clone() else {
             return Err("not connected".into());
         };
@@ -1232,10 +1312,16 @@ impl<R: Fn()> Worker<R> {
             Ok((mut s, _)) => {
                 if let Some(on) = self.read_only
                     && on != info.read_only
+                    && let Err(e) = crate::runtime().block_on(s.driver.set_read_only(on))
                 {
-                    crate::runtime()
-                        .block_on(s.driver.set_read_only(on))
-                        .log_warn("restore the read-only state after a reconnect");
+                    // Fail closed: a session that should refuse writes and
+                    // does not is worse than none.
+                    drop(s);
+                    self.forget();
+                    return Err(format!(
+                        "the read-only state could not be restored: {}",
+                        describe(&e)
+                    ));
                 }
                 self.set_cancel(s.driver.canceller());
                 self.session = Some(s);
@@ -1250,7 +1336,7 @@ impl<R: Fn()> Worker<R> {
                     after_idle,
                     state_lost,
                 });
-                Ok(())
+                Ok(state_lost)
             }
             Err(e) => {
                 self.forget();
@@ -1286,14 +1372,18 @@ impl<R: Fn()> Worker<R> {
     /// X15 (A1, A2): before a request that needs the session: open it
     /// again when it was idle-closed or the engine already knows the
     /// connection is gone. Returns false when the request must be answered
-    /// without a session.
-    fn ensure_open(&mut self, extra: &mut Vec<Response>) -> bool {
+    /// without a session. `state_lost` is set when the new session lacks
+    /// what `SET` / temp tables left in the old one.
+    fn ensure_open(&mut self, extra: &mut Vec<Response>, state_lost: &mut bool) -> bool {
         if self.session.is_none() {
             if !self.idle_closed {
                 return false;
             }
             return match self.reconnect(true) {
-                Ok(()) => true,
+                Ok(lost) => {
+                    *state_lost = lost;
+                    true
+                }
                 Err(e) => {
                     self.send(Response::ConnectError(e));
                     extra.push(Response::Disconnected);
@@ -1319,7 +1409,10 @@ impl<R: Fn()> Worker<R> {
             return false;
         }
         match self.reconnect(false) {
-            Ok(()) => true,
+            Ok(lost) => {
+                *state_lost = lost;
+                true
+            }
             Err(e) => {
                 self.send(Response::ConnectError(e));
                 extra.push(Response::Disconnected);
@@ -1494,6 +1587,14 @@ impl<R: Fn()> Worker<R> {
                 fetch,
                 cancel,
             } => match session {
+                // Review H2: an export runs its statement again; a write
+                // (`insert … returning`) must not happen twice.
+                Some(s) if !s.driver.dialect().is_read(&sql) => Response::Error {
+                    id: Some(id),
+                    message: EXPORT_WRITES.into(),
+                    elapsed_ms: 0,
+                    statement: None,
+                },
                 Some(s) => {
                     let progress = |rows: usize| {
                         // Progress is advisory: a gone receiver only means nobody watches.
@@ -1676,14 +1777,21 @@ impl<R: Fn()> Worker<R> {
             },
             Request::SetReadOnly(on) => match session {
                 Some(s) => match rt.block_on(s.driver.set_read_only(on)) {
-                    Ok(()) => Response::Tx {
-                        in_tx: s.in_tx,
-                        note: if on {
-                            "session is read-only again".into()
-                        } else {
-                            "writes allowed on this session".into()
-                        },
-                    },
+                    Ok(()) => {
+                        // Review W2: SQLite opens its file again for this,
+                        // so the old cancel handle points nowhere.
+                        if let Ok(mut g) = self.cancel.lock() {
+                            *g = s.driver.canceller();
+                        }
+                        Response::Tx {
+                            in_tx: s.in_tx,
+                            note: if on {
+                                "session is read-only again".into()
+                            } else {
+                                "writes allowed on this session".into()
+                            },
+                        }
+                    }
                     Err(e) => error(None, e),
                 },
                 None => Response::Tx {
@@ -1713,13 +1821,17 @@ impl<R: Fn()> Worker<R> {
                                 }
                             }
                             Err(e) => {
-                                s.in_tx = false;
-                                Response::Error {
-                                    id: None,
-                                    message: describe(&e),
-                                    elapsed_ms: 0,
-                                    statement: None,
-                                }
+                                let note = if verb == "COMMIT" {
+                                    rt.block_on(s.after_failed_commit(true))
+                                } else {
+                                    s.in_tx = false;
+                                    "ROLLBACK failed"
+                                };
+                                extra.push(Response::Tx {
+                                    in_tx: s.in_tx,
+                                    note: note.into(),
+                                });
+                                error(None, e)
                             }
                         }
                     }
@@ -1830,8 +1942,18 @@ fn worker(
         );
         // X15 (A1, A2): open the session again first when it was closed
         // for being idle or its connection is known to be gone.
-        if needs_session && !w.ensure_open(&mut extra) {
+        let mut state_lost = false;
+        if needs_session && !w.ensure_open(&mut extra, &mut state_lost) {
             continuing = false;
+        }
+        if state_lost && let Some(refused) = refuse_state_lost(&req) {
+            w.last_used = Instant::now();
+            w.send(refused);
+            for r in extra {
+                w.send(r);
+            }
+            (w.repaint)();
+            continue;
         }
         if continuing && w.session.as_ref().is_some_and(|s| s.cursor.is_none()) {
             continuing = false;
@@ -1847,6 +1969,7 @@ fn worker(
             .session
             .as_ref()
             .and_then(|s| retry_copy(&req, s.driver.dialect()));
+        let refusable = refuse_state_lost(&req).is_some();
         let set_read_only = match (&req, &w.session) {
             (Request::SetReadOnly(on), Some(_)) => Some(*on),
             _ => None,
@@ -1868,7 +1991,18 @@ fn worker(
                 w.lost_in_tx(&mut extra, note);
             } else {
                 match w.reconnect(false) {
-                    Ok(()) => match retry.filter(|_| !continuing) {
+                    Ok(true) if refusable => {
+                        let note = if retry.is_some() {
+                            STATE_LOST_NOT_RUN
+                        } else {
+                            LOST_NOT_RETRIED
+                        };
+                        annotate(&mut response, note);
+                        if continuing {
+                            extra.push(Response::CursorClosed(CursorEnd::Closed));
+                        }
+                    }
+                    Ok(_) => match retry.filter(|_| !continuing) {
                         Some(again) => {
                             extra.clear();
                             if let Some(r) = w.handle(again, &mut extra) {
@@ -2018,11 +2152,10 @@ async fn submit(
                     .log_warn("RELEASE SAVEPOINT after a submit");
             }
             if commit {
-                session
-                    .driver
-                    .batch("COMMIT")
-                    .await
-                    .map_err(|e| (e, None))?;
+                if let Err(e) = session.driver.batch("COMMIT").await {
+                    session.after_failed_commit(false).await;
+                    return Err((e, None));
+                }
                 session.in_tx = false;
             }
             Ok(touched)
@@ -2055,6 +2188,10 @@ async fn submit(
         }
     }
 }
+
+/// Review H2: the worker's refusal of an export that would write.
+pub const EXPORT_WRITES: &str = "not exported: this statement writes, and an export would run it \
+     again. Export the rows already loaded instead";
 
 /// Review #36: the savepoint a submit inside the user's transaction sets.
 const SUBMIT_SAVEPOINT: &str = "dbreak_submit";
@@ -2099,6 +2236,12 @@ fn run_import(
         s.driver.batch("BEGIN").await?;
         for p in &job.prelude {
             s.driver.batch(p).await?;
+        }
+        // Review H6: MySQL committed before a CREATE TABLE in the prelude;
+        // without a new BEGIN every batch of rows would commit by itself.
+        let commits = |p: &String| crate::sql::tx_effect(p, !d.transactional_ddl()) == Some(false);
+        if job.prelude.iter().any(commits) {
+            s.driver.batch("BEGIN").await?;
         }
         progress(0, total);
         if job.copy {

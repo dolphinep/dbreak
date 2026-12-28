@@ -865,6 +865,9 @@ impl Driver for DuckDriver {
         Box::pin(async { Ok(None) })
     }
     fn batch<'a>(&'a mut self, sql: &'a str) -> DbFuture<'a, ()> {
+        if let Err(e) = refuse_write(self.read_only, sql) {
+            return Box::pin(async move { Err(e) });
+        }
         let sql = sql.to_owned();
         self.blocking(move |c| Ok(c.execute_batch(&sql)?))
     }
@@ -890,8 +893,19 @@ impl Driver for DuckDriver {
         _in_tx: bool,
         progress: &'a dyn Fn(usize),
     ) -> DbFuture<'a, (usize, bool)> {
+        // Review G-C4: the same gates as `run`.
+        if let Err(e) = refuse_write(self.read_only, &job.sql) {
+            return Box::pin(async move { Err(e) });
+        }
+        let check = self.read_only.then(|| {
+            let s = job.sql.trim().trim_end_matches(';').to_owned();
+            self.blocking(move |c| one_statement(c, &s))
+        });
         let conn = self.conn.clone();
         Box::pin(async move {
+            if let Some(check) = check {
+                check.await?;
+            }
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<usize>();
             let handle = tokio::task::spawn_blocking(move || {
                 let mut c = conn.lock().map_err(|_| err!("connection lock poisoned"))?;

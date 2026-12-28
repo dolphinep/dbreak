@@ -3,6 +3,14 @@
 
 use super::*;
 
+fn or_none(name: &str) -> &str {
+    if name.is_empty() {
+        "no data source"
+    } else {
+        name
+    }
+}
+
 impl DBreakApp {
     pub(super) fn new_request(&mut self, tab: usize) -> u64 {
         let id = self.next_id;
@@ -332,6 +340,43 @@ impl DBreakApp {
         self.reload_page(tab, 0);
     }
 
+    /// Review S3 / H2 / H3: the one gate for requests a result tab sends
+    /// again after its statement ran (reload, paging, count, export, column
+    /// statistics, value lists). `Some(why)` when the console is on another
+    /// data source by now, when `sql` writes (it would write a second time,
+    /// past the confirmation), or when the access mode refuses it.
+    pub(super) fn tab_refusal(&self, ci: usize, tab: usize, sql: &str) -> Option<String> {
+        if let Some(why) = self.tab_moved(ci, tab) {
+            return Some(why);
+        }
+        if !self.dialect_of(ci).is_read(sql) {
+            return Some(
+                "this statement writes, and this would run it again: run it from the editor".into(),
+            );
+        }
+        self.access_refusal(self.console_source(ci)?, &[sql])
+    }
+
+    /// Result `tab` came from another data source than the one its console
+    /// is on now.
+    pub(super) fn tab_moved(&self, ci: usize, tab: usize) -> Option<String> {
+        let t = self.consoles[ci].tabs.get(tab)?;
+        (t.source_id != self.consoles[ci].source).then(|| {
+            format!(
+                "this result is from {}, the console is on {} now: switch it back or run the \
+                 statement again",
+                or_none(&t.source_name),
+                or_none(&self.source_name(ci)),
+            )
+        })
+    }
+
+    /// Say why `what` was not done (Output + toast).
+    pub(super) fn refuse_tab(&mut self, what: &str, why: &str) {
+        self.log(format!("{what}: not run, {why}"), true);
+        self.notify(ToastKind::Error, format!("{what}: {why}"));
+    }
+
     /// Load `offset` of a tab; `None` means the last page.
     pub(super) fn load(&mut self, tab: usize, offset: Option<usize>) {
         let Some(t) = self.consoles[self.active].tabs.get(tab) else {
@@ -414,6 +459,14 @@ impl DBreakApp {
                 },
             ),
         };
+        if let Some(why) = self.tab_refusal(self.active, tab, &sql_text) {
+            let t = &mut self.consoles[self.active].tabs[tab];
+            t.running = false;
+            t.append_next = false;
+            self.refuse_tab("Load", &why);
+            return;
+        }
+        let t = &self.consoles[self.active].tabs[tab];
         let params = t.params.clone();
         let limit_added = (mode == RunMode::Table).then_some(page_size);
         let id = self.new_request(tab);
@@ -733,7 +786,16 @@ impl DBreakApp {
         self.want_values(o.value_target.take());
         if let Some((uid, sql)) = o.value_pick_sql.take() {
             // S5a (#52): never a side query inside the open transaction.
-            match self.side_query_blocked(self.active) {
+            let moved = self.consoles[self.active]
+                .tabs
+                .iter()
+                .position(|t| t.uid == uid)
+                .and_then(|tab| self.tab_refusal(self.active, tab, &sql));
+            match self
+                .side_query_blocked(self.active)
+                .map(str::to_owned)
+                .or(moved)
+            {
                 Some(why) => {
                     if let Some(vp) = self.consoles[self.active]
                         .tabs
@@ -741,7 +803,7 @@ impl DBreakApp {
                         .find(|t| t.uid == uid)
                         .and_then(|t| t.value_pick.as_mut())
                     {
-                        vp.error = Some(why.to_owned());
+                        vp.error = Some(why);
                     }
                 }
                 None => {

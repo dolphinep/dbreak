@@ -112,10 +112,17 @@ What the worker does next:
    If the old session had **session state** (see "Idle close" above), the
    new one does not: Output says in red, with a toast, "Reconnected —
    session state (SET / temp tables) was lost, run them again"
-   (`Response::Reconnected { state_lost: true }`).
+   (`Response::Reconnected { state_lost: true }`), and the waiting request
+   (a statement, submit, import, export or DDL batch) is **not sent**: after
+   a lost `SET search_path` the same `delete from t` could reach another
+   schema's table. It is answered with "not run: … set it again, then run
+   this again" (`STATE_LOST_NOT_RUN`); the next request runs normally.
+   A session whose read-only state cannot be restored is closed again
+   instead of being left writable.
 3. When the engine already knows before sending that its connection is gone
    (PostgreSQL: the server ended an idle session), the worker reconnects
-   first, so even a write goes through normally.
+   first, so even a write goes through normally (unless session state was
+   lost, see point 2).
 4. **Transaction open:** nothing is retried and nothing reconnects by
    itself. The error says "connection lost; the transaction was rolled back
    by the server" and the console shows Connect: the work of that
@@ -134,6 +141,19 @@ What the worker does next:
 If reconnecting fails (the server is down, the password changed), the
 console shows the connection error and is disconnected; Connect tries
 again.
+
+## Is a transaction open?
+
+The console's Commit / Rollback state comes from the engine where it can
+say: SQLite (autocommit flag) and MySQL / MariaDB (the status flag of its OK
+packets, read with a ping after every statement that could have changed
+it). For PostgreSQL and DuckDB, and when the engine does not answer, it is
+read from the statement (`sql::tx_effect`): MySQL only commits implicitly
+before the statements its manual lists (not before `DESCRIBE`, `USE`,
+`SELECT … INTO @v` or `CREATE TEMPORARY TABLE`), and `COMMIT AND CHAIN`
+leaves a new transaction open. When a COMMIT fails (a deferred constraint, a
+busy SQLite file) the worker asks the engine again: a transaction that is
+still open keeps its Commit button, otherwise it is rolled back.
 
 ## Settings
 

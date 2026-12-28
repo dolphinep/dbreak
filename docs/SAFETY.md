@@ -42,6 +42,19 @@ that builds or changes a statement:
 | Test connection stages (X9 (3)) | app | `select version()` (auth) and `select 1` on a read-only session | stage table in the source editor |
 | Server source: list databases (X12) | app | on the source's read-only introspection session: PostgreSQL `select … from pg_catalog.pg_database where datallowconn and not datistemplate`; MySQL `select database()` + `select schema_name from information_schema.schemata where schema_name not in (…system…)`. Test connection runs the same list to count; the editor's Browse… (X12 C) runs it on a throw-away read-only session of the form's values (`driver::list_server_databases`), headless `--mcp` on the server's own MCP session | database nodes in the explorer; the count in the `auth` stage; the Browse… list; `list_sources` |
 
+**Nothing is run twice behind your back.** Reload, paging, Last page, row
+count, column statistics and whole-result export send a tab's statement
+again, so they go through one gate (`DBreakApp::tab_refusal`): refused when
+the statement writes (`insert … returning`), when the console has been
+switched to another data source since the tab was filled, or when the access
+mode refuses it. The worker refuses an export of a statement that writes
+too, and a read-only MySQL / DuckDB session checks an export's text like any
+other statement.
+
+**Import, "truncate first".** `TRUNCATE` on PostgreSQL, `DELETE FROM` on
+MySQL and SQLite: MySQL commits a `TRUNCATE` at once, so a failed import
+could not bring the old rows back.
+
 ## 2. Row limit = stream cut
 
 Console statements run in `RunMode::Stream`: the driver reads the result as

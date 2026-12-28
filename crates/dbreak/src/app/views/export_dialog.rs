@@ -195,7 +195,7 @@ impl DBreakApp {
         // PostgreSQL aborts a transaction on any error: no EXPLAIN there.
         let in_tx = self.consoles[ci].in_tx && d.error_aborts_tx();
         let asked = match explain {
-            Some(sql) if !in_tx => {
+            Some(sql) if !in_tx && self.tab_refusal(ci, ti, &sql).is_none() => {
                 self.send_aux(ci, sql, navigate::Aux::ExportEstimate { uid });
                 None
             }

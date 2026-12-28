@@ -125,6 +125,10 @@ impl DBreakApp {
 
     /// ⌘-click / ⌘↓ / "Go to referenced row" on cell (r, c) of result `tab`.
     pub(super) fn follow_fk(&mut self, tab: usize, r: usize, c: usize) {
+        if let Some(why) = self.tab_moved(self.active, tab) {
+            self.refuse_tab("Go to referenced row", &why);
+            return;
+        }
         let Some(t) = self.consoles[self.active].tabs.get(tab) else {
             return;
         };
@@ -200,6 +204,10 @@ impl DBreakApp {
     /// Related rows (⌘⇧↓ / context menu) of data row `r` of result `tab`.
     pub(super) fn open_related(&mut self, tab: usize, r: usize, anchor: egui::Pos2) {
         let ci = self.active;
+        if let Some(why) = self.tab_moved(ci, tab) {
+            self.refuse_tab("Related rows", &why);
+            return;
+        }
         let Some(t) = self.consoles[ci].tabs.get(tab) else {
             return;
         };
@@ -506,17 +514,21 @@ impl DBreakApp {
         let plan = dn::stats_plan(d, from, &c.name, c.kind);
         let uid = t.uid;
         let agg = plan.agg.clone();
-        let blocked = self.side_query_blocked(ci);
+        let blocked = self
+            .side_query_blocked(ci)
+            .map(str::to_owned)
+            .or_else(|| self.tab_refusal(ci, tab, &base));
+        let run = blocked.is_none();
         self.consoles[ci].tabs[tab].col_stats = Some(StatsState {
             col: c.name,
-            running: blocked.is_none(),
+            running: run,
             plan,
             stats: ColStats::default(),
-            error: blocked.map(str::to_owned),
+            error: blocked,
             started: Instant::now(),
             ms: None,
         });
-        if blocked.is_none() {
+        if run {
             self.send_aux(ci, agg, Aux::StatsAgg { uid });
         }
     }

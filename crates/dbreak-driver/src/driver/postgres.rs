@@ -781,6 +781,7 @@ async fn run(
     use futures_util::StreamExt;
     // Column types come from a prepare (cheap); it fails for non-queries,
     // which is fine — we fall back to names only.
+    let mut refused: Option<tokio_postgres::Error> = None;
     let types: Vec<String> = match client.prepare(sql).await {
         Ok(stmt) => stmt
             .columns()
@@ -797,13 +798,28 @@ async fn run(
                 "refused: the server reads this as more than one statement; read-only sessions run one statement at a time"
             );
         }
-        Err(_) => Vec::new(),
+        Err(e) => {
+            refused = Some(e);
+            Vec::new()
+        }
+    };
+    // Review M3: inside a transaction the refused prepare has aborted it, so
+    // the run below only hears "current transaction is aborted" (25P02): the
+    // prepare's own error is the one that says why.
+    let mut real = |e: tokio_postgres::Error| -> DriverError {
+        use tokio_postgres::error::SqlState;
+        let aborted =
+            |e: &tokio_postgres::Error| e.code() == Some(&SqlState::IN_FAILED_SQL_TRANSACTION);
+        match refused.take() {
+            Some(first) if aborted(&e) && first.as_db_error().is_some() => first.into(),
+            _ => e.into(),
+        }
     };
 
     // X9: rows are read as they arrive (never the whole result in memory);
     // a Stream run of a read stops after the look-ahead row.
     let cut = mode == RunMode::Stream && PG.is_read(sql);
-    let mut stream = Box::pin(client.simple_query_raw(sql).await?);
+    let mut stream = Box::pin(client.simple_query_raw(sql).await.map_err(&mut real)?);
     let mut columns: Vec<Column> = Vec::new();
     let mut page = PageBuilder::new(offset, page_size, mode);
     let mut kept = Rows::new();
@@ -813,7 +829,7 @@ async fn run(
         |i: usize, name: &str| Column::new(name, types.get(i).cloned().unwrap_or_default(), &PG);
 
     while let Some(m) = stream.next().await {
-        match m? {
+        match m.map_err(&mut real)? {
             SimpleQueryMessage::RowDescription(desc) => {
                 if columns.is_empty() {
                     columns = desc

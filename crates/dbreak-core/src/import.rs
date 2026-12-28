@@ -620,10 +620,12 @@ pub fn create_table_sql(d: &dyn Dialect, table: &str, cols: &[Target]) -> String
     format!("create table {table} (\n{}\n)", body.join(",\n"))
 }
 
-/// `truncate table …` (SQLite: `delete from …`).
+/// `truncate table …`; `delete from …` on SQLite (has no TRUNCATE) and on
+/// MySQL, where TRUNCATE commits at once and a failed import could not
+/// bring the old rows back (review H6).
 pub fn truncate_sql(engine: Engine, table: &str) -> String {
     match engine {
-        Engine::Sqlite => format!("delete from {table}"),
+        Engine::Sqlite | Engine::Mysql => format!("delete from {table}"),
         _ => format!("truncate table {table}"),
     }
 }
@@ -916,7 +918,8 @@ mod tests {
         let sql = insert_sql(dialect(Engine::Mysql), &j.table, &j.columns, 1);
         assert!(sql.ends_with("values (?, ?, ?)"), "{sql}");
         assert_eq!(truncate_sql(Engine::Sqlite, "main.t"), "delete from main.t");
-        assert_eq!(truncate_sql(Engine::Mysql, "db.t"), "truncate table db.t");
+        assert_eq!(truncate_sql(Engine::Mysql, "db.t"), "delete from db.t");
+        assert_eq!(truncate_sql(Engine::Postgres, "s.t"), "truncate table s.t");
     }
 
     #[test]

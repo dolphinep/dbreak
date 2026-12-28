@@ -330,7 +330,7 @@ mod tests {
         use super::super::super::fakepg::{Reply, Seen, serve_seen};
         use super::super::super::{
             ConnectionInfo, DbHandle, Engine, LOST_COMMIT_UNKNOWN, LOST_IN_TX, LOST_NOT_RETRIED,
-            Request, Response, RunMode,
+            Request, Response, RunMode, STATE_LOST_NOT_RUN,
         };
         use crate::workspace::SslMode;
         use std::sync::Arc;
@@ -490,7 +490,39 @@ mod tests {
             assert_eq!(seen.sessions.load(Ordering::SeqCst), 1);
         }
 
-        /// X15 review R1: a `SET` is gone after a reconnect; the worker says so.
+        /// Review H4: the server ended a session that ran `SET search_path`;
+        /// the next write must not run on the new one, where the same name
+        /// is another schema's table. Running it again afterwards works.
+        #[test]
+        fn a_write_is_not_sent_when_the_session_state_was_lost() {
+            let (h, seen) = start(vec![
+                vec![Reply::Done("SET"), Reply::TerminateNow],
+                vec![Reply::Done("DELETE 1")],
+            ]);
+            run(&h, 1, "set search_path = staging");
+            until(&h, 1);
+            std::thread::sleep(Duration::from_millis(300));
+            run(&h, 2, "delete from t where id = 1");
+            let rs = until(&h, 2);
+            match rs.last() {
+                Some(Response::Error { message, .. }) => {
+                    assert!(message.contains(STATE_LOST_NOT_RUN), "{message}");
+                }
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(reconnects(&rs), 1, "{rs:?}");
+            let sent = || seen.queries.lock().expect("lock").clone();
+            assert_eq!(sent(), ["set search_path = staging"]);
+            run(&h, 3, "delete from t where id = 1");
+            assert!(matches!(
+                until(&h, 3).last(),
+                Some(Response::Affected { count: 1, .. })
+            ));
+            assert_eq!(sent().len(), 2);
+        }
+
+        /// X15 review R1: a `SET` is gone after a reconnect; the worker says
+        /// so, and (review H4) does not run the read either.
         #[test]
         fn a_reconnect_after_set_reports_the_lost_session_state() {
             let (h, seen) = start(vec![
@@ -512,7 +544,14 @@ mod tests {
                 })
                 .collect();
             assert_eq!(lost, [true], "{rs:?}");
-            assert!(matches!(rs.last(), Some(Response::Rows { .. })), "{rs:?}");
+            match rs.last() {
+                Some(Response::Error { message, .. }) => {
+                    assert!(message.contains(STATE_LOST_NOT_RUN), "{message}");
+                }
+                other => panic!("{other:?}"),
+            }
+            run(&h, 3, "select 7");
+            assert!(matches!(until(&h, 3).last(), Some(Response::Rows { .. })));
             assert_eq!(seen.sessions.load(Ordering::SeqCst), 2);
             // The new session has no state of its own yet: the next loss
             // reports nothing lost.

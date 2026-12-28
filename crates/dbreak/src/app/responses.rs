@@ -628,6 +628,66 @@ mod tests {
         );
     }
 
+    fn lite(id: &str, ctx: &egui::Context) -> SourceState {
+        let ds = DataSource {
+            id: id.into(),
+            name: id.into(),
+            kind: wsp::Kind::Sqlite,
+            path: ":memory:".into(),
+            access: Some(wsp::AccessMode::Full),
+            ..Default::default()
+        };
+        SourceState::new(ds, false, ctx)
+    }
+
+    /// Review H2 / H3: nothing a result tab offers may run its write again
+    /// or reach the data source the console was switched to.
+    #[test]
+    fn a_result_tab_never_writes_again_nor_reaches_another_source() {
+        let ctx = egui::Context::default();
+        let mut app = DBreakApp::new_with(&ctx, "test".into(), true, false);
+        app.sources.push(lite("dev", &ctx));
+        app.sources.push(lite("prod", &ctx));
+        app.bind_console(0, "dev");
+        let path = std::env::temp_dir().join("dbreak-never-written.csv");
+        let tab = |sql: &str| ResultTab {
+            uid: shell::new_uid(),
+            source_id: "dev".into(),
+            source_name: "dev".into(),
+            sql: sql.into(),
+            ..Default::default()
+        };
+        app.consoles[0]
+            .tabs
+            .push(tab("insert into t values (1) returning a"));
+        app.consoles[0].tabs.push(tab("select 1"));
+        let send_all = |app: &mut DBreakApp, tab: usize| {
+            let before = app.next_id;
+            app.reload_page(tab, 0);
+            app.load(tab, None);
+            app.count_rows(tab);
+            app.start_export_to(
+                tab,
+                export::Format::Csv,
+                export::Options::default(),
+                path.clone(),
+                None,
+            );
+            app.next_id - before
+        };
+        app.consoles[0].tabs[0].running = true;
+        assert_eq!(send_all(&mut app, 0), 0, "the insert is not sent again");
+        assert!(!app.consoles[0].tabs[0].running);
+        assert!(send_all(&mut app, 1) >= 4, "a read on its own source runs");
+        app.bind_console(0, "prod");
+        assert_eq!(send_all(&mut app, 1), 0, "nothing reaches prod");
+        assert!(
+            app.log
+                .iter()
+                .any(|l| l.is_error && l.text.contains("this result is from dev")),
+        );
+    }
+
     /// X15 review R1, through real eframe frames: a console that ran `SET`
     /// loses its connection; the worker reconnects and the app says in red
     /// and in a toast that the session state is gone.

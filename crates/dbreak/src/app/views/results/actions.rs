@@ -18,6 +18,10 @@ impl DBreakApp {
             return;
         };
         let sql = t.base_select(self.dialect());
+        if let Some(why) = self.tab_refusal(self.active, tab, &sql) {
+            self.refuse_tab("Export", &why);
+            return;
+        }
         let label = format.label();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let id = self.new_request(tab);
@@ -70,6 +74,12 @@ impl DBreakApp {
             }
             _ => format!("select count(*) from ({}) t", t.base_select(self.dialect())),
         };
+        // The statement itself: `count(*)` around a write reads like a read.
+        let base = t.base_select(self.dialect());
+        if let Some(why) = self.tab_refusal(self.active, tab, &base) {
+            self.refuse_tab("Row count", &why);
+            return;
+        }
         let id = self.next_id;
         self.next_id += 1;
         self.consoles[self.active].counts.insert(id, tab);

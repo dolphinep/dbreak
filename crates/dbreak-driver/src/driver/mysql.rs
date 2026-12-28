@@ -10,7 +10,7 @@ use dbreak_core::model::{ConstraintKind, RoutineKind};
 use std::collections::HashMap;
 use std::time::Instant;
 
-use mysql_async::consts::{ColumnFlags, ColumnType};
+use mysql_async::consts::{ColumnFlags, ColumnType, StatusFlags};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts, OptsBuilder, Params, Row, SslOpts, Value};
 
@@ -268,15 +268,29 @@ async fn connect(info: &ConnectionInfo) -> DbResult<(Conn, Option<Tunnel>, Opts)
             let o = options(info, &host, port, Some(lax));
             match open(o.clone()).await {
                 Ok(c) => (c, o),
-                Err(e) => {
-                    tracing::info!("TLS not available ({e}); connecting without");
+                // Only a server without TLS gets a plain connection: any
+                // other failure (a reset handshake, a wrong password) is
+                // reported, never answered by sending the login in the clear.
+                Err(e) if no_tls(&e) => {
+                    tracing::info!("the server has no TLS; connecting without");
                     let o = options(info, &host, port, None);
                     (open(o.clone()).await?, o)
                 }
+                Err(e) => return Err(e),
             }
         }
     };
     Ok((conn, tunnel, opts))
+}
+
+/// The server's greeting does not offer TLS.
+fn no_tls(e: &DriverError) -> bool {
+    matches!(
+        e,
+        DriverError::Mysql(mysql_async::Error::Driver(
+            mysql_async::DriverError::NoClientSslFlagFromServer
+        ))
+    )
 }
 
 impl MysqlDriver {
@@ -1025,7 +1039,23 @@ impl Driver for MysqlDriver {
         _in_tx: bool,
         progress: &'a dyn Fn(usize),
     ) -> DbFuture<'a, (usize, bool)> {
-        Box::pin(export(&mut self.conn, &self.opts, job, progress))
+        Box::pin(async move {
+            if self.read_only {
+                one_statement(&mut self.conn, job.sql.trim().trim_end_matches(';')).await?;
+            }
+            export(&mut self.conn, &self.opts, job, progress).await
+        })
+    }
+    /// Review H5: the server says it in the status flags of its OK packets;
+    /// a ping (the cheapest one) always brings a fresh answer.
+    fn in_transaction(&mut self) -> DbFuture<'_, Option<bool>> {
+        Box::pin(async move {
+            self.conn.ping().await?;
+            Ok(self.conn.last_ok_packet().map(|p| {
+                p.status_flags()
+                    .contains(StatusFlags::SERVER_STATUS_IN_TRANS)
+            }))
+        })
     }
     fn list_databases(&mut self) -> DbFuture<'_, Vec<DatabaseInfo>> {
         Box::pin(list_databases(&mut self.conn))
@@ -1109,6 +1139,18 @@ mod tests {
         assert!(!tunnelled.skip_domain_validation());
         assert!(!tunnelled.accept_invalid_certs());
         assert_eq!(tunnelled.tls_hostname_override(), Some("db.example.com"));
+    }
+
+    /// Review G-2: only a server without TLS falls back to a plain login.
+    #[test]
+    fn prefer_goes_plain_only_when_the_server_has_no_tls() {
+        assert!(no_tls(&DriverError::Mysql(
+            mysql_async::DriverError::NoClientSslFlagFromServer.into()
+        )));
+        assert!(!no_tls(&DriverError::Mysql(
+            mysql_async::DriverError::ConnectionClosed.into()
+        )));
+        assert!(!no_tls(&err!("anything else")));
     }
 
     #[test]

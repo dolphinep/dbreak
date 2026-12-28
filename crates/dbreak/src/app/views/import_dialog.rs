@@ -543,14 +543,19 @@ impl DBreakApp {
                     return;
                 }
                 dlg.run = None;
-                if let Some(e) = error {
-                    dlg.error = Some(format!("Import failed, nothing was written: {e}"));
-                    self.log(format!("import failed (rolled back): {e}"), true);
+                let (new_table, source) = (dlg.new_table, dlg.source.clone());
+                // Review H6: MySQL commits a CREATE TABLE at once.
+                let table_stays = new_table
+                    && self.src_index(&source).is_some_and(|si| {
+                        !db::dialect(self.sources[si].ds.kind).transactional_ddl()
+                    });
+                let outcome = undone_import(error.as_deref(), cancelled, table_stays);
+                let Some(dlg) = self.dialogs.import_dlg.as_mut() else {
                     return;
-                }
-                if cancelled {
-                    dlg.error = Some("Import cancelled: rolled back.".into());
-                    self.log("import cancelled (rolled back)", false);
+                };
+                if let Some(msg) = outcome {
+                    dlg.error = Some(msg.clone());
+                    self.log(msg, error.is_some());
                     return;
                 }
                 let (schema, name) = if dlg.new_table {
@@ -558,7 +563,6 @@ impl DBreakApp {
                 } else {
                     dlg.existing.clone().unwrap_or_default()
                 };
-                let source = dlg.source.clone();
                 self.dialogs.import_dlg = None;
                 let msg = format!("Imported {} rows into {schema}.{name}", with_commas(rows));
                 self.log(format!("{msg} ({method}, {elapsed_ms} ms)"), false);
@@ -1054,9 +1058,45 @@ fn preview_grid(ui: &mut egui::Ui, dlg: &ImportDialog, p: &Palette) {
         });
 }
 
+/// What an import that did not finish left behind, in words; `None` when it
+/// finished. A connection lost under it leaves the outcome open (the
+/// driver's note in `error` says so), so nothing is promised then.
+fn undone_import(error: Option<&str>, cancelled: bool, table_stays: bool) -> Option<String> {
+    let table = if table_stays {
+        " The new, empty table stays: this engine cannot undo CREATE TABLE."
+    } else {
+        ""
+    };
+    match error {
+        Some(e)
+            if e.contains(dbreak_driver::LOST_NOT_RETRIED)
+                || e.contains(dbreak_driver::LOST_COMMIT_UNKNOWN) =>
+        {
+            Some(format!("Import failed: {e}"))
+        }
+        Some(e) => Some(format!("Import failed, no rows were written: {e}{table}")),
+        None if cancelled => Some(format!("Import cancelled: rolled back.{table}")),
+        None => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unfinished_import_says_what_is_left() {
+        assert_eq!(undone_import(None, false, true), None);
+        let m = undone_import(Some("bad row"), false, true).unwrap();
+        assert!(
+            m.contains("no rows were written") && m.contains("table stays"),
+            "{m}"
+        );
+        let lost = format!("x\n{}", dbreak_driver::LOST_NOT_RETRIED);
+        let m = undone_import(Some(&lost), false, false).unwrap();
+        assert!(!m.contains("no rows were written"), "{m}");
+        assert!(!undone_import(None, true, false).unwrap().contains("table"));
+    }
 
     fn job(prelude: Vec<String>) -> imp::Job {
         imp::Job {

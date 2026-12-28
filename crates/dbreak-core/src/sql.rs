@@ -894,23 +894,52 @@ pub fn class_words(w: &[String]) -> Class {
 /// X9: how a statement typed in a console moves the session's transaction:
 /// `Some(true)` opens one (`BEGIN`, `START TRANSACTION`), `Some(false)` ends
 /// it (`COMMIT`, `END`, `ROLLBACK` but not `ROLLBACK TO`, `ABORT`,
-/// `PREPARE TRANSACTION`; with `ddl_commits`, MySQL's implicit commit
-/// before DDL), `None` leaves it as it was.
-pub fn tx_effect(text: &str, ddl_commits: bool) -> Option<bool> {
+/// `PREPARE TRANSACTION`; with `mysql`, the statements MySQL commits
+/// before), `None` leaves it as it was. `COMMIT AND CHAIN` opens the next
+/// transaction at once.
+pub fn tx_effect(text: &str, mysql: bool) -> Option<bool> {
     let w = words(text);
     let first = w.first()?.as_str();
     let second = w.get(1).map(String::as_str).unwrap_or("");
     match first {
         "begin" => Some(true),
         "start" if second == "transaction" => Some(true),
-        "commit" | "end" | "abort" => Some(false),
-        "rollback" if !w.iter().any(|x| x == "to") => Some(false),
+        // `COMMIT PREPARED 'x'` is about another transaction.
+        "commit" | "rollback" if second == "prepared" => None,
+        "rollback" if w.iter().any(|x| x == "to") => None,
+        "commit" | "end" | "abort" | "rollback" => {
+            Some(w.windows(2).any(|p| p[0] == "and" && p[1] == "chain"))
+        }
         "prepare" if second == "transaction" => Some(false),
         // X15 review R1: MySQL `set autocommit = 0` opens a transaction
         // (every later statement runs in one until COMMIT); `= 1` commits.
+        "set" if mysql && second == "password" => Some(false),
         "set" => autocommit_words(&w).map(|on| !on),
-        _ if ddl_commits && class_words(&w).effect == Effect::Ddl => Some(false),
+        _ if mysql && mysql_commits(&w) => Some(false),
         _ => None,
+    }
+}
+
+/// Review H5: does MySQL commit the open transaction before this statement
+/// (its manual, "Statements That Cause an Implicit Commit")? Only what is
+/// known to commit: calling an open transaction ended would hide the
+/// Commit button and lose the work at disconnect, the other way round costs
+/// one idle Commit.
+fn mysql_commits(w: &[String]) -> bool {
+    let second = w.get(1).map(String::as_str).unwrap_or("");
+    match w.first().map(String::as_str).unwrap_or("") {
+        "create" => {
+            !(w.iter().take(4).any(|x| x == "temporary") && w.iter().take(5).any(|x| x == "table"))
+        }
+        "drop" => second != "temporary",
+        "alter" | "rename" | "truncate" | "grant" | "revoke" | "analyze" | "optimize"
+        | "repair" | "check" | "cache" | "flush" | "install" | "uninstall" => true,
+        "reset" => second != "persist",
+        "lock" => matches!(second, "tables" | "table"),
+        "load" => second == "index",
+        "start" | "stop" => matches!(second, "replica" | "slave" | "group_replication"),
+        "change" => matches!(second, "master" | "replication"),
+        _ => false,
     }
 }
 
@@ -956,6 +985,12 @@ fn session_state_of(text: &str) -> bool {
         "use" | "listen" | "attach" => true,
         "prepare" => second != "transaction",
         "declare" => w.windows(2).any(|p| p[0] == "with" && p[1] == "hold"),
+        // PostgreSQL `SELECT … INTO TEMP t`, `set_config('search_path', …)`.
+        "select" | "with" => {
+            w.iter().any(|x| x == "set_config")
+                || w.windows(2)
+                    .any(|p| p[0] == "into" && matches!(p[1].as_str(), "temp" | "temporary"))
+        }
         "pragma" => pragma_sets(text),
         // The words between CREATE and the object kind.
         "create" => w[1..]
@@ -1646,6 +1681,11 @@ mod tests {
             ("rollback to savepoint a", None),
             ("savepoint a", None),
             ("prepare transaction 'x'", Some(false)),
+            ("commit and chain", Some(true)),
+            ("rollback work and chain", Some(true)),
+            ("commit and no chain", Some(false)),
+            ("commit prepared 'x'", None),
+            ("rollback prepared 'x'", None),
             ("select 1", None),
             ("-- begin\nselect 1", None),
             ("create table t (a int)", None),
@@ -1655,6 +1695,36 @@ mod tests {
         // MySQL commits before DDL.
         assert_eq!(tx_effect("create table t (a int)", true), Some(false));
         assert_eq!(tx_effect("insert into t values (1)", true), None);
+        // Review H5: only what MySQL really commits before.
+        for sql in [
+            "describe t",
+            "desc t",
+            "use shop",
+            "help 'select'",
+            "select 1 into @v",
+            "call p()",
+            "do sleep(0)",
+            "create temporary table t (a int)",
+            "drop temporary table t",
+            "handler t open",
+            "kill query 7",
+            "xa recover",
+        ] {
+            assert_eq!(tx_effect(sql, true), None, "{sql}");
+        }
+        for sql in [
+            "truncate table t",
+            "alter table t add b int",
+            "rename table a to b",
+            "analyze table t",
+            "lock tables t write",
+            "create or replace view v as select 1",
+            "drop table t",
+            "grant select on t to u",
+            "set password = 'x'",
+        ] {
+            assert_eq!(tx_effect(sql, true), Some(false), "{sql}");
+        }
         // X15 review R1: MySQL autocommit off opens a transaction.
         for (sql, want) in [
             ("set autocommit = 0", Some(true)),
