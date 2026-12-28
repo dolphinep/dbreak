@@ -5,7 +5,7 @@
 //! Nothing here touches a database.
 
 use super::ddl_gen::{self, Statement};
-use super::design::{DColumn, DIndex, Design, FkAction, PType, diff};
+use super::design::{self, DColumn, DIndex, Design, FkAction, PType, diff};
 use crate::dialect::Dialect;
 use crate::erd::ErdResult;
 use crate::model::{Engine, TableInfo};
@@ -166,7 +166,7 @@ impl Structure {
             columns: ids,
             unique,
             method,
-            constraint: false,
+            ..Default::default()
         });
         Ok(())
     }
@@ -311,9 +311,18 @@ impl Structure {
             });
         }
         for expr in &self.add_checks {
+            // `check (qty > 0)`, `(qty > 0)` and `qty > 0` are the same; a
+            // column called `checked_at` or `check_in` is no keyword.
             let e = expr.trim();
-            let e = e.strip_prefix("check").unwrap_or(e).trim();
-            let e = if e.starts_with('(') && e.ends_with(')') {
+            let e = match e.get(..5) {
+                Some(w)
+                    if w.eq_ignore_ascii_case("check") && e[5..].trim_start().starts_with('(') =>
+                {
+                    e[5..].trim()
+                }
+                _ => e,
+            };
+            let e = if design::wrapped(e) {
                 e.to_owned()
             } else {
                 format!("({e})")

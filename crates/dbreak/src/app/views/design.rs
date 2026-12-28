@@ -1366,7 +1366,7 @@ impl DBreakApp {
         );
         if let Some(ds) = self.erd.views[vi].design.as_mut() {
             ds.applying = Some(id);
-            ds.applied_doc = Some(ds.doc.clone());
+            ds.applied_doc = Some(ds.doc.sent_to(&ds.current));
             ds.error = None;
         }
         self.consoles[ci].db.send(Request::ApplyDdl {
@@ -3147,9 +3147,7 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
                     id,
                     name,
                     columns: vec![cid],
-                    unique: false,
-                    method: None,
-                    constraint: false,
+                    ..Default::default()
                 });
             }
         }
@@ -3164,7 +3162,10 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
                     ui.label(RichText::new(icon::LIST_MAGNIFYING_GLASS).color(p.text_dim));
                     let r = ui.add(egui::TextEdit::singleline(&mut ix.name).desired_width(170.0));
                     field(r, &mut key);
-                    ui.checkbox(&mut ix.unique, "unique");
+                    ui.add_enabled(
+                        ix.tail.is_none(),
+                        egui::Checkbox::new(&mut ix.unique, "unique"),
+                    );
                     if ui
                         .add(egui::Button::new(icon::TRASH).small())
                         .on_hover_text("drop this index")
@@ -3175,6 +3176,18 @@ fn table_editor(ui: &mut egui::Ui, ds: &mut DesignState, i: usize) -> Option<egu
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(20.0);
+                    // A partial / expression index is kept as the database
+                    // wrote it: its columns alone would make another index.
+                    if let Some(tail) = &ix.tail {
+                        ui.label(
+                            RichText::new(tail)
+                                .monospace()
+                                .size(FS_SMALL)
+                                .color(p.text_dim),
+                        )
+                        .on_hover_text("kept as it is; drop it and add another to change it");
+                        return;
+                    }
                     for (cid, n) in &cols {
                         let mut on = ix.columns.contains(cid);
                         if ui

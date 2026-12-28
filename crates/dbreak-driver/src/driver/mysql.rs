@@ -144,6 +144,23 @@ fn cell_s(row: &Row, i: usize) -> String {
     cell(row, i).unwrap_or_default()
 }
 
+/// An expression as `information_schema` prints it, as SQL again: MySQL
+/// escapes its quotes (`_utf8mb4\\'x\\'`).
+fn plain_expr(e: &str) -> String {
+    if !e.contains("\\'") {
+        return e.to_owned();
+    }
+    let mut out = String::with_capacity(e.len());
+    let mut chars = e.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.extend(chars.next()),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 // ------------------------------------------------------------------ driver
 
 pub struct MysqlDriver {
@@ -628,11 +645,16 @@ async fn load_schema(conn: &mut Conn) -> DbResult<Vec<TableInfo>> {
 
     let rows: Vec<Row> = conn
         .query(format!(
-            "select table_schema, table_name, column_name, column_type, is_nullable, \
-             column_key, column_default, extra, column_comment \
-             from information_schema.columns where {} \
-             order by table_schema, table_name, ordinal_position",
-            filter("table_schema")
+            "select c.table_schema, c.table_name, c.column_name, c.column_type, c.is_nullable, \
+             c.column_key, c.column_default, c.extra, c.column_comment, \
+             c.generation_expression, \
+             if(c.collation_name = t.table_collation, null, c.collation_name) \
+             from information_schema.columns c \
+             join information_schema.tables t \
+               on t.table_schema = c.table_schema and t.table_name = c.table_name \
+             where {} \
+             order by c.table_schema, c.table_name, c.ordinal_position",
+            filter("c.table_schema")
         ))
         .await?;
     for r in &rows {
@@ -640,27 +662,54 @@ async fn load_schema(conn: &mut Conn) -> DbResult<Vec<TableInfo>> {
             continue;
         };
         let extra = cell_s(r, 7).to_ascii_lowercase();
-        let default = cell(r, 6);
+        let by_expression = extra.contains("default_generated");
+        let generated = !by_expression && extra.contains("generated")
+            || extra.contains("virtual")
+            || extra.contains("persistent");
+        let default = if generated {
+            cell(r, 9).filter(|e| !e.is_empty()).map(|e| plain_expr(&e))
+        } else {
+            cell(r, 6).map(|v| {
+                // `uuid()` as a default needs its parentheses; without them
+                // it reads as the text 'uuid()'.
+                let now = v.to_ascii_lowercase().starts_with("current_timestamp");
+                if by_expression && !now && !v.starts_with('(') {
+                    format!("({})", plain_expr(&v))
+                } else {
+                    v
+                }
+            })
+        };
+        let mut attrs = Vec::new();
+        if let Some(c) = cell(r, 10).filter(|c| !c.is_empty()) {
+            attrs.push(format!("collate {c}"));
+        }
+        if let Some(i) = extra.find("on update ") {
+            let word = |s: &str| s.split_whitespace().next().unwrap_or_default().to_owned();
+            attrs.push(format!("on update {}", word(&extra[i + 10..])));
+        }
+        if extra.contains("invisible") {
+            attrs.push("invisible".to_owned());
+        }
         tables[ti].columns.push(ColumnInfo {
             name: cell_s(r, 2),
             data_type: cell_s(r, 3),
             nullable: cell_s(r, 4) == "YES",
             is_pk: cell_s(r, 5) == "PRI",
-            has_default: default.is_some()
-                || extra.contains("auto_increment")
-                || extra.contains("generated"),
+            has_default: default.is_some() || extra.contains("auto_increment") || generated,
             default,
             identity: if extra.contains("auto_increment") {
                 "d".into()
             } else {
                 String::new()
             },
-            generated: if extra.contains("generated") && !extra.contains("default_generated") {
-                "s".into()
-            } else {
-                String::new()
+            generated: match generated {
+                false => String::new(),
+                true if extra.contains("virtual") => "v".into(),
+                true => "s".into(),
             },
             comment: cell(r, 8).filter(|c| !c.is_empty()),
+            attrs,
         });
     }
 
@@ -794,18 +843,43 @@ async fn load_schema(conn: &mut Conn) -> DbResult<Vec<TableInfo>> {
 
     let rows: Vec<Row> = conn
         .query(format!(
-            "select table_schema, table_name, index_name, non_unique, column_name, index_type \
-             from information_schema.statistics where {} \
-             order by table_schema, table_name, index_name, seq_in_index",
-            filter("table_schema")
+            // `*`: the `expression` of a functional key part is a column of
+            // MySQL 8.0.13+ only (MariaDB and older servers have no such parts).
+            "select s.table_schema, s.table_name, s.index_name, s.non_unique, s.column_name, \
+             s.index_type, s.sub_part, s.collation, s.* \
+             from information_schema.statistics s where {} \
+             order by s.table_schema, s.table_name, s.index_name, s.seq_in_index",
+            filter("s.table_schema")
         ))
         .await?;
+    let expression_at = rows.first().and_then(|r| {
+        r.columns_ref()
+            .iter()
+            .position(|c| c.name_str().eq_ignore_ascii_case("expression"))
+    });
+    // Key parts as SQL, per (table, index): `a(10)`, `(lower(b)) desc`.
+    let mut key_parts: HashMap<(usize, String), Vec<String>> = HashMap::new();
     for r in &rows {
         let Some(&ti) = at.get(&(cell_s(r, 0), cell_s(r, 1))) else {
             continue;
         };
         let name = cell_s(r, 2);
         let column = cell(r, 4);
+        let mut part = match &column {
+            Some(c) => q(c),
+            None => {
+                let e = expression_at.and_then(|i| cell(r, i)).unwrap_or_default();
+                format!("({})", plain_expr(&e))
+            }
+        };
+        let kind = cell_s(r, 5).to_ascii_lowercase();
+        if let Some(n) = cell(r, 6).filter(|_| kind != "spatial") {
+            part.push_str(&format!("({n})"));
+        }
+        if cell_s(r, 7) == "D" {
+            part.push_str(" desc");
+        }
+        key_parts.entry((ti, name.clone())).or_default().push(part);
         let t = &mut tables[ti];
         let pos = match t.indexes.iter().position(|i| i.name == name) {
             Some(p) => p,
@@ -825,16 +899,30 @@ async fn load_schema(conn: &mut Conn) -> DbResult<Vec<TableInfo>> {
             t.indexes[pos].columns.push(c);
         }
     }
-    for t in &mut tables {
+    for (ti, t) in tables.iter_mut().enumerate() {
         let table = q(&t.name);
         for i in &mut t.indexes {
-            let using = std::mem::take(&mut i.definition);
+            let kind = std::mem::take(&mut i.definition).to_ascii_lowercase();
+            let parts = key_parts
+                .remove(&(ti, i.name.clone()))
+                .unwrap_or_default()
+                .join(", ");
+            // Full-text and spatial are kinds of index, not methods.
+            let special = kind == "fulltext" || kind == "spatial";
             i.definition = format!(
-                "create {}index {} on {table} ({}) using {}",
+                "create {}{}index {} on {table} ({parts}){}",
                 if i.unique { "unique " } else { "" },
+                if special {
+                    format!("{kind} ")
+                } else {
+                    String::new()
+                },
                 q(&i.name),
-                list(&i.columns),
-                using.to_ascii_lowercase()
+                if special {
+                    String::new()
+                } else {
+                    format!(" using {kind}")
+                },
             );
         }
     }

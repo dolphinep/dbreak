@@ -26,7 +26,9 @@ pub struct NewMigration {
 /// Up and down scripts of `doc` against `head` for `engine`.
 pub fn up_down(head: &Design, doc: &Design, engine: Engine) -> (Vec<Statement>, Vec<Statement>) {
     let d = crate::dialect::dialect(engine);
-    let up = ddl_gen::ddl_for(&design::diff(head, doc), d);
+    let mut want = doc.clone();
+    want.own_all(head);
+    let up = ddl_gen::ddl_for(&design::diff(head, &want), d);
     let down = ddl_gen::ddl_for(&design::diff(&applied(doc), &reverse_target(head, doc)), d);
     (up, down)
 }
@@ -52,7 +54,7 @@ fn reverse_target(head: &Design, doc: &Design) -> Design {
                 .map(|y| y.name.clone());
         }
     }
-    t.tracked = doc.tables.iter().map(DTable::qualified).collect();
+    t.own_all(doc);
     t
 }
 
@@ -316,6 +318,7 @@ mod tests {
         assert_eq!(t2.steps.len(), 7);
         let last = t2.steps.last().expect("step 7");
         assert_eq!(last.report.errors(), 0, "{:?}", last.report.warnings);
+        doc.own_all(t2.head());
         let left = design::diff(t2.head(), &doc);
         assert!(left.is_empty(), "{left:?}");
         // And the generated down reverts it.

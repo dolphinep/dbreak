@@ -198,8 +198,11 @@ pub fn compare(
     t.engine = engine;
     let mut s = src_d.clone();
     normalize(&mut s);
+    let mut not_ported = Vec::new();
     if cross {
-        port(&mut s, engine);
+        not_ported = port(&mut s, engine);
+    } else {
+        rehome(&mut s, &t);
     }
     // The source moves into the target's schema; tables and columns match by name.
     s.schema = t.schema.clone();
@@ -210,7 +213,7 @@ pub fn compare(
             c.origin = None;
         }
     }
-    s.tracked = t.tables.iter().map(DTable::qualified).collect();
+    s.own_all(&t);
     if opt.ignore_comments {
         for d in [&mut s, &mut t] {
             for tb in &mut d.tables {
@@ -233,8 +236,21 @@ pub fn compare(
 
     // ---- the script
     let mut changes = design::diff(&t, &s);
-    if !opt.ignore_index_names {
-        rename_indexes(&s, &t, &mut changes);
+    replace_indexes(&s, &t, &mut changes, !opt.ignore_index_names);
+    let mut kept_unique = 0;
+    if !opt.include_drops {
+        // Losing a UNIQUE is a drop too, though it is part of a column edit.
+        changes.retain_mut(|c| {
+            let Change::AlterColumn { old, new, .. } = c else {
+                return true;
+            };
+            if !old.unique || new.unique {
+                return true;
+            }
+            kept_unique += 1;
+            new.unique = true;
+            design::column_changed(engine, old, new)
+        });
     }
     let all = changes.len();
     if !opt.include_drops {
@@ -245,10 +261,11 @@ pub fn compare(
             keep[i - 1]
         });
     }
-    let drops_left_out = all - changes.len();
+    let drops_left_out = all - changes.len() + kept_unique;
     let dialect = crate::dialect::dialect(engine);
     let mut stmts = ddl_gen::ddl_for(&changes, dialect);
     stmts.extend(notes(&s, &t, opt));
+    stmts.extend(not_ported.into_iter().map(note));
 
     let mut cmp = Comparison {
         left: left.clone(),
@@ -310,11 +327,117 @@ fn portable(raw: &str) -> PType {
     PType::parse(raw)
 }
 
+/// The source's own schema name in types, casts and expressions becomes the
+/// target's: comparing `dev` with `prod` must not tie `prod.orders.status`
+/// to the enum `dev.order_status`. PostgreSQL prints the name of a type in
+/// `public` bare, so a type only the source spells with its schema is read
+/// the way the target prints it.
+fn rehome(s: &mut Design, t: &Design) {
+    if s.schema == t.schema || s.schema.is_empty() || t.schema.is_empty() {
+        return;
+    }
+    let from = [
+        format!("{}.", s.schema),
+        format!("\"{}\".", s.schema.replace('"', "\"\"")),
+    ];
+    let to = if t.schema == "public" {
+        String::new()
+    } else {
+        format!(
+            "{}.",
+            crate::dialect::dialect(t.engine).quote_name(&t.schema)
+        )
+    };
+    let fix = |x: &mut String| *x = replace_prefix(x, &from, &to);
+    for st in &mut s.tables {
+        let tt = t.tables.iter().find(|x| x.name == st.name);
+        for c in &mut st.columns {
+            fix(&mut c.raw);
+            // `mood` of `public` against the target's own `prod.mood`.
+            if s.schema == "public"
+                && let Some(tc) = tt.and_then(|t| t.columns.iter().find(|x| x.name == c.name))
+                && PType::parse(&c.raw) == PType::Custom
+                && tc.raw == format!("{to}{}", c.raw)
+            {
+                c.raw = tc.raw.clone();
+            }
+            c.default.iter_mut().for_each(fix);
+            c.generated.iter_mut().for_each(fix);
+        }
+        st.checks.iter_mut().for_each(|k| fix(&mut k.expr));
+        st.indexes
+            .iter_mut()
+            .filter_map(|i| i.tail.as_mut())
+            .for_each(fix);
+    }
+}
+
+/// `text` with every `from` at the start of a name (outside `'…'`) as `to`.
+fn replace_prefix(text: &str, from: &[String], to: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut quoted = false;
+    let mut before = ' ';
+    let mut rest = text;
+    while let Some(ch) = rest.chars().next() {
+        let name_goes_on = before.is_alphanumeric() || matches!(before, '_' | '$' | '.' | '"');
+        if !quoted
+            && !name_goes_on
+            && let Some(f) = from.iter().find(|f| rest.starts_with(f.as_str()))
+        {
+            out.push_str(to);
+            rest = &rest[f.len()..];
+            before = ' ';
+            continue;
+        }
+        if ch == '\'' {
+            quoted = !quoted;
+        }
+        out.push(ch);
+        before = ch;
+        rest = &rest[ch.len_utf8()..];
+    }
+    out
+}
+
 /// Rewrite a design of another engine for `to`: portable types (types the
 /// portable set does not know stay as written), defaults without casts.
-fn port(d: &mut Design, to: Engine) {
+/// Expressions (CHECKs, generated columns, partial / expression indexes)
+/// are the source engine's own language: left out, with a line for each.
+fn port(d: &mut Design, to: Engine) -> Vec<String> {
+    let mut lost = Vec::new();
+    let methods = super::pickers::index_methods(to);
     for t in &mut d.tables {
+        for k in t.checks.drain(..) {
+            lost.push(format!("{}: CHECK ({}) is not ported", t.name, k.expr));
+        }
+        let tname = t.name.clone();
+        t.indexes.retain(|i| {
+            let known = i
+                .method
+                .as_ref()
+                .is_none_or(|m| methods.iter().any(|x| x.eq_ignore_ascii_case(m)));
+            if i.tail.is_none() && known {
+                return true;
+            }
+            lost.push(format!(
+                "{tname}: index {} ({}) is not ported",
+                i.name,
+                i.tail
+                    .as_ref()
+                    .or(i.method.as_ref())
+                    .cloned()
+                    .unwrap_or_default()
+            ));
+            false
+        });
         for c in &mut t.columns {
+            c.attrs.clear();
+            if let Some(g) = c.generated.take() {
+                lost.push(format!(
+                    "{tname}.{}: generated always as {g} is not ported (a plain column)",
+                    c.name
+                ));
+            }
             if !c.raw.trim().is_empty() {
                 let p = portable(&c.raw);
                 if p != PType::Custom {
@@ -328,6 +451,7 @@ fn port(d: &mut Design, to: Engine) {
         }
     }
     d.engine = to;
+    lost
 }
 
 /// A default without `::casts` and outer parentheses (case kept), with the
@@ -579,15 +703,33 @@ fn table_items(cx: &Pair<'_>, a: &DTable, b: &DTable) -> Vec<ItemDiff> {
             .indexes
             .iter()
             .find(|j| !used.contains(&j.id) && j.unique == i.unique && idx_cols(b, j) == cols);
+        // The one that is the same index, before one on the same columns.
+        let m = b
+            .indexes
+            .iter()
+            .find(|j| {
+                !used.contains(&j.id)
+                    && j.unique == i.unique
+                    && idx_cols(b, j) == cols
+                    && !index_differs(i, j)
+            })
+            .or(m);
         match m {
             Some(j) => {
                 used.insert(j.id);
+                let mut what = Vec::new();
                 if !opt.ignore_index_names && j.name != i.name {
+                    what.push(format!("name {} vs {}", i.name, j.name));
+                }
+                if index_differs(i, j) {
+                    what.push("definition".to_owned());
+                }
+                if !what.is_empty() {
                     items.push(item(
                         ItemKind::Index,
                         &i.name,
                         Presence::Changed,
-                        vec![format!("name {} vs {}", i.name, j.name)],
+                        what,
                         Some(index_text(a, i)),
                         Some(index_text(b, j)),
                     ));
@@ -830,9 +972,28 @@ fn column_text(e: Engine, c: &DColumn) -> String {
     s
 }
 
+/// Same columns, but another method or another text behind them.
+fn index_differs(a: &design::DIndex, b: &design::DIndex) -> bool {
+    let method = |i: &design::DIndex| i.method.as_ref().map(|m| m.to_ascii_lowercase());
+    let tail = |i: &design::DIndex| i.tail.as_ref().map(|t| design::norm_default(t));
+    method(a) != method(b) || tail(a) != tail(b)
+}
+
 fn index_text(t: &DTable, i: &design::DIndex) -> String {
+    if let Some(tail) = &i.tail {
+        return format!(
+            "{}index {} {tail}",
+            if i.unique { "unique " } else { "" },
+            i.name
+        );
+    }
+    let using = i
+        .method
+        .as_ref()
+        .map(|m| format!(" using {m}"))
+        .unwrap_or_default();
     format!(
-        "{}index {} ({})",
+        "{}index {} ({}){using}",
         if i.unique { "unique " } else { "" },
         i.name,
         t_names(t, &i.columns).join(", ")
@@ -882,9 +1043,25 @@ fn table_text(d: &Design, t: &DTable) -> String {
 
 // ----------------------------------------------------------------- script
 
-/// With index names counting: an index whose meaning matches but whose
-/// name differs is dropped and re-created under the source's name.
-fn rename_indexes(s: &Design, t: &Design, changes: &mut Vec<Change>) {
+/// An index the diff takes for the same one (same columns) but whose
+/// definition differs, or, with index names counting, its name: dropped and
+/// made again as the source has it.
+fn replace_indexes(s: &Design, t: &Design, changes: &mut Vec<Change>, names: bool) {
+    // What the diff already drops / adds is not done twice.
+    let dropped: BTreeSet<(String, String)> = changes
+        .iter()
+        .filter_map(|c| match c {
+            Change::DropIndex { table, name, .. } => Some((table.name.clone(), name.clone())),
+            _ => None,
+        })
+        .collect();
+    let added: BTreeSet<(String, String)> = changes
+        .iter()
+        .filter_map(|c| match c {
+            Change::AddIndex { table, index } => Some((table.name.clone(), index.name.clone())),
+            _ => None,
+        })
+        .collect();
     let mut drops = Vec::new();
     let mut adds = Vec::new();
     for st in &s.tables {
@@ -893,14 +1070,27 @@ fn rename_indexes(s: &Design, t: &Design, changes: &mut Vec<Change>) {
         };
         let mut used: BTreeSet<u32> = BTreeSet::new();
         for i in &st.indexes {
+            if added.contains(&(st.name.clone(), i.name.clone())) {
+                continue;
+            }
             let cols = t_names(st, &i.columns);
-            let Some(j) = tt.indexes.iter().find(|j| {
-                !used.contains(&j.id) && j.unique == i.unique && t_names(tt, &j.columns) == cols
-            }) else {
+            let same = |j: &&design::DIndex| {
+                !used.contains(&j.id)
+                    && !dropped.contains(&(tt.name.clone(), j.name.clone()))
+                    && j.unique == i.unique
+                    && t_names(tt, &j.columns) == cols
+            };
+            let Some(j) = tt
+                .indexes
+                .iter()
+                .filter(same)
+                .find(|j| !index_differs(i, j))
+                .or_else(|| tt.indexes.iter().find(same))
+            else {
                 continue;
             };
             used.insert(j.id);
-            if j.name == i.name {
+            if !index_differs(i, j) && (j.name == i.name || !names) {
                 continue;
             }
             let table = TableRef {
@@ -914,12 +1104,7 @@ fn rename_indexes(s: &Design, t: &Design, changes: &mut Vec<Change>) {
             });
             adds.push(Change::AddIndex {
                 table,
-                index: IndexDef {
-                    name: i.name.clone(),
-                    columns: cols,
-                    unique: i.unique,
-                    method: None,
-                },
+                index: IndexDef::of(st, i),
             });
         }
     }
@@ -987,9 +1172,18 @@ fn notes(s: &Design, t: &Design, opt: &Options) -> Vec<Statement> {
             continue;
         };
         for sc in &st.columns {
-            if let Some(tc) = tt.columns.iter().find(|x| x.name == sc.name)
-                && sc.is_auto() != tc.is_auto()
+            let Some(tc) = tt.columns.iter().find(|x| x.name == sc.name) else {
+                continue;
+            };
+            if sc.generated.is_none()
+                && let Some(g) = &tc.generated
             {
+                out.push(note(format!(
+                    "{}.{}: generated always as {g} on the target only; not changed by this script",
+                    st.name, sc.name
+                )));
+            }
+            if t.engine == Engine::Sqlite && sc.is_auto() != tc.is_auto() {
                 out.push(note(format!(
                     "{}.{}: auto-increment differs (source {}, target {}); not changed by this script",
                     st.name,
@@ -998,6 +1192,42 @@ fn notes(s: &Design, t: &Design, opt: &Options) -> Vec<Statement> {
                     if tc.is_auto() { "yes" } else { "no" },
                 )));
             }
+            if s.engine == t.engine && sc.attrs != tc.attrs {
+                let show = |a: &[String]| {
+                    if a.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        a.join(" ")
+                    }
+                };
+                out.push(note(format!(
+                    "{}.{}: column attributes differ (source {}, target {}); not changed by this script",
+                    st.name,
+                    sc.name,
+                    show(&sc.attrs),
+                    show(&tc.attrs)
+                )));
+            }
+        }
+        let checks = |x: &DTable| -> BTreeSet<String> {
+            x.checks
+                .iter()
+                .map(|k| design::norm_default(&k.expr))
+                .collect()
+        };
+        if !st.checks.is_empty() && checks(st) != checks(tt) {
+            let missing: Vec<String> = checks(st).difference(&checks(tt)).cloned().collect();
+            let extra = checks(tt).difference(&checks(st)).count();
+            out.push(note(format!(
+                "{}: CHECK constraints differ (missing on the target: {}; only on the target: \
+                 {extra}); not changed by this script",
+                st.name,
+                if missing.is_empty() {
+                    "none".to_owned()
+                } else {
+                    missing.join("; ")
+                }
+            )));
         }
         if !opt.ignore_column_order {
             let common = |x: &DTable, y: &DTable| -> Vec<String> {
@@ -1675,20 +1905,35 @@ mod tests {
     fn auto_increment_difference_is_a_note() {
         let left = vec![table("a", "t", vec![c("id", "integer").pk().auto()])];
         let right = vec![table("b", "t", vec![c("id", "integer").pk()])];
-        let c = run(
-            ("a", Engine::Postgres, left),
-            ("b", Engine::Postgres, right),
+        let lite = run(
+            ("a", Engine::Sqlite, left),
+            ("b", Engine::Sqlite, right),
             &opts(),
         );
         assert_eq!(
-            c.tables[0].items[0].what,
+            lite.tables[0].items[0].what,
             ["auto-increment vs no auto-increment"]
         );
-        assert!(sql(&c).is_empty());
+        assert!(sql(&lite).is_empty());
         assert!(
-            c.script
+            lite.script
                 .contains("-- t.id: auto-increment differs (source yes, target no)")
         );
+        // PostgreSQL can do it.
+        let pg = run(
+            (
+                "a",
+                Engine::Postgres,
+                vec![table("a", "t", vec![c("id", "integer").pk().auto()])],
+            ),
+            (
+                "b",
+                Engine::Postgres,
+                vec![table("b", "t", vec![c("id", "integer").pk()])],
+            ),
+            &opts(),
+        );
+        assert!(sql(&pg)[0].contains("add generated by default as identity"));
     }
 
     #[test]
@@ -1705,8 +1950,8 @@ mod tests {
             vec![c("id", "integer").pk()],
         )];
         let c = run(
-            ("a\ndrop table s;", Engine::Postgres, left),
-            ("b\rdrop table s;", Engine::Postgres, right),
+            ("a\ndrop table s;", Engine::Sqlite, left),
+            ("b\rdrop table s;", Engine::Sqlite, right),
             &opts(),
         );
         assert!(sql(&c).is_empty());

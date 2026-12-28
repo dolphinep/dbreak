@@ -12,8 +12,9 @@
 use sqlparser::ast::{
     AlterColumnOperation, AlterIndexOperation, AlterTableOperation, AlterTypeAddValuePosition,
     AlterTypeOperation, CheckConstraint, ColumnDef, ColumnOption, CommentObject, DataType, Expr,
-    ForeignKeyConstraint, Ident, IndexColumn, ObjectName, ObjectType, ReferentialAction,
-    RenameTableNameKind, Statement, TableConstraint, UserDefinedTypeRepresentation,
+    ForeignKeyConstraint, GeneratedExpressionMode, Ident, IndexColumn, ObjectName, ObjectType,
+    ReferentialAction, RenameTableNameKind, Statement, TableConstraint,
+    UserDefinedTypeRepresentation,
 };
 
 use crate::erd::design::{
@@ -126,13 +127,15 @@ impl Applier<'_> {
                     }
                     return Err(format!("index {name} exists"));
                 }
+                let text = crate::erd::index_def::read(&ci.to_string(), &t_names(t, &cols));
                 let id = self.d.fresh_id();
                 self.table_mut(tid).indexes.push(DIndex {
                     id,
                     name,
                     columns: cols,
                     unique: ci.unique,
-                    method: None,
+                    method: text.method,
+                    tail: text.tail,
                     constraint: false,
                 });
                 self.d.sync_fks();
@@ -428,9 +431,7 @@ impl Applier<'_> {
         });
         let mut skipped = Vec::new();
         for def in columns {
-            if let Some(s) = self.add_column(tid, def)? {
-                skipped.push(s);
-            }
+            self.add_column(tid, def)?;
         }
         for c in constraints {
             if let Some(s) = self.add_constraint(tid, c)? {
@@ -479,8 +480,8 @@ impl Applier<'_> {
         (PType::parse(&raw), raw, false)
     }
 
-    /// Add `def` to table `tid`; returns a note for options that were left out.
-    fn add_column(&mut self, tid: u32, def: &ColumnDef) -> Result<Option<String>, String> {
+    /// Add `def` to table `tid`.
+    fn add_column(&mut self, tid: u32, def: &ColumnDef) -> Result<(), String> {
         let name = self.ident(&def.name);
         if self.col_id(tid, &name).is_some() {
             return Err(format!("column {name} exists"));
@@ -510,14 +511,13 @@ impl Applier<'_> {
         tid: u32,
         cid: u32,
         opts: &[(Option<String>, ColumnOption)],
-    ) -> Result<Option<String>, String> {
+    ) -> Result<(), String> {
         let tname = self.table(tid).name.clone();
         let cname = self
             .table(tid)
             .col(cid)
             .map(|c| c.name.clone())
             .unwrap_or_default();
-        let mut notes = Vec::new();
         for (cons, o) in opts {
             match o {
                 ColumnOption::Null => self.set_col(tid, cid, |c| c.nullable = true),
@@ -578,9 +578,23 @@ impl Applier<'_> {
                 }
                 | ColumnOption::Identity(_) => self.set_col(tid, cid, |c| c.auto = true),
                 ColumnOption::Generated {
-                    generation_expr: Some(_),
+                    generation_expr: Some(e),
+                    generation_expr_mode,
                     ..
-                } => notes.push(format!("{tname}.{cname}: generated expression not kept")),
+                } => {
+                    let kind = match (generation_expr_mode, self.engine) {
+                        (Some(GeneratedExpressionMode::Stored), _) | (None, Engine::Postgres) => {
+                            "stored"
+                        }
+                        _ => "virtual",
+                    };
+                    let g = format!("({e}) {kind}");
+                    self.set_col(tid, cid, |c| c.generated = Some(g));
+                }
+                ColumnOption::OnUpdate(e) => {
+                    let a = format!("on update {e}");
+                    self.set_col(tid, cid, |c| c.attrs.push(a));
+                }
                 ColumnOption::DialectSpecific(tokens) => {
                     let auto = tokens.iter().any(|t| {
                         let s = t.to_string().to_ascii_uppercase();
@@ -595,7 +609,7 @@ impl Applier<'_> {
                 _ => {}
             }
         }
-        Ok((!notes.is_empty()).then(|| notes.join("; ")))
+        Ok(())
     }
 
     fn set_col(&mut self, tid: u32, cid: u32, f: impl FnOnce(&mut DColumn)) {
@@ -703,8 +717,8 @@ impl Applier<'_> {
                         name: n,
                         columns: cols,
                         unique: true,
-                        method: None,
                         constraint: true,
+                        ..Default::default()
                     });
                 }
             }
@@ -731,9 +745,7 @@ impl Applier<'_> {
                     id,
                     name: n,
                     columns: cols,
-                    unique: false,
-                    method: None,
-                    constraint: false,
+                    ..Default::default()
                 });
             }
             other => {
@@ -867,9 +879,9 @@ impl Applier<'_> {
                 if *if_not_exists && self.col_id(tid, &n).is_some() {
                     return Ok(None);
                 }
-                let note = self.add_column(tid, column_def)?;
+                self.add_column(tid, column_def)?;
                 self.d.sync_fks();
-                return Ok(note);
+                return Ok(None);
             }
             AlterTableOperation::DropColumn {
                 column_names,

@@ -197,10 +197,14 @@ pub struct ColumnInfo {
     /// The column has a DEFAULT (serial, now(), …), so new rows may omit it.
     pub has_default: bool,
     pub default: Option<String>,
-    /// `a` always / `d` by default (identity) or `s` stored (generated).
+    /// `a` always / `d` by default.
     pub identity: String,
+    /// `s` stored / `v` virtual; the expression is `default`.
     pub generated: String,
     pub comment: Option<String>,
+    /// Column attributes no other field has (MySQL: `collate …` when it is
+    /// not the table's, `on update …`), as SQL.
+    pub attrs: Vec<String>,
 }
 
 /// What a constraint is (review S13: one enum instead of catalog letters

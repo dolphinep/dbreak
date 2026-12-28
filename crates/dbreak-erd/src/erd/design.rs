@@ -15,12 +15,13 @@
 //! DBML file round-trips; v1 files load (the new parts start empty).
 
 use crate::erd::ErdResult;
-use dbreak_core::model::ConstraintKind;
+use dbreak_core::model::{ColumnInfo, ConstraintKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
 use super::model::{Cardinality, Col, Model, Relation, Table};
+use crate::dialect::dialect;
 use crate::model::{Engine, TableInfo};
 
 /// File format version of `.design.json`.
@@ -258,6 +259,16 @@ pub struct DColumn {
     pub auto: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
+    /// A generated column: what follows `generated always as`
+    /// (`(price * qty) stored`). It has no default, and no engine changes it
+    /// in place the same way: an edit of it is a note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated: Option<String>,
+    /// MySQL: attributes the model has no field for (`collate utf8mb4_bin`,
+    /// `on update current_timestamp()`), one per entry. `modify column`
+    /// must repeat them or the column loses them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attrs: Vec<String>,
     /// Live schema only: the constraint / index behind `unique`.
     #[serde(skip)]
     pub unique_name: Option<String>,
@@ -290,10 +301,15 @@ pub struct DIndex {
     #[serde(default, skip_serializing_if = "is_false")]
     pub unique: bool,
     /// X14: index method (`btree` / `hash` / `gin` / `gist` / `brin` on
-    /// PostgreSQL, `BTREE` / `HASH` on MySQL); None = the engine's default
-    /// (and every index read from a live schema). Optional in `.design.json`.
+    /// PostgreSQL, `BTREE` / `HASH` / `fulltext` / `spatial` on MySQL);
+    /// None = the engine's default. Optional in `.design.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
+    /// The index's own text after `on <table>` when its columns do not say
+    /// it all: a `WHERE`, an expression, `INCLUDE`, `DESC`, an operator
+    /// class ([`super::index_def`]). Written as is, never edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<String>,
     /// Live schema only: a UNIQUE constraint (dropped as a constraint).
     #[serde(skip)]
     pub constraint: bool,
@@ -419,9 +435,35 @@ pub struct DTable {
     /// X4: CHECK constraints (SQL text, written as is).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<DCheck>,
+    /// What this table had in the database when the design last read or
+    /// applied it: only these are ever dropped. None (a design compared as a
+    /// whole: schema compare, migration export) = everything not in it goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known: Option<Known>,
     /// X4: a junction table written in DBML as one `a.x <> b.y` line.
     #[serde(default, skip_serializing_if = "is_false")]
     pub nm: bool,
+}
+
+/// Names of a table's parts in the database (see [`DTable::known`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Known {
+    #[serde(default)]
+    pub columns: Vec<String>,
+    #[serde(default)]
+    pub indexes: Vec<String>,
+    #[serde(default)]
+    pub fks: Vec<String>,
+}
+
+impl Known {
+    fn of(t: &DTable) -> Self {
+        Self {
+            columns: t.columns.iter().map(|c| c.name.clone()).collect(),
+            indexes: t.indexes.iter().map(|i| i.name.clone()).collect(),
+            fks: t.fks.iter().map(|f| f.name.clone()).collect(),
+        }
+    }
 }
 
 /// X4: `CHECK (expr)`.
@@ -577,6 +619,16 @@ impl Design {
             )
             .into());
         }
+        // Files from before `known`: assume the design knew what it still
+        // has (a drop made before the upgrade and not applied is forgotten,
+        // which is the safe side).
+        for t in &mut d.tables {
+            if t.origin.is_some() && t.known.is_none() {
+                let mut k = Known::of(t);
+                k.columns = t.columns.iter().filter_map(|c| c.origin.clone()).collect();
+                t.known = Some(k);
+            }
+        }
         // v1 → v2: the new parts default to empty; saved as v2 from now on.
         d.version = VERSION;
         Ok(d)
@@ -653,7 +705,7 @@ impl Design {
                 let default = c
                     .default
                     .as_ref()
-                    .map(|v| default_expr(engine, v))
+                    .map(|v| default_expr(engine, &c.data_type, v))
                     .filter(|_| c.generated.is_empty());
                 table.columns.push(DColumn {
                     id,
@@ -667,12 +719,15 @@ impl Design {
                     unique: unique_one.contains_key(c.name.as_str()),
                     auto: !c.identity.is_empty(),
                     comment: c.comment.clone(),
+                    generated: generated_text(c),
+                    attrs: c.attrs.clone(),
                     unique_name: unique_one.get(c.name.as_str()).map(|s| (*s).to_owned()),
                 });
             }
             for i in &t.indexes {
+                let text = super::index_def::read(&i.definition, &i.columns);
                 if i.primary
-                    || i.columns.is_empty()
+                    || (i.columns.is_empty() && text.tail.is_none())
                     || fk_names.contains(i.name.as_str())
                     || (unique_constraints.contains(i.name.as_str()) && i.columns.len() == 1)
                 {
@@ -692,11 +747,23 @@ impl Design {
                     name: i.name.clone(),
                     columns: cols,
                     unique: i.unique,
-                    method: None,
+                    method: text.method,
+                    tail: text.tail,
                     constraint: unique_constraints.contains(i.name.as_str())
                         || i.name.starts_with("sqlite_autoindex"),
                 });
             }
+            table.checks = t
+                .constraints
+                .iter()
+                .filter(|k| k.kind == ConstraintKind::Check)
+                .filter_map(|k| {
+                    Some(DCheck {
+                        name: Some(k.name.clone()).filter(|n| !n.is_empty()),
+                        expr: check_expr(&k.definition)?,
+                    })
+                })
+                .collect();
             // A single-column UNIQUE index that is no constraint stays an
             // index; a column flagged unique by a constraint is not repeated.
             d.tables.push(table);
@@ -746,6 +813,9 @@ impl Design {
             }
         }
         d.tracked = d.tables.iter().map(DTable::qualified).collect();
+        for t in &mut d.tables {
+            t.known = Some(Known::of(t));
+        }
         d.sync_fks();
         d
     }
@@ -766,11 +836,37 @@ impl Design {
         for t in &mut self.tables {
             let there = sent.table(t.id);
             t.origin = there.map(DTable::qualified);
+            t.known = there.map(Known::of);
             for c in &mut t.columns {
                 c.origin = there.and_then(|s| s.col(c.id)).map(|s| s.name.clone());
             }
         }
         self.tracked = sent.tables.iter().map(DTable::qualified).collect();
+    }
+
+    /// The part of this design an Apply against `current` puts in the
+    /// database: all but the tables whose name is taken there
+    /// ([`Change::NameTaken`]). Pass it to [`Self::mark_applied_as`].
+    pub fn sent_to(&self, current: &Self) -> Self {
+        let mut d = self.clone();
+        d.tables.retain(|t| {
+            t.origin.is_some()
+                || self.tracked.contains(&t.qualified())
+                || !current
+                    .tables
+                    .iter()
+                    .any(|c| c.qualified() == t.qualified())
+        });
+        d
+    }
+
+    /// This design is the whole picture: what `current` has and this one
+    /// has not is dropped (schema compare, migration export / down checks).
+    pub fn own_all(&mut self, current: &Self) {
+        self.tracked = current.tables.iter().map(DTable::qualified).collect();
+        for t in &mut self.tables {
+            t.known = None;
+        }
     }
 
     /// A table name not used yet in the design's schema (`table`, `table_2`…).
@@ -934,9 +1030,11 @@ impl Design {
         let pk: BTreeSet<u32> = t.columns.iter().filter(|c| c.pk).map(|c| c.id).collect();
         (own.len() == 1 && t.col(f.columns[0]).is_some_and(|c| c.unique))
             || pk == own
-            || t.indexes
-                .iter()
-                .any(|i| i.unique && i.columns.iter().copied().collect::<BTreeSet<_>>() == own)
+            || t.indexes.iter().any(|i| {
+                i.unique
+                    && i.tail.is_none()
+                    && i.columns.iter().copied().collect::<BTreeSet<_>>() == own
+            })
     }
 
     /// X3: re-derive every FK's `cardinality` and `parent_required` from
@@ -997,8 +1095,7 @@ impl Design {
                             name,
                             columns: f.columns.clone(),
                             unique: true,
-                            method: None,
-                            constraint: false,
+                            ..Default::default()
                         });
                         used_id = true;
                     }
@@ -1017,7 +1114,9 @@ impl Design {
                     c.unique = false;
                 }
                 t.indexes.retain(|i| {
-                    !(i.unique && i.columns.iter().copied().collect::<BTreeSet<_>>() == own)
+                    !(i.unique
+                        && i.tail.is_none()
+                        && i.columns.iter().copied().collect::<BTreeSet<_>>() == own)
                 });
             }
         }
@@ -1352,24 +1451,73 @@ impl Design {
 }
 
 /// A default as an SQL expression. MySQL's catalog stores string defaults
-/// without quotes (`new`); everything else already is an expression.
-fn default_expr(engine: Engine, v: &str) -> String {
+/// without quotes (`new`); everything else already is an expression. The
+/// driver puts expression defaults in parentheses (`(uuid())`).
+fn default_expr(engine: Engine, data_type: &str, v: &str) -> String {
     if engine != Engine::Mysql {
         return v.to_owned();
     }
+    let quoted = |v: &str| dialect(engine).literal(Some(v));
     let t = v.trim();
+    if t.starts_with('(') || (t.len() > 1 && t.starts_with('\'') && t.ends_with('\'')) {
+        return t.to_owned();
+    }
+    // `'007'` in a varchar is text, not the number 7.
+    let base = norm_type(data_type);
+    if ["char", "text", "enum", "set("]
+        .iter()
+        .any(|w| base.contains(w))
+    {
+        return quoted(v);
+    }
     let upper = t.to_ascii_uppercase();
+    let bits = |p: char| {
+        t.len() > 2 && t.starts_with([p, p.to_ascii_uppercase()]) && t[1..].starts_with('\'')
+    };
     let expr = t.parse::<f64>().is_ok()
         || upper == "NULL"
         || upper.starts_with("CURRENT_TIMESTAMP")
         || upper.starts_with("NOW(")
-        || t.starts_with('(')
-        || t.starts_with('\'');
-    if expr {
-        t.to_owned()
-    } else {
-        format!("'{}'", t.replace('\\', "\\\\").replace('\'', "''"))
+        || bits('b')
+        || bits('x')
+        || upper.starts_with("0X");
+    if expr { t.to_owned() } else { quoted(t) }
+}
+
+/// `(price * qty) stored` of a generated column.
+fn generated_text(c: &ColumnInfo) -> Option<String> {
+    if c.generated.is_empty() {
+        return None;
     }
+    let e = c.default.as_deref()?.trim();
+    let kind = if c.generated == "v" {
+        "virtual"
+    } else {
+        "stored"
+    };
+    Some(if wrapped(e) {
+        format!("{e} {kind}")
+    } else {
+        format!("({e}) {kind}")
+    })
+}
+
+/// Is all of `e` inside one pair of parentheses?
+pub fn wrapped(e: &str) -> bool {
+    super::index_def::parens(e).is_some_and(|(_, after)| after.trim().is_empty())
+}
+
+/// The expression of `CHECK ((qty > 0)) NOT VALID`.
+pub fn check_expr(definition: &str) -> Option<String> {
+    let t = definition.trim();
+    let word = t.get(..5).filter(|w| w.eq_ignore_ascii_case("check"));
+    let rest = word.map_or(t, |_| t[5..].trim_start());
+    let (inside, _) = super::index_def::parens(rest)?;
+    let mut e = inside.trim();
+    while wrapped(e) {
+        e = e[1..e.len() - 1].trim();
+    }
+    (!e.is_empty()).then(|| e.to_owned())
 }
 
 // ------------------------------------------------------------------ diff
@@ -1407,6 +1555,20 @@ pub struct IndexDef {
     pub unique: bool,
     /// X14: `using …` (see [`DIndex::method`]).
     pub method: Option<String>,
+    /// See [`DIndex::tail`].
+    pub tail: Option<String>,
+}
+
+impl IndexDef {
+    pub fn of(t: &DTable, i: &DIndex) -> Self {
+        Self {
+            name: i.name.clone(),
+            columns: t.col_names(&i.columns),
+            unique: i.unique,
+            method: i.method.clone(),
+            tail: i.tail.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1423,9 +1585,16 @@ pub struct NewTable {
 }
 
 /// One schema change, in the order the statements must run.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a diff has a handful of changes; boxing columns would only cloud the patterns"
+)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
     CreateTable(NewTable),
+    /// The database has a table of this name that the design does not know:
+    /// never created, changed or dropped (a note).
+    NameTaken(TableRef),
     DropTable(TableRef),
     RenameTable {
         table: TableRef,
@@ -1496,6 +1665,7 @@ impl Change {
     pub fn label(&self) -> String {
         match self {
             Change::CreateTable(n) => format!("+ table {}", n.table.name),
+            Change::NameTaken(t) => format!("! {} exists", t.name),
             Change::DropTable(t) => format!("− table {}", t.name),
             Change::RenameTable { table, to } => format!("rename {} → {to}", table.name),
             Change::AddColumn { table, column } => format!("+ {}.{}", table.name, column.name),
@@ -1537,7 +1707,8 @@ fn resolve_enums(current: &Design, design: &Design) -> (Design, Vec<Change>) {
     if d.enums.is_empty() {
         return (d, changes);
     }
-    let lit = |v: &str| format!("'{}'", v.replace('\'', "''"));
+    let sqld = dialect(design.engine);
+    let lit = |v: &str| sqld.literal(Some(v));
     match d.engine {
         Engine::Postgres => {
             for e in &design.enums {
@@ -1579,7 +1750,11 @@ fn resolve_enums(current: &Design, design: &Design) -> (Design, Vec<Change>) {
                         c.raw = "text".into();
                         t.checks.push(DCheck {
                             name: None,
-                            expr: format!("\"{}\" in ({})", c.name, values.join(", ")),
+                            expr: format!(
+                                "\"{}\" in ({})",
+                                c.name.replace('"', "\"\""),
+                                values.join(", ")
+                            ),
                         });
                     }
                     c.ty = PType::Custom;
@@ -1591,7 +1766,8 @@ fn resolve_enums(current: &Design, design: &Design) -> (Design, Vec<Change>) {
 }
 
 fn diff_tables(current: &Design, design: &Design) -> Vec<Change> {
-    // ---- match tables: origin first, then the same name
+    // ---- match tables: origin first, then the same name among the tables
+    // the design owns. Another one of that name is not ours to change.
     let mut t_match: HashMap<u32, usize> = HashMap::new(); // design id → current index
     let mut claimed: BTreeSet<usize> = BTreeSet::new();
     for t in &design.tables {
@@ -1607,16 +1783,28 @@ fn diff_tables(current: &Design, design: &Design) -> Vec<Change> {
         if t_match.contains_key(&t.id) {
             continue;
         }
-        if let Some(ci) = current
-            .tables
-            .iter()
-            .enumerate()
-            .position(|(i, c)| !claimed.contains(&i) && c.qualified() == t.qualified())
-        {
+        if let Some(ci) = current.tables.iter().enumerate().position(|(i, c)| {
+            !claimed.contains(&i)
+                && c.qualified() == t.qualified()
+                && design.tracked.contains(&c.qualified())
+        }) {
             t_match.insert(t.id, ci);
             claimed.insert(ci);
         }
     }
+    let taken: BTreeSet<u32> = design
+        .tables
+        .iter()
+        .filter(|t| {
+            !t_match.contains_key(&t.id)
+                && current.tables.iter().enumerate().any(|(i, c)| {
+                    !claimed.contains(&i)
+                        && c.qualified() == t.qualified()
+                        && !design.tracked.contains(&c.qualified())
+                })
+        })
+        .map(|t| t.id)
+        .collect();
     // current table id → design table id
     let cur_to_design: HashMap<u32, u32> = t_match
         .iter()
@@ -1701,10 +1889,11 @@ fn diff_tables(current: &Design, design: &Design) -> Vec<Change> {
                 Some(df) => {
                     kept.insert(df.id);
                 }
-                None => drop_fk.push(Change::DropFk {
+                None if t.knows(|k| &k.fks, &f.name) => drop_fk.push(Change::DropFk {
                     table: old_ref.clone(),
                     name: f.name.clone(),
                 }),
+                None => {}
             }
         }
         for f in t.fks.iter().filter(|f| !kept.contains(&f.id)) {
@@ -1716,35 +1905,41 @@ fn diff_tables(current: &Design, design: &Design) -> Vec<Change> {
             }
         }
 
-        // Indexes, the same way.
+        // Indexes, the same way: the one of the same name first.
         let mut kept_i: BTreeSet<u32> = BTreeSet::new();
-        for i in &cur.indexes {
-            let cols: Option<Vec<u32>> = i.columns.iter().map(|c| cm.get(c).copied()).collect();
-            let same = cols.and_then(|cols| {
-                t.indexes.iter().find(|di| {
-                    !kept_i.contains(&di.id) && di.columns == cols && di.unique == i.unique
-                })
-            });
-            match same {
-                Some(di) => {
-                    kept_i.insert(di.id);
+        let mut kept_cur: BTreeSet<u32> = BTreeSet::new();
+        for by_name in [true, false] {
+            for i in &cur.indexes {
+                if kept_cur.contains(&i.id) {
+                    continue;
                 }
-                None => drop_idx.push(Change::DropIndex {
+                let cols: Option<Vec<u32>> = i.columns.iter().map(|c| cm.get(c).copied()).collect();
+                let Some(cols) = cols else { continue };
+                let same = t.indexes.iter().find(|di| {
+                    !kept_i.contains(&di.id)
+                        && di.columns == cols
+                        && (di.name == i.name) == by_name
+                        && same_index(i, di, by_name)
+                });
+                if let Some(di) = same {
+                    kept_i.insert(di.id);
+                    kept_cur.insert(i.id);
+                }
+            }
+        }
+        for i in cur.indexes.iter().filter(|i| !kept_cur.contains(&i.id)) {
+            if t.knows(|k| &k.indexes, &i.name) {
+                drop_idx.push(Change::DropIndex {
                     table: old_ref.clone(),
                     name: i.name.clone(),
                     constraint: i.constraint,
-                }),
+                });
             }
         }
         for i in t.indexes.iter().filter(|i| !kept_i.contains(&i.id)) {
             add_idx.push(Change::AddIndex {
                 table: new_ref.clone(),
-                index: IndexDef {
-                    name: i.name.clone(),
-                    columns: t.col_names(&i.columns),
-                    unique: i.unique,
-                    method: i.method.clone(),
-                },
+                index: IndexDef::of(t, i),
             });
         }
 
@@ -1762,7 +1957,7 @@ fn diff_tables(current: &Design, design: &Design) -> Vec<Change> {
         let mut adds = Vec::new();
         let mut alters = Vec::new();
         for c in &cur.columns {
-            if !cm.contains_key(&c.id) {
+            if !cm.contains_key(&c.id) && t.knows(|k| &k.columns, &c.name) {
                 drops.push(Change::DropColumn {
                     table: new_ref.clone(),
                     column: c.name.clone(),
@@ -1777,11 +1972,7 @@ fn diff_tables(current: &Design, design: &Design) -> Vec<Change> {
                 }),
                 Some(old) => {
                     if old.name != c.name {
-                        renames.push(Change::RenameColumn {
-                            table: new_ref.clone(),
-                            from: old.name.clone(),
-                            to: c.name.clone(),
-                        });
+                        renames.push((old.name.clone(), c.name.clone()));
                     }
                     if column_changed(design.engine, old, c) {
                         alters.push(Change::AlterColumn {
@@ -1793,10 +1984,6 @@ fn diff_tables(current: &Design, design: &Design) -> Vec<Change> {
                 }
             }
         }
-        col_changes.extend(renames);
-        col_changes.extend(drops);
-        col_changes.extend(adds);
-        col_changes.extend(alters);
         let old_pk: Vec<String> = cur
             .columns
             .iter()
@@ -1809,13 +1996,61 @@ fn diff_tables(current: &Design, design: &Design) -> Vec<Change> {
             })
             .collect();
         let new_pk = t.pk();
-        if old_pk != new_pk {
-            col_changes.push(Change::SetPrimaryKey {
-                table: new_ref.clone(),
-                old_name: cur.pk_name.clone(),
-                old: old_pk,
-                new: new_pk,
-            });
+        // Dropping a column of the old key takes the key with it (or, on
+        // MySQL, leaves it on the other columns), so the key goes first.
+        let dropped_name = |n: &String| {
+            drops
+                .iter()
+                .any(|c| matches!(c, Change::DropColumn { column, .. } if column == n))
+        };
+        let key_first = old_pk != new_pk
+            && old_pk.iter().any(dropped_name)
+            && matches!(design.engine, Engine::Postgres | Engine::Mysql);
+        let set_pk = |old: Vec<String>, new: Vec<String>| Change::SetPrimaryKey {
+            table: new_ref.clone(),
+            old_name: cur.pk_name.clone(),
+            old,
+            new,
+        };
+        // MySQL refuses to drop the key of an auto_increment column alone.
+        let auto_key = cur
+            .columns
+            .iter()
+            .any(|c| c.pk && c.is_auto() && design.engine == Engine::Mysql);
+        // Drops before renames: a renamed column may take a dropped one's
+        // name. Unless every column goes: a table keeps at least one.
+        let all_go = cm.is_empty() && !adds.is_empty() && {
+            let free = |c: &Change| {
+                matches!(c, Change::AddColumn { column, .. }
+                    if cur.columns.iter().all(|x| x.name != column.name))
+            };
+            adds.iter().all(free)
+        };
+        let mut left = old_pk.clone();
+        if key_first && !auto_key {
+            col_changes.push(set_pk(std::mem::take(&mut left), Vec::new()));
+        }
+        if all_go {
+            col_changes.append(&mut adds);
+        }
+        if key_first && auto_key {
+            // The key leaves with its columns.
+            left.retain(|n| !dropped_name(n));
+        }
+        col_changes.extend(drops);
+        col_changes.extend(
+            rename_order(renames, cur.columns.iter().map(|c| &c.name)).map(|(from, to)| {
+                Change::RenameColumn {
+                    table: new_ref.clone(),
+                    from,
+                    to,
+                }
+            }),
+        );
+        col_changes.extend(adds);
+        col_changes.extend(alters);
+        if left != new_pk {
+            col_changes.push(set_pk(left, new_pk));
         }
         if norm_opt(&cur.comment) != norm_opt(&t.comment) {
             col_changes.push(Change::TableComment {
@@ -1851,7 +2086,7 @@ fn diff_tables(current: &Design, design: &Design) -> Vec<Change> {
     let new_ids: Vec<u32> = design
         .tables
         .iter()
-        .filter(|t| !t_match.contains_key(&t.id))
+        .filter(|t| !t_match.contains_key(&t.id) && !taken.contains(&t.id))
         .map(|t| t.id)
         .collect();
     let order = parents_first(&new_ids, |id| {
@@ -1871,7 +2106,9 @@ fn diff_tables(current: &Design, design: &Design) -> Vec<Change> {
             let Some(def) = fk_def(design, t, f) else {
                 continue;
             };
-            let ready = t_match.contains_key(&f.ref_table) || created.contains(&f.ref_table);
+            let ready = t_match.contains_key(&f.ref_table)
+                || taken.contains(&f.ref_table)
+                || created.contains(&f.ref_table);
             if ready {
                 fks.push(def);
             } else {
@@ -1886,16 +2123,7 @@ fn diff_tables(current: &Design, design: &Design) -> Vec<Change> {
             columns: t.columns.clone(),
             pk: t.pk(),
             fks,
-            indexes: t
-                .indexes
-                .iter()
-                .map(|i| IndexDef {
-                    name: i.name.clone(),
-                    columns: t.col_names(&i.columns),
-                    unique: i.unique,
-                    method: i.method.clone(),
-                })
-                .collect(),
+            indexes: t.indexes.iter().map(|i| IndexDef::of(t, i)).collect(),
             comment: t.comment.clone().filter(|s| !s.trim().is_empty()),
             checks: t.checks.clone(),
         }));
@@ -1905,7 +2133,14 @@ fn diff_tables(current: &Design, design: &Design) -> Vec<Change> {
     out.extend(drop_fk);
     out.extend(drop_idx);
     out.extend(drop_t);
-    out.extend(renames_t);
+    out.extend(
+        design
+            .tables
+            .iter()
+            .filter(|t| taken.contains(&t.id))
+            .map(|t| Change::NameTaken(TableRef::of(t))),
+    );
+    out.extend(order_table_renames(renames_t, current));
     out.extend(col_changes);
     out.extend(creates);
     out.extend(add_idx);
@@ -1929,6 +2164,94 @@ fn fk_def(design: &Design, t: &DTable, f: &DFk) -> Option<FkDef> {
         on_delete: f.on_delete,
         on_update: f.on_update,
     })
+}
+
+impl DTable {
+    /// Did the design know this part of the live table (see [`DTable::known`])?
+    fn knows(&self, part: impl Fn(&Known) -> &Vec<String>, name: &str) -> bool {
+        self.known
+            .as_ref()
+            .is_none_or(|k| part(k).iter().any(|n| n == name))
+    }
+}
+
+/// Is `new` the live index `old`, their columns being the same? A design
+/// saved before methods and tails were read says nothing about them.
+fn same_index(old: &DIndex, new: &DIndex, same_name: bool) -> bool {
+    let method = |i: &DIndex| {
+        i.method
+            .as_ref()
+            .map(|m| m.to_ascii_lowercase())
+            .filter(|m| m != "btree")
+    };
+    old.unique == new.unique
+        && if same_name {
+            new.method.is_none() || method(old) == method(new)
+        } else {
+            method(old) == method(new) && old.tail == new.tail
+        }
+}
+
+/// `(from, to)` renames in an order that never meets a name still in use:
+/// `b → c` before `a → b`; a swap goes through a spare name.
+fn rename_order<'a>(
+    mut todo: Vec<(String, String)>,
+    names: impl Iterator<Item = &'a String>,
+) -> impl Iterator<Item = (String, String)> {
+    let all: BTreeSet<String> = names
+        .cloned()
+        .chain(todo.iter().map(|(_, to)| to.clone()))
+        .collect();
+    let mut out = Vec::new();
+    while !todo.is_empty() {
+        let free = (0..todo.len()).find(|&i| todo.iter().all(|(from, _)| *from != todo[i].1));
+        match free {
+            Some(i) => out.push(todo.remove(i)),
+            None => {
+                let base = format!("{}_old", todo[0].0);
+                let mut spare = base.clone();
+                let mut n = 2;
+                while all.contains(&spare) {
+                    spare = format!("{base}{n}");
+                    n += 1;
+                }
+                let from = std::mem::replace(&mut todo[0].0, spare.clone());
+                out.push((from, spare));
+            }
+        }
+    }
+    out.into_iter()
+}
+
+/// [`rename_order`] for tables (names are per schema).
+fn order_table_renames(renames: Vec<Change>, current: &Design) -> Vec<Change> {
+    let mut by_schema: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for c in renames {
+        if let Change::RenameTable { table, to } = c {
+            by_schema
+                .entry(table.schema)
+                .or_default()
+                .push((table.name, to));
+        }
+    }
+    let mut out = Vec::new();
+    for (schema, r) in by_schema {
+        let names = current
+            .tables
+            .iter()
+            .filter(|t| t.schema == schema)
+            .map(|t| &t.name);
+        out.extend(
+            rename_order(r, names).map(|(from, to)| Change::RenameTable {
+                table: TableRef {
+                    schema: schema.clone(),
+                    name: from,
+                },
+                to,
+            }),
+        );
+    }
+    out
 }
 
 fn norm_opt(s: &Option<String>) -> Option<String> {
@@ -1972,14 +2295,55 @@ pub fn norm_default(d: &str) -> String {
             t = t[..i].trim().to_owned();
         }
         if t == before {
-            return t.to_ascii_lowercase();
+            return lower_outside_quotes(&t);
         }
+    }
+}
+
+/// Lower case, except inside `'…'` (a text default is case-sensitive).
+fn lower_outside_quotes(s: &str) -> String {
+    let mut quoted = false;
+    s.chars()
+        .map(|c| {
+            if c == '\'' {
+                quoted = !quoted;
+            }
+            if quoted { c } else { c.to_ascii_lowercase() }
+        })
+        .collect()
+}
+
+/// Does the column fill itself in: serial, identity, auto_increment, a
+/// rowid key, or (as PostgreSQL's catalog shows a serial) a sequence default?
+pub fn fills_itself(c: &DColumn) -> bool {
+    c.is_auto()
+        || c.default
+            .as_deref()
+            .is_some_and(|d| d.trim_start().to_ascii_lowercase().starts_with("nextval("))
+}
+
+/// Is the generation expression another one? Only when both sides say
+/// (a design saved before they were kept does not).
+pub fn generated_changed(old: &DColumn, new: &DColumn) -> bool {
+    let norm = |g: &str| {
+        lower_outside_quotes(g)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+    };
+    match (&old.generated, &new.generated) {
+        (Some(a), Some(b)) => norm(a) != norm(b),
+        (None, Some(_)) => true,
+        _ => false,
     }
 }
 
 /// Did anything but the name / PK flag of a column change?
 pub fn column_changed(engine: Engine, old: &DColumn, new: &DColumn) -> bool {
     effective(engine, old) != effective(engine, new)
+        // SQLite: an integer key fills itself in, however it is written.
+        || (engine != Engine::Sqlite && fills_itself(old) != fills_itself(new))
+        || generated_changed(old, new)
         || old.nullable != new.nullable
         || old.unique != new.unique
         || norm_opt(&old.comment) != norm_opt(&new.comment)
@@ -2509,17 +2873,20 @@ pub(crate) mod tests {
 
     #[test]
     fn mysql_string_defaults_become_literals() {
-        assert_eq!(default_expr(Engine::Mysql, "new"), "'new'");
-        assert_eq!(default_expr(Engine::Mysql, "0"), "0");
+        assert_eq!(default_expr(Engine::Mysql, "varchar(9)", "new"), "'new'");
+        assert_eq!(default_expr(Engine::Mysql, "int", "0"), "0");
         assert_eq!(
-            default_expr(Engine::Mysql, "CURRENT_TIMESTAMP"),
+            default_expr(Engine::Mysql, "datetime", "CURRENT_TIMESTAMP"),
             "CURRENT_TIMESTAMP"
         );
-        assert_eq!(default_expr(Engine::Postgres, "'x'::text"), "'x'::text");
+        assert_eq!(
+            default_expr(Engine::Postgres, "text", "'x'::text"),
+            "'x'::text"
+        );
     }
 
     fn pg(ch: &[Change]) -> Vec<String> {
-        super::super::ddl_gen::ddl_for(ch, crate::dialect::dialect(Engine::Postgres))
+        super::super::ddl_gen::ddl_for(ch, dialect(Engine::Postgres))
             .into_iter()
             .map(|s| s.sql)
             .collect()
@@ -2648,6 +3015,7 @@ pub(crate) mod tests {
         fk.columns.push(y);
         fk.ref_columns.push(ay);
         let before = d.clone();
+        d.own_all(&before);
         d.set_cardinality(b, f, Cardinality::OneToOne).unwrap();
         let ch = diff(&before, &d);
         assert!(
@@ -2673,12 +3041,12 @@ pub(crate) mod tests {
             pg(&ch),
             vec!["alter table shop.orders\n    alter column customer_id drop not null"]
         );
-        let my = super::super::ddl_gen::ddl_for(&ch, crate::dialect::dialect(Engine::Mysql));
+        let my = super::super::ddl_gen::ddl_for(&ch, dialect(Engine::Mysql));
         assert!(
             my[0].sql.contains("modify column customer_id integer"),
             "{my:?}"
         );
-        let lite = super::super::ddl_gen::ddl_for(&ch, crate::dialect::dialect(Engine::Sqlite));
+        let lite = super::super::ddl_gen::ddl_for(&ch, dialect(Engine::Sqlite));
         assert!(
             !lite[0].runnable && lite[0].sql.contains("rebuild"),
             "{lite:?}"

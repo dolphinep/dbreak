@@ -402,7 +402,7 @@ pub fn auto(d: &Design, t: &DTable, c: &DColumn, today: NaiveDate) -> Gen {
         || raw.contains("serial")
         || raw.contains("identity")
         || c.default.as_deref().is_some_and(|x| x.contains("nextval"));
-    if serial {
+    if serial || c.generated.is_some() {
         return Gen::Skip;
     }
     if let Some((table, column)) = fk_of(d, t, c) {
@@ -641,19 +641,88 @@ fn uuid(r: &mut Rng) -> String {
     )
 }
 
+/// What a column type can hold.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct Limits {
+    /// Characters of a text type.
+    chars: Option<usize>,
+    /// Largest absolute number, and digits after the point.
+    max: Option<f64>,
+    scale: Option<u32>,
+}
+
+/// `varchar(8)`, `numeric(5,2)`, `tinyint` … in any spelling the plan
+/// shows (`varchar(8)` from an engine, `numeric(5, 2)` from the design).
+fn limits(ty: &str) -> Limits {
+    let t = ty.to_ascii_lowercase();
+    let base = t.split('(').next().unwrap_or("").trim();
+    let args: Vec<u32> = t
+        .split_once('(')
+        .and_then(|(_, a)| a.split_once(')'))
+        .map(|(a, _)| a.split(',').filter_map(|n| n.trim().parse().ok()).collect())
+        .unwrap_or_default();
+    let mut l = Limits::default();
+    if base.contains("char") || base == "bpchar" {
+        l.chars = match (args.first(), base) {
+            (Some(0), _) => None,
+            (Some(n), _) => Some(*n as usize),
+            (None, "char" | "character" | "bpchar") => Some(1),
+            (None, _) => None,
+        };
+    } else if base == "tinytext" {
+        l.chars = Some(63);
+    } else if base == "numeric" || base == "decimal" || base == "dec" {
+        if let Some(p) = args.first().filter(|p| **p > 0) {
+            let s = args.get(1).copied().unwrap_or(0).min(*p);
+            l.scale = Some(s);
+            l.max = Some(10f64.powi((p - s) as i32) - 10f64.powi(-(s as i32)));
+        }
+    } else {
+        l.max = match base {
+            "tinyint" | "int1" => Some(127.0),
+            "smallint" | "int2" => Some(32_767.0),
+            "mediumint" => Some(8_388_607.0),
+            "integer" | "int" | "int4" => Some(2_147_483_647.0),
+            _ => None,
+        };
+    }
+    l
+}
+
+/// `s` in at most `chars` characters, `tail` (the row number that keeps it
+/// unique) always whole.
+fn fit(s: &str, tail: &str, chars: Option<usize>) -> String {
+    let Some(max) = chars else {
+        return format!("{s}{tail}");
+    };
+    let tail_len = tail.chars().count();
+    if s.chars().count() + tail_len <= max {
+        return format!("{s}{tail}");
+    }
+    // Too short for a separator: the bare number.
+    let tail = if tail_len >= max { tail.trim() } else { tail };
+    let room = max.saturating_sub(tail.chars().count());
+    let head: String = s.chars().take(room).collect();
+    let out = format!("{}{tail}", head.trim_end());
+    out.chars().take(max).collect()
+}
+
 /// The SQL expression for row `i` (0-based over the table) of column `c`.
 fn value(c: &ColPlan, i: usize, r: &mut Rng, d: &dyn Dialect) -> String {
     if c.nullable && c.null_ratio > 0.0 && r.unit() < c.null_ratio {
         return "null".into();
     }
-    let text = |s: String| d.literal(Some(&s));
-    // Unique text columns get the row number so values never repeat.
+    let lim = limits(&c.ty);
+    let text = |s: String| d.literal(Some(&fit(&s, "", lim.chars)));
+    // Unique text columns get the row number so values never repeat, short
+    // columns too.
     let uniq = |s: String| {
-        if c.unique {
-            format!("{s} {}", i + 1)
+        let tail = if c.unique {
+            format!(" {}", i + 1)
         } else {
-            s
-        }
+            String::new()
+        };
+        fit(&s, &tail, lim.chars)
     };
     match &c.how {
         Gen::Skip => "default".into(),
@@ -666,7 +735,12 @@ fn value(c: &ColPlan, i: usize, r: &mut Rng, d: &dyn Dialect) -> String {
             let f = r.pick(FIRST).to_ascii_lowercase();
             let l = r.pick(LAST).to_ascii_lowercase();
             // The row number keeps unique e-mail columns unique.
-            text(format!("{f}.{l}{}@example.com", i + 1))
+            let whole = format!("{f}.{l}{}@example.com", i + 1);
+            match lim.chars {
+                // Cut in the middle would repeat: the number leads.
+                Some(n) if whole.len() > n => text(format!("{}@ex.com", i + 1)),
+                _ => text(whole),
+            }
         }
         Gen::Phone => text(format!(
             "+66 {} {:03} {:04}",
@@ -716,13 +790,24 @@ fn value(c: &ColPlan, i: usize, r: &mut Rng, d: &dyn Dialect) -> String {
             )
         }
         Gen::IntRange { min, max } => {
-            let v = r.range(*min, *max).to_string();
+            let top = lim.max.map_or(*max, |m| (*max).min(m as i64));
+            let v = r.range((*min).min(top), top).to_string();
             // A number for a text column (postcodes) is written as text.
             if textual(&c.ty) { text(v) } else { v }
         }
         Gen::DecRange { min, max, scale } => {
+            let max = lim.max.map_or(*max, |m| max.min(m));
+            let min = min.min(max);
+            let scale = lim.scale.map_or(*scale, |s| s.min(*scale));
+            // Rounding up must not step over the type's last value.
+            let step = 10f64.powi(scale as i32);
             let v = min + (max - min) * r.unit();
-            format!("{v:.*}", *scale as usize)
+            let v = if (v * step).round() / step > max {
+                (max * step).floor() / step
+            } else {
+                v
+            };
+            format!("{v:.*}", scale as usize)
         }
         Gen::Bool { true_ratio } => {
             if r.unit() < *true_ratio {
@@ -1279,6 +1364,63 @@ mod tests {
         );
         if let Ok(path) = std::env::var("DBREAK_GEN_OUT") {
             std::fs::write(path, &s).expect("write script");
+        }
+    }
+
+    /// M14: every value fits its column, unique ones stay unique.
+    #[test]
+    fn values_fit_the_column() {
+        let col = |ty: &str, unique: bool, how: Gen| ColPlan {
+            name: "c".into(),
+            ty: ty.into(),
+            how,
+            null_ratio: 0.0,
+            nullable: false,
+            unique,
+            fk: None,
+        };
+        let d = crate::dialect::dialect(Engine::Postgres);
+        let mut r = Rng::new(7);
+        for (ty, how, max) in [
+            ("varchar(8)", Gen::FullName, 8),
+            ("varchar(8)", Gen::Lorem { words: 9 }, 8),
+            ("character varying(12)", Gen::Email, 12),
+            ("char(3)", Gen::LastName, 3),
+        ] {
+            let c = col(ty, true, how);
+            let all: BTreeSet<String> = (0..200).map(|i| value(&c, i, &mut r, d)).collect();
+            assert_eq!(all.len(), 200, "{ty}: repeated");
+            assert!(
+                all.iter().all(|v| v.chars().count() <= max + 2),
+                "{ty}: {all:?}"
+            );
+        }
+        for (ty, how, top) in [
+            (
+                "numeric(4,2)",
+                Gen::DecRange {
+                    min: 1.0,
+                    max: 500.0,
+                    scale: 2,
+                },
+                99.99,
+            ),
+            ("tinyint", Gen::IntRange { min: 1, max: 1000 }, 127.0),
+            (
+                "numeric(3)",
+                Gen::DecRange {
+                    min: 0.0,
+                    max: 5000.0,
+                    scale: 2,
+                },
+                999.0,
+            ),
+        ] {
+            let c = col(ty, false, how);
+            for i in 0..2000 {
+                let v = value(&c, i, &mut r, d);
+                assert!(v.parse::<f64>().unwrap() <= top, "{ty}: {v}");
+            }
         }
     }
 }

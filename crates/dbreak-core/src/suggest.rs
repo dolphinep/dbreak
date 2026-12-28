@@ -2051,6 +2051,7 @@ mod tests {
             default: None,
             identity: String::new(),
             generated: String::new(),
+            attrs: Vec::new(),
             comment: None,
         }
     }

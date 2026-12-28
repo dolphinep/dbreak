@@ -197,7 +197,7 @@ fn check_down(before: &Design, after: &Design, engine: Engine, down: &str) -> Ve
     let mut cur = plain(&d);
     let mut want = plain(before);
     cur.tracked = cur.tables.iter().map(DTable::qualified).collect();
-    want.tracked = cur.tracked.clone();
+    want.own_all(&cur);
     // A dropped enum shows as a type nobody needs any more.
     for e in &cur.enums {
         if !want.enums.iter().any(|w| w.qualified() == e.qualified()) {

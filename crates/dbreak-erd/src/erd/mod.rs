@@ -13,10 +13,13 @@ pub mod compare;
 pub mod dbml;
 pub mod ddl_gen;
 pub mod design;
+#[cfg(test)]
+mod diff_tests;
 pub mod error;
 pub mod extras;
 pub mod geom;
 pub mod graph;
+pub mod index_def;
 pub mod layout;
 pub mod model;
 pub mod pickers;

@@ -270,8 +270,9 @@ mod tests {
     fn shop_to_dbml_and_back_has_no_changes() {
         let live = Design::from_schema("shop", Engine::Postgres, "shop", &shop());
         let text = print::print(&live);
-        let (doc, m) = load(&text, &Design::new("shop", Engine::Postgres, "shop"));
+        let (doc, mut m) = load(&text, &Design::new("shop", Engine::Postgres, "shop"));
         assert!(errors(&doc, &m).is_empty(), "{text}");
+        m.design.own_all(&live);
         let ch = diff(&live, &m.design);
         assert!(ch.is_empty(), "{text}\n{ch:#?}");
     }
@@ -407,5 +408,35 @@ mod tests {
     fn line_and_column_of_a_byte() {
         assert_eq!(line_col("ab\ncd", 4), (2, 2));
         assert_eq!(line_col("ab", 0), (1, 1));
+    }
+
+    /// W8: a rename next to an inline `ref: <> …` keeps the file readable
+    /// and the relation in it.
+    #[test]
+    fn renaming_beside_an_inline_many_to_many_keeps_it() {
+        let src = "Table books {\n  id int [pk]\n  title text [ref: <> tags.id, note: 'x']\n}\n\nTable tags {\n  id text [pk]\n}\n";
+        let base = Design::new("x", Engine::Postgres, "public");
+        for edit in [
+            |d: &mut Design| d.tables[1].name = "labels".into(),
+            |d: &mut Design| d.tables[0].name = "novels".into(),
+            |d: &mut Design| d.tables[0].columns[1].name = "name".into(),
+        ] {
+            let (doc, m) = load(src, &base);
+            assert!(errors(&doc, &m).is_empty());
+            let mut new = m.design.clone();
+            edit(&mut new);
+            let out = print::patch(src, &m.map, &m.design, &new);
+            let (doc, back) = load(&out, &new);
+            assert!(errors(&doc, &back).is_empty(), "{out}\n{:?}", doc.errors);
+            assert_eq!(
+                back.design.tables.iter().filter(|t| t.nm).count(),
+                1,
+                "{out}"
+            );
+            assert_eq!(out.matches("<>").count(), 1, "{out}");
+        }
+        // Nothing changed: not a byte moves.
+        let (_, m) = load(src, &base);
+        assert_eq!(print::patch(src, &m.map, &m.design, &m.design), src);
     }
 }

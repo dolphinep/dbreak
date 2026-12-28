@@ -36,7 +36,12 @@ pub fn generate(t: &TableInfo) -> String {
             let mut l = format!("    {} {}", quote_ident(&c.name), c.data_type);
             if !c.generated.is_empty() {
                 if let Some(d) = &c.default {
-                    l.push_str(&format!(" generated always as ({d}) stored"));
+                    let kind = if c.generated == "v" {
+                        "virtual"
+                    } else {
+                        "stored"
+                    };
+                    l.push_str(&format!(" generated always as ({d}) {kind}"));
                 }
             } else if !c.identity.is_empty() {
                 l.push_str(if c.identity == "a" {
@@ -116,6 +121,7 @@ mod tests {
             default: default.map(str::to_owned),
             identity: String::new(),
             generated: String::new(),
+            attrs: Vec::new(),
             comment: None,
         }
     }

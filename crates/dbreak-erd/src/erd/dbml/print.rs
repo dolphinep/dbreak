@@ -173,7 +173,7 @@ pub fn indexes_block(t: &DTable, ind: &str) -> Option<String> {
     if pk.len() > 1 {
         lines.push(format!("({}) [pk]", list(&names(t, &pk))));
     }
-    for i in &t.indexes {
+    for i in t.indexes.iter().filter(|i| !i.columns.is_empty()) {
         let n = names(t, &i.columns);
         let cols = if n.len() == 1 {
             ident(&n[0])
@@ -431,6 +431,27 @@ pub fn patch(src: &str, map: &SourceMap, old: &Design, new: &Design) -> String {
     // FKs that end up written somewhere (else they are appended as `Ref`).
     let mut placed: BTreeSet<u32> = BTreeSet::new();
 
+    // `[ref: <> b.id]` on a column: its span holds the setting only, and
+    // `column_line` does not write it. When it or its column changes, the
+    // column is written without it and the relation as a `Ref` line.
+    let line_of = |d: &Design, id: u32| d.table(id).and_then(|t| junction_line(d, t));
+    let mut inline_junctions: Vec<(u32, u32)> = Vec::new();
+    let mut moved: BTreeSet<u32> = BTreeSet::new();
+    let mut new_refs = Vec::new();
+    for (id, span) in &map.junctions {
+        let on = map
+            .tables
+            .iter()
+            .flat_map(|l| &l.columns)
+            .find(|(_, s)| s.start <= span.start && span.end <= s.end);
+        if let Some((cid, _)) = on {
+            inline_junctions.push((*id, *cid));
+            if line_of(old, *id) != line_of(new, *id) {
+                moved.insert(*cid);
+            }
+        }
+    }
+
     // ---- tables
     for loc in &map.tables {
         let Some(ot) = old.table(loc.id) else {
@@ -466,7 +487,8 @@ pub fn patch(src: &str, map: &SourceMap, old: &Design, new: &Design) -> String {
                 (Some(oc), Some(nc)) => {
                     let a = column_line(old, ot, oc, &inline_on(map, ot, oc));
                     let b = column_line(new, nt, nc, &inline_on(map, nt, nc));
-                    if a != b {
+                    if a != b || moved.contains(cid) {
+                        moved.insert(*cid);
                         edits.push(Edit {
                             range: span.clone(),
                             text: b,
@@ -565,6 +587,24 @@ pub fn patch(src: &str, map: &SourceMap, old: &Design, new: &Design) -> String {
         if let Some(t) = new.table(*id) {
             placed.extend(t.fks.iter().map(|f| f.id));
         }
+        if let Some((_, cid)) = inline_junctions.iter().find(|(j, _)| j == id) {
+            // The owner table may be gone with the column.
+            let gone = map
+                .tables
+                .iter()
+                .any(|l| l.columns.iter().any(|(c, _)| c == cid) && new.table(l.id).is_none());
+            if moved.contains(cid) || gone {
+                match (b, new.table(*id)) {
+                    (Some(b), _) => new_refs.push(b),
+                    (None, Some(t)) => {
+                        appends.push(table_block(new, t, &|f| inline_ok(t, f)));
+                        placed.extend(t.fks.iter().filter(|f| inline_ok(t, f)).map(|f| f.id));
+                    }
+                    (None, None) => {}
+                }
+            }
+            continue;
+        }
         match (a, b) {
             (a, Some(b)) if a.as_deref() != Some(b.as_str()) => edits.push(Edit {
                 range: span.clone(),
@@ -620,7 +660,6 @@ pub fn patch(src: &str, map: &SourceMap, old: &Design, new: &Design) -> String {
         .map(|l| l.id)
         .chain(map.junctions.iter().map(|(id, _)| *id))
         .collect();
-    let mut new_refs = Vec::new();
     for t in &new.tables {
         if known.contains(&t.id) {
             continue;

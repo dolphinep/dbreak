@@ -694,6 +694,7 @@ async fn load_schema(client: &Client) -> DbResult<Vec<TableInfo>> {
             default,
             identity,
             generated,
+            attrs: Vec::new(),
             comment: r.get(8),
         });
     }

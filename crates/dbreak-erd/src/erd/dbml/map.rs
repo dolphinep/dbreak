@@ -422,6 +422,7 @@ pub fn to_design(doc: &Document, prev: &Design) -> Mapped {
         let mut t = DTable {
             id,
             origin: old.and_then(|o| o.origin.clone()),
+            known: old.and_then(|o| o.known.clone()),
             schema,
             name: f.ast.name.name.clone(),
             comment: body_note.clone().or(header_note.clone()),
@@ -501,6 +502,8 @@ pub fn to_design(doc: &Document, prev: &Design) -> Mapped {
             if let Some(p) = prev_col {
                 col.origin = p.origin.clone();
                 col.unique_name = p.unique_name.clone();
+                col.generated = p.generated.clone();
+                col.attrs = p.attrs.clone();
                 // Same type in another spelling: keep the old spelling.
                 let same = norm_type(&p.type_sql(prev.engine))
                     == norm_type(&col.type_sql(prev.engine))
@@ -623,8 +626,15 @@ pub fn to_design(doc: &Document, prev: &Design) -> Mapped {
                 columns: cols,
                 unique,
                 method: old_ix.and_then(|i| i.method.clone()),
+                tail: old_ix.and_then(|i| i.tail.clone()),
                 constraint: old_ix.is_some_and(|i| i.constraint),
             });
+        }
+        // An expression index has no DBML form here: it stays as it is.
+        for i in old.map(|o| o.indexes.as_slice()).unwrap_or_default() {
+            if i.columns.is_empty() && i.tail.is_some() {
+                t.indexes.push(i.clone());
+            }
         }
         d.tables.push(t);
         map.tables.push(loc);
@@ -850,8 +860,7 @@ pub fn to_design(doc: &Document, prev: &Design) -> Mapped {
                     name: format!("{}_{}_key", t.name, names.join("_")),
                     columns: cols,
                     unique: true,
-                    method: None,
-                    constraint: false,
+                    ..Default::default()
                 });
             }
         }
@@ -932,7 +941,7 @@ fn column(c: &Column) -> DColumn {
         unique: has("unique"),
         auto: has("increment"),
         comment: str_setting(s, "note"),
-        unique_name: None,
+        ..Default::default()
     }
 }
 
@@ -1009,6 +1018,7 @@ fn junction(
     d.tables.push(DTable {
         id,
         origin: old.and_then(|o| o.origin.clone()),
+        known: old.and_then(|o| o.known.clone()),
         schema: a.schema.clone(),
         name,
         columns: cols,
