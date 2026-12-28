@@ -22,6 +22,11 @@ struct Row {
     value: String,
 }
 
+/// The throwaway `HOME` all launches of one run share.
+fn home() -> PathBuf {
+    std::env::temp_dir().join(format!("dbreak-bench-{}", std::process::id()))
+}
+
 /// A running app whose `dbreak bench:` stderr lines arrive on a channel.
 struct App {
     child: Child,
@@ -31,7 +36,7 @@ struct App {
 
 impl App {
     fn start(bin: &Path, env: &[(&str, &str)], pg: bool) -> Result<App, String> {
-        let home = std::env::temp_dir().join(format!("dbreak-bench-{}", std::process::id()));
+        let home = home();
         std::fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
         let mut c = Command::new(bin);
         c.env_clear()
@@ -45,6 +50,18 @@ impl App {
         let pg_env: &[(&str, &str)] = if pg { PG_ENV } else { &[] };
         for (k, v) in pg_env.iter().chain(env) {
             c.env(k, v);
+        }
+        // `env_clear` also took the display server away (Linux).
+        for k in [
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XAUTHORITY",
+            "XDG_RUNTIME_DIR",
+            "LIBGL_ALWAYS_SOFTWARE",
+        ] {
+            if let Some(v) = std::env::var_os(k) {
+                c.env(k, v);
+            }
         }
         let mut child = c.spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
         let err = child.stderr.take().ok_or("no stderr")?;
@@ -98,11 +115,8 @@ impl App {
         Some(kb / 1024.0)
     }
 
-    fn stop(mut self) {
-        // Only the PID this task started.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+    /// Quit it (see `Drop`).
+    fn stop(self) {}
 
     fn exit_within(mut self, timeout: Duration) -> Result<(), String> {
         let end = Instant::now() + timeout;
@@ -112,8 +126,16 @@ impl App {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        self.stop();
         Err("the app did not quit".into())
+    }
+}
+
+/// However a measurement ends, the app is gone after it.
+impl Drop for App {
+    fn drop(&mut self) {
+        // Only the PID this task started; both fail when it quit by itself.
+        self.child.kill().ok();
+        self.child.wait().ok();
     }
 }
 
@@ -177,6 +199,12 @@ fn mb(bytes: u64) -> String {
 }
 
 pub fn bench(args: &[String]) -> Result<(), String> {
+    let out = measure(args);
+    std::fs::remove_dir_all(home()).ok();
+    out
+}
+
+fn measure(args: &[String]) -> Result<(), String> {
     let mut bin: Option<PathBuf> = None;
     let mut debug = false;
     let mut quick = false;

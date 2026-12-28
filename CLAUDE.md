@@ -3,8 +3,8 @@
 A database IDE in Rust (eframe/egui 0.38), built for the breakfastz channel as an
 independent reimplementation of how DataGrip behaves. **DBreak** ("ดีเบรก", DB + breakfast)
 was called DataFastz until 5 Dec 2026: the binary is `dbreak`, switches are
-`DBREAK_*` (old `DATAFASTZ_*` names are a deprecated fallback in `crates/dbreak-config/src/env.rs`,
-remove them next release), config is `~/.config/dbreak` (moved once from
+`DBREAK_*` (old `DATAFASTZ_*` names are a deprecated fallback in `crates/dbreak-config/src/env.rs`;
+the owner says when they go), config is `~/.config/dbreak` (moved once from
 `~/.config/datafastz`), keychain service `dbreak` (old `datafastz` entries move
 lazily). Read `README.md`, `CHANGELOG.md` (what each phase added), `ARCHITECTURE.md` and `docs/PLAN.md`
 (v2 roadmap + the v3 / v4 rows; the v4 plan is in the channel repo) before changing anything.
@@ -15,7 +15,7 @@ lazily). Read `README.md`, `CHANGELOG.md` (what each phase added), `ARCHITECTURE
   Never touch licensing or activation of any product.
 - **Identity.** Commit as `dolphinep <42509012+dolphinep@users.noreply.github.com>`
   (`git -c user.name=dolphinep -c user.email=…`). Never a real name or e-mail.
-  The remote is private (`dolphinep/dbreak` once the owner renames the GitHub repo; the git remote URL is left as it is). Commit **and push** every commit (owner's rule since 5 Dec 2026): `git pull --rebase --autostash` first, never force-push.
+  The remote `dolphinep/dbreak` is **public**: everything pushed can be read by anyone. Commit **and push** every commit (owner's rule since 5 Dec 2026): `git pull --rebase --autostash` first, never force-push.
 - **Secrets.** Never commit passwords, tokens, keys, `.env`, home paths
   (`/Users/...`). The demo DB creds (`breakfast`/`breakfast` on 127.0.0.1:55439)
   are local Docker only.
@@ -36,7 +36,7 @@ lazily). Read `README.md`, `CHANGELOG.md` (what each phase added), `ARCHITECTURE
   `dbreak-term` · `dbreak-ui` (the only library on egui: design system, theme engine, keymap, highlight, ERD canvas) ·
   `dbreak` (binary: `app/` = `mod.rs` + `state/` + `action.rs` / `commands.rs` / `responses.rs` + `views/` + `demo/`).
   `cargo xtask crate-graph` checks the rules (part of `cargo xtask check`); see `ARCHITECTURE.md`. Library crates
-  return `thiserror` errors (the driver: `DriverError` / `DbResult`, engine errors kept as variants for `describe`, `err!` / `bail!` for messages); `anyhow` only in binaries.
+  return `thiserror` errors (the driver: `DriverError` / `DbResult`, engine errors kept as variants for `describe`, `err!` / `bail!` for messages); no `anyhow`.
 - **Demo code** is behind the `demo` cargo feature of `dbreak` (default on): new `*_demo` helpers get
   `#[cfg(feature = "demo")]`, new modes go into `xtask/src/main.rs` and `app/demo/mod.rs` `MODES` (a test checks both).
   CI builds `-p dbreak --no-default-features` too. Shipped builds never carry it (audit #44): `cargo xtask dist`
@@ -455,8 +455,8 @@ Headless (VPS, no display): `sudo apt install xvfb mesa-utils libgl1-mesa-dri` t
 eframe needs a GL context; without Xvfb it exits at start.
 
 ## Workspace (X0, 6 Dec 2026)
-Virtual Cargo workspace (resolver 3; tag `pre-workspace` = the single-crate state): `crates/dbreak` (the app,
-binary `dbreak`; `cargo run` from the root), `crates/dbreak-term` (terminal engine, no egui), `xtask`
+Virtual Cargo workspace (resolver 3; tag `pre-workspace` = the single-crate state): the nine crates listed under
+Rules → Workspace layers (`crates/dbreak` = the app, binary `dbreak`; `cargo run` from the root) and `xtask`
 (`cargo xtask check`, `cargo xtask shots` = demo-mode → screenshot table, `--run <mode>…` / `--run --all` shoots
 one at a time; alias in `.cargo/config.toml`). Every dependency is declared once in the root
 `[workspace.dependencies]`; members say `x.workspace = true`. Lints live in `[workspace.lints]` (no `unsafe`, no
@@ -465,7 +465,7 @@ one at a time; alias in `.cargo/config.toml`). Every dependency is declared once
 `#[expect(…, reason = "…")]`, never `#[allow]`. Logging is `tracing` to stderr (`DBREAK_LOG` / `RUST_LOG`); a
 best-effort side effect whose error you would drop goes through `logging::LogErr` (`.log_warn("what")`), not
 `let _ =`. Toolchain pinned in `rust-toolchain.toml`; licence MIT OR Apache-2.0; `deny.toml` for cargo-deny.
-CI: `.github/workflows/ci.yml` (3 OS, Windows may fail); `release.yml` (X16): a `v*` tag builds every platform with `cargo xtask dist --duckdb` (+ `--universal` on macOS) and opens a **draft** release the owner publishes; `workflow_dispatch` = dry run (artifacts only). Never push a tag or publish a release yourself. Asset names are fixed (D15, a test compares them with `site/src/data.ts`). A new demo mode goes into
+CI: `.github/workflows/ci.yml` (3 OS, the shipped build with DuckDB, the MSRV; `release.yml` runs it before a draft), `site.yml` (landing page); `release.yml` (X16): a `v*` tag builds every platform with `cargo xtask dist --duckdb` (+ `--universal` on macOS) and opens a **draft** release the owner publishes; `workflow_dispatch` = dry run (artifacts only). Never push a tag or publish a release yourself. Asset names are fixed (D15, a test compares them with `site/src/data.ts`). A new demo mode goes into
 `xtask/src/main.rs` `SHOTS` as well as below. Paths below are relative to the repo root.
 
 ## Layout
@@ -489,7 +489,7 @@ panel + favorites + ⌘E) · `crates/dbreak/src/app/views/keymap_page.rs` (W4a K
 `crates/dbreak-core/src/datanav.rs` · `crates/dbreak-core/src/celledit.rs` · `crates/dbreak-core/src/chartspec.rs` (W4b, pure) · `crates/dbreak/src/app/views/navigate.rs` · `crates/dbreak/src/app/views/cell_editors.rs` (was `editors.rs`; not the console `editor.rs`) ·
 `crates/dbreak/src/app/views/chart.rs` (W4b data navigation, cell editors / pinned results, charts + Ask about this result) ·
 `crates/dbreak-erd/src/erd/` (V4, pure + tested: X14 `pickers.rs` type / FK action / index method lists, `model.rs` schema → tables + relations, `layout.rs` layered auto-layout,
-`geom.rs` cards / edges / crow's feet, `graph.rs` force layout, `svg.rs`, `png.rs` via resvg; `canvas.rs` egui painter;
+`geom.rs` cards / edges / crow's feet, `graph.rs` force layout, `svg.rs`, `png.rs` via resvg; the egui painter is `crates/dbreak-ui/src/ui/canvas.rs`;
 W3a `design.rs` document + diff, `ddl_gen.rs` DDL per dialect; W3b `compare.rs` schema compare + migration script) ·
 `crates/dbreak-config/src/env.rs` (W1a: `DBREAK_*` / deprecated `DATAFASTZ_*` lookup, config dir move, Output notes, `expand_home`) ·
 `crates/dbreak-config/src/settings.rs` (settings.json schema, defaults, load / save; `app/shell.rs` `Settings` flattens it + the UI-typed fields; `dbreak --mcp` reads the same) ·
@@ -508,8 +508,8 @@ tab, quick asks, settings, demos) · `crates/dbreak/src/app/mcp.rs` (in-app MCP 
 `context.rs` schema summary under a token budget) · `crates/dbreak-mcp/src/mcp/` (V6: `tools.rs` pure tool layer + read-only check,
 `backend.rs` read-only driver sessions, `server.rs` rmcp handler + stdio + HTTP) ·
 `crates/dbreak-core/src/lex.rs` (S1: the one SQL lexer, `Flavor` per engine; **never write another SQL scanner** — `sql.rs`, `format.rs`, `lint.rs`, completion and highlighting all read tokens from it, and every `sql::*` function takes the source's `Dialect::flavor()`) ·
-`crates/dbreak-core/src/view.rs` (sort comparator, filter chips → WHERE) · X6: `parsecheck.rs`, `snippets.rs`, `plangraph.rs`, `datagen.rs` (pure) + `app/parse_check.rs`, `app/structure.rs`, `app/plan_graph.rs`, `app/datagen_win.rs` · `crates/dbreak-driver/src/driver/` (V5: `mod.rs` = the `Driver` /
-`Dialect` traits, request/response protocol, worker thread, `PageBuilder`, generic submit; `postgres.rs`
+`crates/dbreak-core/src/view.rs` (sort comparator, filter chips → WHERE) · X6: `parsecheck.rs`, `snippets.rs`, `plangraph.rs`, `datagen.rs` (pure) + `app/parse_check.rs`, `app/views/structure.rs`, `app/views/plan_graph.rs`, `app/views/datagen_win.rs` · `crates/dbreak-driver/src/driver/` (V5: `mod.rs` = the `Driver` trait (`Dialect` is in
+`crates/dbreak-core/src/dialect/`), request/response protocol, worker thread, `PageBuilder`, generic submit; `postgres.rs`
 tokio-postgres; `sqlite.rs` rusqlite on spawn_blocking; `mysql.rs` mysql_async — each: dialect, connect,
 introspection, run, export, cancel, read-only; new engine = a new `Kind` + one file here) · `crates/dbreak-config/src/workspace.rs` (DataSource, workspace.toml,
 URL parser, paths, snippets, `env_sources()` / `PgEnv` for PG* / `DBREAK_SQLITE` / `DBREAK_MYSQL`) · `crates/dbreak-config/src/secrets.rs` (keychain + session memory) · `crates/dbreak-driver/src/tunnel.rs` (russh port forward) · `crates/dbreak-core/src/sql.rs` (split, select-to-run, identifiers, `:name`

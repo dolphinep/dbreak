@@ -352,7 +352,7 @@ How a read is kept a read, in layers:
    first, no write or session words, no file readers, no functions that act
    outside the query (`dblink*`, `pg_terminate_backend`, `query_to_xml` …),
    no `U&"…"` names, no MySQL executable comments.
-2. The server counts the statements (v0.2): a read-only session lets
+2. The server counts the statements (0.1.2): a read-only session lets
    PostgreSQL / MySQL prepare the text first and DuckDB parse it, and refuses
    anything they see as more than one statement. DBreak's splitter cannot
    be fooled into running a hidden second statement by nested comments,

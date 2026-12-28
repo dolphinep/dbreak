@@ -21,7 +21,7 @@ network.
              DbHandle worker thread (one per session)
                     │   block_on the shared tokio runtime + one connection
                     ▼
-             Driver (postgres.rs | mysql.rs | sqlite.rs)
+             Driver (postgres.rs | mysql.rs | sqlite.rs | duckdb.rs)
 ```
 
 * A **session** is a `driver::DbHandle`: one OS thread that drives its
@@ -63,7 +63,7 @@ prints the graph with line counts and fails if a rule below is broken.
      ┌───────────┼──────────────┬──────────┐
  dbreak-config  dbreak-erd   dbreak-ai     │      (erd: emath / ecolor only)
      │           │              │          │
- dbreak-driver ◄─┘ (tests only) │          │      (features: postgres mysql sqlite ssh)
+ dbreak-driver ◄─┘ (tests only) │          │      (features: postgres mysql sqlite ssh duckdb)
      │                          │          │
  dbreak-mcp ◄── config, driver, erd, ai    │
                                            │
@@ -91,7 +91,9 @@ prints the graph with line counts and fails if a rule below is broken.
   keychain / master-password file `secrets/file.rs` / memory; password
   commands `secrets/command.rs`), `connimport` (pure DataGrip / DBeaver /
   TablePlus parsers, never passwords), `workspace` (`workspace.toml`, data sources, `env_sources()` for PG* /
-  `DBREAK_SQLITE` / `DBREAK_MYSQL`), `snippets`,
+  `DBREAK_SQLITE` / `DBREAK_MYSQL`), `snippets`, `semantics` (descriptions
+  of tables and columns for the AI), `mcp_clients` / `mcp_grants` (agent
+  tokens and session grants, 0600 files),
   `history` (`history.jsonl`, append-only).
 * `crates/dbreak-driver` — sessions: the `Driver` trait, the request /
   response protocol and the worker (`DbHandle`), one file per engine behind
@@ -109,7 +111,8 @@ prints the graph with line counts and fails if a rule below is broken.
   samples, descriptions).
 * `crates/dbreak-mcp` — the MCP server: the pure tool layer with the
   read-only check, read-only sessions, stdio and loopback HTTP; AI privacy
-  at the tool boundary, the proposal inbox, and `AgentTools` (the same tools
+  at the tool boundary, per-client scope (`scope.rs`), the audit log
+  (`audit.rs`), the proposal inbox, and `AgentTools` (the same tools
   for the in-app agent).
 * `crates/dbreak-term` — the terminal engine: PTY, `vt100` state, key →
   bytes.
@@ -119,7 +122,7 @@ prints the graph with line counts and fails if a rule below is broken.
   keymap (`keymap.rs`, the one shortcut registry; the keymap in use lives in
   the egui context, see `keymap::of` / `install`), and the ER diagram canvas.
 * `crates/dbreak` — the binary. `main.rs` (arguments `--workspace`,
-  `--mcp`, logging, window); `app/`:
+  `--mcp`, `--update`, logging, window); `app/`:
   * `mod.rs` — `DBreakApp` (fields, `new`, the frame), small helpers.
   * `state/` — `console.rs` (a console: editor, session, chain), `results.rs`
     (result tabs, staged edits, the page query), `edits.rs` (grid edits and
@@ -135,12 +138,15 @@ prints the graph with line counts and fails if a rule below is broken.
     `compare.rs`, `history.rs`, `termview.rs`, `assistant.rs`, dialogs, …
     (`#[path]` keeps them direct children of `app`).
   * `shell.rs` (bars, dock layout, palette actions), `menus.rs`, `mcp.rs`,
-    `parse_check.rs`.
+    `parse_check.rs`, `update.rs` (software update, only when asked),
+    `mac_menu.rs` (the macOS app menu).
   * `demo/` — demo / screenshot mode, compiled only with the `demo` cargo
     feature (on by default).
 * `xtask` — `cargo xtask check` (fmt, clippy, test, crate graph, deny),
   `shots` (screenshot demos), `dist` (stripped release binary),
-  `crate-graph`, and `bench` (X9 (2): the `BENCHMARKS.md` table).
+  `crate-graph`, `bench` (X9 (2): the `BENCHMARKS.md` table), `live` (the
+  live database tests, one engine at a time), `sweep` (clears a large debug
+  build), and on macOS `install` / `update-feed` (the update, tried locally).
 
 ### Where the pure logic lives
 
@@ -278,5 +284,6 @@ support". Engines are never separate crates (the workspace stays ≤ 10 crates).
   items; imported sources get `password_mode = ask`. Tests grep written
   files for every test password.
 * Saved file formats (`settings.json`, `layout.json`, `history.jsonl`,
-  `.design.json`, `keymap.toml`, `security.toml`, `secrets.enc` v1) change
-  only with a migration.
+  `.design.json`, `keymap.toml`, `security.toml`, `secrets.enc` v1,
+  `mcp-clients.toml`, `mcp-grants.toml`, `mcp-audit.jsonl`,
+  `recent-workspaces.json`) change only with a migration.

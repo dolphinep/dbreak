@@ -19,7 +19,7 @@
 //! - `bench [--bin <path> | --debug] [--quick] [--runs <n>]`: the
 //!   `BENCHMARKS.md` numbers (launch, idle RSS, 100k / 1M rows, frame CPU,
 //!   sizes) as a table; see `bench.rs`.
-//! - `live [--engine <name>…] [--no-start]`: the live database tests one
+//! - `live [--engine <name>…] [--no-start [--strict]]`: the live database tests one
 //!   engine at a time (conformance spec + `#[ignore]`d live tests), starting
 //!   the demo databases when their ports are closed; see `live.rs`.
 
@@ -501,11 +501,14 @@ fn check() -> Result<(), String> {
 /// Default limit of `cargo xtask sweep`, in GB.
 const SWEEP_MAX_GB: f64 = 20.0;
 
+/// Where cargo builds to (cargo runs in [`root`], so a relative
+/// `CARGO_TARGET_DIR` counts from there).
+fn target_dir() -> PathBuf {
+    root().join(std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into()))
+}
+
 fn debug_dir() -> PathBuf {
-    std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root().join("target"))
-        .join("debug")
+    target_dir().join("debug")
 }
 
 /// Bytes under `dir` (files only, symlinks not followed); 0 when missing.
@@ -586,8 +589,8 @@ fn dist_build_args(duckdb: bool) -> Vec<&'static str> {
 const MAC_TARGETS: [&str; 2] = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
 
 /// The release binary with the `dist` profile (fat LTO, one codegen unit,
-/// stripped), copied to `target/dist/` with its size. X8: on macOS also the
-/// layout `packaging/homebrew/dbreak.rb` expects — `DBreak.app`,
+/// stripped), copied to `target/dist/` with its size. X8: on macOS also
+/// `DBreak.app`,
 /// `dbreak-<version>-macos-<arch>.zip` (ditto) and `.dmg` (hdiutil, with an
 /// Applications link) — and their SHA-256 for the cask; elsewhere a
 /// `.tar.gz` of the binary. `--bin <path>` packages an existing binary
@@ -620,7 +623,7 @@ fn dist(args: &[String]) -> Result<(), String> {
     } else {
         "dbreak"
     };
-    let out = root().join("target/dist");
+    let out = target_dir().join("dist");
     let from = match bin_arg {
         Some(b) => b,
         None if universal => {
@@ -629,7 +632,7 @@ fn dist(args: &[String]) -> Result<(), String> {
                 let mut build = cargo();
                 build.args(dist_build_args(duckdb)).args(["--target", t]);
                 run(build, &format!("cargo build --profile dist ({t})"))?;
-                parts.push(root().join("target").join(t).join("dist").join(exe));
+                parts.push(target_dir().join(t).join("dist").join(exe));
             }
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             let joined = out.join(exe);
@@ -714,7 +717,7 @@ fn mac_bundle(bin: &Path, out: &Path, stem: &str, version: &str) -> Result<(), S
         INFO_PLIST.replace("@VERSION@", version),
     )
     .map_err(io)?;
-    // Icon: best effort from docs/app-icon.png (1024 px, white tile on Apple's
+    // Icon: from docs/app-icon.png (1024 px, white tile on Apple's
     // icon grid; regenerate it from docs/app-icon.svg) with sips + iconutil.
     let iconset = out.join("dbreak.iconset");
     std::fs::create_dir_all(&iconset).map_err(io)?;
@@ -751,7 +754,7 @@ fn mac_bundle(bin: &Path, out: &Path, stem: &str, version: &str) -> Result<(), S
             .is_ok_and(|s| s.success());
     std::fs::remove_dir_all(&iconset).map_err(io)?;
     if !icon_ok {
-        println!("==> no app icon (sips / iconutil failed); the bundle works without one");
+        return Err("no app icon: sips or iconutil failed (see above)".into());
     }
     // X16 (D1, unsigned release): an ad-hoc signature over the finished
     // bundle. Apple Silicon refuses to run unsigned code, and the linker's
@@ -798,13 +801,7 @@ fn mac_bundle(bin: &Path, out: &Path, stem: &str, version: &str) -> Result<(), S
     run(hdi, &format!("hdiutil {stem}.dmg"))?;
     std::fs::remove_dir_all(&stage).map_err(io)?;
     for f in [&zip, &dmg] {
-        let o = Command::new("shasum")
-            .args(["-a", "256"])
-            .arg(f)
-            .output()
-            .map_err(io)?;
-        let line = String::from_utf8_lossy(&o.stdout);
-        let sum = line.split_whitespace().next().unwrap_or("?");
+        let sum = install::sha256(f)?;
         let size = std::fs::metadata(f).map_err(io)?.len();
         println!(
             "target/dist/{}: {:.1} MB, sha256 {sum}",
@@ -812,9 +809,6 @@ fn mac_bundle(bin: &Path, out: &Path, stem: &str, version: &str) -> Result<(), S
             size as f64 / 1_000_000.0
         );
     }
-    println!(
-        "==> fill the sha256 into packaging/homebrew/dbreak.rb only when a release is published"
-    );
     Ok(())
 }
 
@@ -833,40 +827,63 @@ const FORBIDDEN: &[(&str, &[&str])] = &[
             "tokio-postgres",
             "mysql_async",
             "rusqlite",
+            "duckdb",
             "russh",
+            "rmcp",
             "keyring",
+            "portable-pty",
+            "rfd",
         ],
     ),
-    ("dbreak-config", &["egui", "eframe", "tokio"]),
-    ("dbreak-erd", &["egui", "eframe", "tokio"]),
+    ("dbreak-config", &["egui", "eframe", "tokio", "reqwest"]),
+    ("dbreak-erd", &["egui", "eframe", "tokio", "reqwest"]),
     ("dbreak-driver", &["egui", "eframe"]),
     ("dbreak-ai", &["egui", "eframe"]),
     ("dbreak-mcp", &["egui", "eframe"]),
     ("dbreak-term", &["egui", "eframe"]),
+    // The app reaches databases, MCP and terminals through the crates above.
+    (
+        "dbreak",
+        &[
+            "tokio",
+            "tokio-postgres",
+            "mysql_async",
+            "rusqlite",
+            "duckdb",
+            "russh",
+            "hyper",
+            "rmcp",
+            "keyring",
+            "portable-pty",
+        ],
+    ),
 ];
 
-/// The workspace crates, their dependencies (from each `Cargo.toml`), line
+/// The workspace crates, their dependencies (from `cargo metadata`), line
 /// counts, and the layering rules (docs/ARCHITECTURE.md): no cycle, core
 /// without egui / tokio / network, only `dbreak-ui` and `dbreak` on egui,
 /// nothing below the binary on `dbreak-ui`.
 fn crate_graph() -> Result<(), String> {
-    let mut crates: Vec<(String, Vec<String>, Vec<String>, usize)> = Vec::new();
-    let dir = root().join("crates");
-    let mut names: Vec<_> = std::fs::read_dir(&dir)
-        .map_err(|e| e.to_string())?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.join("Cargo.toml").is_file())
+    let out = cargo()
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(|e| format!("cargo metadata: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("cargo metadata failed ({})", out.status));
+    }
+    let meta = serde_json::from_slice(&out.stdout).map_err(|e| format!("cargo metadata: {e}"))?;
+    let mut crates: Vec<(String, Vec<String>, Vec<String>, usize)> = package_deps(&meta)
+        .into_iter()
+        .filter(|p| p.name != "xtask")
+        .map(|p| {
+            let lines = rust_lines(&p.dir.join("src"));
+            (p.name, p.internal, p.external, lines)
+        })
         .collect();
-    names.sort();
-    for path in names {
-        let toml = std::fs::read_to_string(path.join("Cargo.toml")).map_err(|e| e.to_string())?;
-        let (internal, external) = manifest_deps(&toml);
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        crates.push((name, internal, external, rust_lines(&path.join("src"))));
+    crates.sort();
+    if crates.is_empty() {
+        return Err("cargo metadata lists no workspace crate".into());
     }
     let mut errors = Vec::new();
     for (name, internal, external, _) in &crates {
@@ -936,37 +953,43 @@ fn crate_graph() -> Result<(), String> {
     }
 }
 
-/// Internal (`dbreak-*`) and external names under `[dependencies]` (dev
-/// dependencies are allowed to cross layers).
-fn manifest_deps(toml: &str) -> (Vec<String>, Vec<String>) {
-    let mut internal = Vec::new();
-    let mut external = Vec::new();
-    let mut in_deps = false;
-    for line in toml.lines() {
-        let l = line.trim();
-        if l.starts_with('[') {
-            in_deps = l == "[dependencies]";
-            continue;
-        }
-        if !in_deps || l.is_empty() || l.starts_with('#') {
-            continue;
-        }
-        let name = l
-            .split(['.', '=', ' '])
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        if name.is_empty() {
-            continue;
-        }
-        if name.starts_with("dbreak-") {
-            internal.push(name);
-        } else {
-            external.push(name.replace('_', "-"));
-        }
-    }
-    (internal, external)
+/// A workspace crate and what it depends on.
+struct Package {
+    name: String,
+    dir: PathBuf,
+    internal: Vec<String>,
+    external: Vec<String>,
+}
+
+/// The crates of `cargo metadata --no-deps`, with internal (`dbreak-*`) and
+/// external dependency names as crates.io spells them: every target, build
+/// dependencies and optional ones too, renames resolved. Dev dependencies
+/// may cross layers.
+fn package_deps(meta: &serde_json::Value) -> Vec<Package> {
+    let list = |v: &serde_json::Value, k: &str| v[k].as_array().cloned().unwrap_or_default();
+    let text = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or_default().to_owned();
+    list(meta, "packages")
+        .iter()
+        .map(|p| {
+            let mut names: Vec<String> = list(p, "dependencies")
+                .iter()
+                .filter(|d| d["kind"].as_str() != Some("dev"))
+                .map(|d| text(d, "name"))
+                .collect();
+            names.sort();
+            names.dedup();
+            let (internal, external) = names.into_iter().partition(|n| n.starts_with("dbreak-"));
+            Package {
+                name: text(p, "name"),
+                dir: Path::new(&text(p, "manifest_path"))
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_default(),
+                internal,
+                external,
+            }
+        })
+        .collect()
 }
 
 fn rust_lines(dir: &Path) -> usize {
@@ -1093,14 +1116,14 @@ fn shots(args: &[String]) -> Result<(), String> {
             build.args(["--features", "duckdb"]);
         }
         run(build, "cargo build -p dbreak")?;
-        root().join("target/debug/dbreak")
+        target_dir().join("debug/dbreak")
     } else {
         build.args(["build", "--release", "-p", "dbreak"]);
         if duckdb {
             build.args(["--features", "duckdb"]);
         }
         run(build, "cargo build --release -p dbreak")?;
-        root().join("target/release/dbreak")
+        target_dir().join("release/dbreak")
     };
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     // One app at a time: each run quits by itself after its screenshot.
@@ -1168,6 +1191,27 @@ fn shoot(bin: &Path, x: &Shot, out: &Path, timeout: Duration) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dependencies_are_read_from_every_table() {
+        let meta = serde_json::json!({"packages": [{
+            "name": "dbreak-core",
+            "manifest_path": "/w/crates/dbreak-core/Cargo.toml",
+            "dependencies": [
+                {"name": "mysql_async", "kind": null, "rename": "my", "target": null},
+                {"name": "tokio", "kind": null, "target": "cfg(unix)", "optional": true},
+                {"name": "cc", "kind": "build"},
+                {"name": "dbreak-term", "kind": null},
+                {"name": "egui", "kind": "dev"},
+            ],
+        }]});
+        let p = package_deps(&meta).remove(0);
+        assert_eq!(p.dir, Path::new("/w/crates/dbreak-core"));
+        assert_eq!(p.internal, ["dbreak-term"]);
+        assert_eq!(p.external, ["cc", "mysql_async", "tokio"]);
+        let banned = FORBIDDEN.iter().find(|f| f.0 == p.name).expect("rule").1;
+        assert!(banned.contains(&"mysql_async"));
+    }
 
     #[test]
     fn dist_builds_without_the_demo_feature() {

@@ -1,7 +1,8 @@
 # cargo-deny: `cargo deny check` (licences, advisories, bans, sources).
 
 [graph]
-all-features = false
+# Releases carry DuckDB (cargo feature `duckdb`): check its tree too.
+all-features = true
 
 [advisories]
 yanked = "deny"

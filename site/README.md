@@ -15,7 +15,6 @@ npm run og       # regenerate public/og.png after changing the pitch
 
 Rules
 - Every claim maps to a shipped line in `../README.md` or `../docs/*.md`.
-  No audit log / per-client token wording until those ship.
 - Images are the demo-mode screenshots in `../docs/screenshots/` (dark) and
   their light twins in `src/shots/light/` (same demo modes, `DBREAK_THEME=dbreak-light`,
   see the README there), resized to webp at build time.

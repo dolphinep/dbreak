@@ -8,6 +8,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# `cargo metadata` output (crate-graph) and the local update feed.
+serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -34,8 +34,7 @@ order by o.placed_at desc
 limit 100;
 ";
 
-/// Builds the sample database at `path` (through a temp file, so a failed
-/// run never leaves half a database behind). An existing file is kept.
+/// Builds the sample database at `path`. An existing file is kept.
 fn build_sample(path: &std::path::Path) -> Result<(), String> {
     if path.exists() {
         return Ok(());
@@ -43,19 +42,8 @@ fn build_sample(path: &std::path::Path) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     }
-    let tmp = path.with_extension("sqlite.part");
-    if tmp.exists() {
-        std::fs::remove_file(&tmp).map_err(|e| e.to_string())?;
-    }
-    let built = rusqlite::Connection::open(&tmp)
-        .and_then(|c| c.execute_batch(SAMPLE_SQL).map(|()| c))
-        .and_then(|c| c.close().map_err(|(_, e)| e))
-        .map_err(|e| format!("build the sample: {e}"));
-    if let Err(e) = built {
-        std::fs::remove_file(&tmp).log_debug("remove the partial sample");
-        return Err(e);
-    }
-    std::fs::rename(&tmp, path).map_err(|e| format!("save the sample: {e}"))
+    crate::driver::sqlite::build_file(path, SAMPLE_SQL)
+        .map_err(|e| format!("build the sample: {e}"))
 }
 
 impl DBreakApp {

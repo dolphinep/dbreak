@@ -53,8 +53,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-or `cargo xtask check`, which runs the same three in order. `cargo deny
-check` runs in CI.
+or `cargo xtask check`, which runs these, then `cargo xtask crate-graph`
+(the layering rules of `ARCHITECTURE.md`) and `cargo deny check` (skipped
+with a note when cargo-deny is not installed; CI always runs it).
 
 **One build at a time.** Never run two cargo commands (or the app and a
 build) in parallel; on a laptop it can freeze the machine.
@@ -69,7 +70,8 @@ PGHOST=127.0.0.1 PGPORT=55439 PGUSER=breakfast PGPASSWORD=breakfast PGDATABASE=b
 ```
 
 The `breakfast` / `breakfast` credentials are for the local containers only.
-Live tests: `DBREAK_TEST_PG=postgres://… DBREAK_TEST_MYSQL=mysql://… cargo test live -- --ignored`.
+Live tests: `cargo xtask live` starts the demo databases when needed and runs
+one engine at a time (`--engine pg|mysql|sqlite|duckdb`).
 
 ## Developer switches
 
@@ -101,6 +103,9 @@ The SSH tunnel has a live test that is ignored by default:
 `DBREAK_TEST_SSH=user@host:port DBREAK_TEST_SSH_KEY=path PG…=… cargo test ssh_tunnel_live -- --ignored`.
 X8 adds `source-command` (the connection editor with a password command, the RDS IAM example → `x8-source-command.png`), `import-preview` (Import from… on the DBeaver test fixture, never your own files → `x8-import-preview.png`) and `settings-security` (Settings → Security on a forced master-password file under `target/`, with the create-master-password dialog; nothing is written → `x8-settings-security.png`); `x8-limit-label.png` is the `fetch-more` demo (an explorer table, so the "LIMIT n added by DBreak" label shows).
 
+Later phases (X9 to X18) add more modes: `cargo xtask shots` prints every one
+with what it needs, and is checked against the code by a test.
+
 Bench switches (`BENCHMARKS.md`; they print `dbreak bench: …` on stderr and never write files):
 `DBREAK_EXIT_AFTER_FIRST_FRAME=1` quits after the first frame (launch time),
 `DBREAK_BENCH_TABLE=schema.table` opens a table once the schema is loaded, `DBREAK_BENCH_PAGE=n` sets the page size,
@@ -114,7 +119,7 @@ X9 (2): `DBREAK_BENCH_ORDER=column` sorts the bench table (by the primary key �
 
 ## Adding a demo or screenshot
 
-1. Add a mode to `DBreakApp::run_demo` (`crates/dbreak/src/app/mod.rs` or
+1. Add a mode to `DBreakApp::run_demo` (`crates/dbreak/src/app/demo/mod.rs` or
    the area's own file) that scripts the scene without side effects on the
    saved workspace, keychain or network.
 2. Teach `maybe_screenshot` when the scene has settled.
@@ -126,7 +131,8 @@ X9 (2): `DBREAK_BENCH_ORDER=column` sorts the bench table (by the primary key �
 ## Website
 
 `site/` is the landing page (dbreak.breakfastz.dev): one static Astro page,
-its own `package.json`, never part of the Rust build (CI skips `site/**`).
+its own `package.json`, never part of the Rust build (its CI is
+`.github/workflows/site.yml`).
 `cd site && npm install && npm run dev`; `npm run build` also checks that the
 page loads nothing from other sites, stays under 300 KB and keeps the
 JetBrains disclaimer word for word. Every feature on the page must point at a

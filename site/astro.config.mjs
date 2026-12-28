@@ -1,7 +1,7 @@
 // @ts-check
 import { defineConfig } from "astro/config";
 
-// One static page on Cloudflare Pages (build command `bun run build`,
+// One static page on Cloudflare Pages (build command `npm run build`,
 // root directory `site`, output `dist`).
 export default defineConfig({
   site: "https://dbreak.breakfastz.dev",

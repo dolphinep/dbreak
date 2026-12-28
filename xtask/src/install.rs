@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{dist, root, run};
+use super::{dist, root, run, target_dir};
 
 const MAC_DMG: &str = "DBreak-macos-universal.dmg";
 
@@ -25,7 +25,7 @@ fn mac_only() -> Result<(), String> {
 }
 
 fn dist_dir() -> PathBuf {
-    root().join("target").join("dist")
+    target_dir().join("dist")
 }
 
 /// The newest `dbreak-*-macos-*.<ext>` `dist` wrote.
@@ -63,6 +63,18 @@ fn split(args: &[String]) -> (Vec<String>, Option<String>, Option<String>) {
     (pass, to, version)
 }
 
+/// `s` as a regular expression that matches only itself (`pgrep -f`).
+fn literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if r"\.+*?()[]{}|^$".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub(crate) fn install(args: &[String]) -> Result<(), String> {
     mac_only()?;
     let (pass, to, _) = split(args);
@@ -73,14 +85,14 @@ pub(crate) fn install(args: &[String]) -> Result<(), String> {
     let exe = app.join("Contents/MacOS/dbreak");
     let busy = Command::new("pgrep")
         .args(["-f"])
-        .arg(&exe)
+        .arg(literal(&exe.display().to_string()))
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false);
     if busy {
         return Err(format!("{} is running: quit it first", app.display()));
     }
-    let stage = root().join("target").join("install-stage");
+    let stage = target_dir().join("install-stage");
     if stage.exists() {
         std::fs::remove_dir_all(&stage).map_err(|e| e.to_string())?;
     }
@@ -128,7 +140,7 @@ pub(crate) fn update_feed(args: &[String]) -> Result<(), String> {
         .args(&pass);
     run(d, &format!("dist with DBREAK_VERSION={version}"))?;
     let dmg = newest("dmg")?;
-    let out = root().join("target").join("update-feed");
+    let out = target_dir().join("update-feed");
     if out.exists() {
         std::fs::remove_dir_all(&out).map_err(|e| e.to_string())?;
     }
@@ -140,16 +152,20 @@ pub(crate) fn update_feed(args: &[String]) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let url = |p: &Path| format!("file://{}", p.display());
     let size = std::fs::metadata(&asset).map_err(|e| e.to_string())?.len();
-    let json = format!(
-        "{{\n  \"tag_name\": \"v{version}\",\n  \"name\": \"DBreak {version} (local test feed)\",\n  \
-         \"body\": \"Local update feed written by `cargo xtask update-feed`.\",\n  \
-         \"html_url\": \"{page}\",\n  \"draft\": false,\n  \"prerelease\": false,\n  \"assets\": [\n    \
-         {{\"name\": \"{MAC_DMG}\", \"browser_download_url\": \"{dmg_url}\", \"size\": {size}}},\n    \
-         {{\"name\": \"SHA256SUMS\", \"browser_download_url\": \"{sums_url}\", \"size\": 0}}\n  ]\n}}\n",
-        page = url(&out),
-        dmg_url = url(&asset),
-        sums_url = url(&out.join("SHA256SUMS")),
-    );
+    let asset_json = |name: &str, p: &Path, size: u64| serde_json::json!({"name": name, "browser_download_url": url(p), "size": size});
+    let json = serde_json::json!({
+        "tag_name": format!("v{version}"),
+        "name": format!("DBreak {version} (local test feed)"),
+        "body": "Local update feed written by `cargo xtask update-feed`.",
+        "html_url": url(&out),
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+            asset_json(MAC_DMG, &asset, size),
+            asset_json("SHA256SUMS", &out.join("SHA256SUMS"), 0),
+        ],
+    });
+    let json = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
     let feed = out.join("release.json");
     std::fs::write(&feed, json).map_err(|e| e.to_string())?;
     println!(
@@ -160,15 +176,30 @@ pub(crate) fn update_feed(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn sha256(p: &Path) -> Result<String, String> {
+/// SHA-256 of a file, as `shasum` prints it.
+pub(crate) fn sha256(p: &Path) -> Result<String, String> {
     let o = Command::new("shasum")
         .args(["-a", "256"])
         .arg(p)
         .output()
         .map_err(|e| format!("shasum: {e}"))?;
+    if !o.status.success() {
+        return Err(format!("shasum {} failed ({})", p.display(), o.status));
+    }
     String::from_utf8_lossy(&o.stdout)
         .split_whitespace()
         .next()
         .map(str::to_owned)
         .ok_or_else(|| "shasum printed nothing".into())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_path_is_matched_literally() {
+        assert_eq!(
+            super::literal("/Apps (old)/DBreak.app"),
+            r"/Apps \(old\)/DBreak\.app"
+        );
+    }
 }

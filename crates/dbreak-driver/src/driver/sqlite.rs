@@ -269,6 +269,26 @@ impl SqliteDriver {
     }
 }
 
+/// A new database at `path` with what `script` makes, through a temp file:
+/// a failed run never leaves half a database behind.
+pub fn build_file(path: &std::path::Path, script: &str) -> DbResult<()> {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".part");
+    let tmp = path.with_file_name(name);
+    if tmp.exists() {
+        std::fs::remove_file(&tmp)?;
+    }
+    let built = Connection::open(&tmp)
+        .and_then(|c| c.execute_batch(script).map(|()| c))
+        .and_then(|c| c.close().map_err(|(_, e)| e));
+    if let Err(e) = built {
+        std::fs::remove_file(&tmp).log_debug("remove the partial database");
+        return Err(e.into());
+    }
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// A value as the grid shows it: integers and reals as SQLite prints them,
 /// blobs as `\x…` hex (same as PostgreSQL's bytea, so the viewer decodes them).
 fn text_of(v: ValueRef<'_>) -> Option<String> {

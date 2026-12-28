@@ -1,8 +1,8 @@
 # Changelog
 
 All notable changes to DBreak. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). DBreak has no
-semver releases yet: entries are grouped by the phases of the build series
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Before 0.1.0
+entries are grouped by the phases of the build series
 (R = first releases, V = v2 roadmap, W = v3 roadmap, X = v4 roadmap). The
 long write-up of each phase with screenshots is in the git history of
 `README.md` (up to commit `fc01fcf`) and in `docs/devlog.md`.

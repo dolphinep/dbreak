@@ -1,9 +1,10 @@
-//! `cargo xtask live [--engine <name>…] [--no-start]` (X9 (3)): the live
+//! `cargo xtask live [--engine <name>…] [--no-start [--strict]]` (X9 (3)): the live
 //! database tests, one engine at a time.
 //!
 //! Starts the demo databases when their ports are closed (`demo/up.sh` for
 //! PostgreSQL on 55439, `demo/mysql.sh` for MySQL on 33069; `--no-start`
-//! only reports them as skipped), then runs, per engine, the conformance
+//! only reports them as skipped, `--strict` with it makes that a failure, as
+//! CI wants), then runs, per engine, the conformance
 //! spec (`crates/dbreak-driver/tests/conformance.rs`) and the engine's other
 //! `#[ignore]`d live tests (`pg_live*`, `mysql_live*`) with one test thread,
 //! and prints one table: engine × capability (ok / SKIP reason / FAIL) plus
@@ -82,11 +83,13 @@ struct Outcome {
 pub fn live(args: &[String]) -> Result<(), String> {
     let mut only: Vec<String> = Vec::new();
     let mut start = true;
+    let mut strict = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--engine" => only.push(it.next().ok_or("--engine needs a name")?.clone()),
             "--no-start" => start = false,
+            "--strict" => strict = true,
             other => return Err(format!("unexpected argument {other:?}")),
         }
     }
@@ -117,13 +120,17 @@ pub fn live(args: &[String]) -> Result<(), String> {
                     lines: Vec::new(),
                     passed: 0,
                     failed: 0,
-                    error: Some(format!("SKIP port {port} closed (--no-start)")),
+                    error: Some(format!(
+                        "{} port {port} closed (--no-start)",
+                        if strict { "FAIL" } else { "SKIP" }
+                    )),
                 });
                 continue;
             }
             println!("==> {script} (port {port} is closed)");
             let ok = Command::new("sh")
                 .arg(root().join(script))
+                .current_dir(root())
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false);
@@ -231,11 +238,14 @@ fn run_engine(e: &Engine) -> Result<Outcome, String> {
             error: Some(format!("FAIL cargo test exited with {}", out.status)),
         });
     }
+    // A renamed test must not turn the job green with nothing run.
+    let error =
+        (passed + failed == 0).then(|| format!("FAIL no test matches {}", e.filters.join(" / ")));
     Ok(Outcome {
         name: e.name,
         lines,
         passed,
         failed,
-        error: None,
+        error,
     })
 }

@@ -47,7 +47,7 @@ export const trust = [
   },
   {
     h: "You choose what the model sees",
-    p: "Per source: an access mode (read-only, read-write, full) and an AI privacy level (schema and samples, schema only, or nothing). The assistant never sends host, user or password.",
+    p: "Per source: what agents see, what data they get and what they may propose. Prod starts at schema only. Every call lands in an audit log without row values, and each client gets its own token and scope.",
     shot: "x9-settings-privacy",
     alt: "Settings showing AI privacy per data source",
     doc: "docs/ASSISTANT.md",

@@ -6,12 +6,15 @@ on:
     paths-ignore: ['site/**']
   pull_request:
     paths-ignore: ['site/**']
+  # release.yml runs these checks before it drafts a release.
+  workflow_call:
 
-# Several pushes in a row only need the newest one checked: cancel the
-# older runs of the same branch (macOS runners queue for a long time).
+# Several pushes to a pull request only need the newest one checked. On
+# main a running check finishes: macOS runners queue for a long time, and
+# cancelling would put the job at the end of the queue again.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Security audit #12: every action is pinned to a commit (version in the
 # comment; bump the SHA and the comment together) and the token is read-only.
@@ -31,9 +34,6 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    # Windows has never been tested by hand (the terminal assumes /bin/sh);
-    # keep it informative until it is green.
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -45,14 +45,14 @@ jobs:
       # After the toolchain step: the cache key includes the rustc version.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Linux packages (eframe / glow / x11 / wayland, openssl, dbus, libpq)
+      - name: Linux packages (eframe / glow / x11 / wayland, openssl, dbus)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev \
-            libssl-dev libdbus-1-dev libpq-dev
+            libssl-dev libdbus-1-dev
 
       - name: fmt
         run: cargo fmt --all --check
@@ -103,6 +103,48 @@ jobs:
         run: cargo clippy -p dbreak --no-default-features --all-targets -- -D warnings
       - name: test (dbreak, no demo)
         run: cargo test -p dbreak --no-default-features
+
+  # What releases carry (`cargo xtask dist --duckdb`): no demo, DuckDB on.
+  app-shipped:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-12-17 (no version tags)
+        with:
+          toolchain: "1.99.1" # keep in sync with rust-toolchain.toml
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Linux packages (eframe / glow / x11 / wayland, openssl, dbus)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev \
+            libssl-dev libdbus-1-dev
+      - name: clippy (dbreak, no demo, duckdb)
+        run: cargo clippy -p dbreak --no-default-features --features duckdb --all-targets -- -D warnings
+      - name: test (dbreak, no demo, duckdb)
+        run: cargo test -p dbreak --no-default-features --features duckdb
+
+  # `rust-version` in Cargo.toml is a promise: build with exactly that one.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-12-17 (no version tags)
+        with:
+          toolchain: "1.95" # keep in sync with rust-version in Cargo.toml
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Linux packages (eframe / glow / x11 / wayland, openssl, dbus)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev \
+            libssl-dev libdbus-1-dev
+      # rust-toolchain.toml would pick the newer one.
+      - name: check
+        run: RUSTUP_TOOLCHAIN=1.95 cargo check --workspace --locked
 
   # X7: the driver builds with any one engine (cargo features per engine).
   driver-features:
@@ -176,7 +218,7 @@ jobs:
           done
           mysql -h 127.0.0.1 -P 33069 -ubreakfast -pbreakfast breakfast < demo/seed-mysql.sql
       - name: live tests, one engine at a time
-        run: cargo xtask live --no-start
+        run: cargo xtask live --no-start --strict
 
   deny:
     runs-on: ubuntu-latest

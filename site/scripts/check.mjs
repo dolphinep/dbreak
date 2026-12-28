@@ -2,7 +2,7 @@
 // no request to another site, page weight under budget, the one-liner and
 // the JetBrains disclaimer match README.md, and the CSP hash of the JSON-LD
 // block is written into dist/_headers.
-import { readFileSync, writeFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 
 const html = readFileSync("dist/index.html", "utf8");
@@ -34,20 +34,29 @@ console.log(`check: first view ${kb} KB (html + preloaded fonts + eager images, 
 if (kb > 300) fail(`page is ${kb} KB, budget 300 KB`);
 
 // Wording that must match README.md word for word.
-const readme = readFileSync("../README.md", "utf8").replace(/\s+/g, " ");
+// (Markdown emphasis and line breaks do not count, nor does the capital of
+// a phrase inside a sentence.)
+const plain = (s) => s.replace(/<[^>]+>|[*_`]|^> ?/gm, "").replace(/\s+/g, " ").toLowerCase();
+const readme = plain(readFileSync("../README.md", "utf8"));
 const disclaimer = "DBreak is not affiliated with or endorsed by JetBrains. DataGrip is a trademark of JetBrains s.r.o. No JetBrains code, assets or text are included.";
-if (!readme.replace(/> /g, "").includes(disclaimer)) fail("JetBrains disclaimer drifted from README.md");
+if (!readme.includes(plain(disclaimer))) fail("JetBrains disclaimer drifted from README.md");
 if (!html.replace(/\s+/g, " ").includes(disclaimer)) fail("JetBrains disclaimer missing from the page");
 const pitch = "An open-source database IDE with an MCP server you can trust with real databases.";
 const sub = "Agents read what you allow and only propose changes. You click Apply";
-if (!readme.includes(pitch) || !readme.includes(sub)) fail("one-liner drifted from README.md");
+if (!readme.includes(plain(pitch))) fail("one-liner drifted from README.md");
 if (!html.includes(pitch) || !html.includes(sub)) fail("one-liner missing from the page");
 
 // CSP: allow exactly the inline scripts on the page (JSON-LD + the compare slider).
 if (!/<script type="application\/ld\+json">/.test(html)) fail("JSON-LD block missing");
 const scripts = [...html.matchAll(/<script(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
 const hashes = scripts.map((s) => `'sha256-${createHash("sha256").update(s).digest("base64")}'`).join(" ");
-const h = readFileSync("dist/_headers", "utf8").replace("'sha256-JSONLD'", hashes);
-writeFileSync("dist/_headers", h);
+const h = readFileSync("dist/_headers", "utf8");
+if (!h.includes("'sha256-JSONLD'")) fail("no place for the script hashes in _headers");
+writeFileSync("dist/_headers", h.replace("'sha256-JSONLD'", hashes));
+
+// Links into the repository must name files that exist.
+for (const [, f] of html.matchAll(/href="https:\/\/github\.com\/dolphinep\/dbreak\/blob\/main\/([^"#]+)/g))
+  if (!existsSync(`../${f}`)) fail(`link to a missing file: ${f}`);
+if (!existsSync("dist/404.html")) fail("404.html missing (wrangler.jsonc serves it)");
 if (process.exitCode) process.exit(1);
 console.log("check: ok");

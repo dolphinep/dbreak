@@ -66,7 +66,7 @@ other request on that session first closes it, transaction-aware:
 |---|---|---|
 | PostgreSQL | cancel request (`57014`), the rest is never computed | X9 (2): a `SAVEPOINT dbreak_cut` is set before the read; close = cancel + `ROLLBACK TO SAVEPOINT` (undoes only the cancelled read; earlier work in the transaction stays). Without the savepoint (it failed): drain, read and drop the remaining rows |
 | MySQL | `KILL QUERY` from a second connection (error 1317), then drop the result | same (KILL QUERY ends the statement, not the transaction) |
-| SQLite | the cursor thread stops stepping and finalizes | same |
+| SQLite, DuckDB | the cursor thread stops reading and drops the statement | same |
 
 The log says which happened ("open result closed: the query was stopped on
 the server" / "… inside your transaction: the query was stopped and rolled

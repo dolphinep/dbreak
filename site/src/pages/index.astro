@@ -1,6 +1,7 @@
 ---
 // The DBreak landing page ("console" design, picked 17 Dec 2026). Every claim
 // here maps to a shipped line in README.md or docs/*.md (see site/README.md).
+import { readFileSync } from "node:fs";
 import { Image } from "astro:assets";
 import "../styles/site.css";
 import Icon from "../components/Icon.astro";
@@ -15,6 +16,9 @@ const FIRST = features.findIndex((f) => f.h === "ERD as code");
 const title = "DBreak — open-source database IDE with a safe MCP server";
 const description =
   "DBreak is a fast, local-first database IDE in Rust for PostgreSQL, MySQL, SQLite and DuckDB, with an MCP server where AI agents propose and you apply.";
+// The version of the app is the one of the Cargo workspace next door.
+const version = readFileSync("../Cargo.toml", "utf8").match(/^version = "([^"]+)"/m)?.[1];
+if (!version) throw new Error("no version in ../Cargo.toml");
 const jsonLd = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
@@ -23,7 +27,7 @@ const jsonLd = {
   operatingSystem: "macOS, Linux, Windows",
   license: "https://opensource.org/licenses/MIT",
   downloadUrl: downloads.mac,
-  softwareVersion: "0.1.0",
+  softwareVersion: version,
   offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
   description,
   url: "https://dbreak.breakfastz.dev/",
@@ -47,7 +51,7 @@ const engines = ["postgresql", "mysql", "mariadb", "sqlite", "duckdb"] as const;
 const why: { h: string; p: string; n?: string; unit?: string; icon?: "rust"; glyph?: string; doc?: string; wide?: boolean }[] = [
   { h: "Written in Rust", icon: "rust", n: "157", unit: " ms", p: "from launch to the first frame. A native egui app: no Electron, no JVM.", doc: "BENCHMARKS.md" },
   { h: "Lightweight", glyph: "{}", n: "45", unit: " B / row", p: "in the result grid: 100,000 rows loaded in 169 MB, frames in under a millisecond.", doc: "BENCHMARKS.md" },
-  { h: "No telemetry", glyph: "∅", n: "0", unit: " calls home", p: "DBreak only talks to your databases and the AI provider you configure.", doc: "SECURITY.md" },
+  { h: "No telemetry", glyph: "∅", n: "0", unit: " calls home", p: "DBreak only talks to your databases, the AI provider you configure, and GitHub when you click Check for updates.", doc: "SECURITY.md" },
   { h: "Open source", glyph: "</>", p: "MIT or Apache-2.0, your pick. Built in public, episode by episode, with good first issues waiting.", doc: "CONTRIBUTING.md" },
   { h: "Agentic DB tools", glyph: "✦", p: "An Assistant that writes SQL, explains plans and charts results, with Claude, Ollama, any OpenAI-compatible server or the agent CLI you pay for.", doc: "docs/ASSISTANT.md" },
   { h: "MCP server, safely", glyph: "⇄", p: "Claude Code, Cursor or Claude Desktop read your schema read-only. Changes wait in DBreak for your Apply.", doc: "docs/MCP.md" },
@@ -195,7 +199,7 @@ const why: { h: string; p: string; n?: string; unit?: string; icon?: "rust"; gly
             </div>
           </div>
         </div>
-        <p class="wrap note">Import connections from DataGrip, DBeaver and TablePlus; DBreak never reads their passwords. The full list is in <a href={blob("README.md#features")}>the README</a>.</p>
+        <p class="wrap note">Import connections from DataGrip, DBeaver and TablePlus; DBreak never reads their passwords. The full list is in <a href={blob("docs/FEATURES.md")}>docs/FEATURES.md</a>.</p>
       </section>
 
       <section id="mcp" class="wrap">
@@ -210,7 +214,7 @@ const why: { h: string; p: string; n?: string; unit?: string; icon?: "rust"; gly
 
       <section id="install" class="wrap">
         <h2>Install</h2>
-        <p class="lede">No telemetry. DBreak only talks to your databases and the AI provider you configure (<a href={blob("SECURITY.md")}>SECURITY.md</a>).</p>
+        <p class="lede">No telemetry. DBreak only talks to your databases, the AI provider you configure, and GitHub when you click Check for updates (<a href={blob("SECURITY.md")}>SECURITY.md</a>).</p>
         <div class="terms">
           <div><h3><Icon name="apple" size={16} /> macOS (universal)</h3><p>Not signed by Apple yet: open <a href={downloads.mac}>the .dmg</a>, drag DBreak to Applications, open it once, then Privacy &amp; Security → Open Anyway. Or:</p><div class="codebox"><pre><code>xattr -dr com.apple.quarantine /Applications/DBreak.app</code></pre></div></div>
           <div><h3><Icon name="linux" size={16} brand /> Linux</h3><p>The <a href={downloads.linux}>AppImage</a> or the <a href={downloads.linuxTar}>.tar.gz</a>:</p><div class="codebox"><pre><code>chmod +x DBreak-linux-x86_64.AppImage && ./DBreak-linux-x86_64.AppImage</code></pre></div></div>

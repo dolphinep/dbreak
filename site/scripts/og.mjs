@@ -1,6 +1,6 @@
 // Writes public/og.png (1200×630) from docs/logo-mark.svg and the pitch.
 // Text sits in the centre so X / LINE / Discord crops keep it. Run with
-// `bun run og` after changing the pitch; the PNG is committed.
+// `npm run og` after changing the pitch; the PNG is committed.
 import sharp from "sharp";
 import { readFileSync } from "node:fs";
 

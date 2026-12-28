@@ -20,6 +20,7 @@ workspace stays at ≤ 10 crates.
 DuckDB is off by default since the review round: `cargo build -p dbreak
 --features duckdb` (or `cargo xtask dist --duckdb`) turns it on. Without it the app says "this build of DBreak has no DuckDB support (cargo feature
 `duckdb`)" when such a source connects, and Open data file says the same. The
+downloads on GitHub Releases are built with it. The
 driver alone defaults to PostgreSQL, MySQL, SQLite and ssh. CI builds the
 driver with each engine on its own (`driver-features` job).
 
@@ -111,16 +112,18 @@ DuckDB `true`.
   more, cancel (`duckdb_interrupt`), grid edits on tables with a primary key
   (`rowid` otherwise), export, Import from CSV (INSERT × 500), ERD view.
 * **Not checked against a live DuckDB:** ERD Design Apply and the Structure
-  tab use the PostgreSQL DDL rules (`alter column … type`, `drop constraint`,
-  `comment on`). A primary-key change rebuilds the table, like on SQLite. The
+  tab use the PostgreSQL DDL rules (`alter column … type`, `comment on`).
+  DuckDB cannot add or drop a constraint of a table that exists: a new UNIQUE
+  becomes a unique index, everything else (foreign keys, CHECKs, a primary
+  key) a "table rebuild needed" note, like on SQLite. The
   data generator uses `on conflict do nothing`. Migration export does not offer
   DuckDB as a target engine. The terminal runs the `duckdb` CLI, which is not
   bundled.
 * **Cost:** a cold debug build of `libduckdb-sys` (C++) takes about 2 min on
   an M-series Mac. `[profile.dev.package.libduckdb-sys]` uses `opt-level = 1`
   and no debug info. With full debug info the archive did not fit on a 9 GB
-  free disk. The debug binary grows from 187 MB to 248 MB (+62 MB). The release
-  / dist delta has not been measured yet (see PLAN.md follow-ups).
+  free disk. The debug binary grows from 187 MB to 248 MB (+62 MB), the
+  release binary from 61 MB to 126 MB.
   `cargo deny check` passes with the feature on.
 
 ## SQL Server: decision
