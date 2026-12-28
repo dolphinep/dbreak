@@ -97,6 +97,10 @@ pub fn escape(s: &str) -> String {
             '>' => o.push_str("&gt;"),
             '"' => o.push_str("&quot;"),
             '\'' => o.push_str("&apos;"),
+            // Not allowed in XML 1.0, not even escaped.
+            '\0'..='\x08' | '\x0b' | '\x0c' | '\x0e'..='\x1f' | '\u{fffe}' | '\u{ffff}' => {
+                o.push('\u{fffd}')
+            }
             c => o.push(c),
         }
     }
@@ -487,6 +491,7 @@ mod tests {
             );
         }
         assert!(svg.contains("notes &amp; &lt;stuff&gt;"));
+        assert_eq!(escape("a\0b\u{1b}[0m\tc\n"), "a\u{fffd}b\u{fffd}[0m\tc\n");
         assert_eq!(svg.matches("class=\"rel\"").count(), m.relations.len());
         assert_eq!(svg.matches("<g class=\"table\"").count(), m.tables.len());
         assert!(svg.contains("orders.menu_id → menu.id (on delete cascade)"));

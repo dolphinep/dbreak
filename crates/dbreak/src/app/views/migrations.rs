@@ -32,6 +32,8 @@ pub(super) struct MigrationsDlg {
     pub tool: Tool,
     detected: Tool,
     pub engine: Engine,
+    /// The view's data source: its engine and default schema.
+    home: Option<(Engine, String)>,
     guessed: Option<Engine>,
     migrations: Vec<Migration>,
     pub timeline: Option<Timeline>,
@@ -43,8 +45,10 @@ pub(super) struct MigrationsDlg {
 }
 
 impl MigrationsDlg {
-    pub fn new(view: u64, engine: Engine) -> Self {
+    pub fn new(view: u64, home: Option<(Engine, String)>) -> Self {
+        let engine = home.as_ref().map_or(Engine::Postgres, |h| h.0);
         Self {
+            home,
             view,
             folder: None,
             files: Vec::new(),
@@ -122,7 +126,7 @@ impl MigrationsDlg {
         let t = timeline::build(
             &name,
             self.engine,
-            sqlimport::default_schema(self.engine),
+            &schema_for(self.engine, self.home.as_ref()),
             self.tool,
             &self.migrations,
             &self.skip,
@@ -556,14 +560,24 @@ fn status_style(p: &Palette, s: Status) -> (&'static str, Color32) {
     }
 }
 
+/// Where unqualified names go: MySQL's schema is the database of the
+/// source, the other engines have a fixed one.
+fn schema_for(engine: Engine, home: Option<&(Engine, String)>) -> String {
+    match home {
+        Some((Engine::Mysql, db)) if engine == Engine::Mysql => db.clone(),
+        _ => sqlimport::default_schema(engine).to_owned(),
+    }
+}
+
 impl DBreakApp {
+    fn erd_home(&self, vi: usize) -> Option<(Engine, String)> {
+        self.src_index(&self.erd.views[vi].source)
+            .map(|si| (self.sources[si].ds.kind, self.default_schema(si)))
+    }
+
     /// Open `Import migrations…` for view `vi` (and read `folder` when given).
     pub(super) fn open_migrations(&mut self, vi: usize, folder: Option<PathBuf>) {
-        let engine = self
-            .src_index(&self.erd.views[vi].source)
-            .map(|si| self.sources[si].ds.kind)
-            .unwrap_or(Engine::Postgres);
-        let mut dlg = MigrationsDlg::new(self.erd.views[vi].uid, engine);
+        let mut dlg = MigrationsDlg::new(self.erd.views[vi].uid, self.erd_home(vi));
         if let Some(f) = folder {
             dlg.load(&f);
         }
@@ -595,18 +609,16 @@ impl DBreakApp {
                 return;
             }
         };
+        let home = self.erd_home(vi);
         let engine = layouts::guess_engine(&[SourceFile::new("x.sql", &text)])
-            .or_else(|| {
-                self.src_index(&self.erd.views[vi].source)
-                    .map(|si| self.sources[si].ds.kind)
-            })
+            .or(home.as_ref().map(|h| h.0))
             .unwrap_or(Engine::Postgres);
         let name = path
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "imported".into());
         let (doc, report) =
-            sqlimport::design_from_sql(&name, engine, sqlimport::default_schema(engine), &text);
+            sqlimport::design_from_sql(&name, engine, &schema_for(engine, home.as_ref()), &text);
         let summary = report.summary();
         let first_err = report
             .warnings

@@ -3,35 +3,66 @@
 //! fonts (passed in: `dbreak_ui::fonts::FONT_FILES`), no GPU and no
 //! offscreen egui pass.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
+use resvg::usvg::fontdb::Database;
+
 use crate::erd::ErdResult;
-pub fn from_svg(svg: &str, scale: f32, fonts: &[&[u8]]) -> ErdResult<Vec<u8>> {
-    let mut opt = resvg::usvg::Options::default();
+
+/// Longest side: image viewers give up long before tiny-skia does.
+const MAX_SIDE: f32 = 16_000.0;
+/// Most pixels (4 bytes each while drawing: 256 MB).
+const MAX_PIXELS: f32 = 64_000_000.0;
+
+/// The parsed fonts of the last call (the app always passes the same ones),
+/// with where each file starts and how long it is.
+type Parsed = (Vec<(usize, usize)>, Arc<Database>);
+static FONTS: Mutex<Option<Parsed>> = Mutex::new(None);
+
+fn font_db(fonts: &[&'static [u8]]) -> Arc<Database> {
+    let key: Vec<(usize, usize)> = fonts
+        .iter()
+        .map(|f| (f.as_ptr() as usize, f.len()))
+        .collect();
+    let mut slot = FONTS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((k, db)) = slot.as_ref()
+        && *k == key
     {
-        let db = opt.fontdb_mut();
-        for data in fonts {
-            db.load_font_data(data.to_vec());
-        }
-        db.set_sans_serif_family("Inter");
-        db.set_monospace_family("IBM Plex Mono");
+        return db.clone();
     }
+    let mut db = Database::new();
+    for data in fonts {
+        db.load_font_data(data.to_vec());
+    }
+    db.set_sans_serif_family("Inter");
+    db.set_monospace_family("IBM Plex Mono");
+    let db = Arc::new(db);
+    *slot = Some((key, db.clone()));
+    db
+}
+
+/// How much smaller a `w` × `h` image must be to stay within the limits.
+fn fit(w: f32, h: f32) -> f32 {
+    (MAX_SIDE / w.max(h))
+        .min((MAX_PIXELS / (w * h)).sqrt())
+        .min(1.0)
+}
+
+pub fn from_svg(svg: &str, scale: f32, fonts: &[&'static [u8]]) -> ErdResult<Vec<u8>> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err("the image scale is not a positive number".into());
+    }
+    let opt = resvg::usvg::Options {
+        fontdb: font_db(fonts),
+        ..Default::default()
+    };
     let tree = resvg::usvg::Tree::from_str(svg, &opt)?;
     let size = tree.size();
+    let scale = scale * fit(size.width() * scale, size.height() * scale);
     let (w, h) = (
         (size.width() * scale).ceil() as u32,
         (size.height() * scale).ceil() as u32,
     );
-    // Keep huge schemas under ~16k px a side (tiny-skia's limit is far higher,
-    // image viewers' is not).
-    let fit = (16_000.0f32 / w.max(h) as f32).min(1.0);
-    let (w, h, scale) = if fit < 1.0 {
-        (
-            (w as f32 * fit) as u32,
-            (h as f32 * fit) as u32,
-            scale * fit,
-        )
-    } else {
-        (w, h, scale)
-    };
     let mut pixmap = resvg::tiny_skia::Pixmap::new(w.max(1), h.max(1)).ok_or("image too big")?;
     resvg::render(
         &tree,
@@ -49,6 +80,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn huge_images_are_scaled_to_the_limits() {
+        assert_eq!(fit(800.0, 600.0), 1.0);
+        let f = fit(32_000.0, 100.0);
+        assert!((32_000.0 * f - MAX_SIDE).abs() < 1.0);
+        let f = fit(16_000.0, 16_000.0);
+        assert!((16_000.0 * f).powi(2) <= MAX_PIXELS * 1.001);
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(from_svg("<svg/>", bad, &[]).is_err());
+        }
+    }
+
+    #[test]
     fn png_is_rendered_at_twice_the_svg_size() {
         let m = Model::build(&breakfast(), Some("public"));
         let r = layout(&m, &LayoutOpts::default());
@@ -59,7 +102,7 @@ mod tests {
             Shown::All,
             &super::super::svg::Colors::test_dark(),
         );
-        let inter: &[u8] = include_bytes!(concat!(
+        let inter: &'static [u8] = include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../assets/fonts/Inter-Regular.ttf"
         ));

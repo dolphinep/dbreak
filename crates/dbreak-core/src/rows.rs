@@ -270,6 +270,10 @@ fn parse_time(s: &str) -> Option<(i64, bool, &str)> {
         if j == start {
             return None;
         }
+        // More digits than microseconds hold: the text is kept as it is.
+        if b.get(j).is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
         frac *= 10i64.pow((6 - (j - start)) as u32);
         i = j;
     }
@@ -866,7 +870,8 @@ impl Rows {
         self.generation = generation;
     }
 
-    /// Rebuild chunk `ci` from owned rows (edits; at most [`CHUNK_ROWS`]).
+    /// Rebuild chunk `ci` from owned rows (edits); very long texts may need
+    /// more than one chunk.
     fn rebuild_chunk(&mut self, ci: usize, rows: Vec<Vec<Option<String>>>) {
         let mut tmp = Rows {
             hints: self.hints.clone(),
@@ -876,23 +881,15 @@ impl Rows {
         for r in rows {
             tmp.push(r);
         }
-        let new = tmp
-            .chunks
-            .pop()
-            .unwrap_or_else(|| Chunk::new(&self.hints, self.ncols));
-        self.chunks[ci] = new;
-        // Row counts after this chunk may have changed.
-        self.starts.truncate(ci + 1);
-        let mut at = self.starts[ci] + self.chunks[ci].len;
-        for ch in &self.chunks[ci + 1..] {
+        self.chunks.splice(ci..=ci, tmp.chunks);
+        // Row counts from this chunk on may have changed.
+        let mut at = self.starts[ci];
+        self.starts.truncate(ci);
+        for ch in &self.chunks[ci..] {
             self.starts.push(at);
             at += ch.len;
         }
         self.len = at;
-        if self.chunks[ci].len == 0 {
-            self.chunks.remove(ci);
-            self.starts.remove(ci);
-        }
         self.generation += 1;
     }
 
@@ -1131,6 +1128,32 @@ mod tests {
         u.push(vec![s("10:54:50")]);
         u.push(vec![s("2026-01-01 00:00:00.50")]);
         assert_eq!(u.lane_kinds(), ["text"]);
+    }
+
+    /// More rows than a chunk holds: none may be lost.
+    #[test]
+    fn rebuilding_a_chunk_keeps_every_row() {
+        let mut a = kinds(&[TypeKind::Number]);
+        for i in 0..5 {
+            a.push(vec![s(&i.to_string())]);
+        }
+        let many = CHUNK_ROWS + 3;
+        a.rebuild_chunk(0, (0..many).map(|i| vec![s(&i.to_string())]).collect());
+        assert_eq!((a.len(), a.starts.len()), (many, 2));
+        assert_eq!(a.text(0, 0).as_deref(), Some("0"));
+        assert_eq!(
+            a.text(many - 1, 0).as_deref(),
+            Some((many - 1).to_string().as_str())
+        );
+    }
+
+    #[test]
+    fn times_finer_than_a_microsecond_stay_text() {
+        let mut a = kinds(&[TypeKind::Date]);
+        let t = "2026-01-01 00:00:00.1234567";
+        a.push(vec![s(t)]);
+        assert_eq!(a.lane_kinds(), ["text"]);
+        assert_eq!(a.text(0, 0).as_deref(), Some(t));
     }
 
     #[test]

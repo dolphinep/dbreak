@@ -236,6 +236,67 @@ mod tests {
         assert_eq!(back.design, d);
     }
 
+    /// Tables written on one line cannot be patched by line: every edit
+    /// still gives text that reads back as the same design.
+    #[test]
+    fn one_line_tables_are_rewritten_whole() {
+        let src = "Table a {}\nTable b { id integer [pk] }\nTable c { id integer [pk]\n a_id integer [ref: > b.id] }\n";
+        let (_, m) = load(src, &Design::new("t", Engine::Postgres, "public"));
+        assert_eq!(m.design.tables.len(), 3);
+        type Edit = fn(&mut Design);
+        let edits: [Edit; 5] = [
+            |d| {
+                let t = d.tables[0].id;
+                d.add_column(t).unwrap();
+            },
+            |d| {
+                let t = d.tables[1].id;
+                let c = d.add_column(t).unwrap();
+                d.table_mut(t).unwrap().col_mut(c).unwrap().name = "note".into();
+            },
+            |d| {
+                let (t, c) = (d.tables[2].id, d.tables[2].columns[0].id);
+                d.remove_column(t, c);
+            },
+            |d| d.tables[1].comment = Some("two".into()),
+            |d| {
+                let t = d.tables[2].id;
+                d.remove_table(t);
+            },
+        ];
+        for (i, edit) in edits.iter().enumerate() {
+            let mut d = m.design.clone();
+            edit(&mut d);
+            let out = print::patch(src, &m.map, &m.design, &d);
+            let (doc, back) = load(&out, &d);
+            assert!(errors(&doc, &back).is_empty(), "{i}: {out}");
+            assert_eq!(back.design, d, "{i}: {out}");
+        }
+        // Two removals on one line: both go, nothing else does.
+        let src = "Table a { id integer } Table b { id integer } Table c { id integer }\n";
+        let (_, m) = load(src, &Design::new("t", Engine::Postgres, "public"));
+        let mut d = m.design.clone();
+        for i in [2, 0] {
+            let t = d.tables[i].id;
+            d.remove_table(t);
+        }
+        let out = print::patch(src, &m.map, &m.design, &d);
+        assert_eq!(out.trim(), "Table b { id integer }");
+    }
+
+    #[test]
+    fn uneven_reference_sides_are_a_problem_either_way_round() {
+        for r in ["a.(x, y) > b.z", "b.z < a.(x, y)"] {
+            let src = format!(
+                "Table a {{\n  x integer\n  y integer\n}}\nTable b {{\n  z integer\n}}\nRef: {r}\n"
+            );
+            let (doc, m) = load(&src, &Design::new("t", Engine::Postgres, "public"));
+            let e = errors(&doc, &m);
+            assert_eq!(e.len(), 1, "{r}");
+            assert_eq!(&src[e[0].span.clone()], r);
+        }
+    }
+
     #[test]
     fn new_and_removed_objects_are_appended_and_cut() {
         let src = "Table a {\n  id integer [pk]\n}\n\nTable b {\n  id integer [pk]\n  a_id integer [ref: > a.id]\n}\n";

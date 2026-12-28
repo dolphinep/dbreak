@@ -249,7 +249,7 @@ impl Structure {
             .into_iter()
             .next()
             .ok_or_else(|| format!("{schema}.{name} is not a table"))?;
-        let off = self.doc.next_id.max(self.base.next_id) - 1;
+        let off = self.doc.next_id.max(self.base.next_id).saturating_sub(1);
         t.id += off;
         for c in &mut t.columns {
             c.id += off;
@@ -283,18 +283,23 @@ impl Structure {
         let Some(t) = self.doc.table(self.table) else {
             return out;
         };
-        let target = match d.engine() {
-            Engine::Sqlite => d.quote_name(&t.name),
-            _ => format!("{}.{}", d.quote_name(&t.schema), d.quote_name(&t.name)),
-        };
+        let target = ddl_gen::table(
+            d,
+            &design::TableRef {
+                schema: t.schema.clone(),
+                name: t.name.clone(),
+            },
+        );
         if self.drop_checks.is_empty() && self.add_checks.is_empty() {
             return out;
         }
-        if d.engine() == Engine::Sqlite {
+        if matches!(d.engine(), Engine::Sqlite | Engine::Duckdb) {
             out.push(Statement {
-                sql: "-- SQLite cannot add or drop a CHECK constraint in place: \
-                      the table needs a rebuild (not run by Apply)"
-                    .into(),
+                sql: format!(
+                    "-- {} cannot add or drop a CHECK constraint in place: \
+                     the table needs a rebuild (not run by Apply)",
+                    d.engine().label()
+                ),
                 runnable: false,
             });
             return out;
@@ -332,6 +337,7 @@ impl Structure {
                 runnable: true,
             });
         }
+        ddl_gen::only_single(d, &mut out);
         out
     }
 }

@@ -328,15 +328,23 @@ pub fn check_values(expr: &str, col: &str) -> Option<Vec<String>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// One side of a CHECK range; `open`: the value itself is not allowed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bound {
+    pub at: f64,
+    pub open: bool,
+}
+
 /// Bounds a CHECK puts on a number column: `col between 1 and 5`,
-/// `(col >= 1) and (col <= 5)`, `col > 0` (min, max; open sides `None`).
-pub fn check_range(expr: &str, col: &str) -> (Option<f64>, Option<f64>) {
+/// `(col >= 1) and (col <= 5)`, `col > 0` (min, max; missing sides `None`).
+pub fn check_range(expr: &str, col: &str) -> (Option<Bound>, Option<Bound>) {
     let low = expr.to_ascii_lowercase().replace(['(', ')'], " ");
     let words: Vec<&str> = low.split_whitespace().collect();
     let col = col.to_ascii_lowercase();
-    let num = |w: Option<&&str>| {
+    let num = |w: Option<&&str>, open| {
         w.and_then(|w| w.split("::").next())
             .and_then(|w| w.trim_matches('\'').parse::<f64>().ok())
+            .map(|at| Bound { at, open })
     };
     let (mut lo, mut hi) = (None, None);
     for (i, w) in words.iter().enumerate() {
@@ -345,13 +353,13 @@ pub fn check_range(expr: &str, col: &str) -> (Option<f64>, Option<f64>) {
         }
         match words.get(i + 1).copied() {
             Some("between") => {
-                lo = num(words.get(i + 2));
-                hi = num(words.get(i + 4));
+                lo = num(words.get(i + 2), false);
+                hi = num(words.get(i + 4), false);
             }
-            Some(">=") => lo = num(words.get(i + 2)),
-            Some(">") => lo = num(words.get(i + 2)).map(|v| v + 1.0),
-            Some("<=") => hi = num(words.get(i + 2)),
-            Some("<") => hi = num(words.get(i + 2)).map(|v| v - 1.0),
+            Some(">=") => lo = num(words.get(i + 2), false),
+            Some(">") => lo = num(words.get(i + 2), true),
+            Some("<=") => hi = num(words.get(i + 2), false),
+            Some("<") => hi = num(words.get(i + 2), true),
             _ => {}
         }
     }
@@ -368,16 +376,25 @@ fn clamp_to_checks(g: Gen, t: &DTable, c: &DColumn) -> Gen {
     }
     match g {
         Gen::IntRange { min, max } => {
-            let min = lo.map_or(min, |v| v.ceil() as i64);
-            let max = hi.map_or(max, |v| v.floor() as i64);
+            let min = lo.map_or(min, |b| {
+                let n = b.at.ceil();
+                n as i64 + i64::from(b.open && n == b.at)
+            });
+            let max = hi.map_or(max, |b| {
+                let n = b.at.floor();
+                n as i64 - i64::from(b.open && n == b.at)
+            });
             Gen::IntRange {
                 min,
                 max: max.max(min),
             }
         }
         Gen::DecRange { min, max, scale } => {
-            let min = lo.unwrap_or(min);
-            let max = hi.unwrap_or(max).max(min);
+            // The next value the scale can write.
+            let step = 10f64.powi(-(scale as i32));
+            let open = |b: Bound| if b.open { step } else { 0.0 };
+            let min = lo.map_or(min, |b| b.at + open(b));
+            let max = hi.map_or(max, |b| b.at - open(b)).max(min);
             Gen::DecRange { min, max, scale }
         }
         g => g,
@@ -874,43 +891,42 @@ pub fn script(p: &GenPlan, d: &dyn Dialect) -> Vec<Insert> {
             (true, Engine::Mysql) => ("insert ignore into", ""),
             (true, Engine::Sqlite) => ("insert or ignore into", ""),
         };
-        let col_list = if cols.is_empty() {
-            String::new()
-        } else {
-            format!(
-                " ({})",
-                cols.iter()
-                    .map(|c| d.quote_name(&c.name))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        };
+        // No column to fill: MySQL takes `() values (), ()`.
+        let col_list = format!(
+            " ({})",
+            cols.iter()
+                .map(|c| d.quote_name(&c.name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         let mut i = 0;
         while i < t.rows {
             let n = p.batch.max(1).min(t.rows - i);
+            if cols.is_empty() && d.engine() != Engine::Mysql {
+                // `default values` is one row.
+                out.extend((0..n).map(|_| Insert {
+                    table: t.qualified(),
+                    rows: 1,
+                    sql: format!("{head} {target} default values{tail}"),
+                }));
+                i += n;
+                continue;
+            }
             let rows: Vec<String> = (i..i + n)
                 .map(|k| {
-                    if cols.is_empty() {
-                        "(default)".to_owned()
-                    } else {
-                        format!(
-                            "({})",
-                            cols.iter()
-                                .map(|c| value(c, k, &mut r, d))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
-                    }
+                    format!(
+                        "({})",
+                        cols.iter()
+                            .map(|c| value(c, k, &mut r, d))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
                 })
                 .collect();
-            let sql = if cols.is_empty() && d.engine() != Engine::Mysql {
-                format!("{head} {target} default values{tail}")
-            } else {
-                format!(
-                    "{head} {target}{col_list} values\n  {}{tail}",
-                    rows.join(",\n  ")
-                )
-            };
+            let sql = format!(
+                "{head} {target}{col_list} values\n  {}{tail}",
+                rows.join(",\n  ")
+            );
             out.push(Insert {
                 table: t.qualified(),
                 rows: n,
@@ -1272,8 +1288,60 @@ mod tests {
     }
 
     #[test]
+    fn open_decimal_bounds_stay_inside_the_check() {
+        let mut t = DTable::default();
+        t.checks.push(crate::erd::design::DCheck {
+            name: None,
+            expr: "rate > 0 and rate < 1".into(),
+        });
+        let c = DColumn {
+            name: "rate".into(),
+            ..Default::default()
+        };
+        let g = Gen::DecRange {
+            min: 0.0,
+            max: 500.0,
+            scale: 2,
+        };
+        assert_eq!(
+            clamp_to_checks(g, &t, &c),
+            Gen::DecRange {
+                min: 0.01,
+                max: 0.99,
+                scale: 2
+            }
+        );
+        let g = Gen::IntRange { min: -5, max: 9 };
+        t.checks[0].expr = "rate > 0 and rate < 5".into();
+        assert_eq!(clamp_to_checks(g, &t, &c), Gen::IntRange { min: 1, max: 4 });
+    }
+
+    /// A table that fills every column itself still gets all its rows.
+    #[test]
+    fn a_table_of_defaults_gets_every_row() {
+        let mut p = plan_for(&shop(), &[], 3, today());
+        p.tables.truncate(1);
+        for c in &mut p.tables[0].cols {
+            c.how = Gen::Skip;
+        }
+        for (d, n) in [
+            (&crate::dialect::postgres::PG as &dyn Dialect, 3),
+            (&crate::dialect::sqlite::SQLITE, 3),
+            (&crate::dialect::mysql::MYSQL, 1),
+        ] {
+            let s = script(&p, d);
+            assert_eq!(s.len(), n, "{s:?}");
+            assert_eq!(s.iter().map(|x| x.rows).sum::<usize>(), 3);
+            if n == 1 {
+                assert!(s[0].sql.contains("() values\n  (),\n  (),\n  ()"), "{s:?}");
+            }
+        }
+    }
+
+    #[test]
     fn values_have_the_right_shape() {
         let mut r = Rng::new(1);
+        let at = |at: f64| Some(Bound { at, open: false });
         let u = uuid(&mut r);
         assert_eq!(u.len(), 36);
         assert_eq!(&u[14..15], "4");
@@ -1289,16 +1357,25 @@ mod tests {
         assert_eq!(check_values("price >= 0", "price"), None);
         assert_eq!(
             check_range("CHECK (((stars >= 1) AND (stars <= 5)))", "stars"),
-            (Some(1.0), Some(5.0))
+            (at(1.0), at(5.0))
         );
         assert_eq!(
             check_range("stars between 1 and 5", "stars"),
-            (Some(1.0), Some(5.0))
+            (at(1.0), at(5.0))
         );
-        assert_eq!(check_range("qty > 0", "qty"), (Some(1.0), None));
+        assert_eq!(
+            check_range("qty > 0", "qty"),
+            (
+                Some(Bound {
+                    at: 0.0,
+                    open: true
+                }),
+                None
+            )
+        );
         assert_eq!(
             check_range("(price >= (0)::numeric)", "price"),
-            (Some(0.0), None)
+            (at(0.0), None)
         );
     }
 

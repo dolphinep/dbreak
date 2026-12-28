@@ -95,12 +95,13 @@ impl Report {
     }
 }
 
-/// The schema unqualified names go to.
+/// The schema unqualified names go to. MySQL has none (its database is the
+/// one of the connection): the names stay unqualified.
 pub fn default_schema(engine: Engine) -> &'static str {
     match engine {
         Engine::Postgres => "public",
         Engine::Sqlite => "main",
-        Engine::Mysql => "breakfast",
+        Engine::Mysql => "",
         Engine::Duckdb => "main",
     }
 }
@@ -142,7 +143,8 @@ pub fn clean(text: &str) -> String {
             false
         };
         if blank {
-            out.extend(line.chars().map(|c| if c == '\n' { '\n' } else { ' ' }));
+            // One space per byte: Thai data must not move what follows.
+            out.extend(line.bytes().map(|b| if b == b'\n' { '\n' } else { ' ' }));
         } else if matches!(delimiter, ";" | "") {
             out.push_str(line);
         } else {

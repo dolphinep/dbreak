@@ -489,7 +489,7 @@ pub struct DEnum {
 
 impl DEnum {
     pub fn qualified(&self) -> String {
-        format!("{}.{}", self.schema, self.name)
+        qualified(&self.schema, &self.name)
     }
 
     /// Does a column type name this enum (`status` or `shop.status`)?
@@ -533,7 +533,7 @@ pub struct DNote {
 
 impl DTable {
     pub fn qualified(&self) -> String {
-        format!("{}.{}", self.schema, self.name)
+        qualified(&self.schema, &self.name)
     }
 
     pub fn col(&self, id: u32) -> Option<&DColumn> {
@@ -1522,6 +1522,15 @@ pub fn check_expr(definition: &str) -> Option<String> {
 
 // ------------------------------------------------------------------ diff
 
+/// `schema.name`; the name alone without a schema.
+fn qualified(schema: &str, name: &str) -> String {
+    if schema.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{schema}.{name}")
+    }
+}
+
 /// A table by its (current) name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TableRef {
@@ -2283,32 +2292,51 @@ pub fn effective(engine: Engine, c: &DColumn) -> (String, Option<String>) {
 /// `'new'::text` → `'new'`, `(0)` → `0`: PostgreSQL / SQLite echo
 /// defaults with casts and parentheses.
 pub fn norm_default(d: &str) -> String {
-    let mut t = d.trim().to_owned();
+    lower_outside_quotes(strip_casts(d))
+}
+
+/// `d` without the parentheses around all of it and the `::type` casts at
+/// its end: `((0)::numeric)` → `0`.
+pub fn strip_casts(d: &str) -> &str {
+    let mut t = d.trim();
     loop {
-        let before = t.clone();
-        if t.starts_with('(') && t.ends_with(')') && t.matches('(').count() == 1 {
-            t = t[1..t.len() - 1].trim().to_owned();
+        let before = t;
+        if wrapped(t) {
+            t = t[1..t.len() - 1].trim();
         }
         if let Some(i) = t.rfind("::")
-            && !t[i..].contains('\'')
+            && is_type_name(&t[i + 2..])
         {
-            t = t[..i].trim().to_owned();
+            t = t[..i].trim();
         }
         if t == before {
-            return lower_outside_quotes(&t);
+            return t;
         }
     }
 }
 
-/// Lower case, except inside `'…'` (a text default is case-sensitive).
+/// `character varying(20)[]`, `"My Type"`: nothing but a type.
+fn is_type_name(s: &str) -> bool {
+    let ok = |c: char| c.is_alphanumeric() || "_ .,\"[]()".contains(c);
+    !s.trim().is_empty()
+        && s.chars().all(ok)
+        && s.matches('(').count() == s.matches(')').count()
+        && s.matches('"').count().is_multiple_of(2)
+}
+
+/// Lower case, except inside `'…'` and `"…"` (a text default and a quoted
+/// name are case-sensitive).
 fn lower_outside_quotes(s: &str) -> String {
-    let mut quoted = false;
+    let mut quote = None;
     s.chars()
         .map(|c| {
-            if c == '\'' {
-                quoted = !quoted;
+            match quote {
+                Some(q) if q == c => quote = None,
+                None if c == '\'' || c == '"' => quote = Some(c),
+                None => return c.to_ascii_lowercase(),
+                Some(_) => {}
             }
-            if quoted { c } else { c.to_ascii_lowercase() }
+            c
         })
         .collect()
 }
@@ -2867,6 +2895,16 @@ pub(crate) mod tests {
         assert!(!column_changed(Engine::Postgres, &live, &design));
         assert_eq!(norm_default("'new'::text"), "'new'");
         assert_eq!(norm_default("(0)"), "0");
+        assert_eq!(norm_default("((0)::numeric)"), "0");
+        assert_eq!(norm_default("((0)::numeric(10,2))"), "0");
+        assert_eq!(norm_default("(1) + (2)"), "(1) + (2)");
+        assert_eq!(norm_default("1::int + 2"), "1::int + 2");
+        assert_eq!(norm_default("'{}'::character varying(20)[]"), "'{}'");
+        // The cast inside a call is not at the end of the whole text.
+        assert_eq!(
+            norm_default("nextval('\"T_seq\"'::regclass)"),
+            "nextval('\"T_seq\"'::regclass)"
+        );
         assert_eq!(norm_default("now()"), "now()");
         assert_eq!(norm_default("'a::b'"), "'a::b'");
     }

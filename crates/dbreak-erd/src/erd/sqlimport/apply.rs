@@ -67,11 +67,66 @@ pub struct Applier<'a> {
 
 type Res = Result<Outcome, String>;
 
+/// What a failed statement puts back.
+enum Undo {
+    Nothing,
+    Table(Box<DTable>, Vec<PendingFk>),
+    All(Box<Design>),
+}
+
+/// Are `a` and `b` the same name? Only PostgreSQL tells case apart (its
+/// unquoted names are folded before this).
+fn same_name(e: Engine, a: &str, b: &str) -> bool {
+    if e == Engine::Postgres {
+        a == b
+    } else {
+        a.eq_ignore_ascii_case(b)
+    }
+}
+
 impl Applier<'_> {
+    /// Apply one statement. An ALTER / DROP / RENAME that fails leaves the
+    /// design as it was, as the engines do.
     pub fn apply(&mut self, st: &Statement) -> Outcome {
+        let undo = self.undo_for(st);
         match self.apply_inner(st) {
             Ok(o) => o,
-            Err(e) => Outcome::Failed(e),
+            Err(e) => {
+                match undo {
+                    Undo::Nothing => {}
+                    Undo::Table(t, pending) => {
+                        if let Some(now) = self.d.table_mut(t.id) {
+                            *now = *t;
+                        }
+                        self.pending = pending;
+                    }
+                    Undo::All(d) => *self.d = *d,
+                }
+                Outcome::Failed(e)
+            }
+        }
+    }
+
+    fn undo_for(&self, st: &Statement) -> Undo {
+        match st {
+            // Dropping a column also changes the foreign keys that use it.
+            Statement::AlterTable(at)
+                if at
+                    .operations
+                    .iter()
+                    .any(|o| matches!(o, AlterTableOperation::DropColumn { .. })) =>
+            {
+                Undo::All(Box::new(self.d.clone()))
+            }
+            Statement::AlterTable(at) => self
+                .find_table(&at.name)
+                .and_then(|id| self.d.table(id))
+                .map_or(Undo::Nothing, |t| {
+                    Undo::Table(Box::new(t.clone()), self.pending.clone())
+                }),
+            Statement::Drop { names, .. } if names.len() > 1 => Undo::All(Box::new(self.d.clone())),
+            Statement::RenameTable(list) if list.len() > 1 => Undo::All(Box::new(self.d.clone())),
+            _ => Undo::Nothing,
         }
     }
 
@@ -121,7 +176,7 @@ impl Applier<'_> {
                     Some(n) => self.last(n),
                     None => format!("{}_{}_idx", t.name, t_names(t, &cols).join("_")),
                 };
-                if t.indexes.iter().any(|i| i.name == name) {
+                if t.indexes.iter().any(|i| self.same(&i.name, &name)) {
                     if ci.if_not_exists {
                         return Ok(Outcome::Applied);
                     }
@@ -145,10 +200,11 @@ impl Applier<'_> {
                 AlterIndexOperation::RenameIndex { index_name } => {
                     let old = self.last(name);
                     let new = self.last(index_name);
+                    let e = self.engine;
                     let mut found = false;
                     for t in &mut self.d.tables {
                         for i in &mut t.indexes {
-                            if i.name == old {
+                            if same_name(e, &i.name, &old) {
                                 i.name = new.clone();
                                 found = true;
                             }
@@ -356,11 +412,7 @@ impl Applier<'_> {
     }
 
     fn same(&self, a: &str, b: &str) -> bool {
-        if self.engine == Engine::Postgres {
-            a == b
-        } else {
-            a.eq_ignore_ascii_case(b)
-        }
+        same_name(self.engine, a, b)
     }
 
     pub fn find_table(&self, n: &ObjectName) -> Option<u32> {
@@ -986,9 +1038,10 @@ impl Applier<'_> {
             }
             AlterTableOperation::DropForeignKey { name, .. } => {
                 let n = self.ident(name);
+                let e = self.engine;
                 let t = self.table_mut(tid);
                 let before = t.fks.len();
-                t.fks.retain(|f| f.name != n);
+                t.fks.retain(|f| !same_name(e, &f.name, &n));
                 if t.fks.len() == before {
                     return Err(format!("DROP FOREIGN KEY: no foreign key {n} on {tname}"));
                 }
@@ -1002,33 +1055,35 @@ impl Applier<'_> {
             AlterTableOperation::RenameConstraint { old_name, new_name } => {
                 let old = self.ident(old_name);
                 let new = self.ident(new_name);
+                let e = self.engine;
+                let is_old = |n: &str| same_name(e, n, &old);
                 let t = self.table_mut(tid);
                 let mut found = false;
                 for f in &mut t.fks {
-                    if f.name == old {
+                    if is_old(&f.name) {
                         f.name = new.clone();
                         found = true;
                     }
                 }
                 for i in &mut t.indexes {
-                    if i.name == old {
+                    if is_old(&i.name) {
                         i.name = new.clone();
                         found = true;
                     }
                 }
                 for c in &mut t.checks {
-                    if c.name.as_deref() == Some(old.as_str()) {
+                    if c.name.as_deref().is_some_and(is_old) {
                         c.name = Some(new.clone());
                         found = true;
                     }
                 }
                 for c in &mut t.columns {
-                    if c.unique_name.as_deref() == Some(old.as_str()) {
+                    if c.unique_name.as_deref().is_some_and(is_old) {
                         c.unique_name = Some(new.clone());
                         found = true;
                     }
                 }
-                if t.pk_name.as_deref() == Some(old.as_str()) {
+                if t.pk_name.as_deref().is_some_and(is_old) {
                     t.pk_name = Some(new.clone());
                     found = true;
                 }
@@ -1074,20 +1129,22 @@ impl Applier<'_> {
 
     /// Drop a constraint / index named `n` on table `tid`; `false` if none.
     fn drop_constraint(&mut self, tid: u32, n: &str) -> bool {
+        let e = self.engine;
+        let is_n = |x: &str| same_name(e, x, n);
         let t = self.table_mut(tid);
         let before = (t.fks.len(), t.indexes.len(), t.checks.len());
-        t.fks.retain(|f| f.name != n);
-        t.indexes.retain(|i| i.name != n);
-        t.checks.retain(|c| c.name.as_deref() != Some(n));
+        t.fks.retain(|f| !is_n(&f.name));
+        t.indexes.retain(|i| !is_n(&i.name));
+        t.checks.retain(|c| !c.name.as_deref().is_some_and(is_n));
         let mut found = before != (t.fks.len(), t.indexes.len(), t.checks.len());
         for c in &mut t.columns {
-            if c.unique && c.unique_name.as_deref() == Some(n) {
+            if c.unique && c.unique_name.as_deref().is_some_and(is_n) {
                 c.unique = false;
                 c.unique_name = None;
                 found = true;
             }
         }
-        if t.pk_name.as_deref() == Some(n) {
+        if t.pk_name.as_deref().is_some_and(is_n) {
             for c in &mut t.columns {
                 c.pk = false;
             }
@@ -1126,10 +1183,12 @@ impl Applier<'_> {
                             .tables
                             .iter()
                             .find(|t| {
-                                t.indexes.iter().any(|i| i.name == iname)
-                                    || t.columns
-                                        .iter()
-                                        .any(|c| c.unique_name.as_deref() == Some(iname.as_str()))
+                                t.indexes.iter().any(|i| self.same(&i.name, &iname))
+                                    || t.columns.iter().any(|c| {
+                                        c.unique_name
+                                            .as_deref()
+                                            .is_some_and(|u| self.same(u, &iname))
+                                    })
                             })
                             .map(|t| t.id),
                     };
@@ -1143,7 +1202,10 @@ impl Applier<'_> {
                 for n in names {
                     let (s, t) = self.qname(n);
                     let before = self.d.enums.len();
-                    self.d.enums.retain(|e| !(e.schema == s && e.name == t));
+                    let en = self.engine;
+                    self.d
+                        .enums
+                        .retain(|e| !(same_name(en, &e.schema, &s) && same_name(en, &e.name, &t)));
                     if self.d.enums.len() == before && !if_exists {
                         return Ok(Outcome::Skipped(format!(
                             "DROP TYPE {t}: not an enum of this design"
@@ -1158,13 +1220,14 @@ impl Applier<'_> {
                         .d
                         .tables
                         .iter()
-                        .filter(|t| t.schema == s)
+                        .filter(|t| self.same(&t.schema, &s))
                         .map(|t| t.id)
                         .collect();
                     for id in ids {
                         self.d.remove_table(id);
                     }
-                    self.d.enums.retain(|e| e.schema != s);
+                    let en = self.engine;
+                    self.d.enums.retain(|e| !same_name(en, &e.schema, &s));
                 }
             }
             ObjectType::Sequence => return Ok(Outcome::Data),

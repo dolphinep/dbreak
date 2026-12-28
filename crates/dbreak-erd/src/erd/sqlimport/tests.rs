@@ -242,6 +242,45 @@ fn migration_sequence_keeps_ids_through_renames() {
     assert!(p.fks.is_empty() && p.pk().is_empty());
 }
 
+/// MySQL and SQLite names do not tell case apart, in every place.
+#[test]
+fn drops_find_names_in_any_case() {
+    let (d, rep) = design_from_sql(
+        "t",
+        Engine::Mysql,
+        "",
+        "create table T (id int, a int, b int, constraint FK_A foreign key (a) references t (id));
+         create index Ix_B on t (b);
+         alter table t drop foreign key fk_a;
+         drop index ix_b on t;",
+    );
+    assert_eq!(rep.warnings, vec![]);
+    assert!(d.tables[0].fks.is_empty() && d.tables[0].indexes.is_empty());
+    // No database name of ours in what the import says.
+    assert_eq!(d.tables[0].qualified(), "T");
+}
+
+#[test]
+fn a_failed_alter_changes_nothing() {
+    let (d, rep) = pg("create table a (id int primary key, x int);
+        create table b (id int, a_id int references a (id));
+        alter table a add column y int, alter column nope set not null;
+        alter table a drop column id, drop column nope;");
+    assert_eq!(rep.warnings.len(), 2, "{:?}", rep.warnings);
+    let names: Vec<_> = d.tables[0].columns.iter().map(|c| &c.name).collect();
+    assert_eq!(names, ["id", "x"]);
+    assert_eq!(d.tables[1].fks.len(), 1);
+}
+
+/// Thai COPY data must not move the statements after it.
+#[test]
+fn blanked_lines_keep_the_byte_offsets() {
+    let text = "copy t (a) from stdin;\nข้าวผัด\n\\.\ncreate table t (a int);\n";
+    let c = clean(text);
+    assert_eq!(c.len(), text.len());
+    assert_eq!(c.find("create"), text.find("create"));
+}
+
 #[test]
 fn unknown_statements_warn_and_data_is_counted() {
     let text = "set statement_timeout = 0;

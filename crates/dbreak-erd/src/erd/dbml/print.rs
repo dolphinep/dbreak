@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 
 use super::ast::Span;
 use super::lexer::{expr, ident, quote, quote_name};
-use super::map::{RefAt, SourceMap, default_fk_name, names, nm_pair};
+use super::map::{RefAt, SourceMap, TableLoc, default_fk_name, names, nm_pair};
 use crate::erd::design::{DColumn, DEnum, DFk, DGroup, DNote, DTable, Design, FkAction, PType};
 use crate::model::Engine;
 
@@ -395,6 +395,22 @@ fn line_range(src: &str, s: &Span) -> Span {
     start..end
 }
 
+/// Is part of the table written on one line (`Table a { id int }`, two
+/// columns in a row)? Lines cannot be patched there.
+fn compact(src: &str, loc: &TableLoc) -> bool {
+    let mut parts: Vec<&Span> = loc.columns.iter().map(|(_, s)| s).collect();
+    parts.extend([&loc.indexes, &loc.checks, &loc.note].into_iter().flatten());
+    parts.sort_by_key(|s| s.start);
+    let mut at = loc.header.end;
+    for s in parts.into_iter().chain([&loc.close]) {
+        if !src.get(at..s.start).is_some_and(|t| t.contains('\n')) {
+            return true;
+        }
+        at = s.end;
+    }
+    false
+}
+
 /// Indentation of the line holding `at`.
 fn indent_at(src: &str, at: usize) -> String {
     let start = src[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
@@ -464,6 +480,28 @@ pub fn patch(src: &str, map: &SourceMap, old: &Design, new: &Design) -> String {
             });
             continue;
         };
+        if compact(src, loc) {
+            let write = |d: &Design, t: &DTable| {
+                let on = |f: &DFk| {
+                    t.columns
+                        .iter()
+                        .any(|c| inline_on(map, t, c).iter().any(|x| x.id == f.id))
+                };
+                table_block(d, t, &on)
+            };
+            let text = write(new, nt);
+            if write(old, ot) != text || loc.columns.iter().any(|(c, _)| moved.contains(c)) {
+                moved.extend(loc.columns.iter().map(|(c, _)| *c));
+                edits.push(Edit {
+                    range: loc.span.clone(),
+                    text,
+                });
+            }
+            for c in &nt.columns {
+                placed.extend(inline_on(map, nt, c).iter().map(|f| f.id));
+            }
+            continue;
+        }
         if header(old, ot, loc.note_in_header) != header(new, nt, loc.note_in_header) {
             edits.push(Edit {
                 range: loc.header.clone(),
@@ -720,18 +758,17 @@ pub fn patch(src: &str, map: &SourceMap, old: &Design, new: &Design) -> String {
 
     // ---- apply (last first, so earlier ranges stay valid)
     let mut out = src.to_owned();
-    let mut order: Vec<(usize, Edit)> = edits.into_iter().enumerate().collect();
-    order.sort_by(|(i, a), (j, b)| {
-        (b.range.start, b.range.end, j).cmp(&(a.range.start, a.range.end, i))
-    });
-    let mut floor = usize::MAX;
-    for (_, e) in order {
-        // Overlapping edits (a removed table holding changed lines): keep the outer.
-        if e.range.end > floor {
-            continue;
+    // Overlapping edits (a removed table holding changed lines): keep the
+    // outer one, which starts first and ends last.
+    edits.sort_by_key(|e| (e.range.start, std::cmp::Reverse(e.range.end)));
+    let mut kept: Vec<Edit> = Vec::with_capacity(edits.len());
+    for e in edits {
+        if kept.last().is_none_or(|k| e.range.start >= k.range.end) {
+            kept.push(e);
         }
+    }
+    for e in kept.iter().rev() {
         out.replace_range(e.range.clone(), &e.text);
-        floor = e.range.start;
     }
     if !appends.is_empty() {
         let trimmed = out.trim_end_matches('\n').len();

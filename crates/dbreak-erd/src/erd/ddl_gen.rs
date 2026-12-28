@@ -61,7 +61,7 @@ fn q(d: &dyn Dialect, s: &str) -> String {
 }
 
 /// `schema.table` (SQLite: the table alone, one database per file).
-fn table(d: &dyn Dialect, t: &TableRef) -> String {
+pub(super) fn table(d: &dyn Dialect, t: &TableRef) -> String {
     if d.engine() == Engine::Sqlite || t.schema.is_empty() {
         q(d, &t.name)
     } else {
@@ -262,9 +262,13 @@ fn auto_note(t: &TableRef, c: &DColumn, was: bool, is: bool) -> Statement {
     )])
 }
 
-fn rebuild(t: &TableRef, what: &str) -> Statement {
+fn rebuild(e: Engine, t: &TableRef, what: &str) -> Statement {
     Statement::note(&[
-        format!("table rebuild needed: SQLite cannot {what} ({})", t.name),
+        format!(
+            "table rebuild needed: {} cannot {what} ({})",
+            e.label(),
+            t.name
+        ),
         format!("1. create table {}_new with the new definition", t.name),
         format!(
             "2. insert into {}_new select … from {}; drop table {}",
@@ -417,6 +421,7 @@ fn alter_column(d: &dyn Dialect, t: &TableRef, old: &DColumn, new: &DColumn) -> 
                     what.push("default".to_owned());
                 }
                 out.push(rebuild(
+                    e,
                     t,
                     &format!("alter column {} ({})", new.name, what.join(", ")),
                 ));
@@ -427,7 +432,8 @@ fn alter_column(d: &dyn Dialect, t: &TableRef, old: &DColumn, new: &DColumn) -> 
         let key = format!("{}_{}_key", t.name, new.name);
         out.push(if new.unique {
             match e {
-                Engine::Sqlite => {
+                // DuckDB cannot add a constraint to a table that exists.
+                Engine::Sqlite | Engine::Duckdb => {
                     Statement::run(index_sql(d, t, &key, std::slice::from_ref(&new.name), true))
                 }
                 _ => Statement::run(format!(
@@ -441,14 +447,17 @@ fn alter_column(d: &dyn Dialect, t: &TableRef, old: &DColumn, new: &DColumn) -> 
                     "drop the unique constraint on {}.{} by hand (name unknown)",
                     t.name, new.name
                 )]),
-                (Engine::Postgres | Engine::Duckdb, Some(n)) => {
+                (Engine::Duckdb, Some(_)) => {
+                    rebuild(e, t, &format!("drop the UNIQUE constraint of {}", new.name))
+                }
+                (Engine::Postgres, Some(n)) => {
                     Statement::run(format!("alter table {full} drop constraint {}", q(d, n)))
                 }
                 (Engine::Mysql, Some(n)) => {
                     Statement::run(format!("alter table {full} drop index {}", q(d, n)))
                 }
                 (Engine::Sqlite, Some(n)) if n.starts_with("sqlite_autoindex") => {
-                    rebuild(t, &format!("drop the UNIQUE constraint of {}", new.name))
+                    rebuild(e, t, &format!("drop the UNIQUE constraint of {}", new.name))
                 }
                 (Engine::Sqlite, Some(n)) => Statement::run(format!("drop index {}", q(d, n))),
             }
@@ -523,6 +532,7 @@ pub fn ddl_for(changes: &[Change], d: &dyn Dialect) -> Vec<Statement> {
                     && column.default.as_ref().is_none_or(|v| v.trim().is_empty())
                 {
                     out.push(rebuild(
+                        e,
                         t,
                         &format!("add NOT NULL column {} without a default", column.name),
                     ));
@@ -536,7 +546,7 @@ pub fn ddl_for(changes: &[Change], d: &dyn Dialect) -> Vec<Statement> {
                 if column.unique {
                     let key = format!("{}_{}_key", t.name, column.name);
                     out.push(Statement::run(match e {
-                        Engine::Sqlite => {
+                        Engine::Sqlite | Engine::Duckdb => {
                             index_sql(d, t, &key, std::slice::from_ref(&column.name), true)
                         }
                         _ => format!(
@@ -580,7 +590,7 @@ pub fn ddl_for(changes: &[Change], d: &dyn Dialect) -> Vec<Statement> {
                 match e {
                     // DuckDB cannot alter a primary key either.
                     Engine::Sqlite | Engine::Duckdb => {
-                        out.push(rebuild(t, "change the primary key"))
+                        out.push(rebuild(e, t, "change the primary key"))
                     }
                     Engine::Mysql => {
                         let mut parts = Vec::new();
@@ -621,7 +631,7 @@ pub fn ddl_for(changes: &[Change], d: &dyn Dialect) -> Vec<Statement> {
                 name,
                 constraint,
             } => out.push(match (e, constraint) {
-                (Engine::Postgres | Engine::Duckdb, true) => Statement::run(format!(
+                (Engine::Postgres, true) => Statement::run(format!(
                     "alter table {} drop constraint {}",
                     table(d, t),
                     q(d, name)
@@ -637,11 +647,15 @@ pub fn ddl_for(changes: &[Change], d: &dyn Dialect) -> Vec<Statement> {
                 (Engine::Mysql, _) => {
                     Statement::run(format!("drop index {} on {}", q(d, name), table(d, t)))
                 }
-                (Engine::Sqlite, true) => rebuild(t, &format!("drop the constraint {name}")),
+                (Engine::Sqlite | Engine::Duckdb, true) => {
+                    rebuild(e, t, &format!("drop the constraint {name}"))
+                }
                 (Engine::Sqlite, false) => Statement::run(format!("drop index {}", q(d, name))),
             }),
             Change::AddFk { table: t, fk } => out.push(match e {
-                Engine::Sqlite => rebuild(t, &format!("add the foreign key {}", fk.name)),
+                Engine::Sqlite | Engine::Duckdb => {
+                    rebuild(e, t, &format!("add the foreign key {}", fk.name))
+                }
                 _ => Statement::run(format!(
                     "alter table {}\n    add {}",
                     table(d, t),
@@ -649,7 +663,7 @@ pub fn ddl_for(changes: &[Change], d: &dyn Dialect) -> Vec<Statement> {
                 )),
             }),
             Change::DropFk { table: t, name } => out.push(match e {
-                Engine::Postgres | Engine::Duckdb => Statement::run(format!(
+                Engine::Postgres => Statement::run(format!(
                     "alter table {} drop constraint {}",
                     table(d, t),
                     q(d, name)
@@ -659,7 +673,9 @@ pub fn ddl_for(changes: &[Change], d: &dyn Dialect) -> Vec<Statement> {
                     table(d, t),
                     q(d, name)
                 )),
-                Engine::Sqlite => rebuild(t, &format!("drop the foreign key {name}")),
+                Engine::Sqlite | Engine::Duckdb => {
+                    rebuild(e, t, &format!("drop the foreign key {name}"))
+                }
             }),
             Change::TableComment { table: t, comment } => match e {
                 Engine::Postgres | Engine::Duckdb => out.push(Statement::run(format!(
@@ -692,7 +708,22 @@ pub fn ddl_for(changes: &[Change], d: &dyn Dialect) -> Vec<Statement> {
             ))),
         }
     }
+    only_single(d, &mut out);
     out
+}
+
+/// Defaults, checks and types are free text (typed, or read from a design
+/// file): what would run as more than one statement becomes a note.
+pub(super) fn only_single(d: &dyn Dialect, out: &mut [Statement]) {
+    for s in out.iter_mut().filter(|s| s.runnable) {
+        if dbreak_core::sql::split(d.flavor(), &s.sql).len() > 1 {
+            *s = Statement::note(&[
+                "not run: this is more than one statement (see its default, check or type)"
+                    .to_owned(),
+                s.sql.clone(),
+            ]);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -703,6 +734,64 @@ mod tests {
 
     fn sql(stmts: &[Statement]) -> Vec<String> {
         stmts.iter().map(|s| s.sql.clone()).collect()
+    }
+
+    /// DuckDB cannot add or drop a constraint of a table that exists.
+    #[test]
+    fn duckdb_constraints_become_indexes_or_notes() {
+        let t = TableRef {
+            schema: "main".into(),
+            name: "t".into(),
+        };
+        let changes = [
+            Change::DropFk {
+                table: t.clone(),
+                name: "t_a_fkey".into(),
+            },
+            Change::DropIndex {
+                table: t.clone(),
+                name: "t_a_key".into(),
+                constraint: true,
+            },
+            Change::AddColumn {
+                table: t,
+                column: DColumn {
+                    name: "a".into(),
+                    raw: "integer".into(),
+                    nullable: true,
+                    unique: true,
+                    ..Default::default()
+                },
+            },
+        ];
+        let got = ddl_for(&changes, dialect(Engine::Duckdb));
+        assert!(!got[0].runnable && !got[1].runnable, "{got:#?}");
+        assert!(got[0].sql.contains("DuckDB cannot"), "{got:#?}");
+        assert!(got[3].sql.starts_with("create unique index"), "{got:#?}");
+        assert!(got.iter().all(|s| !s.sql.contains("add constraint")));
+    }
+
+    /// A default from a design file cannot smuggle in another statement.
+    #[test]
+    fn text_that_ends_the_statement_is_not_run() {
+        let t = TableRef {
+            schema: "app".into(),
+            name: "t".into(),
+        };
+        let add = |default: &str| Change::AddColumn {
+            table: t.clone(),
+            column: DColumn {
+                name: "a".into(),
+                raw: "integer".into(),
+                nullable: true,
+                default: Some(default.into()),
+                ..Default::default()
+            },
+        };
+        let got = ddl_for(&[add("0; drop table app.t"), add("';'")], &PG);
+        assert!(!got[0].runnable, "{got:#?}");
+        assert!(got[0].sql.lines().all(|l| l.starts_with("--")), "{got:#?}");
+        assert!(got[1].runnable);
     }
 
     /// X4: an enum column per engine: PG type, MySQL inline, SQLite CHECK.
@@ -987,7 +1076,7 @@ mod tests {
             schema: String::new(),
             name: "t\ndrop table users;\r--\u{2028}x".into(),
         };
-        let out = script(&[rebuild(&t, "alter column order")]);
+        let out = script(&[rebuild(Engine::Sqlite, &t, "alter column order")]);
         assert!(out.lines().all(|l| l.starts_with("-- ")), "{out:?}");
         assert!(!out.contains('\r') && !out.contains('\u{2028}'), "{out:?}");
     }

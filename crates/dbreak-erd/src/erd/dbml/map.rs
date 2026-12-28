@@ -752,7 +752,9 @@ pub fn to_design(doc: &Document, prev: &Design) -> Mapped {
             let pcols = cols_of(&d, pk, &r.parent)?;
             if ccols.len() != pcols.len() {
                 return Err(Problem::error(
-                    r.child.span.start..r.parent.span.end,
+                    // `a.(x, y) < b.(z)`: the parent is written first.
+                    r.child.span.start.min(r.parent.span.start)
+                        ..r.child.span.end.max(r.parent.span.end),
                     "both sides need the same number of columns",
                 ));
             }

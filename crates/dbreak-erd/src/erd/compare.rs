@@ -457,26 +457,12 @@ fn port(d: &mut Design, to: Engine) -> Vec<String> {
 /// A default without `::casts` and outer parentheses (case kept), with the
 /// current-time spellings unified.
 fn port_default(v: &str) -> String {
-    let mut t = v.trim().to_owned();
-    loop {
-        let before = t.clone();
-        if t.starts_with('(') && t.ends_with(')') && t.matches('(').count() == 1 {
-            t = t[1..t.len() - 1].trim().to_owned();
-        }
-        if let Some(i) = t.rfind("::")
-            && !t[i..].contains('\'')
-        {
-            t = t[..i].trim().to_owned();
-        }
-        if t == before {
-            break;
-        }
-    }
+    let t = design::strip_casts(v);
     match t.to_ascii_lowercase().as_str() {
         "now()" | "current_timestamp()" | "current_timestamp" | "localtimestamp" => {
             "CURRENT_TIMESTAMP".into()
         }
-        _ => t,
+        _ => t.to_owned(),
     }
 }
 
