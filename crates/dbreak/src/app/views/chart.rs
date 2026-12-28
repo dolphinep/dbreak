@@ -482,9 +482,12 @@ pub(super) fn columns_for_ai(
     cols: &[(&str, &str)],
 ) -> String {
     if !privacy.rows() {
-        let pivot = sql::words(sql_text)
-            .iter()
-            .any(|w| w == "pivot" || w == "pivot_wider");
+        // Whatever the engine: too many names withheld is fine.
+        let pivot = crate::format::Flavor::ALL.iter().any(|f| {
+            sql::words(*f, sql_text)
+                .iter()
+                .any(|w| w == "pivot" || w == "pivot_wider")
+        });
         if pivot {
             return format!(
                 "Columns: {} (names withheld: AI privacy schema_only)\n",

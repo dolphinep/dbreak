@@ -442,7 +442,10 @@ fn check(cap: Cap, spec: &EngineSpec, s: &mut Session) -> Result<(), String> {
                 (sql, vec![Some("2".into())])
             } else {
                 let vals = std::collections::BTreeMap::from([("id".to_owned(), "2".to_owned())]);
-                (dbreak_core::sql::bind_parameters(&text, &vals), Vec::new())
+                (
+                    dbreak_core::sql::bind_parameters(d.flavor(), &text, &vals),
+                    Vec::new(),
+                )
             };
             let p = s
                 .run_with(&sql, params, RunMode::Console)?

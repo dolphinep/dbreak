@@ -379,7 +379,7 @@ async fn one_statement(conn: &mut Conn, sql: &str) -> DbResult<()> {
             Ok(())
         }
         Err(mysql_async::Error::Server(e)) if e.code == ER_UNSUPPORTED_PS => {
-            if dbreak_core::sql::plain_single(sql) {
+            if dbreak_core::sql::plain_single(MYSQL.flavor(), sql) {
                 Ok(())
             } else {
                 bail!(

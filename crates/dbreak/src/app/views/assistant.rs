@@ -1000,7 +1000,7 @@ impl DBreakApp {
             return;
         }
         let at = self.ai_insert(sql, InsertMode::End);
-        let mut statements = sql::split(sql.trim());
+        let mut statements = sql::split(self.flavor(self.active), sql.trim());
         for st in &mut statements {
             st.range = st.range.start + at..st.range.end + at;
         }
@@ -1733,7 +1733,9 @@ fn run_blocked(ds: &DataSource, writes_open: bool, sql: &str) -> Option<String> 
         return None;
     }
     let d = db::dialect(ds.kind);
-    let writes = sql::split(sql).iter().any(|st| !d.is_read(&st.text));
+    let writes = sql::split(d.flavor(), sql)
+        .iter()
+        .any(|st| !d.is_read(&st.text));
     writes.then(|| {
         format!(
             "{} is {}: write statements cannot be run from the assistant. Insert it into the console and allow writes there if you mean it.",
@@ -1945,7 +1947,7 @@ fn code_block(ui: &mut egui::Ui, body: &str) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let font = TextStyle::Monospace.resolve(ui.style());
-            let mut job = highlight(body, font, p);
+            let mut job = highlight(crate::format::Flavor::default(), body, font, p);
             // Wrap long lines instead of widening the chat.
             job.wrap.max_width = ui.available_width();
             job.wrap.break_anywhere = true;

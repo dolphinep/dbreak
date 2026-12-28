@@ -615,9 +615,10 @@ mod tests {
         };
         app.sources.push(SourceState::new(ds, false, &ctx));
         app.bind_console(0, "lite");
-        app.consoles[0].queue = sql::split("delete from b; delete from c").into();
+        app.consoles[0].queue =
+            sql::split(Default::default(), "delete from b; delete from c").into();
         app.consoles[0].chain_error = Some("boom".into());
-        app.run_checked(sql::split("select 1"), Check::Confirmed);
+        app.run_checked(sql::split(Default::default(), "select 1"), Check::Confirmed);
         let c = &app.consoles[0];
         assert!(c.queue.is_empty());
         assert_eq!(c.tabs.last().unwrap().sql, "select 1");

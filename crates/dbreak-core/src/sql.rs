@@ -10,6 +10,8 @@
 
 use std::ops::Range;
 
+use crate::lex::{Flavor, Kind, Lexer, Rules, Token, lex};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Statement {
     /// Byte range of the statement text inside the script (without the `;`).
@@ -18,228 +20,142 @@ pub struct Statement {
 }
 
 /// Split a script into statements. Empty statements (e.g. `;;`) are dropped.
-pub fn split(script: &str) -> Vec<Statement> {
-    let bytes = script.as_bytes();
+/// The body of a `CREATE TRIGGER / PROCEDURE / FUNCTION / EVENT … BEGIN …
+/// END` is one statement with the `;` inside it.
+pub fn split(f: Flavor, script: &str) -> Vec<Statement> {
     let mut out = Vec::new();
     let mut start = 0usize;
-    let mut i = 0usize;
-    let n = bytes.len();
-
-    while i < n {
-        match bytes[i] {
-            b'\'' => i = skip_string(bytes, i),
-            // `name` is a quoted identifier in MySQL / SQLite (an error
-            // anywhere else): a `;` inside never ends the statement.
-            b'"' | b'`' => i = skip_quoted(bytes, i, bytes[i]),
-            b'$' => {
-                // Dollar-quoted string: $tag$ ... $tag$
-                if let Some(tag_end) = dollar_tag_end(bytes, i) {
-                    let tag = &bytes[i..=tag_end];
-                    let mut j = tag_end + 1;
-                    loop {
-                        if j + tag.len() > n {
-                            j = n;
-                            break;
-                        }
-                        if &bytes[j..j + tag.len()] == tag {
-                            j += tag.len();
-                            break;
-                        }
-                        j += 1;
-                    }
-                    i = j;
-                } else {
-                    i += 1;
-                }
+    let mut body = Body::default();
+    for t in Lexer::new(script, f) {
+        if t.kind == Kind::Semi {
+            if body.open() {
+                body.held.push(t.range.start);
+                continue;
             }
-            b'-' if i + 1 < n && bytes[i + 1] == b'-' => {
-                while i < n && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if i + 1 < n && bytes[i + 1] == b'*' => {
-                i += 2;
-                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(n);
-            }
-            b';' => {
-                push_trimmed(script, start..i, &mut out);
-                i += 1;
-                start = i;
-            }
-            _ => i += 1,
+            push_trimmed(script, start..t.range.start, &mut out);
+            start = t.range.end;
+            body = Body::default();
+        } else if !t.kind.is_comment() {
+            body.token(f, t.kind, &script[t.range]);
         }
     }
-    push_trimmed(script, start..n, &mut out);
+    if body.open() {
+        // No END (still being typed): every `;` ends a statement after all.
+        for at in body.held {
+            push_trimmed(script, start..at, &mut out);
+            start = at + 1;
+        }
+    }
+    push_trimmed(script, start..script.len(), &mut out);
     out
+}
+
+/// Where a statement stands in its `BEGIN … END` body (see [`split`]).
+#[derive(Default)]
+struct Body {
+    /// The words so far matter: the statement starts with CREATE.
+    create: bool,
+    seen: bool,
+    routine: bool,
+    depth: usize,
+    /// The word before was `begin` (PostgreSQL wants `begin atomic`).
+    begin: bool,
+    /// The word before was `end`; `end if` closes no block.
+    end: bool,
+    held: Vec<usize>,
+}
+
+impl Body {
+    fn open(&mut self) -> bool {
+        if std::mem::take(&mut self.end) {
+            self.close();
+        }
+        self.depth > 0
+    }
+
+    fn close(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+        if self.depth == 0 {
+            self.held.clear();
+        }
+    }
+
+    fn token(&mut self, f: Flavor, kind: Kind, text: &str) {
+        let is = |w: &str| kind == Kind::Word && text.eq_ignore_ascii_case(w);
+        if !self.seen {
+            self.seen = kind != Kind::Other;
+            self.create = is("create");
+            return;
+        }
+        if !self.create {
+            return;
+        }
+        if std::mem::take(&mut self.end) {
+            if ["if", "loop", "while", "repeat"].iter().any(|w| is(w)) {
+                return;
+            }
+            self.close();
+            if is("case") {
+                return;
+            }
+        }
+        if self.depth == 0 {
+            if self.routine && f.pg_like() {
+                if std::mem::take(&mut self.begin) && is("atomic") {
+                    self.depth = 1;
+                }
+                self.begin = is("begin");
+            } else if self.routine && is("begin") {
+                self.depth = 1;
+            }
+            self.routine |= ["trigger", "procedure", "function", "event"]
+                .iter()
+                .any(|w| is(w));
+        } else if is("begin") || is("case") {
+            self.depth += 1;
+        } else if is("end") {
+            self.end = true;
+        }
+    }
 }
 
 /// v0.2 security: `sql` is one statement with nothing any engine could lex
 /// differently from [`split`]: no comment markers (`--`, `#`, `/*`), no
 /// dollar quotes, no backslashes (MySQL / `E''` escapes). For read-only
 /// sessions whose server cannot count the statements itself.
-pub fn plain_single(sql: &str) -> bool {
+pub fn plain_single(f: Flavor, sql: &str) -> bool {
     !sql.contains(['#', '$', '\\'])
         && !sql.contains("--")
         && !sql.contains("/*")
-        && split(sql).len() <= 1
+        && split(f, sql).len() <= 1
 }
 
-/// The closing `$` of a dollar-quote tag (`$$`, `$tag$`) opening at
-/// `bytes[i]`, or None. A `$` right after an identifier character is part
-/// of that identifier (PostgreSQL / SQLite / DuckDB lex `a$b$` as one name),
-/// and a tag never starts with a digit (`$1` is a parameter).
-pub(crate) fn dollar_tag_end(bytes: &[u8], i: usize) -> Option<usize> {
-    if i > 0 && ident_byte(bytes[i - 1]) {
-        return None;
-    }
-    if bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
-        return None;
-    }
-    let mut j = i + 1;
-    while j < bytes.len() {
-        match bytes[j] {
-            b'$' => return Some(j),
-            c if c.is_ascii_alphanumeric() || c == b'_' => j += 1,
-            _ => return None,
-        }
-    }
-    None
-}
-
-/// A byte that continues an identifier (`$` included, as the engines do).
-fn ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
-}
-
-/// `text` with every comment (`-- …`, `/* … */`) replaced by one space;
-/// strings, quoted names and dollar-quotes are kept as they are. For checks
-/// that look for text an engine would see (S2 review #8: a comment between
-/// `FROM` and a path).
-pub fn without_comments(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let n = bytes.len();
-    let mut out = String::with_capacity(n);
+/// `text` with every comment replaced by one space; strings, quoted names
+/// and dollar-quotes are kept as they are. For checks that look for text an
+/// engine would see (S2 review #8: a comment between `FROM` and a path).
+pub fn without_comments(f: Flavor, text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    let mut i = 0;
-    while i < n {
-        match bytes[i] {
-            b'\'' => i = skip_string(bytes, i),
-            b'"' | b'`' => i = skip_quoted(bytes, i, bytes[i]),
-            b'$' => match dollar_tag_end(bytes, i) {
-                Some(tag_end) => {
-                    let tag = &bytes[i..=tag_end];
-                    let mut j = tag_end + 1;
-                    while j + tag.len() <= n && &bytes[j..j + tag.len()] != tag {
-                        j += 1;
-                    }
-                    i = (j + tag.len()).min(n);
-                }
-                None => i += 1,
-            },
-            b'-' if bytes.get(i + 1) == Some(&b'-') => {
-                out.push_str(&text[last..i]);
-                while i < n && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                out.push(' ');
-                last = i;
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                out.push_str(&text[last..i]);
-                i += 2;
-                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(n);
-                out.push(' ');
-                last = i;
-            }
-            _ => i += 1,
-        }
+    for t in Lexer::new(text, f).filter(|t| t.kind.is_comment()) {
+        out.push_str(&text[last..t.range.start]);
+        out.push(' ');
+        last = t.range.end;
     }
-    out.push_str(&text[last.min(n)..]);
+    out.push_str(&text[last..]);
     out
 }
 
-/// A dollar-quoted string that never closes: the engine and DBreak could
-/// read the rest of the text differently, so guards refuse such text.
-pub fn has_unterminated_dollar_quote(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let n = bytes.len();
-    let mut i = 0;
-    while i < n {
-        match bytes[i] {
-            b'\'' => i = skip_string(bytes, i),
-            b'"' => i = skip_quoted(bytes, i, b'"'),
-            b'-' if bytes.get(i + 1) == Some(&b'-') => {
-                while i < n && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i += 2;
-                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(n);
-            }
-            b'$' => match dollar_tag_end(bytes, i) {
-                Some(tag_end) => {
-                    let tag = &bytes[i..=tag_end];
-                    let mut j = tag_end + 1;
-                    while j + tag.len() <= n && &bytes[j..j + tag.len()] != tag {
-                        j += 1;
-                    }
-                    if j + tag.len() > n {
-                        return true;
-                    }
-                    i = j + tag.len();
-                }
-                None => i += 1,
-            },
-            _ => i += 1,
-        }
-    }
-    false
-}
-
-/// Past the string literal that opens at `bytes[i]` (a `'`). Review #37:
-/// a PostgreSQL escape string `E'…'` (the `E` / `e` a token of its own)
-/// takes backslash escapes, so `E'\''` is one string, not two.
-fn skip_string(bytes: &[u8], i: usize) -> usize {
-    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
-    let escape = i >= 1 && matches!(bytes[i - 1], b'e' | b'E') && (i < 2 || !ident(bytes[i - 2]));
-    if !escape {
-        return skip_quoted(bytes, i, b'\'');
-    }
-    let mut j = i + 1;
-    while j < bytes.len() {
-        match bytes[j] {
-            b'\\' => j += 2,
-            b'\'' if bytes.get(j + 1) == Some(&b'\'') => j += 2,
-            b'\'' => return j + 1,
-            _ => j += 1,
-        }
-    }
-    bytes.len()
-}
-
-fn skip_quoted(bytes: &[u8], mut i: usize, quote: u8) -> usize {
-    i += 1;
-    while i < bytes.len() {
-        if bytes[i] == quote {
-            if i + 1 < bytes.len() && bytes[i + 1] == quote {
-                i += 2;
-                continue;
-            }
-            return i + 1;
-        }
-        i += 1;
-    }
-    i
+/// A string, quoted name or comment that never closes: the engine and
+/// DBreak could read the rest of the text differently, so guards refuse
+/// such text. Returns what is open.
+pub fn unterminated(f: Flavor, text: &str) -> Option<&'static str> {
+    let t = Lexer::new(text, f).find(|t| !t.closed)?;
+    Some(match t.kind {
+        Kind::BlockComment => "comment",
+        Kind::Quoted => "quoted name",
+        _ if text[t.range].starts_with('$') => "dollar-quoted string",
+        _ => "string",
+    })
 }
 
 fn push_trimmed(script: &str, range: Range<usize>, out: &mut Vec<Statement>) {
@@ -259,11 +175,12 @@ fn push_trimmed(script: &str, range: Range<usize>, out: &mut Vec<Statement>) {
 /// Pick the statements to execute for a caret position and optional selection
 /// (both as byte offsets).
 pub fn select_to_run(
+    f: Flavor,
     script: &str,
     caret: usize,
     selection: Option<Range<usize>>,
 ) -> Vec<Statement> {
-    let statements = split(script);
+    let statements = split(f, script);
     if let Some(sel) = selection.filter(|s| s.start != s.end) {
         let picked: Vec<Statement> = statements
             .iter()
@@ -307,41 +224,58 @@ pub fn looks_like_query(text: &str) -> bool {
 ///
 /// Such a console result is editable like a table opened from the explorer
 /// (the rows come straight from one table, so every column maps to it).
-pub fn simple_table(text: &str) -> Option<(Option<String>, String)> {
-    let lower = text.trim().trim_end_matches(';').to_ascii_lowercase();
-    let mut words = lower.split_whitespace();
-    if words.next()? != "select" || words.next()? != "*" || words.next()? != "from" {
-        return None;
-    }
-    words.next()?; // the table name
-    // Anything after the table name must be a WHERE / ORDER BY tail, not a join.
-    let rest: Vec<&str> = words.collect();
-    if let Some(first) = rest.first()
-        && !["where", "order", "limit", "offset"].contains(first)
+pub fn simple_table(f: Flavor, text: &str) -> Option<(Option<String>, String)> {
+    let toks = code(f, text);
+    let word =
+        |t: &Token, w: &str| t.kind == Kind::Word && text[t.range.clone()].eq_ignore_ascii_case(w);
+    let mut it = toks.iter().peekable();
+    if !word(it.next()?, "select")
+        || &text[it.next()?.range.clone()] != "*"
+        || !word(it.next()?, "from")
     {
         return None;
     }
-    if rest.contains(&"join") {
+    let mut path = vec![name_of(text, it.next()?)?];
+    while it.next_if(|t| t.kind == Kind::Dot).is_some() {
+        path.push(name_of(text, it.next()?)?);
+    }
+    it.next_if(|t| t.kind == Kind::Semi);
+    // Anything after the table name must be a WHERE / ORDER BY tail, not a
+    // join or an alias.
+    if let Some(t) = it.peek()
+        && !["where", "order", "limit", "offset"]
+            .iter()
+            .any(|w| word(t, w))
+    {
         return None;
     }
     // Rows of a set operation or a grouping do not map 1:1 onto the first
     // table: an edit would go to whatever row there has the same key.
-    if self::words(text).iter().any(|w| {
-        matches!(
-            w.as_str(),
-            "union" | "intersect" | "except" | "minus" | "group" | "having" | "window"
-        )
-    }) {
+    const NOT_ROWS: &[&str] = &[
+        "join",
+        "union",
+        "intersect",
+        "except",
+        "minus",
+        "group",
+        "having",
+        "window",
+    ];
+    if it.any(|t| NOT_ROWS.iter().any(|w| word(t, w))) {
         return None;
     }
-    let orig = text.trim().trim_end_matches(';');
-    let target_orig = orig.split_whitespace().nth(3)?;
-    let mut parts = target_orig.split('.').map(unquote_ident);
-    let a = parts.next()?;
-    match parts.next() {
-        Some(b) => Some((Some(a), b)),
-        None => Some((None, a)),
+    let name = path.pop()?;
+    match (path.pop(), path.is_empty()) {
+        (schema, true) => Some((schema, name)),
+        _ => None,
     }
+}
+
+/// The tokens of `text` without its comments.
+fn code(rules: impl Into<Rules>, text: &str) -> Vec<Token> {
+    let mut toks = lex(text, rules);
+    toks.retain(|t| !t.kind.is_comment());
+    toks
 }
 
 /// W3a: words PostgreSQL / SQLite / standard SQL reserve, which an
@@ -486,12 +420,16 @@ pub fn quote_ident(s: &str) -> String {
     }
 }
 
-fn unquote_ident(s: &str) -> String {
-    let t = s.trim();
-    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
-        t[1..t.len() - 1].replace("\"\"", "\"")
-    } else {
-        t.to_ascii_lowercase()
+/// The name a token spells: quoted as it is, a bare one in lower case.
+fn name_of(text: &str, t: &Token) -> Option<String> {
+    let raw = &text[t.range.clone()];
+    match t.kind {
+        Kind::Word => Some(raw.to_ascii_lowercase()),
+        Kind::Quoted if t.closed => {
+            let (body, q) = (&raw[1..raw.len() - 1], &raw[raw.len() - 1..]);
+            Some(body.replace(&q.repeat(2), q))
+        }
+        _ => None,
     }
 }
 
@@ -504,170 +442,81 @@ pub fn literal(v: Option<&str>) -> String {
     }
 }
 
-/// Named parameters `:name` in a statement (outside strings, quoted
-/// identifiers, comments and `::casts`), in order of first appearance.
-pub fn parameters(text: &str) -> Vec<String> {
-    let bytes = text.as_bytes();
-    let n = bytes.len();
+/// The `:name` parameters of a statement (outside strings, quoted
+/// identifiers, comments and `::casts`): where, and the name.
+fn named(f: Flavor, text: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+    Lexer::new(text, f).filter_map(|t| {
+        let name = text[t.range.clone()].strip_prefix(':')?;
+        (t.kind == Kind::Param).then_some((t.range, name))
+    })
+}
+
+/// Named parameters `:name` in a statement, in order of first appearance.
+pub fn parameters(f: Flavor, text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < n {
-        match bytes[i] {
-            b'\'' => i = skip_quoted(bytes, i, b'\''),
-            b'"' | b'`' => i = skip_quoted(bytes, i, bytes[i]),
-            b'-' if i + 1 < n && bytes[i + 1] == b'-' => {
-                while i < n && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if i + 1 < n && bytes[i + 1] == b'*' => {
-                i += 2;
-                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(n);
-            }
-            b':' => {
-                // `::` is a cast, `:name` a parameter (letters/underscore first).
-                if i + 1 < n && bytes[i + 1] == b':' {
-                    i += 2;
-                    continue;
-                }
-                if i > 0 && bytes[i - 1] == b':' {
-                    i += 1;
-                    continue;
-                }
-                let start = i + 1;
-                let mut j = start;
-                while j < n && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-                    j += 1;
-                }
-                if j > start && (bytes[start].is_ascii_alphabetic() || bytes[start] == b'_') {
-                    let name = text[start..j].to_owned();
-                    if !out.contains(&name) {
-                        out.push(name);
-                    }
-                }
-                i = j.max(i + 1);
-            }
-            _ => i += 1,
+    for (_, name) in named(f, text) {
+        if !out.iter().any(|n| n == name) {
+            out.push(name.to_owned());
         }
     }
     out
 }
 
-/// Replace `:name` parameters with quoted literals (same scanning rules).
-pub fn bind_parameters(text: &str, values: &std::collections::BTreeMap<String, String>) -> String {
-    bind_parameters_with(text, values, literal)
+/// Replace `:name` parameters with quoted literals.
+pub fn bind_parameters(
+    f: Flavor,
+    text: &str,
+    values: &std::collections::BTreeMap<String, String>,
+) -> String {
+    bind_parameters_with(f, text, values, literal)
 }
 
 /// [`bind_parameters`] with the literal syntax of a dialect.
 pub fn bind_parameters_with(
+    f: Flavor,
     text: &str,
     values: &std::collections::BTreeMap<String, String>,
     literal: impl Fn(Option<&str>) -> String,
 ) -> String {
-    let bytes = text.as_bytes();
-    let n = bytes.len();
-    let mut out = String::with_capacity(n);
-    let mut i = 0;
-    while i < n {
-        let start = i;
-        match bytes[i] {
-            b'\'' => i = skip_quoted(bytes, i, b'\''),
-            b'"' | b'`' => i = skip_quoted(bytes, i, bytes[i]),
-            b'-' if i + 1 < n && bytes[i + 1] == b'-' => {
-                while i < n && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if i + 1 < n && bytes[i + 1] == b'*' => {
-                i += 2;
-                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(n);
-            }
-            b':' if i + 1 < n && bytes[i + 1] == b':' => i += 2,
-            b':' if i == 0 || bytes[i - 1] != b':' => {
-                let s = i + 1;
-                let mut j = s;
-                while j < n && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-                    j += 1;
-                }
-                if j > s
-                    && (bytes[s].is_ascii_alphabetic() || bytes[s] == b'_')
-                    && let Some(v) = values.get(&text[s..j])
-                {
-                    out.push_str(&literal(Some(v)));
-                    i = j;
-                    continue;
-                }
-                i += 1;
-            }
-            _ => i += 1,
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for (r, name) in named(f, text) {
+        if let Some(v) = values.get(name) {
+            out.push_str(&text[last..r.start]);
+            out.push_str(&literal(Some(v)));
+            last = r.end;
         }
-        out.push_str(&text[start..i]);
     }
+    out.push_str(&text[last..]);
     out
 }
 
 /// Replace `:name` parameters with bind placeholders made by `ph(n)` (n is
-/// 1-based), same scanning rules as [`bind_parameters`] plus backquoted
-/// identifiers. Returns the statement and the parameter name of each
+/// 1-based). Returns the statement and the parameter name of each
 /// placeholder in order. Numbered styles (`$1`) reuse a number for a repeated
 /// name; positional `?` gets one entry per occurrence.
-pub fn to_placeholders(text: &str, ph: impl Fn(usize) -> String) -> (String, Vec<String>) {
+pub fn to_placeholders(
+    f: Flavor,
+    text: &str,
+    ph: impl Fn(usize) -> String,
+) -> (String, Vec<String>) {
     let numbered = ph(1) != ph(2);
-    let bytes = text.as_bytes();
-    let n = bytes.len();
-    let mut out = String::with_capacity(n);
+    let mut out = String::with_capacity(text.len());
     let mut names: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < n {
-        let start = i;
-        match bytes[i] {
-            b'\'' => i = skip_quoted(bytes, i, b'\''),
-            b'"' => i = skip_quoted(bytes, i, b'"'),
-            b'`' => i = skip_quoted(bytes, i, b'`'),
-            b'-' if i + 1 < n && bytes[i + 1] == b'-' => {
-                while i < n && bytes[i] != b'\n' {
-                    i += 1;
-                }
+    let mut last = 0;
+    for (r, name) in named(f, text) {
+        let k = match names.iter().position(|x| x == name) {
+            Some(k) if numbered => k + 1,
+            _ => {
+                names.push(name.to_owned());
+                names.len()
             }
-            b'/' if i + 1 < n && bytes[i + 1] == b'*' => {
-                i += 2;
-                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(n);
-            }
-            b':' if i + 1 < n && bytes[i + 1] == b':' => i += 2,
-            b':' if i == 0 || bytes[i - 1] != b':' => {
-                let s = i + 1;
-                let mut j = s;
-                while j < n && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-                    j += 1;
-                }
-                if j > s && (bytes[s].is_ascii_alphabetic() || bytes[s] == b'_') {
-                    let name = &text[s..j];
-                    let k = match names.iter().position(|x| x == name) {
-                        Some(k) if numbered => k + 1,
-                        _ => {
-                            names.push(name.to_owned());
-                            names.len()
-                        }
-                    };
-                    out.push_str(&ph(k));
-                    i = j;
-                    continue;
-                }
-                i += 1;
-            }
-            _ => i += 1,
-        }
-        out.push_str(&text[start..i]);
+        };
+        out.push_str(&text[last..r.start]);
+        out.push_str(&ph(k));
+        last = r.end;
     }
+    out.push_str(&text[last..]);
     (out, names)
 }
 
@@ -680,8 +529,8 @@ pub enum Access {
     Write,
 }
 
-pub fn classify(text: &str) -> Access {
-    if class_of(text).effect == Effect::Read {
+pub fn classify(f: Flavor, text: &str) -> Access {
+    if class_of(f, text).effect == Effect::Read {
         Access::Read
     } else {
         Access::Write
@@ -748,35 +597,31 @@ impl Class {
     }
 }
 
-/// X9: the class of a statement, from its words outside strings, quoted
-/// identifiers and comments. Decided by the first keyword, refined where the
-/// first keyword lies: `select … into` creates a table, `select … for
-/// update` locks rows, a `with` that contains a DML verb writes, `explain
-/// analyze` runs the statement it explains, `copy … to stdout` only reads.
-/// Engine rules on top of this live in `Dialect::class_of`.
 /// Review #12: a session / transaction command that switches the server's
 /// read-only guard off (`set default_transaction_read_only = off`, `begin
 /// read write`, MySQL `set session transaction read write`,
 /// `set_config('transaction_read_only', …)`). The server-side read-only
 /// session is the second guard of a read-only source; these would remove it
 /// while the classifier called them reads.
-pub fn turns_writes_on(w: &[String]) -> bool {
+pub(crate) fn turns_writes_on<S: AsRef<str>>(w: &[S]) -> bool {
     w.iter().any(|x| {
         matches!(
-            x.as_str(),
+            x.as_ref(),
             "set_config"
                 | "default_transaction_read_only"
                 | "transaction_read_only"
                 | "tx_read_only"
                 | "query_only"
         )
-    }) || w.windows(2).any(|p| p[0] == "read" && p[1] == "write")
+    }) || w
+        .windows(2)
+        .any(|p| p[0].as_ref() == "read" && p[1].as_ref() == "write")
 }
 
 /// Review #14: whether a `PRAGMA` sets something: `pragma x = v`, or the
 /// call form `pragma x(v)` unless `x` is one of the pragmas whose argument
 /// only names what to read (`table_info(t)`, `index_list(t)`, …).
-pub fn pragma_sets(sql: &str) -> bool {
+pub fn pragma_sets(f: Flavor, sql: &str) -> bool {
     const READ_CALLS: &[&str] = &[
         "table_info",
         "table_xinfo",
@@ -799,91 +644,117 @@ pub fn pragma_sets(sql: &str) -> bool {
     let Some(paren) = sql.find('(') else {
         return false;
     };
-    let before = words(&sql[..paren]);
+    let before = words(f, &sql[..paren]);
     let name = before.last().map(String::as_str).unwrap_or("");
     !READ_CALLS.contains(&name)
 }
 
-pub fn class_of(text: &str) -> Class {
-    class_words(&words(text))
+/// X9: the class of a statement, from its words outside strings, quoted
+/// identifiers and comments. Decided by the first keyword, refined where the
+/// first keyword lies: `select … into` creates a table, `select … for
+/// update` locks rows, a `with` that contains a DML verb writes, `explain
+/// analyze` runs the statement it explains, `copy … to stdout` only reads.
+/// Engine rules on top of this live in `Dialect::class_of`.
+pub fn class_of(rules: impl Into<Rules>, text: &str) -> Class {
+    let rules = rules.into();
+    let toks = code(rules, text);
+    class_words(rules.flavor, &spoken(text, &toks))
 }
 
-/// [`class_of`] on the words of a statement (see [`words`]).
-pub fn class_words(w: &[String]) -> Class {
+/// A word of a statement as the classifier sees it.
+struct Spoken {
+    word: String,
+    /// Parentheses open around it.
+    depth: usize,
+    /// A quoted name stands between this word and the one before, inside
+    /// parentheses.
+    quoted_before: bool,
+}
+
+fn spoken(text: &str, toks: &[Token]) -> Vec<Spoken> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut quoted_before = false;
+    for t in toks {
+        match t.kind {
+            Kind::Open => depth += 1,
+            Kind::Close => depth = depth.saturating_sub(1),
+            Kind::Quoted => quoted_before |= depth > 0,
+            Kind::Word | Kind::Num => out.push(Spoken {
+                word: spelled(&text[t.range.clone()]),
+                depth,
+                quoted_before: std::mem::take(&mut quoted_before),
+            }),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn class_words(f: Flavor, w: &[Spoken]) -> Class {
     let Some(first) = w.first() else {
         return Class::READ;
     };
-    if turns_writes_on(w) {
+    let plain: Vec<&str> = w.iter().map(|x| x.word.as_str()).collect();
+    if turns_writes_on(&plain) {
         // Review #12: counted as a write, so a read-only source refuses it.
         return Class::new(Effect::Dml, false);
     }
-    let has = |k: &str| w.iter().any(|x| x == k);
+    let has = |k: &str| plain.contains(&k);
+    let pair = |a: &str, b: &str| plain.windows(2).any(|p| p[0] == a && p[1] == b);
     let read_or_lock = || {
-        if locks_rows(w) {
+        if locks_rows(&plain) {
             Class::new(Effect::Lock, false)
         } else {
             Class::READ
         }
     };
-    match first.as_str() {
-        "select" => {
-            if has("into") {
-                // PostgreSQL: SELECT … INTO creates a table.
-                Class::new(Effect::Ddl, false)
-            } else {
-                read_or_lock()
-            }
-        }
-        "with" => {
-            // The CTE bodies and the main statement together: any DML verb
-            // makes the whole statement a write.
-            // (`for update` / `for no key update` is a lock, not a verb.)
-            let verb = w.iter().enumerate().find_map(|(i, x)| {
-                let lock = x == "update" && i > 0 && matches!(w[i - 1].as_str(), "for" | "key");
-                (matches!(x.as_str(), "insert" | "update" | "delete" | "merge") && !lock)
-                    .then_some(x.as_str())
-            });
-            match verb {
-                Some(v) => dml_class(v, w),
-                None if has("into") => Class::new(Effect::Ddl, false),
-                None => read_or_lock(),
-            }
-        }
+    // Any DML verb inside makes the whole statement a write.
+    // (`for update` / `for no key update` is a lock, not a verb.)
+    let writes = || {
+        plain.iter().enumerate().any(|(i, x)| {
+            let lock = *x == "update" && i > 0 && matches!(plain[i - 1], "for" | "key");
+            matches!(*x, "insert" | "update" | "delete" | "merge") && !lock
+        })
+    };
+    let dml = || Class::new(Effect::Dml, unfiltered(w).is_some());
+    match first.word.as_str() {
+        // PostgreSQL: SELECT … INTO creates a table. MySQL reads into a
+        // variable (its files are the dialect's own rule).
+        "select" if has("into") && f != Flavor::Mysql => Class::new(Effect::Ddl, false),
+        "select" => read_or_lock(),
+        // The CTE bodies and the main statement together.
+        "with" if writes() => dml(),
+        "with" if has("into") => Class::new(Effect::Ddl, false),
+        "with" => read_or_lock(),
         "values" | "table" | "show" => Class::READ,
+        // FROM-first, also behind EXPLAIN ANALYZE.
+        "from" | "pivot" | "unpivot" if f == Flavor::Duckdb => Class::READ,
         "explain" => match explained(w) {
-            Some(rest) => class_words(rest),
+            Some(rest) => class_words(f, rest),
             None => Class::READ,
         },
         "insert" | "update" | "delete" | "merge" | "replace" | "upsert" | "call" | "do"
-        | "execute" | "exec" | "load" => dml_class(first, w),
-        "copy" => {
-            // Review #3: `COPY (DELETE … RETURNING …) TO STDOUT` writes:
-            // a DML verb in the copied query decides, as under WITH.
-            let verb = w.iter().enumerate().find_map(|(i, x)| {
-                let lock = x == "update" && i > 0 && matches!(w[i - 1].as_str(), "for" | "key");
-                (matches!(x.as_str(), "insert" | "update" | "delete" | "merge") && !lock)
-                    .then_some(x.as_str())
-            });
-            if let Some(v) = verb {
-                return dml_class(v, w);
-            }
-            // Review #29: only the words `to stdout` (PostgreSQL), not any
-            // `stdout` (a column or alias in the copied query).
-            if w.windows(2).any(|p| p[0] == "to" && p[1] == "stdout") {
-                // `COPY … TO STDOUT`: the rows come back to the client.
-                Class::READ
-            } else {
-                // `COPY … FROM` writes rows; `COPY … TO 'file'` writes a
-                // file on the server.
-                Class::new(Effect::Dml, false)
-            }
+        | "execute" | "exec" | "load" => dml(),
+        // A shell command on the database server.
+        "copy" if pair("to", "program") || pair("from", "program") => {
+            Class::new(Effect::Ddl, false)
         }
+        // Review #3: `COPY (DELETE … RETURNING …) TO STDOUT` writes.
+        "copy" if writes() => dml(),
+        // Review #29: only the words `to stdout` (PostgreSQL), not any
+        // `stdout` (a column or alias in the copied query): the rows come
+        // back to the client.
+        "copy" if pair("to", "stdout") => Class::READ,
+        // `COPY … FROM` writes rows; `COPY … TO 'file'` writes a file on the
+        // server.
+        "copy" => Class::new(Effect::Dml, false),
         "lock" => Class::new(Effect::Lock, false),
         "drop" | "truncate" => Class::new(Effect::Ddl, true),
         "alter" => Class::new(Effect::Ddl, has("drop")),
-        "prepare" => match w.iter().position(|x| x == "as") {
+        "prepare" => match plain.iter().position(|x| *x == "as") {
             // PostgreSQL `PREPARE name AS statement`.
-            Some(i) => class_words(&w[i + 1..]),
+            Some(i) => class_words(f, &w[i + 1..]),
             None => Class::new(Effect::Dml, false),
         },
         "begin" | "start" | "commit" | "end" | "rollback" | "abort" | "savepoint" | "release"
@@ -893,14 +764,51 @@ pub fn class_words(w: &[String]) -> Class {
     }
 }
 
+/// The verb of the first UPDATE / DELETE in `w` without a WHERE of its own
+/// (one inside a CTE or a subquery filters something else).
+fn unfiltered(w: &[Spoken]) -> Option<&str> {
+    let verb = |i: usize| {
+        let x = w[i].word.as_str();
+        // `for update`, `on delete cascade`, `do update set`, `then delete`.
+        let part_of =
+            i > 0 && matches!(w[i - 1].word.as_str(), "for" | "key" | "on" | "do" | "then");
+        matches!(x, "update" | "delete") && !part_of
+    };
+    // `update` and `delete` are ordinary names on PostgreSQL: where the
+    // statement starts with its verb, only that one counts.
+    let last = match w.first()?.word.as_str() {
+        "with" | "copy" => w.len(),
+        _ => 1,
+    };
+    (0..last).filter(|i| verb(*i)).find_map(|i| {
+        let depth = w[i].depth;
+        let filtered = w[i + 1..]
+            .iter()
+            .take_while(|x| x.depth >= depth)
+            .any(|x| x.depth == depth && x.word == "where");
+        (!filtered).then_some(w[i].word.as_str())
+    })
+}
+
+/// The verb of an UPDATE / DELETE that touches every row, also as the main
+/// statement of a WITH or inside one of its CTEs.
+pub fn unfiltered_dml(f: Flavor, text: &str) -> Option<String> {
+    let w = spoken(text, &code(f, text));
+    match w.first()?.word.as_str() {
+        "update" | "delete" | "with" => unfiltered(&w).map(str::to_owned),
+        _ => None,
+    }
+}
+
 /// X9: how a statement typed in a console moves the session's transaction:
 /// `Some(true)` opens one (`BEGIN`, `START TRANSACTION`), `Some(false)` ends
 /// it (`COMMIT`, `END`, `ROLLBACK` but not `ROLLBACK TO`, `ABORT`,
-/// `PREPARE TRANSACTION`; with `mysql`, the statements MySQL commits
+/// `PREPARE TRANSACTION`; on MySQL also the statements MySQL commits
 /// before), `None` leaves it as it was. `COMMIT AND CHAIN` opens the next
 /// transaction at once.
-pub fn tx_effect(text: &str, mysql: bool) -> Option<bool> {
-    let w = words(text);
+pub fn tx_effect(f: Flavor, text: &str) -> Option<bool> {
+    let mysql = f == Flavor::Mysql;
+    let w = words(f, text);
     let first = w.first()?.as_str();
     let second = w.get(1).map(String::as_str).unwrap_or("");
     match first {
@@ -948,8 +856,8 @@ fn mysql_commits(w: &[String]) -> bool {
 /// X15 review R1: the autocommit value a `set [session] [@@]autocommit =
 /// v` statement switches to (`Some(false)` = autocommit off), `None` for
 /// any other statement. MySQL only; PostgreSQL refuses the statement.
-pub fn autocommit_set(text: &str) -> Option<bool> {
-    let w = words(text);
+pub fn autocommit_set(f: Flavor, text: &str) -> Option<bool> {
+    let w = words(f, text);
     (w.first().map(String::as_str) == Some("set"))
         .then(|| autocommit_words(&w))
         .flatten()
@@ -972,12 +880,14 @@ fn autocommit_words(w: &[String]) -> Option<bool> {
 /// `ATTACH` and a `PRAGMA` that sets something. Such a session is never
 /// closed for being idle, and a reconnect says the state was lost
 /// (`docs/CONNECTIONS.md`).
-pub fn session_state(text: &str) -> bool {
-    split(text).iter().any(|st| session_state_of(&st.text))
+pub fn session_state(f: Flavor, text: &str) -> bool {
+    split(f, text)
+        .iter()
+        .any(|st| session_state_of(f, &st.text))
 }
 
-fn session_state_of(text: &str) -> bool {
-    let w = words(text);
+fn session_state_of(f: Flavor, text: &str) -> bool {
+    let w = words(f, text);
     let Some(first) = w.first().map(String::as_str) else {
         return false;
     };
@@ -993,7 +903,7 @@ fn session_state_of(text: &str) -> bool {
                 || w.windows(2)
                     .any(|p| p[0] == "into" && matches!(p[1].as_str(), "temp" | "temporary"))
         }
-        "pragma" => pragma_sets(text),
+        "pragma" => pragma_sets(f, text),
         // The words between CREATE and the object kind.
         "create" => w[1..]
             .iter()
@@ -1065,12 +975,12 @@ const PAREN_KEYWORDS: &[&str] = &[
 /// `DESCRIBE`, `WITH … SELECT`) that locks nothing and calls no function
 /// outside [`RETRY_SAFE_FUNCTIONS`] (a schema-qualified or quoted call is
 /// never safe). Never transaction control, `SET`, `NOTIFY`, `nextval`.
-pub fn retry_safe(text: &str) -> bool {
-    let stmts = split(text);
+pub fn retry_safe(f: Flavor, text: &str) -> bool {
+    let stmts = split(f, text);
     let [one] = stmts.as_slice() else {
         return false;
     };
-    let w = words(&one.text);
+    let w = words(f, &one.text);
     let first = w.first().map(String::as_str).unwrap_or("");
     if !matches!(
         first,
@@ -1078,284 +988,182 @@ pub fn retry_safe(text: &str) -> bool {
     ) {
         return false;
     }
-    if first != "describe" && first != "desc" && class_words(&w) != Class::READ {
+    if first != "describe" && first != "desc" && class_of(f, &one.text) != Class::READ {
         return false;
     }
-    // MySQL user variables: `select @x := 1` assigns.
-    calls_only_safe_functions(&one.text)
+    // MySQL user variables: `select @x := 1` assigns, and so does `into @x`.
+    !(f == Flavor::Mysql && w.iter().any(|x| x == "into"))
+        && calls_only_safe_functions(f, &one.text)
 }
 
 /// The function calls in `text` (an identifier, quoted or not, right before
 /// `(` outside strings and comments) are all in [`RETRY_SAFE_FUNCTIONS`],
 /// and the text assigns nothing (`:=`).
-fn calls_only_safe_functions(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let n = bytes.len();
-    let next_is_paren = |mut j: usize| {
-        while j < n && bytes[j].is_ascii_whitespace() {
-            j += 1;
-        }
-        j < n && bytes[j] == b'('
-    };
-    let mut i = 0;
-    while i < n {
-        match bytes[i] {
-            b'\'' => i = skip_string(bytes, i),
-            b'"' | b'`' => {
-                let end = skip_quoted(bytes, i, bytes[i]);
-                if next_is_paren(end) {
-                    return false;
-                }
-                i = end;
+fn calls_only_safe_functions(f: Flavor, text: &str) -> bool {
+    let toks = code(f, text);
+    let assigns = |t: &Token| t.kind == Kind::Op && &text[t.range.clone()] == ":=";
+    !toks.iter().any(assigns)
+        && toks.windows(2).enumerate().all(|(i, p)| {
+            if p[1].kind != Kind::Open {
+                return true;
             }
-            b'$' => match dollar_tag_end(bytes, i) {
-                Some(tag_end) => {
-                    let tag = &bytes[i..=tag_end];
-                    let mut j = tag_end + 1;
-                    while j + tag.len() <= n && &bytes[j..j + tag.len()] != tag {
-                        j += 1;
-                    }
-                    i = (j + tag.len()).min(n);
+            match p[0].kind {
+                Kind::Word => {
+                    let name = text[p[0].range.clone()].to_ascii_lowercase();
+                    let qualified = i > 0 && toks[i - 1].kind == Kind::Dot;
+                    !qualified
+                        && (PAREN_KEYWORDS.contains(&name.as_str())
+                            || RETRY_SAFE_FUNCTIONS.contains(&name.as_str()))
                 }
-                None => i += 1,
-            },
-            b'-' if i + 1 < n && bytes[i + 1] == b'-' => {
-                while i < n && bytes[i] != b'\n' {
-                    i += 1;
-                }
+                Kind::Quoted | Kind::Str => false,
+                _ => true,
             }
-            b'/' if i + 1 < n && bytes[i + 1] == b'*' => {
-                i += 2;
-                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(n);
-            }
-            b':' if i + 1 < n && bytes[i + 1] == b'=' => return false,
-            c if c.is_ascii_alphabetic() || c == b'_' => {
-                let s = i;
-                while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                    i += 1;
-                }
-                if next_is_paren(i) {
-                    let name = text[s..i].to_ascii_lowercase();
-                    let qualified = s > 0 && bytes[s - 1] == b'.';
-                    let keyword = PAREN_KEYWORDS.contains(&name.as_str());
-                    let safe = RETRY_SAFE_FUNCTIONS.contains(&name.as_str());
-                    if qualified || !(keyword || safe) {
-                        return false;
-                    }
-                }
-            }
-            c if c.is_ascii_digit() => {
-                while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                    i += 1;
-                }
-            }
-            _ => i += 1,
-        }
-    }
-    true
-}
-
-/// The DML class of verb `verb`: UPDATE / DELETE without any WHERE touch
-/// every row (destructive).
-fn dml_class(verb: &str, w: &[String]) -> Class {
-    let destructive = matches!(verb, "update" | "delete") && !w.iter().any(|x| x == "where");
-    Class::new(Effect::Dml, destructive)
+        })
 }
 
 /// `FOR UPDATE` / `FOR SHARE` / `FOR NO KEY UPDATE` / `FOR KEY SHARE`, or
 /// MySQL's `LOCK IN SHARE MODE`, anywhere in the statement.
-fn locks_rows(w: &[String]) -> bool {
+fn locks_rows(w: &[&str]) -> bool {
     w.windows(2).any(|p| {
-        (p[0] == "for" && matches!(p[1].as_str(), "update" | "share" | "no" | "key"))
+        (p[0] == "for" && matches!(p[1], "update" | "share" | "no" | "key"))
             || (p[0] == "lock" && p[1] == "in")
     })
 }
 
 /// The statement an `EXPLAIN` runs (`EXPLAIN ANALYZE x` executes `x`), or
-/// `None` when it only plans.
-fn explained(w: &[String]) -> Option<&[String]> {
-    const OPTS: &[&str] = &[
-        "analyze",
-        "analyse",
-        "verbose",
-        "costs",
-        "buffers",
-        "format",
-        "json",
-        "text",
-        "xml",
-        "yaml",
-        "tree",
-        "traditional",
-        "settings",
-        "wal",
-        "timing",
-        "summary",
-        "memory",
-        "serialize",
-        "generic_plan",
-        "true",
-        "false",
-        "on",
-        "off",
-        "1",
-        "0",
-        "none",
-        "binary",
-        "query",
-        "plan",
+/// `None` when it only plans. Everything before the statement's own first
+/// word is an option, known to DBreak or not.
+fn explained(w: &[Spoken]) -> Option<&[Spoken]> {
+    const STARTS: &[&str] = &[
+        "select", "with", "values", "table", "insert", "update", "delete", "merge", "replace",
+        "create", "execute", "declare", "refresh", "call", "from", "copy", "alter", "drop",
+        "truncate", "pivot", "unpivot",
     ];
-    let mut analyze = false;
-    let mut i = 1;
-    while i < w.len() && OPTS.contains(&w[i].as_str()) {
-        if w[i] == "analyze" || w[i] == "analyse" {
+    let at = (1..w.len())
+        .find(|i| STARTS.contains(&w[*i].word.as_str()))
+        .unwrap_or(w.len());
+    // `("analyze") delete …`: an option's name may be quoted.
+    let mut analyze = w[1..w.len().min(at + 1)].iter().any(|x| x.quoted_before);
+    for i in 1..at {
+        if matches!(w[i].word.as_str(), "analyze" | "analyse") {
             let off = w
                 .get(i + 1)
-                .is_some_and(|n| matches!(n.as_str(), "false" | "off" | "0"));
+                .is_some_and(|n| matches!(n.word.as_str(), "false" | "off" | "0"));
             analyze = !off;
         }
-        i += 1;
     }
-    analyze.then(|| &w[i..])
+    // Nothing DBreak knows runs: an unknown statement counts as a write.
+    let rest = if at == w.len() { at - 1 } else { at };
+    (analyze && w.len() > 1).then(|| &w[rest..])
+}
+
+/// A word as the classifiers compare it: lower case, without the `@` / `@@`
+/// of a MySQL variable.
+fn spelled(raw: &str) -> String {
+    raw.trim_start_matches('@').to_ascii_lowercase()
 }
 
 /// Lower-cased words of a statement outside strings, quoted identifiers and
 /// comments (numbers included, punctuation dropped).
-pub fn words(text: &str) -> Vec<String> {
-    let bytes = text.as_bytes();
-    let n = bytes.len();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < n {
-        match bytes[i] {
-            b'\'' => i = skip_string(bytes, i),
-            b'"' => i = skip_quoted(bytes, i, b'"'),
-            b'$' => match dollar_tag_end(bytes, i) {
-                Some(tag_end) => {
-                    let tag = &bytes[i..=tag_end];
-                    let mut j = tag_end + 1;
-                    while j + tag.len() <= n && &bytes[j..j + tag.len()] != tag {
-                        j += 1;
-                    }
-                    i = (j + tag.len()).min(n);
-                }
-                None => i += 1,
-            },
-            b'-' if i + 1 < n && bytes[i + 1] == b'-' => {
-                while i < n && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if i + 1 < n && bytes[i + 1] == b'*' => {
-                i += 2;
-                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(n);
-            }
-            c if c.is_ascii_alphanumeric() || c == b'_' => {
-                let s = i;
-                // Review #2: `$` inside a word belongs to it (`a$b$`).
-                while i < n
-                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
-                {
-                    i += 1;
-                }
-                out.push(text[s..i].to_ascii_lowercase());
-            }
-            _ => i += 1,
-        }
-    }
-    out
+pub fn words(rules: impl Into<Rules>, text: &str) -> Vec<String> {
+    Lexer::new(text, rules)
+        .filter(|t| matches!(t.kind, Kind::Word | Kind::Num))
+        .map(|t| spelled(&text[t.range]))
+        .collect()
 }
 
 /// The statement with its secrets hidden, for text DBreak writes to disk
 /// (query history, the MCP audit log): a string literal that follows a
 /// password / secret keyword within a few words (`PASSWORD '…'`,
-/// `IDENTIFIED BY '…'`, `IDENTIFIED WITH plugin AS '…'`,
-/// `MASTER_PASSWORD = '…'`, DuckDB `SECRET '…'`) becomes `'***'`, and inside
-/// any other literal a connection string's `password=…` / `pwd=…` value and
-/// a URL's `user:…@` password are hidden. Over-hiding is fine; nothing else
-/// changes (comments, identifiers, other literals).
+/// `IDENTIFIED BY '…'`, `IDENTIFIED WITH 'plugin' BY '…'`,
+/// `MASTER_PASSWORD = '…'`, everything in DuckDB's `CREATE SECRET`) becomes
+/// `'***'`, and inside any other literal a connection string's `password=…` /
+/// `pwd=…` value and a URL's `user:…@` password are hidden. Read by the
+/// rules of every engine, since the text may be of any of them: hiding too
+/// much is fine; nothing else changes (comments, identifiers, other
+/// literals).
 pub fn redact_secrets(sql: &str) -> String {
-    let bytes = sql.as_bytes();
-    let n = bytes.len();
-    let mut out = String::with_capacity(n);
-    let mut recent: Vec<String> = Vec::new();
-    let mut last = 0;
-    let mut i = 0;
-    let keyword = |w: &str| {
-        w.ends_with("password")
-            || matches!(
-                w,
-                "identified" | "secret" | "passwd" | "pwd" | "password_secret"
-            )
-    };
-    while i < n {
-        match bytes[i] {
-            b'\'' => {
-                // To the closing quote; '' and \' do not close it (MySQL
-                // escapes with a backslash: hiding too much is fine).
-                let mut j = i + 1;
-                while j < n {
-                    match bytes[j] {
-                        b'\\' => j += 2,
-                        b'\'' if bytes.get(j + 1) == Some(&b'\'') => j += 2,
-                        b'\'' => break,
-                        _ => j += 1,
-                    }
-                }
-                let end = j.min(n);
-                let body = &sql[i + 1..end];
-                out.push_str(&sql[last..=i]);
-                if recent.iter().rev().take(4).any(|w| keyword(w)) {
-                    out.push_str("***");
-                } else {
-                    out.push_str(&redact_conn_secrets(body));
-                }
-                last = end;
-                i = end + 1;
-                recent.clear();
-            }
-            b'"' | b'`' => i = skip_quoted(bytes, i, bytes[i]),
-            b'-' if bytes.get(i + 1) == Some(&b'-') => {
-                while i < n && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i += 2;
-                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                    i += 1;
-                }
-                i = (i + 2).min(n);
-            }
-            c if c.is_ascii_alphanumeric() || c == b'_' => {
-                let s = i;
-                while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                    i += 1;
-                }
-                recent.push(sql[s..i].to_ascii_lowercase());
-            }
-            b';' => {
-                recent.clear();
-                i += 1;
-            }
-            _ => i += 1,
-        }
+    let mut hide: Vec<Range<usize>> = Vec::new();
+    for f in Flavor::ALL {
+        secrets_in(f, sql, 0, &mut hide);
     }
-    out.push_str(&sql[last.min(n)..]);
+    if hide.is_empty() {
+        return sql.to_owned();
+    }
+    hide.sort_unstable_by_key(|r| (r.start, r.end));
+    let mut out = String::with_capacity(sql.len());
+    let mut pos = 0;
+    for r in hide {
+        if r.start >= pos {
+            out.push_str(&sql[pos..r.start]);
+            out.push_str("***");
+        }
+        pos = pos.max(r.end);
+    }
+    out.push_str(&sql[pos..]);
     out
 }
 
+/// The ranges [`redact_secrets`] hides, read by the rules of `f`; `base` =
+/// where `sql` starts in the whole text.
+fn secrets_in(f: Flavor, sql: &str, base: usize, hide: &mut Vec<Range<usize>>) {
+    let keyword = |w: &String| {
+        w.ends_with("password") || matches!(w.as_str(), "identified" | "secret" | "passwd" | "pwd")
+    };
+    let mut recent: Vec<String> = Vec::new();
+    // Everything up to the `;` is part of a statement about a secret.
+    let mut all = false;
+    for t in Lexer::new(sql, f) {
+        let raw = &sql[t.range.clone()];
+        match t.kind {
+            Kind::Semi => {
+                recent.clear();
+                all = false;
+            }
+            Kind::Word => {
+                let w = spelled(raw);
+                all |= w == "secret" && recent.iter().rev().take(5).any(|x| x == "create");
+                recent.push(w);
+            }
+            Kind::Str => {
+                // Without the prefix (`E`, `$tag$`) and the quotes.
+                let open = match raw.strip_prefix('$') {
+                    Some(r) => r.find('$').map_or(1, |i| i + 2),
+                    None => raw.find(['\'', '"']).map_or(0, |i| i + 1),
+                };
+                let close = if !t.closed {
+                    0
+                } else if raw.starts_with('$') {
+                    open
+                } else {
+                    1
+                };
+                let body = open..(raw.len() - close).max(open);
+                let at = base + t.range.start;
+                let secret = all || recent.iter().rev().take(4).any(keyword);
+                if secret && !body.is_empty() {
+                    hide.push(at + body.start..at + body.end);
+                } else if raw.starts_with('$') && raw.len() < sql.len() {
+                    // A function body is SQL again.
+                    secrets_in(f, &raw[body.clone()], at + body.start, hide);
+                }
+                conn_secrets(&raw[body.clone()], at + body.start, hide);
+                // `IDENTIFIED WITH 'plugin' BY '…' REPLACE '…'`.
+                let user = recent.iter().any(|w| w == "identified");
+                recent.clear();
+                if user {
+                    recent.push("identified".into());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Inside one literal: `password=…` / `pwd=…` (libpq / ODBC style, up to a
-/// space or `;`) and a URL's `scheme://user:…@` password become `***`.
-fn redact_conn_secrets(s: &str) -> String {
+/// space or `;`) and a URL's `scheme://user:…@` password are hidden.
+fn conn_secrets(s: &str, base: usize, hide: &mut Vec<Range<usize>>) {
     let lower = s.to_ascii_lowercase();
-    let mut hide: Vec<(usize, usize)> = Vec::new();
     for key in ["password=", "pwd=", "passwd="] {
         let mut from = 0;
         while let Some(k) = lower[from..].find(key) {
@@ -1366,7 +1174,7 @@ fn redact_conn_secrets(s: &str) -> String {
                 .find(|c: char| c.is_whitespace() || c == ';' || c == '&')
                 .map_or(lower.len(), |e| start + e);
             if word_start && end > start {
-                hide.push((start, end));
+                hide.push(base + start..base + end);
             }
             from = end.max(start);
         }
@@ -1381,26 +1189,10 @@ fn redact_conn_secrets(s: &str) -> String {
             && let Some(colon) = lower[auth..auth + at].find(':')
             && colon + 1 < at
         {
-            hide.push((auth + colon + 1, auth + at));
+            hide.push(base + auth + colon + 1..base + auth + at);
         }
         from = host_end.max(auth);
     }
-    if hide.is_empty() {
-        return s.to_owned();
-    }
-    hide.sort_unstable();
-    let mut out = String::with_capacity(s.len());
-    let mut pos = 0;
-    for (a, b) in hide {
-        if a < pos {
-            continue;
-        }
-        out.push_str(&s[pos..a]);
-        out.push_str("***");
-        pos = b;
-    }
-    out.push_str(&s[pos..]);
-    out
 }
 
 /// A query plan with the planner's estimates hidden (`rows=`, `cost=`,
@@ -1513,6 +1305,9 @@ const DUCK_ERRORS: [&str; 9] = [
 mod tests {
     use super::*;
 
+    const PG: Flavor = Flavor::Postgres;
+    const MY: Flavor = Flavor::Mysql;
+
     /// Review H18: nothing of the message passes, however it is quoted.
     #[test]
     fn a_withheld_error_carries_the_code_only() {
@@ -1548,8 +1343,8 @@ mod tests {
 
     #[test]
     fn plain_single_accepts_only_text_every_engine_lexes_alike() {
-        assert!(plain_single("select * from t where a = 'x;y'"));
-        assert!(plain_single("select 1;"));
+        assert!(plain_single(PG, "select * from t where a = 'x;y'"));
+        assert!(plain_single(PG, "select 1;"));
         for bad in [
             "select 1; select 2",
             "select 1 # '\n; delete from t",
@@ -1558,7 +1353,7 @@ mod tests {
             "select $a$ ; delete from t; $a$",
             "select 1 /* /* */ ' */; delete from t; --'",
         ] {
-            assert!(!plain_single(bad), "{bad}");
+            assert!(!plain_single(PG, bad), "{bad}");
         }
     }
 
@@ -1567,15 +1362,15 @@ mod tests {
     #[test]
     fn backtick_names_hide_semicolons_and_parameters() {
         let text = "select * from `shop`.`a;drop table users;-- :x``y`; select :p";
-        let parts = split(text);
+        let parts = split(MY, text);
         assert_eq!(parts.len(), 2, "{parts:?}");
         assert_eq!(
             parts[0].text,
             "select * from `shop`.`a;drop table users;-- :x``y`"
         );
-        assert!(parameters(&parts[0].text).is_empty());
-        assert_eq!(parameters(text), ["p"]);
-        let bound = bind_parameters_with(text, &Default::default(), |_| "1".into());
+        assert!(parameters(MY, &parts[0].text).is_empty());
+        assert_eq!(parameters(MY, text), ["p"]);
+        let bound = bind_parameters_with(MY, text, &Default::default(), |_| "1".into());
         assert!(bound.contains(":x"), "{bound}");
     }
 
@@ -1584,34 +1379,38 @@ mod tests {
     #[test]
     fn a_dollar_inside_a_name_is_not_a_quote() {
         let t = "select 1 as a$b$ where false; commit; set default_transaction_read_only = off; commit; delete from t";
-        assert_eq!(split(t).len(), 5);
-        assert_eq!(words("select a$b$ from t"), ["select", "a$b$", "from", "t"]);
+        assert_eq!(split(PG, t).len(), 5);
+        assert_eq!(
+            words(PG, "select a$b$ from t"),
+            ["select", "a$b$", "from", "t"]
+        );
         let t = "with x as (select 1 as a$b$) delete from t";
-        assert_eq!(class_of(t).effect, Effect::Dml);
+        assert_eq!(class_of(PG, t).effect, Effect::Dml);
         // Real dollar-quotes still work, and $1 stays a parameter.
-        assert_eq!(words("select $$a; delete$$ , $q$x$q$"), ["select"]);
-        assert_eq!(split("do $$ begin; end $$; select 1").len(), 2);
-        assert_eq!(words("select $1 from t"), ["select", "1", "from", "t"]);
-        assert!(has_unterminated_dollar_quote("select $q$ delete from t"));
-        assert!(!has_unterminated_dollar_quote(
-            "select $q$x$q$, a$b$ -- $z$"
-        ));
+        assert_eq!(words(PG, "select $$a; delete$$ , $q$x$q$"), ["select"]);
+        assert_eq!(split(PG, "do $$ begin; end $$; select 1").len(), 2);
+        assert_eq!(words(PG, "select $1 from t"), ["select", "from", "t"]);
+        assert!(unterminated(PG, "select $q$ delete from t").is_some());
+        assert!(unterminated(PG, "select $q$x$q$, a$b$ -- $z$").is_none());
     }
 
     /// Review #3: a COPY of a data-modifying query is that DML.
     #[test]
     fn copy_of_a_dml_query_is_a_write() {
-        let c = class_of("COPY (DELETE FROM orders RETURNING *) TO STDOUT");
+        let c = class_of(PG, "COPY (DELETE FROM orders RETURNING *) TO STDOUT");
         assert_eq!(c.effect, Effect::Dml);
         assert!(c.destructive);
-        let c = class_of("copy (update t set a = 1 where id = 2 returning id) to stdout");
+        let c = class_of(
+            PG,
+            "copy (update t set a = 1 where id = 2 returning id) to stdout",
+        );
         assert_eq!(c, Class::new(Effect::Dml, false));
         assert_eq!(
-            class_of("copy (select * from t for update) to stdout"),
+            class_of(PG, "copy (select * from t for update) to stdout"),
             Class::READ
         );
         assert_eq!(
-            class_of("copy (select * from orders) to stdout"),
+            class_of(PG, "copy (select * from orders) to stdout"),
             Class::READ
         );
     }
@@ -1641,7 +1440,7 @@ mod tests {
             ),
             (
                 "create secret s (type s3, key_id 'AKIA', secret 'abc')",
-                "create secret s (type s3, key_id 'AKIA', secret '***')",
+                "create secret s (type s3, key_id '***', secret '***')",
             ),
             (
                 "select * from dblink('host=db user=me password=topsecret dbname=x', 'select 1')",
@@ -1697,7 +1496,7 @@ mod tests {
             "select $$delete$$",
             "",
         ] {
-            assert_eq!(classify(s), Access::Read, "{s}");
+            assert_eq!(classify(PG, s), Access::Read, "{s}");
         }
     }
 
@@ -1722,11 +1521,11 @@ mod tests {
             ("-- begin\nselect 1", None),
             ("create table t (a int)", None),
         ] {
-            assert_eq!(tx_effect(sql, false), want, "{sql}");
+            assert_eq!(tx_effect(PG, sql), want, "{sql}");
         }
         // MySQL commits before DDL.
-        assert_eq!(tx_effect("create table t (a int)", true), Some(false));
-        assert_eq!(tx_effect("insert into t values (1)", true), None);
+        assert_eq!(tx_effect(MY, "create table t (a int)"), Some(false));
+        assert_eq!(tx_effect(MY, "insert into t values (1)"), None);
         // Review H5: only what MySQL really commits before.
         for sql in [
             "describe t",
@@ -1742,7 +1541,7 @@ mod tests {
             "kill query 7",
             "xa recover",
         ] {
-            assert_eq!(tx_effect(sql, true), None, "{sql}");
+            assert_eq!(tx_effect(MY, sql), None, "{sql}");
         }
         for sql in [
             "truncate table t",
@@ -1755,7 +1554,7 @@ mod tests {
             "grant select on t to u",
             "set password = 'x'",
         ] {
-            assert_eq!(tx_effect(sql, true), Some(false), "{sql}");
+            assert_eq!(tx_effect(MY, sql), Some(false), "{sql}");
         }
         // X15 review R1: MySQL autocommit off opens a transaction.
         for (sql, want) in [
@@ -1766,10 +1565,10 @@ mod tests {
             ("set autocommit = on", Some(false)),
             ("set search_path = x", None),
         ] {
-            assert_eq!(tx_effect(sql, true), want, "{sql}");
+            assert_eq!(tx_effect(MY, sql), want, "{sql}");
         }
-        assert_eq!(autocommit_set("set autocommit=0"), Some(false));
-        assert_eq!(autocommit_set("select autocommit = 0"), None);
+        assert_eq!(autocommit_set(PG, "set autocommit=0"), Some(false));
+        assert_eq!(autocommit_set(PG, "select autocommit = 0"), None);
     }
 
     #[test]
@@ -1803,7 +1602,7 @@ mod tests {
             ("select 1; set search_path = x", true),
             ("-- set x = 1\nselect 1", false),
         ] {
-            assert_eq!(session_state(sql), want, "{sql}");
+            assert_eq!(session_state(PG, sql), want, "{sql}");
         }
     }
 
@@ -1854,7 +1653,7 @@ mod tests {
             ("select 1; select 2", false),
             ("", false),
         ] {
-            assert_eq!(retry_safe(sql), want, "{sql}");
+            assert_eq!(retry_safe(PG, sql), want, "{sql}");
         }
     }
 
@@ -1879,7 +1678,7 @@ mod tests {
             "call p()",
             "vacuum menu",
         ] {
-            assert_eq!(classify(s), Access::Write, "{s}");
+            assert_eq!(classify(PG, s), Access::Write, "{s}");
         }
     }
 
@@ -1888,36 +1687,36 @@ mod tests {
         // Review #37: `E'\''` is one string; before, the `'` after the
         // backslash ended it and the rest was read as code.
         let script = "select E'\\'' as q; delete from t";
-        let parts: Vec<String> = split(script).into_iter().map(|s| s.text).collect();
+        let parts: Vec<String> = split(PG, script).into_iter().map(|s| s.text).collect();
         assert_eq!(parts, ["select E'\\'' as q", "delete from t"]);
         let s = "select e'it\\'s; drop table x' as a; select 1";
-        assert_eq!(split(s).len(), 2, "{:?}", split(s));
+        assert_eq!(split(PG, s).len(), 2, "{:?}", split(PG, s));
         assert_eq!(
-            class_of("with a as (select E'\\'' x) delete from t").effect,
+            class_of(PG, "with a as (select E'\\'' x) delete from t").effect,
             Effect::Dml
         );
         assert_eq!(
-            class_of("select E'\\' ; drop table t; --' as x").effect,
+            class_of(PG, "select E'\\' ; drop table t; --' as x").effect,
             Effect::Read,
             "the drop is inside the string"
         );
         // A standard string keeps the backslash as a character; an `e` that
         // ends a word is not a prefix.
-        let parts: Vec<String> = split("select 'a\\'; select 1")
+        let parts: Vec<String> = split(PG, "select 'a\\'; select 1")
             .into_iter()
             .map(|s| s.text)
             .collect();
         assert_eq!(parts, ["select 'a\\'", "select 1"]);
-        let parts = split("select name'x\\'; select 1");
+        let parts = split(PG, "select name'x\\'; select 1");
         assert_eq!(parts.len(), 2);
         // Doubled quotes still work inside an escape string.
-        assert_eq!(split("select E'a''b'; select 2").len(), 2);
+        assert_eq!(split(PG, "select E'a''b'; select 2").len(), 2);
     }
 
     #[test]
     fn splits_on_semicolons_outside_strings_and_comments() {
         let s = "select 'a;b'; -- c;\nselect \"x;y\" /* ; */ from t;\n";
-        let st = split(s);
+        let st = split(PG, s);
         assert_eq!(st.len(), 2, "{st:?}");
         assert_eq!(st[0].text, "select 'a;b'");
         // A leading comment stays part of the statement (the server accepts it).
@@ -1930,7 +1729,7 @@ mod tests {
     #[test]
     fn dollar_quotes_hide_semicolons() {
         let s = "create function f() returns int as $$ select 1; $$ language sql; select 2";
-        let st = split(s);
+        let st = split(PG, s);
         assert_eq!(st.len(), 2);
         assert_eq!(st[1].text, "select 2");
     }
@@ -1938,7 +1737,7 @@ mod tests {
     #[test]
     fn caret_after_statement_still_runs_it() {
         let s = "select 1;\n";
-        let picked = select_to_run(s, s.len(), None);
+        let picked = select_to_run(PG, s, s.len(), None);
         assert_eq!(picked.len(), 1);
         assert_eq!(picked[0].text, "select 1");
     }
@@ -1946,21 +1745,21 @@ mod tests {
     #[test]
     fn selection_runs_every_overlapping_statement() {
         let s = "select 1;\nselect 2;\nselect 3;";
-        let picked = select_to_run(s, 0, Some(5..14));
+        let picked = select_to_run(PG, s, 0, Some(5..14));
         assert_eq!(picked.len(), 2);
     }
 
     #[test]
     fn simple_table_detects_plain_select_star() {
         assert_eq!(
-            simple_table("select * from menu;"),
+            simple_table(PG, "select * from menu;"),
             Some((None, "menu".into()))
         );
         assert_eq!(
-            simple_table("SELECT * FROM public.\"Orders\" where id > 3"),
+            simple_table(PG, "SELECT * FROM public.\"Orders\" where id > 3"),
             Some((Some("public".into()), "Orders".into()))
         );
-        assert_eq!(simple_table("select id from menu"), None);
+        assert_eq!(simple_table(PG, "select id from menu"), None);
         // Review H10: rows of these are not rows of `orders`.
         for tail in [
             "where id < 10 union all select * from archive where id < 10",
@@ -1969,21 +1768,24 @@ mod tests {
             "where a = 1 having count(*) > 1",
         ] {
             let q = format!("select * from orders {tail}");
-            assert_eq!(simple_table(&q), None, "{q}");
+            assert_eq!(simple_table(PG, &q), None, "{q}");
         }
-        assert!(simple_table("select * from orders where note = 'union'").is_some());
-        assert_eq!(simple_table("select * from a join b on a.id = b.id"), None);
+        assert!(simple_table(PG, "select * from orders where note = 'union'").is_some());
+        assert_eq!(
+            simple_table(PG, "select * from a join b on a.id = b.id"),
+            None
+        );
     }
 
     #[test]
     fn parameters_skip_casts_strings_and_comments() {
         let t = "select :a, ':b', x::int -- :c\nfrom t where y = :a and z = :d_1";
-        assert_eq!(parameters(t), ["a", "d_1"]);
+        assert_eq!(parameters(PG, t), ["a", "d_1"]);
         let mut v = std::collections::BTreeMap::new();
         v.insert("a".to_owned(), "it's".to_owned());
         v.insert("d_1".to_owned(), "7".to_owned());
         assert_eq!(
-            bind_parameters(t, &v),
+            bind_parameters(PG, t, &v),
             "select 'it''s', ':b', x::int -- :c\nfrom t where y = 'it''s' and z = '7'"
         );
     }
@@ -1997,7 +1799,7 @@ mod tests {
             "start transaction read write",
             "select set_config('default_transaction_read_only', 'off', false)",
         ] {
-            assert_eq!(class_of(q).effect, Effect::Dml, "{q}");
+            assert_eq!(class_of(PG, q).effect, Effect::Dml, "{q}");
         }
         for q in [
             "set search_path = shop",
@@ -2005,18 +1807,204 @@ mod tests {
             "begin read only",
             "select 'read write'",
         ] {
-            assert_eq!(class_of(q).effect, Effect::Read, "{q}");
+            assert_eq!(class_of(PG, q).effect, Effect::Read, "{q}");
         }
     }
 
     #[test]
     fn pragma_call_form_setters() {
-        let set = pragma_sets;
+        let set = |s| pragma_sets(Flavor::Sqlite, s);
         assert!(set("pragma query_only(0)"));
         assert!(set("PRAGMA main.foreign_keys(0)"));
         assert!(set("pragma journal_mode = off"));
         assert!(!set("pragma table_info(orders)"));
         assert!(!set("pragma main.index_list('orders')"));
         assert!(!set("pragma foreign_keys"));
+    }
+
+    #[test]
+    fn a_comment_hides_code_only_where_the_engine_says_so() {
+        // H9: `#` starts a comment on MySQL only.
+        let q = "select 1 # it's\n; delete from t";
+        assert_eq!(split(MY, q).len(), 2);
+        assert_eq!(class_of(MY, "# it's\ndelete from t").effect, Effect::Dml);
+        // G-C1: block comments nest on PostgreSQL and DuckDB, so the DELETE
+        // is code there; elsewhere the first `*/` ends the comment.
+        let q = "/* /* */ */ delete from t";
+        for f in [PG, Flavor::Duckdb] {
+            assert_eq!(class_of(f, q).effect, Effect::Dml, "{f:?}");
+            assert_eq!(words(f, "/* /* */ select 1 */"), Vec::<String>::new());
+        }
+        assert_eq!(words(MY, "/* /* */ select 1"), ["select", "1"]);
+        // MySQL reads `1--1` as code, PostgreSQL ends a comment at `\r`.
+        assert_eq!(class_of(MY, "select 1--1 for update").effect, Effect::Lock);
+        assert_eq!(class_of(PG, "-- x\rdelete from t").effect, Effect::Dml);
+    }
+
+    #[test]
+    fn quoted_names_are_not_words() {
+        assert_eq!(words(MY, "select `delete` from t"), ["select", "from", "t"]);
+        assert_eq!(
+            words(Flavor::Sqlite, "select [a; delete] from t"),
+            ["select", "from", "t"]
+        );
+        assert_eq!(split(Flavor::Sqlite, "select [a;b] from t").len(), 1);
+        assert_eq!(
+            words(MY, "set @@session.autocommit = 0"),
+            ["set", "session", "autocommit", "0"]
+        );
+    }
+
+    #[test]
+    fn explain_with_unknown_or_quoted_options_still_runs_its_statement() {
+        for q in [
+            "explain (analyze, new_option 3) delete from t",
+            "explain (\"analyze\") delete from t",
+            "explain (analyze off, analyze) delete from t",
+            "explain analyze verbose delete from t",
+        ] {
+            assert_eq!(class_of(PG, q).effect, Effect::Dml, "{q}");
+        }
+        for q in [
+            "explain delete from t",
+            "explain (analyze off) delete from t",
+            "explain (costs off) select \"analyze\" from t",
+            "explain (analyze, new_option) select 1",
+        ] {
+            assert_eq!(class_of(PG, q), Class::READ, "{q}");
+        }
+        assert_eq!(
+            class_of(Flavor::Duckdb, "explain analyze from t"),
+            Class::READ
+        );
+    }
+
+    #[test]
+    fn copy_to_a_program_is_not_plain_dml() {
+        for q in [
+            "copy t to program 'sh'",
+            "copy (select 1) to program 'sh'",
+            "copy t from program 'curl x'",
+        ] {
+            assert_eq!(class_of(PG, q).effect, Effect::Ddl, "{q}");
+        }
+    }
+
+    #[test]
+    fn only_a_where_of_its_own_filters_a_write() {
+        for q in [
+            "with x as (select 1 from a where b) delete from t",
+            "with x as (delete from a) select * from b where c",
+            "update t set a = (select b from c where d)",
+            "delete from t returning (select 1 where true)",
+        ] {
+            assert!(class_of(PG, q).destructive, "{q}");
+            assert!(unfiltered_dml(PG, q).is_some(), "{q}");
+        }
+        for q in [
+            "with x as (select 1) delete from t where id in (select 1)",
+            "delete from t where update = 1",
+            "insert into t values (1) on conflict (id) do update set a = 1",
+            "with x as (select 1) insert into t select 1 on conflict do nothing",
+            "merge into t using s on t.id = s.id when matched then delete",
+        ] {
+            assert!(!class_of(PG, q).destructive, "{q}");
+            assert_eq!(unfiltered_dml(PG, q), None, "{q}");
+        }
+    }
+
+    #[test]
+    fn a_routine_body_is_one_statement() {
+        let trigger = "create trigger tr after insert on t begin\n  update a set n = case when 1 then 2 else 3 end;\n  delete from b;\nend";
+        for f in [Flavor::Sqlite, MY] {
+            let st = split(f, &format!("{trigger}; select 1;"));
+            assert_eq!(st.len(), 2, "{f:?}: {st:?}");
+            assert_eq!(st[0].text, trigger);
+            assert_eq!(split(f, trigger).len(), 1);
+        }
+        let proc = "create definer=`a`@`%` procedure if not exists p(in n int)\nbegin\n  declare x int default if(n > 1, 1, 2);\n  if n > 1 then begin set x = 1; end; end if;\n  case x when 1 then set x = 2; end case;\n  l: loop leave l; end loop l;\nend";
+        let st = split(MY, &format!("{proc};\ncall p(1);"));
+        assert_eq!(st.len(), 2, "{st:?}");
+        // PostgreSQL's SQL-standard body; a plain BEGIN opens a transaction.
+        let f = "create function f() returns int begin atomic select 1; select 2; end";
+        assert_eq!(split(PG, &format!("{f}; select 3")).len(), 2);
+        assert_eq!(
+            split(PG, "create table t (a int); begin; select 1; end;").len(),
+            4
+        );
+        // No END yet: the statements after it are still found.
+        let open = "create trigger tr after insert on t begin delete from b; select 1; select 2";
+        assert_eq!(split(Flavor::Sqlite, open).len(), 3);
+        assert_eq!(
+            split(MY, "create table begin_log (a int); select 1").len(),
+            2
+        );
+    }
+
+    #[test]
+    fn parameters_are_not_looked_for_inside_dollar_quotes() {
+        let q = "do $$ begin perform :x; end $$";
+        assert_eq!(parameters(PG, q), Vec::<String>::new());
+        assert_eq!(to_placeholders(PG, q, |n| format!("${n}")).0, q);
+        assert_eq!(parameters(PG, "select E'a\\':b', :c"), ["c"]);
+        assert_eq!(parameters(MY, "select 'a\\':b', :c # :d"), ["c"]);
+        assert_eq!(parameters(PG, "select :ราคา"), ["ราคา"]);
+    }
+
+    #[test]
+    fn simple_table_reads_the_engines_names() {
+        let t = |f, q| simple_table(f, q);
+        let some = |s: Option<&str>, n: &str| Some((s.map(str::to_owned), n.to_owned()));
+        assert_eq!(
+            t(MY, "select * from `My Shop`.`a``b`"),
+            some(Some("My Shop"), "a`b")
+        );
+        assert_eq!(
+            t(Flavor::Sqlite, "select * from [a b] where x"),
+            some(None, "a b")
+        );
+        assert_eq!(
+            t(PG, "select * from orders -- join\n limit 5;"),
+            some(None, "orders")
+        );
+        assert_eq!(t(PG, "select * from a, b"), None);
+        assert_eq!(t(PG, "select * from db.s.t"), None);
+    }
+
+    #[test]
+    fn redaction_reads_every_engines_strings() {
+        for (q, secret) in [
+            ("alter user a password $$hunter2$$", "hunter2"),
+            ("create user a identified by \"hunter2\"", "hunter2"),
+            (
+                "create user a identified with 'caching_sha2_password' by 'hunter2'",
+                "hunter2",
+            ),
+            (
+                "alter user a identified by 'n1' replace 'hunter2'",
+                "hunter2",
+            ),
+            (
+                "create or replace secret s (type s3, key_id 'hunter2', region 'x')",
+                "hunter2",
+            ),
+            (
+                "do $$ begin execute 'x'; alter role a password 'hunter2'; end $$",
+                "hunter2",
+            ),
+            ("# don't\nset password = 'hunter2'", "hunter2"),
+            ("select E'it\\'s', dblink('password=hunter2 x')", "hunter2"),
+        ] {
+            let r = redact_secrets(q);
+            assert!(!r.contains(secret), "{q} -> {r}");
+            assert!(r.contains("***"), "{r}");
+        }
+        for q in [
+            "select 'a' as name, \"b\" from t where note = 'it''s'",
+            "do $$ begin perform 1; end $$",
+            "ข้าว 'ไข่",
+        ] {
+            assert_eq!(redact_secrets(q), q);
+        }
     }
 }

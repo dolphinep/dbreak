@@ -4,6 +4,7 @@
 //! known table and column, and what an existing index already covers.
 
 use crate::ai::AiResult;
+use dbreak_core::lex::Flavor;
 use dbreak_core::model::ConstraintKind;
 use serde::{Deserialize, Serialize};
 
@@ -116,10 +117,12 @@ fn find<'a>(tables: &'a [TableInfo], name: &str) -> Option<&'a TableInfo> {
 
 /// Single `CREATE [UNIQUE] INDEX` statement.
 fn is_create_index(sql: &str) -> bool {
-    let stmts = crate::sql::split(sql);
-    if stmts.len() != 1 {
+    // One statement by the rules of every engine: the source may be any.
+    let one = |f: &Flavor| crate::sql::split(*f, sql).len() == 1;
+    if !Flavor::ALL.iter().all(one) {
         return false;
     }
+    let stmts = crate::sql::split(Flavor::default(), sql);
     let words: Vec<String> = stmts[0]
         .text
         .split_whitespace()

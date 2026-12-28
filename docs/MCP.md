@@ -47,7 +47,8 @@ Review round (7 Dec 2026): on PostgreSQL the backend sets
 that read files (`read_text`, `read_csv`, … on DuckDB; `load_file`,
 `pg_read_file`, `lo_import`, …), a quoted path anywhere a table goes on
 DuckDB (`FROM`, `TABLE`, `DESCRIBE`, `t: 'path'` …), DuckDB's `query()`, and
-MySQL `#` comments.
+text that ends inside a string, a quoted name or a comment. All of it is read
+by the source engine's own rules (`dbreak-core/src/lex.rs`).
 Sessions: one per source, opened on first use; at most 8 stay open (the
 least recently used closes first) and one unused for 10 minutes closes
 (X15: checked every 30 s by headless `dbreak --mcp` and by the app's frame

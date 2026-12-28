@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 use crate::driver::{Dialect, Page, TableInfo};
 use crate::workspace::{AgentAct, AgentSee, AiPrivacy};
 use dbreak_config::mcp_grants::McpGrant;
+use dbreak_core::lex::Flavor;
 
 pub const DEFAULT_LIMIT: usize = 100;
 pub const MAX_LIMIT: usize = 1000;
@@ -513,17 +514,18 @@ fn duckdb_file_scan(lower: &str) -> bool {
 
 /// The statement to run when `sql` is exactly one read-only statement.
 pub fn check_read_only(d: &dyn Dialect, sql: &str) -> McpResult<String> {
-    let statements = crate::sql::split(sql);
+    let f = d.flavor();
+    let statements = crate::sql::split(f, sql);
     let statements: Vec<_> = statements
         .iter()
-        .filter(|s| !crate::sql::words(&s.text).is_empty())
+        .filter(|s| !crate::sql::words(f, &s.text).is_empty())
         .collect();
     let st = match statements.as_slice() {
         [] => return Err("empty statement".into()),
         [one] => one.text.trim().to_owned(),
         _ => return Err("one statement per call".into()),
     };
-    let words = crate::sql::words(&st);
+    let words = crate::sql::words(f, &st);
     let first = words.first().map(String::as_str).unwrap_or("");
     if !READ_STARTS.contains(&first) {
         return Err(format!(
@@ -545,7 +547,7 @@ pub fn check_read_only(d: &dyn Dialect, sql: &str) -> McpResult<String> {
     }
     // Review #6: functions that read files on the client (DuckDB) or the
     // database server; with rows allowed the content would reach the model.
-    let bare = crate::sql::without_comments(&st).to_ascii_lowercase();
+    let bare = crate::sql::without_comments(f, &st).to_ascii_lowercase();
     if let Some(f) = FILE_READERS.iter().find(|f| lower.contains(*f)) {
         return Err(format!(
             "refused: `{}` reads files; DBreak MCP only reads tables",
@@ -580,11 +582,6 @@ pub fn check_read_only(d: &dyn Dialect, sql: &str) -> McpResult<String> {
             return Err(format!("refused: `{f}` runs text as SQL; write the query itself").into());
         }
     }
-    // Review G-C2: `#` starts a comment on MySQL; a quote in it would hide
-    // the rest of the statement from the checks above.
-    if d.name() == "MySQL" && st.contains('#') {
-        return Err("refused: `#` starts a comment on MySQL; leave it out of the query".into());
-    }
     // Review #6 / #66: MariaDB runs `/*M! … */` the same way.
     if dbreak_core::dialect::mysql::has_exec_comment(&st) {
         return Err(
@@ -592,10 +589,10 @@ pub fn check_read_only(d: &dyn Dialect, sql: &str) -> McpResult<String> {
                 .into(),
         );
     }
-    // Review #2: a dollar-quote that never closes could hide the rest of
-    // the text from the checks above.
-    if crate::sql::has_unterminated_dollar_quote(&st) {
-        return Err("refused: an unterminated dollar-quoted string".into());
+    // Review #2: a string that never closes could hide the rest of the text
+    // from the checks above.
+    if let Some(what) = crate::sql::unterminated(f, &st) {
+        return Err(format!("refused: an unterminated {what}").into());
     }
     if !d.is_read(&st) {
         return Err("refused: not a read-only statement".into());
@@ -845,9 +842,12 @@ pub fn privacy_filter(
 
 /// PIVOT makes row values into column names.
 fn pivots(sql: &str) -> bool {
-    crate::sql::words(sql)
-        .iter()
-        .any(|w| w == "pivot" || w == "pivot_wider")
+    // Whatever the engine: too many column names withheld is fine.
+    Flavor::ALL.iter().any(|f| {
+        crate::sql::words(*f, sql)
+            .iter()
+            .any(|w| w == "pivot" || w == "pivot_wider")
+    })
 }
 
 fn withhold_columns(o: &mut Map<String, Value>) {

@@ -2589,10 +2589,10 @@ mod tests {
         assert_eq!(format!("{};", st.text), text);
         assert_eq!(st.range, 7..7 + st.text.len());
         // The splitter and the parameter scan agree with what was built.
-        let parts = sql::split(&text);
+        let parts = sql::split(crate::format::Flavor::Mysql, &text);
         assert_eq!(parts.len(), 1, "{parts:?}");
         assert_eq!(parts[0].text, st.text);
-        assert!(sql::parameters(&st.text).is_empty());
+        assert!(sql::parameters(crate::format::Flavor::Mysql, &st.text).is_empty());
     }
 
     #[test]

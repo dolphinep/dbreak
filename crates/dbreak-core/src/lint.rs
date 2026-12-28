@@ -5,7 +5,8 @@
 //! off), `DROP …`, `TRUNCATE`, `ALTER TABLE … DROP COLUMN`, and a `SELECT`
 //! without `LIMIT` on a table the planner estimates at more than a million rows.
 
-use crate::sql::words;
+use crate::lex::{Flavor, Kind as Tok, Lexer};
+use crate::sql::{unfiltered_dml, words};
 
 /// Above this many estimated rows a LIMIT-less SELECT is flagged.
 pub const BIG_TABLE_ROWS: i64 = 1_000_000;
@@ -37,8 +38,12 @@ impl Finding {
 
 /// Findings for one statement. `estimate(schema, table)` returns the row
 /// estimate of a table (schema `None` when the statement did not qualify it).
-pub fn check(text: &str, estimate: &dyn Fn(Option<&str>, &str) -> Option<i64>) -> Vec<Finding> {
-    let w = words(text);
+pub fn check(
+    f: Flavor,
+    text: &str,
+    estimate: &dyn Fn(Option<&str>, &str) -> Option<i64>,
+) -> Vec<Finding> {
+    let w = words(f, text);
     let mut out = Vec::new();
     let Some(first) = w.first().map(String::as_str) else {
         return out;
@@ -55,18 +60,18 @@ pub fn check(text: &str, estimate: &dyn Fn(Option<&str>, &str) -> Option<i64>) -
     } else {
         first
     };
+    if let Some(verb) = unfiltered_dml(f, text) {
+        let target = target_after(f, text, if verb == "update" { "update" } else { "from" });
+        out.push(Finding {
+            kind: Kind::NoWhere,
+            message: format!(
+                "{} without WHERE changes every row{}",
+                verb.to_ascii_uppercase(),
+                target.map(|t| format!(" of {t}")).unwrap_or_default()
+            ),
+        });
+    }
     match verb {
-        "update" | "delete" if !has("where") => {
-            let target = target_after(text, if verb == "update" { "update" } else { "from" });
-            out.push(Finding {
-                kind: Kind::NoWhere,
-                message: format!(
-                    "{} without WHERE changes every row{}",
-                    verb.to_ascii_uppercase(),
-                    target.map(|t| format!(" of {t}")).unwrap_or_default()
-                ),
-            });
-        }
         "drop" => {
             let what = w.get(1).map(String::as_str).unwrap_or("object");
             out.push(Finding {
@@ -95,7 +100,7 @@ pub fn check(text: &str, estimate: &dyn Fn(Option<&str>, &str) -> Option<i64>) -
             });
         }
         "select" if !has("limit") && !has("fetch") && !has("top") => {
-            if let Some((schema, table)) = target_after(text, "from").map(split_name)
+            if let Some((schema, table)) = target_after(f, text, "from").map(split_name)
                 && let Some(n) = estimate(schema.as_deref(), &table)
                 && n > BIG_TABLE_ROWS
             {
@@ -114,19 +119,30 @@ pub fn check(text: &str, estimate: &dyn Fn(Option<&str>, &str) -> Option<i64>) -
 }
 
 /// The (possibly qualified, unquoted) name right after keyword `kw`.
-fn target_after(text: &str, kw: &str) -> Option<String> {
-    let mut toks = tokens(text).into_iter();
-    while let Some(t) = toks.next() {
-        if t.eq_ignore_ascii_case(kw) {
-            let mut name = toks.next()?;
-            // `delete from only x`, `update only x`
-            if name.eq_ignore_ascii_case("only") {
-                name = toks.next()?;
-            }
-            return Some(name);
-        }
+fn target_after(f: Flavor, text: &str, kw: &str) -> Option<String> {
+    let mut toks = Lexer::new(text, f)
+        .filter(|t| !t.kind.is_comment())
+        .map(|t| (t.kind, &text[t.range]));
+    let is = |t: &(Tok, &str), w: &str| t.0 == Tok::Word && t.1.eq_ignore_ascii_case(w);
+    toks.find(|t| is(t, kw))?;
+    let mut t = toks.next()?;
+    // `delete from only x`, `update only x`
+    if is(&t, "only") {
+        t = toks.next()?;
     }
-    None
+    let mut name = String::new();
+    loop {
+        match t {
+            (Tok::Word, w) => name.push_str(w),
+            (Tok::Quoted, q) => name.push_str(q.get(1..q.len() - 1).unwrap_or("")),
+            _ => return None,
+        }
+        match toks.next() {
+            Some((Tok::Dot, _)) => name.push('.'),
+            _ => return Some(name),
+        }
+        t = toks.next()?;
+    }
 }
 
 fn split_name(n: String) -> (Option<String>, String) {
@@ -134,44 +150,6 @@ fn split_name(n: String) -> (Option<String>, String) {
         Some((s, t)) => (Some(s.to_owned()), t.to_owned()),
         None => (None, n),
     }
-}
-
-/// Identifier-ish tokens (quotes stripped, dots kept), outside comments and
-/// string literals.
-fn tokens(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut chars = text.chars().peekable();
-    let flush = |cur: &mut String, out: &mut Vec<String>| {
-        if !cur.is_empty() {
-            out.push(std::mem::take(cur));
-        }
-    };
-    while let Some(c) = chars.next() {
-        match c {
-            '\'' => {
-                flush(&mut cur, &mut out);
-                for d in chars.by_ref() {
-                    if d == '\'' {
-                        break;
-                    }
-                }
-            }
-            '-' if chars.peek() == Some(&'-') => {
-                flush(&mut cur, &mut out);
-                for d in chars.by_ref() {
-                    if d == '\n' {
-                        break;
-                    }
-                }
-            }
-            '"' | '`' | '[' | ']' => {}
-            c if c.is_alphanumeric() || c == '_' || c == '.' || c == '$' => cur.push(c),
-            _ => flush(&mut cur, &mut out),
-        }
-    }
-    flush(&mut cur, &mut out);
-    out
 }
 
 fn thousands(n: i64) -> String {
@@ -195,7 +173,10 @@ mod tests {
     }
 
     fn kinds(text: &str) -> Vec<Kind> {
-        check(text, &none).into_iter().map(|f| f.kind).collect()
+        check(Flavor::Postgres, text, &none)
+            .into_iter()
+            .map(|f| f.kind)
+            .collect()
     }
 
     #[test]
@@ -204,7 +185,7 @@ mod tests {
         assert_eq!(kinds("UPDATE menu SET price = 0"), vec![Kind::NoWhere]);
         assert!(kinds("delete from orders where id = 1").is_empty());
         assert!(kinds("update menu set price = 0 where id = 2").is_empty());
-        let f = check("delete from public.orders", &none);
+        let f = check(Flavor::Postgres, "delete from public.orders", &none);
         assert!(f[0].always_ask());
         assert!(f[0].message.contains("public.orders"));
     }
@@ -236,7 +217,7 @@ mod tests {
         assert_eq!(kinds("alter table menu drop note"), vec![Kind::DropColumn]);
         assert!(kinds("alter table menu drop constraint menu_pk").is_empty());
         assert!(kinds("alter table menu add column note text").is_empty());
-        assert!(!check("drop table x", &none)[0].always_ask());
+        assert!(!check(Flavor::Postgres, "drop table x", &none)[0].always_ask());
     }
 
     #[test]
@@ -247,7 +228,7 @@ mod tests {
             _ => Some(10),
         };
         let k = |q: &str| {
-            check(q, &est)
+            check(Flavor::Postgres, q, &est)
                 .into_iter()
                 .map(|f| f.kind)
                 .collect::<Vec<_>>()
@@ -259,7 +240,7 @@ mod tests {
         );
         assert!(k("select * from events limit 100").is_empty());
         assert!(k("select * from menu").is_empty());
-        let f = check("select * from events", &est);
+        let f = check(Flavor::Postgres, "select * from events", &est);
         assert!(f[0].message.contains("5,000,000"));
     }
 

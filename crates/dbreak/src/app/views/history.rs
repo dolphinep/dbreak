@@ -530,7 +530,7 @@ impl DBreakApp {
             Act::Open(sql_text, source) => self.open_in_console(&sql_text, &source),
             Act::Rerun(sql_text, source) => {
                 if self.ran_here(&source) {
-                    self.run_statements(sql::split(&sql_text));
+                    self.run_statements(sql::split(self.flavor(self.active), &sql_text));
                 } else {
                     // Never run on another source than the one it ran on.
                     self.open_in_console(&sql_text, &source);
@@ -752,7 +752,7 @@ impl DBreakApp {
                 let c = &mut self.consoles[self.active];
                 c.editor = text.into();
                 c.ignore_errors = true;
-                self.run_statements(sql::split(text));
+                self.run_statements(sql::split(self.flavor(self.active), text));
                 self.demo_state = DemoStep::Step(1);
             }
             DemoStep::Step(1) => {

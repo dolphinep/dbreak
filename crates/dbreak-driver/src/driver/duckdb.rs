@@ -344,7 +344,10 @@ fn make_columns(names: &[String], types: &[String]) -> Vec<Column> {
 
 /// Does the statement give rows? Reads do; writes only with RETURNING.
 fn returns_rows(sql: &str) -> bool {
-    DUCKDB.is_read(sql) || crate::sql::words(sql).iter().any(|w| w == "returning")
+    DUCKDB.is_read(sql)
+        || crate::sql::words(DUCKDB.flavor(), sql)
+            .iter()
+            .any(|w| w == "returning")
 }
 
 /// X9 (3): DuckDB has no per-connection read-only mode; refuse here.
@@ -376,7 +379,7 @@ fn one_statement(c: &Connection, sql: &str) -> DbResult<()> {
         Ok((Some(false), Some(_))) => bail!(
             "refused: DuckDB reads this as more than one statement; read-only sessions run one statement at a time"
         ),
-        _ if crate::sql::plain_single(sql) => Ok(()),
+        _ if crate::sql::plain_single(DUCKDB.flavor(), sql) => Ok(()),
         _ => bail!(
             "refused: DuckDB cannot check this statement on its own; in a read-only session write it without comments, `$` or backslashes"
         ),

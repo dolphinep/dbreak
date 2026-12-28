@@ -350,3 +350,28 @@ fn mysql_live_bit_columns_read_and_write_as_numbers() {
         vec![s("2"), s("0"), s("5"), s("9007199254740993")]
     );
 }
+
+/// Reviews M22 / H9: a procedure body is one statement, and a `#` comment
+/// hides what MySQL does not run.
+#[test]
+#[ignore = "needs DBREAK_TEST_MYSQL (demo/mysql.sh)"]
+fn mysql_live_procedure_from_a_console_script() {
+    let Some(info) = live_info() else {
+        return;
+    };
+    let h = session(info);
+    exec(&h, "drop procedure if exists dfz_test_proc");
+    let script = "create procedure dfz_test_proc(in n int)\nbegin # it's one; body\n  \
+        declare x int default 0;\n  if n > 1 then set x = n; end if;\n  \
+        while x < 10 do set x = x + 4; end while;\n  select x as x;\nend;\n\
+        select 1 # ; drop table nothing\n;";
+    let parts = dbreak_core::sql::split(dialect(Engine::Mysql).flavor(), script);
+    assert_eq!(parts.len(), 2, "{parts:?}");
+    exec(&h, &parts[0].text);
+    let got = run(&h, "call dfz_test_proc(3)", Vec::new(), 0, RunMode::Console);
+    exec(&h, "drop procedure dfz_test_proc");
+    match got {
+        Response::Rows { page, .. } => assert_eq!(page.rows.text(0, 0).as_deref(), Some("11")),
+        other => panic!("{other:?}"),
+    }
+}

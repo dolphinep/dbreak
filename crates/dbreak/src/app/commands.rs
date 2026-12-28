@@ -44,13 +44,14 @@ impl DBreakApp {
             }
             return;
         }
+        let f = self.flavor(self.active);
         // `:name` parameters: ask for values first (DataGrip pops the same dialog).
         if statements
             .iter()
-            .any(|st| !sql::parameters(&st.text).is_empty())
+            .any(|st| !sql::parameters(f, &st.text).is_empty())
         {
             for st in &statements {
-                for name in sql::parameters(&st.text) {
+                for name in sql::parameters(f, &st.text) {
                     self.param_values.entry(name).or_default();
                 }
             }
@@ -125,7 +126,7 @@ impl DBreakApp {
             return;
         };
         let title = tab_title(&st.text);
-        let source = match sql::simple_table(&st.text) {
+        let source = match sql::simple_table(self.flavor(ci), &st.text) {
             Some((schema, name)) => Source::Table {
                 schema: self.resolve_schema(ci, schema, &name),
                 name,
@@ -171,13 +172,17 @@ impl DBreakApp {
         if (self.tx_mode == TxMode::Manual || self.consoles[ci].in_tx) && !d.is_read(&st.text) {
             self.consoles[ci].tx_writes.push(st.text.clone());
         }
-        let (text, params) = if d.binds_parameters() && !sql::parameters(&st.text).is_empty() {
+        let (text, params) = if d.binds_parameters()
+            && !sql::parameters(d.flavor(), &st.text).is_empty()
+        {
             let (text, names) = d.placeholders(&st.text);
             let params: Vec<Option<String>> = names
                 .iter()
                 .map(|n| Some(self.param_values.get(n).cloned().unwrap_or_default()))
                 .collect();
-            let inline = sql::bind_parameters_with(&st.text, &self.param_values, |v| d.literal(v));
+            let inline = sql::bind_parameters_with(d.flavor(), &st.text, &self.param_values, |v| {
+                d.literal(v)
+            });
             let t = &mut self.consoles[ci].tabs[tab];
             t.sql = text.clone();
             t.params = params.clone();
@@ -246,7 +251,7 @@ impl DBreakApp {
         let c = &self.consoles[self.active];
         let caret = c.cursor.as_ref().map(|r| r.end).unwrap_or(c.editor.len());
         let selection = c.cursor.clone().filter(|r| r.start != r.end);
-        let statements = sql::select_to_run(&c.editor, caret, selection);
+        let statements = sql::select_to_run(self.flavor(self.active), &c.editor, caret, selection);
         let Some(st) = statements.into_iter().next() else {
             self.log("nothing to explain", true);
             return;
@@ -506,7 +511,12 @@ impl DBreakApp {
             .cursor
             .clone()
             .filter(|r| r.start != r.end);
-        let statements = sql::select_to_run(&self.consoles[self.active].editor, caret, selection);
+        let statements = sql::select_to_run(
+            self.flavor(self.active),
+            &self.consoles[self.active].editor,
+            caret,
+            selection,
+        );
         if statements.is_empty() {
             self.log("nothing to run", true);
             return;

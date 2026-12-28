@@ -32,6 +32,10 @@ pub fn is_plain_number(v: &str) -> bool {
 /// Pure, engine-specific SQL text rules. No I/O; every method is unit-tested.
 pub trait Dialect: Sync {
     fn engine(&self) -> Engine;
+    /// The engine's lexical rules ([`crate::lex`]).
+    fn flavor(&self) -> crate::lex::Flavor {
+        self.engine().into()
+    }
     /// "PostgreSQL", "SQLite", "MySQL".
     fn name(&self) -> &'static str;
     /// Quote an identifier only when it needs it.
@@ -85,7 +89,7 @@ pub trait Dialect: Sync {
     /// X9: what the statement may do (access modes, prod guard); the
     /// generic rules of [`crate::sql::class_of`] plus this engine's own.
     fn class_of(&self, sql: &str) -> crate::sql::Class {
-        crate::sql::class_of(sql)
+        crate::sql::class_of(self.flavor(), sql)
     }
     /// Does the statement only read (prod guard)? A locking read is a write.
     fn is_read(&self, sql: &str) -> bool {
@@ -137,7 +141,7 @@ pub trait Dialect: Sync {
     /// Turn `:name` parameters into this engine's placeholders, returning
     /// the statement and the parameter names in placeholder order.
     fn placeholders(&self, sql: &str) -> (String, Vec<String>) {
-        crate::sql::to_placeholders(sql, |n| self.placeholder(n))
+        crate::sql::to_placeholders(self.flavor(), sql, |n| self.placeholder(n))
     }
     /// `true`: console `:name` values go to the server as bind parameters
     /// (see [`Dialect::placeholders`]); `false`: they are inlined as literals,
@@ -290,6 +294,7 @@ mod tests {
         assert_eq!(names, vec!["a", "b"]);
         // Positional `?`: one entry per occurrence; strings and comments untouched.
         let (sql, names) = crate::sql::to_placeholders(
+            crate::lex::Flavor::Mysql,
             "select ':x', `:y` from t -- :z\nwhere a = :a and b = :a",
             |_| "?".into(),
         );

@@ -94,8 +94,9 @@ impl DBreakApp {
             self.consoles[self.active].editor.push_str(&text);
         }
         let font = TextStyle::Monospace.resolve(ui.style());
+        let flavor = self.flavor(self.active);
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
-            let mut job = highlight(text.as_str(), font.clone(), pal(ui));
+            let mut job = highlight(flavor, text.as_str(), font.clone(), pal(ui));
             job.wrap.max_width = wrap_width;
             ui.fonts_mut(|f| f.layout_job(job))
         };

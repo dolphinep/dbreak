@@ -190,7 +190,7 @@ impl DBreakApp {
     pub(super) fn problems(&self, ci: usize) -> Vec<Problem> {
         let text = &self.consoles[ci].editor;
         let mut out = Vec::new();
-        for st in sql::split(text) {
+        for st in sql::split(self.flavor(ci), text) {
             let findings = self.lint_statements(ci, std::slice::from_ref(&st));
             if findings.is_empty() {
                 continue;

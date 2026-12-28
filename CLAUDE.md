@@ -507,6 +507,7 @@ tab, quick asks, settings, demos) · `crates/dbreak/src/app/mcp.rs` (in-app MCP 
 `AiProvider` trait + job thread, `claude.rs` Messages API SSE, `ollama.rs`, `fake.rs` canned demo replies,
 `context.rs` schema summary under a token budget) · `crates/dbreak-mcp/src/mcp/` (V6: `tools.rs` pure tool layer + read-only check,
 `backend.rs` read-only driver sessions, `server.rs` rmcp handler + stdio + HTTP) ·
+`crates/dbreak-core/src/lex.rs` (S1: the one SQL lexer, `Flavor` per engine; **never write another SQL scanner** — `sql.rs`, `format.rs`, `lint.rs`, completion and highlighting all read tokens from it, and every `sql::*` function takes the source's `Dialect::flavor()`) ·
 `crates/dbreak-core/src/view.rs` (sort comparator, filter chips → WHERE) · X6: `parsecheck.rs`, `snippets.rs`, `plangraph.rs`, `datagen.rs` (pure) + `app/parse_check.rs`, `app/structure.rs`, `app/plan_graph.rs`, `app/datagen_win.rs` · `crates/dbreak-driver/src/driver/` (V5: `mod.rs` = the `Driver` /
 `Dialect` traits, request/response protocol, worker thread, `PageBuilder`, generic submit; `postgres.rs`
 tokio-postgres; `sqlite.rs` rusqlite on spawn_blocking; `mysql.rs` mysql_async — each: dialect, connect,

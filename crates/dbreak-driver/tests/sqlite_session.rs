@@ -548,3 +548,24 @@ fn sqlite_failed_submit_inside_a_transaction_keeps_earlier_work() {
     while h.try_recv().is_some() {}
     assert_eq!(rows("select count(*) from t").as_deref(), Some("1"));
 }
+
+/// Review M22: the `;` inside a trigger's body does not end the statement.
+#[test]
+fn sqlite_a_trigger_typed_in_a_console_is_created_whole() {
+    let h = session("trigger", false);
+    let script = "create table t (n integer); create table log (n integer);\n\
+        create trigger tr after insert on t begin\n\
+          insert into log values (new.n);\n\
+          update log set n = case when n > 1 then n * 2 else n end;\n\
+        end;\n\
+        insert into t values (5);";
+    let parts = dbreak_core::sql::split(SQLITE.flavor(), script);
+    assert_eq!(parts.len(), 4, "{parts:?}");
+    for st in parts {
+        exec(&h, &st.text);
+    }
+    match run(&h, "select n from log", 0, RunMode::Console) {
+        Response::Rows { page, .. } => assert_eq!(page.rows.text(0, 0).as_deref(), Some("10")),
+        other => panic!("{other:?}"),
+    }
+}

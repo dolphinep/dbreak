@@ -133,8 +133,8 @@ pub fn classify(
     }
     let mut out = Vec::new();
     for text in statements {
-        for st in sql::split(text) {
-            if sql::words(&st.text).is_empty() {
+        for st in sql::split(d.flavor(), text) {
+            if sql::words(d.flavor(), &st.text).is_empty() {
                 continue;
             }
             // Review #39: the source's own classifier, as in its consoles.

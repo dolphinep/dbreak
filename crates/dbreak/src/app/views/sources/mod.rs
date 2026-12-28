@@ -173,12 +173,13 @@ pub(super) fn access_refusal(
     if mode == wsp::AccessMode::Full {
         return None;
     }
-    // Review #2: an unterminated dollar-quote hides the rest of the text
-    // from the classifier; a guarded source refuses it.
-    if let Some(t) = texts.iter().find(|t| sql::has_unterminated_dollar_quote(t)) {
+    // Review #2: a string that never closes hides the rest of the text from
+    // the classifier; a guarded source refuses it.
+    let open = |t: &&str| sql::unterminated(d.flavor(), t).map(|what| (what, (*t).to_owned()));
+    if let Some((what, t)) = texts.iter().find_map(open) {
         let head: String = t.split_whitespace().collect::<Vec<_>>().join(" ");
         return Some(format!(
-            "Refused: {name} is {}: an unterminated dollar-quoted string ($…$) in: {}",
+            "Refused: {name} is {}: an unterminated {what} in: {}",
             mode.label(),
             dbreak_core::text::clip(&head, 60)
         ));

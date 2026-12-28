@@ -725,7 +725,7 @@ impl DBreakApp {
                 self.results_in_editor = true;
                 self.consoles[self.active].editor =
                     "select id, name, price from menu order by price desc limit 5;\nselect * from no_such_table;\nselect count(*) from orders;".into();
-                let st = sql::split(&self.consoles[self.active].editor);
+                let st = sql::split(self.flavor(self.active), &self.consoles[self.active].editor);
                 self.run_statements(st);
                 self.demo_state = DemoStep::Step(1);
             } else if self.demo_state == DemoStep::Step(1)

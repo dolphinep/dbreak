@@ -44,7 +44,7 @@ impl DBreakApp {
         let ci = self.active;
         let text = &self.consoles[ci].editor;
         let range = if sel.is_empty() {
-            sql::select_to_run(text, sel.head, None)
+            sql::select_to_run(self.flavor(ci), text, sel.head, None)
                 .first()
                 .map(|s| s.range.clone())
         } else {

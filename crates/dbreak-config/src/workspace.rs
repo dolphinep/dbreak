@@ -2711,7 +2711,7 @@ database = "d"
         assert_eq!(again.sources[0].access(), AccessMode::ReadWrite);
         assert_eq!(AccessMode::default_for(Group::Prod), AccessMode::ReadOnly);
         // What each mode lets through and confirms.
-        use dbreak_core::sql::class_of;
+        let class_of = |s| dbreak_core::sql::class_of(dbreak_core::lex::Flavor::Postgres, s);
         let (sel, lock, upd, del_all, ddl, drop) = (
             class_of("select 1"),
             class_of("select * from t for update"),

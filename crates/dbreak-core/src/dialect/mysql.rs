@@ -190,11 +190,15 @@ const RESERVED: &[&str] = &[
     "write",
 ];
 
+use crate::lex::{Flavor, Kind, Lexer, Rules};
+
 impl Mysql {
-    /// [`Dialect::class_of`] of the text as the word scan reads it.
-    fn class_plain(&self, sql: &str) -> crate::sql::Class {
+    /// [`Dialect::class_of`] of the text as `rules` read it.
+    fn class_with(&self, rules: Rules, sql: &str) -> crate::sql::Class {
         use crate::sql::{Class, Effect};
-        let w = crate::sql::words(sql);
+        let w = crate::sql::words(rules, sql);
+        let class = || crate::sql::class_of(rules, sql);
+        // Before the arms below, which call some of these reads.
         if crate::sql::turns_writes_on(&w) {
             return Class::new(Effect::Dml, false);
         }
@@ -219,87 +223,20 @@ impl Mysql {
             | "rename" => Class::new(Effect::Ddl, false),
             // `SELECT … INTO @var` reads; `INTO OUTFILE / DUMPFILE` writes a
             // file on the server.
-            "select" if w.iter().any(|x| x == "into") => {
-                let file = w
-                    .windows(2)
-                    .any(|p| p[0] == "into" && matches!(p[1].as_str(), "outfile" | "dumpfile"));
-                if file {
-                    Class::new(Effect::Dml, false)
-                } else {
-                    let mut rest: Vec<String> = w.clone();
-                    rest.retain(|x| x != "into");
-                    crate::sql::class_words(&rest)
-                }
+            "select"
+                if w.windows(2)
+                    .any(|p| p[0] == "into" && matches!(p[1].as_str(), "outfile" | "dumpfile")) =>
+            {
+                Class::new(Effect::Dml, false)
             }
-            _ => crate::sql::class_words(&w),
+            _ => class(),
         }
     }
 }
 
-/// Where the next executable comment opens in `s` and how long its marker
-/// is: MySQL `/*!`, MariaDB `/*M!` (review #6).
-fn exec_comment(s: &str) -> Option<(usize, usize)> {
-    let mut from = 0;
-    while let Some(k) = s[from..].find("/*") {
-        let at = from + k;
-        let rest = &s[at + 2..];
-        if rest.starts_with('!') {
-            return Some((at, 3));
-        }
-        if rest.starts_with("M!") || rest.starts_with("m!") {
-            return Some((at, 4));
-        }
-        from = at + 2;
-    }
-    None
-}
-
-/// Does `sql` hold a MySQL / MariaDB executable comment (`/*!`, `/*M!`)?
+/// Does `sql` hold a comment MySQL / MariaDB runs (`/*!`, `/*M!`)?
 pub fn has_exec_comment(sql: &str) -> bool {
-    exec_comment(sql).is_some()
-}
-
-/// Other readings of `sql` as MySQL runs it: with `/*!NNNNN` (MariaDB also
-/// `/*M!NNNNNN`) / `*/` markers removed (the comment body is code), and with
-/// backslash escapes inside strings removed (`'\''` is one string to MySQL).
-fn mysql_readings(sql: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    if has_exec_comment(sql) {
-        let mut t = String::with_capacity(sql.len());
-        let mut rest = sql;
-        while let Some((i, len)) = exec_comment(rest) {
-            t.push_str(&rest[..i]);
-            let after = rest[i + len..].trim_start_matches(|c: char| c.is_ascii_digit());
-            match after.find("*/") {
-                Some(j) => {
-                    t.push(' ');
-                    t.push_str(&after[..j]);
-                    t.push(' ');
-                    rest = &after[j + 2..];
-                }
-                None => {
-                    t.push_str(after);
-                    rest = "";
-                }
-            }
-        }
-        t.push_str(rest);
-        out.push(t);
-    }
-    if sql.contains('\\') {
-        let base = out.last().cloned().unwrap_or_else(|| sql.to_owned());
-        let mut t = String::with_capacity(base.len());
-        let mut it = base.chars();
-        while let Some(c) = it.next() {
-            if c == '\\' {
-                it.next();
-            } else {
-                t.push(c);
-            }
-        }
-        out.push(t);
-    }
-    out
+    Lexer::new(sql, Flavor::Mysql).any(|t| t.kind == Kind::Other && sql[t.range].starts_with("/*"))
 }
 
 impl Dialect for Mysql {
@@ -374,15 +311,28 @@ impl Dialect for Mysql {
         KEYWORDS
     }
     fn class_of(&self, sql: &str) -> crate::sql::Class {
-        // Review #13: MySQL runs the text of `/*! … */` comments and reads
-        // `\'` inside a string as a quote, both of which the word scan
-        // misses; classify those readings too and keep the strictest.
-        let mut c = self.class_plain(sql);
-        for alt in mysql_readings(sql) {
-            let a = self.class_plain(&alt);
+        // Review #13: whether the text of a `/*!50000 … */` comment runs
+        // depends on the server's version, and what a backslash does on its
+        // `sql_mode`. Classify every reading and keep the strictest.
+        let usual = Rules::from(Flavor::Mysql);
+        let mut c = self.class_with(usual, sql);
+        let mut stricter = |rules| {
+            let a = self.class_with(rules, sql);
             if a.effect > c.effect || (a.effect == c.effect && a.destructive) {
                 c = a;
             }
+        };
+        if has_exec_comment(sql) {
+            stricter(Rules {
+                run_comments: false,
+                ..usual
+            });
+        }
+        if sql.contains('\\') {
+            stricter(Rules {
+                backslash: false,
+                ..usual
+            });
         }
         c
     }

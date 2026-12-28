@@ -96,9 +96,10 @@ impl DBreakApp {
         else {
             return;
         };
+        let f = self.flavor(self.active);
         let mut names: Vec<String> = Vec::new();
         for st in &statements {
-            for n in sql::parameters(&st.text) {
+            for n in sql::parameters(f, &st.text) {
                 if !names.contains(&n) {
                     names.push(n);
                 }
@@ -170,14 +171,17 @@ impl DBreakApp {
                 return;
             };
             self.active = ci;
+            let d = self.dialect();
             let bound: Vec<sql::Statement> = statements
                 .into_iter()
                 .map(|st| sql::Statement {
                     // Engines with bind parameters keep `:name` until sent.
-                    text: if self.dialect().binds_parameters() {
+                    text: if d.binds_parameters() {
                         st.text
                     } else {
-                        sql::bind_parameters(&st.text, &self.param_values)
+                        sql::bind_parameters_with(d.flavor(), &st.text, &self.param_values, |v| {
+                            d.literal(v)
+                        })
                     },
                     range: st.range,
                 })
@@ -572,8 +576,9 @@ impl DBreakApp {
         }
         let font = crate::ui::tokens::editor_font();
         let gutter = 44.0;
+        let flavor = self.flavor(self.active);
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
-            let mut job = highlight(text.as_str(), font.clone(), pal(ui));
+            let mut job = highlight(flavor, text.as_str(), font.clone(), pal(ui));
             job.wrap.max_width = wrap_width;
             ui.fonts_mut(|f| f.layout_job(job))
         };
@@ -614,6 +619,7 @@ impl DBreakApp {
                 }
                 // W1a: tint the statement Cmd+Enter would run + a mint bar in
                 // the gutter (caret from this frame, else the last known one).
+                let f = self.flavor(self.active);
                 let c = &mut self.consoles[self.active];
                 let cursor = match out.cursor_range {
                     Some(r) => {
@@ -622,7 +628,7 @@ impl DBreakApp {
                     }
                     None => c.cursor.clone().unwrap_or(c.editor.len()..c.editor.len()),
                 };
-                if let Some(range) = c.run_hint.get(&c.editor, cursor) {
+                if let Some(range) = c.run_hint.get(f, &c.editor, cursor) {
                     let a = c.editor[..range.start.min(c.editor.len())].chars().count();
                     let b = c.editor[..range.end.min(c.editor.len())].chars().count();
                     let ra = out.galley.pos_from_cursor(egui::text::CCursor::new(a));

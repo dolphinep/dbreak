@@ -792,8 +792,9 @@ impl DBreakApp {
                 ui.add_space(S1);
                 let font = TextStyle::Monospace.resolve(ui.style());
                 // No wrapping: the script scrolls sideways.
+                let flavor = c.target().engine.into();
                 let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| {
-                    let mut job = highlight(text.as_str(), font.clone(), pal(ui));
+                    let mut job = highlight(flavor, text.as_str(), font.clone(), pal(ui));
                     job.wrap.max_width = f32::INFINITY;
                     ui.fonts_mut(|f| f.layout_job(job))
                 };

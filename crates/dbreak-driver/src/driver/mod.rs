@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use crate::logging::LogErr;
 use crate::workspace::{DataSource, SshTunnel, SslMode};
 use crate::{DbResult, DriverError};
+use dbreak_core::lex::Flavor;
 
 #[cfg(feature = "duckdb")]
 pub mod duckdb;
@@ -979,13 +980,14 @@ impl Session {
         extra: &mut Vec<Response>,
     ) {
         let d = self.driver.dialect();
-        if let Some(on) = sql.and_then(crate::sql::autocommit_set) {
+        let f = d.flavor();
+        if let Some(on) = sql.and_then(|s| crate::sql::autocommit_set(f, s)) {
             self.autocommit_off = !on;
         }
-        if sql.is_some_and(crate::sql::session_state) {
+        if sql.is_some_and(|s| crate::sql::session_state(f, s)) {
             self.session_state = true;
         }
-        let effect = sql.and_then(|s| crate::sql::tx_effect(s, !d.transactional_ddl()));
+        let effect = sql.and_then(|s| crate::sql::tx_effect(f, s));
         let mut now = effect;
         // A plain read outside a transaction cannot open one: no need to
         // ask (MySQL answers with a round trip).
@@ -1094,7 +1096,7 @@ fn idle_closable(info: &ConnectionInfo) -> bool {
 /// effects), schema / routine / database listings, exports of such reads
 /// and the read-only switch. Writes are never repeated.
 fn retry_copy(req: &Request, dialect: &dyn Dialect) -> Option<Request> {
-    let safe = |sql: &str| dialect.is_read(sql) && crate::sql::retry_safe(sql);
+    let safe = |sql: &str| dialect.is_read(sql) && crate::sql::retry_safe(dialect.flavor(), sql);
     Some(match req {
         Request::Run {
             id,
@@ -1145,11 +1147,9 @@ fn ends_tx(req: &Request, dialect: &dyn Dialect) -> bool {
         Request::Commit => true,
         Request::Submit { commit, .. } => *commit,
         Request::Run { sql, .. } => {
-            let first = crate::sql::words(sql).into_iter().next();
-            match (
-                first.as_deref(),
-                crate::sql::tx_effect(sql, !dialect.transactional_ddl()),
-            ) {
+            let f = dialect.flavor();
+            let first = crate::sql::words(f, sql).into_iter().next();
+            match (first.as_deref(), crate::sql::tx_effect(f, sql)) {
                 (Some("rollback" | "abort"), _) => false,
                 // `COMMIT AND CHAIN` commits too.
                 (Some("commit" | "end"), Some(_)) => true,
@@ -1516,7 +1516,7 @@ impl<R: Fn()> Worker<R> {
                         && mode == RunMode::Stream
                         && s.in_tx
                         && s.driver.dialect().is_read(&sql)
-                        && returns_rows(&sql)
+                        && returns_rows(s.driver.dialect().flavor(), &sql)
                     {
                         savepoint = rt
                             .block_on(s.driver.cut_savepoint())
@@ -2051,9 +2051,9 @@ fn worker(
 /// control (`rollback to savepoint x`, `release x`, `commit`, `set …`) as
 /// reads; a savepoint around those is destroyed by them, and the RELEASE
 /// after it fails and aborts the user's transaction.
-fn returns_rows(sql: &str) -> bool {
+fn returns_rows(f: Flavor, sql: &str) -> bool {
     matches!(
-        crate::sql::words(sql).first().map(String::as_str),
+        crate::sql::words(f, sql).first().map(String::as_str),
         Some("select" | "with" | "values" | "table" | "show" | "explain")
     )
 }
@@ -2239,7 +2239,7 @@ fn run_import(
         }
         // Review H6: MySQL committed before a CREATE TABLE in the prelude;
         // without a new BEGIN every batch of rows would commit by itself.
-        let commits = |p: &String| crate::sql::tx_effect(p, !d.transactional_ddl()) == Some(false);
+        let commits = |p: &String| crate::sql::tx_effect(d.flavor(), p) == Some(false);
         if job.prelude.iter().any(commits) {
             s.driver.batch("BEGIN").await?;
         }

@@ -131,19 +131,19 @@ impl Dialect for Sqlite {
     /// `pragma x` reads, `pragma x = y` sets; `vacuum`, `attach`, `reindex` write.
     fn class_of(&self, sql: &str) -> crate::sql::Class {
         use crate::sql::{Class, Effect};
-        let w = crate::sql::words(sql);
+        let w = crate::sql::words(self.flavor(), sql);
         match w.first().map(String::as_str) {
             // `PRAGMA x` / `PRAGMA table_info(t)` read; `PRAGMA x = y` sets.
             Some("pragma") => {
                 // Review #14: `pragma x(v)` sets too.
-                let set = crate::sql::pragma_sets(sql);
+                let set = crate::sql::pragma_sets(self.flavor(), sql);
                 if set {
                     Class::new(Effect::Ddl, false)
                 } else {
                     Class::READ
                 }
             }
-            _ => crate::sql::class_words(&w),
+            _ => crate::sql::class_of(self.flavor(), sql),
         }
     }
     fn explain(&self, sql: &str, _analyze: bool) -> Option<String> {

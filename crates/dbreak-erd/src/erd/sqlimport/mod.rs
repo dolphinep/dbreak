@@ -16,6 +16,7 @@ pub mod export;
 pub mod layouts;
 pub mod timeline;
 
+use dbreak_core::lex::{Flavor, Lexer};
 use std::ops::Range;
 
 use sqlparser::dialect::{Dialect, DuckDbDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
@@ -119,8 +120,13 @@ fn dialect(engine: Engine) -> Box<dyn Dialect> {
 pub fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut in_copy = false;
+    let mut delimiter = ";";
     for line in text.split_inclusive('\n') {
         let t = line.trim();
+        // The mysql client's `DELIMITER $$`: its `END$$` ends a statement.
+        if let Some(d) = t.get(..10).filter(|h| h.eq_ignore_ascii_case("delimiter ")) {
+            delimiter = t[d.len()..].trim();
+        }
         let blank = if in_copy {
             if t == "\\." {
                 in_copy = false;
@@ -137,8 +143,11 @@ pub fn clean(text: &str) -> String {
         };
         if blank {
             out.extend(line.chars().map(|c| if c == '\n' { '\n' } else { ' ' }));
-        } else {
+        } else if matches!(delimiter, ";" | "") {
             out.push_str(line);
+        } else {
+            let end = format!(";{}", " ".repeat(delimiter.len() - 1));
+            out.push_str(&line.replace(delimiter, &end));
         }
     }
     out
@@ -154,24 +163,10 @@ pub fn line_of(text: &str, at: usize) -> usize {
 }
 
 /// Where the statement's first word is (skips leading comments).
-fn first_word(text: &str, range: &Range<usize>) -> usize {
-    let s = &text[range.clone()];
-    let mut i = 0;
-    let b = s.as_bytes();
-    while i < b.len() {
-        if b[i].is_ascii_whitespace() {
-            i += 1;
-        } else if s[i..].starts_with("--") {
-            while i < b.len() && b[i] != b'\n' {
-                i += 1;
-            }
-        } else if s[i..].starts_with("/*") {
-            i = s[i..].find("*/").map_or(b.len(), |e| i + e + 2);
-        } else {
-            break;
-        }
-    }
-    range.start + i.min(b.len())
+fn first_word(f: Flavor, text: &str, range: &Range<usize>) -> usize {
+    let st = &text[range.clone()];
+    let first = Lexer::new(st, f).find(|t| !t.kind.is_comment());
+    range.start + first.map_or(st.len(), |t| t.range.start)
 }
 
 /// Apply every statement of `text` to `d` (in memory).
@@ -185,8 +180,11 @@ pub fn apply_sql(d: &mut Design, engine: Engine, text: &str) -> Report {
         pending: Vec::new(),
         stmt: 0,
     };
-    for (k, st) in crate::sql::split(&cleaned).into_iter().enumerate() {
-        let at = first_word(&cleaned, &st.range);
+    for (k, st) in crate::sql::split(engine.into(), &cleaned)
+        .into_iter()
+        .enumerate()
+    {
+        let at = first_word(engine.into(), &cleaned, &st.range);
         let warn = |severity, reason: String| Warning {
             stmt: k,
             line: line_of(&cleaned, at),
@@ -249,11 +247,11 @@ pub fn apply_sql(d: &mut Design, engine: Engine, text: &str) -> Report {
         });
     }
     // Line numbers of unresolved FKs: the statement that declared them.
-    let splits = crate::sql::split(&cleaned);
+    let splits = crate::sql::split(engine.into(), &cleaned);
     for w in rep.warnings.iter_mut().filter(|w| w.line == 0) {
         if let Some(s) = splits.get(w.stmt) {
             w.span = s.range.clone();
-            w.line = line_of(&cleaned, first_word(&cleaned, &s.range));
+            w.line = line_of(&cleaned, first_word(engine.into(), &cleaned, &s.range));
         }
     }
     d_finish(d);

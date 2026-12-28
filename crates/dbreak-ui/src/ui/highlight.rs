@@ -2,6 +2,7 @@
 //! theme's syntax table.
 
 use crate::ui::tokens::Palette;
+use dbreak_core::lex::{Flavor, Kind, Lexer};
 
 const KEYWORDS: &[&str] = &[
     "select",
@@ -97,7 +98,7 @@ const TYPE_WORDS: &[&str] = &[
 /// SQL highlighting (X2: every role of the theme's syntax table): keywords,
 /// types, functions (a word before `(`), `:name` parameters, strings,
 /// numbers, comments, operators.
-pub fn highlight(text: &str, font: egui::FontId, p: &Palette) -> egui::text::LayoutJob {
+pub fn highlight(f: Flavor, text: &str, font: egui::FontId, p: &Palette) -> egui::text::LayoutJob {
     use egui::text::{LayoutJob, TextFormat};
     let syn = &p.syntax;
     let fmt = |c: egui::Color32| TextFormat {
@@ -110,64 +111,41 @@ pub fn highlight(text: &str, font: egui::FontId, p: &Palette) -> egui::text::Lay
         ..fmt(syn.comment)
     };
     let mut job = LayoutJob::default();
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        let start = i;
-        if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
+    let mut toks = Lexer::new(text, f).peekable();
+    let mut last = 0;
+    while let Some(t) = toks.next() {
+        let raw = &text[t.range.clone()];
+        let format = match t.kind {
+            Kind::LineComment | Kind::BlockComment => comment_fmt.clone(),
+            Kind::Str => fmt(syn.string),
+            Kind::Num => fmt(syn.number),
+            Kind::Param => fmt(syn.parameter),
+            Kind::Op => fmt(syn.operator),
+            Kind::Word => {
+                let lower = raw.to_ascii_lowercase();
+                let call = toks
+                    .peek()
+                    .is_some_and(|n| n.kind == Kind::Open && n.range.start == t.range.end);
+                fmt(if KEYWORDS.contains(&lower.as_str()) {
+                    syn.keyword
+                } else if TYPE_WORDS.contains(&lower.as_str()) {
+                    syn.ty
+                } else if call {
+                    syn.function
+                } else {
+                    syn.identifier
+                })
             }
-            job.append(&text[start..i], 0.0, comment_fmt.clone());
-        } else if b == b'\'' {
-            i += 1;
-            while i < bytes.len() && bytes[i] != b'\'' {
-                i += 1;
-            }
-            i = (i + 1).min(bytes.len());
-            job.append(&text[start..i], 0.0, fmt(syn.string));
-        } else if b == b':'
-            && bytes
-                .get(i + 1)
-                .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
-            && (i == 0 || bytes[i - 1] != b':')
-        {
-            i += 1;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            job.append(&text[start..i], 0.0, fmt(syn.parameter));
-        } else if b.is_ascii_alphabetic() || b == b'_' {
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            let word = &text[start..i];
-            let lower = word.to_ascii_lowercase();
-            let color = if KEYWORDS.contains(&lower.as_str()) {
-                syn.keyword
-            } else if TYPE_WORDS.contains(&lower.as_str()) {
-                syn.ty
-            } else if bytes.get(i) == Some(&b'(') {
-                syn.function
-            } else {
-                syn.identifier
-            };
-            job.append(word, 0.0, fmt(color));
-        } else if b.is_ascii_digit() {
-            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
-                i += 1;
-            }
-            job.append(&text[start..i], 0.0, fmt(syn.number));
-        } else if b"=<>!+-*/%|".contains(&b) {
-            i += 1;
-            job.append(&text[start..i], 0.0, fmt(syn.operator));
-        } else {
-            // Advance one UTF-8 char.
-            let ch_len = text[i..].chars().next().map(char::len_utf8).unwrap_or(1);
-            i += ch_len;
-            job.append(&text[start..i], 0.0, fmt(p.text));
+            _ => fmt(p.text),
+        };
+        if t.range.start > last {
+            job.append(&text[last..t.range.start], 0.0, fmt(p.text));
         }
+        last = t.range.end;
+        job.append(raw, 0.0, format);
+    }
+    if last < text.len() {
+        job.append(&text[last..], 0.0, fmt(p.text));
     }
     job
 }

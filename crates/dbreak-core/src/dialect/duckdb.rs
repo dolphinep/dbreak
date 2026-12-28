@@ -149,11 +149,11 @@ impl Dialect for Duckdb {
     /// `detach` / `export database` / `checkpoint` change the instance).
     fn class_of(&self, sql: &str) -> crate::sql::Class {
         use crate::sql::{Class, Effect};
-        let w = crate::sql::words(sql);
+        let w = crate::sql::words(self.flavor(), sql);
         match w.first().map(String::as_str) {
             Some("describe" | "desc" | "summarize" | "from" | "pivot" | "unpivot") => Class::READ,
             // Review #14: `pragma x(v)` sets too.
-            Some("pragma") if !crate::sql::pragma_sets(sql) => Class::READ,
+            Some("pragma") if !crate::sql::pragma_sets(self.flavor(), sql) => Class::READ,
             Some("pragma") => Class::new(Effect::Ddl, false),
             // Review #29: DuckDB has no `TO STDOUT`; every COPY reads a file
             // into a table or writes one (`'/dev/stdout'` is a file too).
@@ -162,7 +162,7 @@ impl Dialect for Duckdb {
                 "install" | "load" | "attach" | "detach" | "export" | "import" | "checkpoint"
                 | "force" | "vacuum",
             ) => Class::new(Effect::Ddl, false),
-            _ => crate::sql::class_words(&w),
+            _ => crate::sql::class_of(self.flavor(), sql),
         }
     }
     fn explain(&self, sql: &str, analyze: bool) -> Option<String> {

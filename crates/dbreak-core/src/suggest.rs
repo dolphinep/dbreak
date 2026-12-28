@@ -1266,7 +1266,7 @@ fn ident(name: &str, flavor: Flavor) -> String {
         && name.bytes().next().is_some_and(|b| !b.is_ascii_digit());
     if plain {
         name.to_owned()
-    } else if flavor == Flavor::Postgres {
+    } else if flavor.pg_like() {
         format!("\"{}\"", name.replace('"', "\"\""))
     } else {
         format!("`{}`", name.replace('`', "``"))
@@ -1382,7 +1382,9 @@ fn column_items(b: &mut Builder, refs: &[Ref], set_style: bool) {
 }
 
 fn table_insert(cat: &Catalog, t: &TableInfo) -> String {
-    let qualify = cat.flavor == Flavor::Postgres && t.schema != "public";
+    let qualify = cat.flavor.pg_like()
+        && t.schema != "public"
+        && !(cat.flavor == Flavor::Duckdb && t.schema == "main");
     if qualify {
         format!("{}.{}", t.schema, t.name)
     } else {
@@ -1513,7 +1515,7 @@ fn operator_items(b: &mut Builder, cat: &Catalog, ty: &str) {
     }
     if is_text(ty) || ty.is_empty() {
         ops.push(("like '…%'", "like '$0%'"));
-        if cat.flavor == Flavor::Postgres {
+        if cat.flavor.pg_like() {
             ops.push(("ilike '…%'", "ilike '$0%'"));
         }
     }
@@ -1796,7 +1798,7 @@ fn insert_column_list(toks: &[T]) -> Option<Vec<String>> {
 /// it has one, else the information schema (PostgreSQL).
 fn describe_sql(flavor: Flavor, t: &TableInfo, name: &str) -> String {
     match flavor {
-        Flavor::Mysql => format!("describe {name}"),
+        Flavor::Mysql | Flavor::Duckdb => format!("describe {name}"),
         Flavor::Sqlite => format!("pragma table_info({name})"),
         Flavor::Postgres => format!(
             "select column_name, data_type, is_nullable, column_default \

@@ -26,6 +26,9 @@
 
 use std::ops::Range;
 
+use crate::lex::{self, Rules};
+pub use crate::lex::{Flavor, Kind, Token};
+
 /// How keywords are written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -47,17 +50,6 @@ impl KeywordCase {
     }
 }
 
-/// Lexical flavour of the engine (quoting and comment rules differ).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Flavor {
-    #[default]
-    Postgres,
-    /// Backticks, `#` comments, backslash escapes in strings.
-    Mysql,
-    /// Backticks, `?` / `?1` parameters.
-    Sqlite,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub case: KeywordCase,
@@ -76,250 +68,16 @@ impl Default for Options {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Word,
-    /// `"name"` / `` `name` ``.
-    Quoted,
-    /// `'…'`, `E'…'`, `$tag$…$tag$`.
-    Str,
-    Num,
-    /// `:name`, `$1`, `?`, `?1`.
-    Param,
-    Op,
-    Open,
-    Close,
-    Comma,
-    Semi,
-    Dot,
-    LBracket,
-    RBracket,
-    LineComment,
-    BlockComment,
-    Other,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Token {
-    pub kind: Kind,
-    pub range: Range<usize>,
-    /// A line break separates this token from the previous one (or it is the
-    /// first token).
-    pub own_line: bool,
-}
-
-fn ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
-}
-
-fn ident_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_' || b >= 0x80
-}
-
-/// Multi-character operators, longest first.
-const OPS: &[&str] = &[
-    "->>", "#>>", "!~*", "<=>", "::", "<>", "!=", "<=", ">=", "||", "->", "#>", "@>", "<@", "&&",
-    "!~", "~*", "<<", ">>", ":=", "=>", "?|", "?&",
-];
-
-/// Split `text` into tokens (whitespace dropped, comments kept).
+/// Split `text` into tokens (whitespace dropped, comments kept). A MySQL
+/// `/*! … */` is one comment here: nobody wants its text reformatted.
 pub fn tokenize(text: &str, flavor: Flavor) -> Vec<Token> {
-    let b = text.as_bytes();
-    let n = b.len();
-    let mut out = Vec::new();
-    let mut i = 0;
-    let mut newline = true;
-    let quoted_end = |mut j: usize, q: u8, backslash: bool| -> usize {
-        // j is just after the opening quote.
-        while j < n {
-            if backslash && b[j] == b'\\' {
-                j += 2;
-                continue;
-            }
-            if b[j] == q {
-                if j + 1 < n && b[j + 1] == q {
-                    j += 2;
-                    continue;
-                }
-                return j + 1;
-            }
-            j += 1;
-        }
-        n
-    };
-    while i < n {
-        let c = b[i];
-        if c.is_ascii_whitespace() {
-            if c == b'\n' {
-                newline = true;
-            }
-            i += 1;
-            continue;
-        }
-        let start = i;
-        let next = b.get(i + 1).copied();
-        let kind = if c == b'-' && next == Some(b'-') || c == b'#' && flavor == Flavor::Mysql {
-            while i < n && b[i] != b'\n' {
-                i += 1;
-            }
-            Kind::LineComment
-        } else if c == b'/' && next == Some(b'*') {
-            i += 2;
-            while i < n && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
-                i += 1;
-            }
-            i = (i + 2).min(n);
-            Kind::BlockComment
-        } else if c == b'\'' {
-            i = quoted_end(i + 1, b'\'', flavor == Flavor::Mysql);
-            Kind::Str
-        } else if matches!(c, b'e' | b'E' | b'n' | b'N' | b'x' | b'X' | b'b' | b'B')
-            && next == Some(b'\'')
-            && !(i > 0 && ident_byte(b[i - 1]))
-        {
-            let backslash = matches!(c, b'e' | b'E') || flavor == Flavor::Mysql;
-            i = quoted_end(i + 2, b'\'', backslash);
-            Kind::Str
-        } else if c == b'"' {
-            i = quoted_end(i + 1, b'"', false);
-            Kind::Quoted
-        } else if c == b'`' {
-            i = quoted_end(i + 1, b'`', false);
-            Kind::Quoted
-        } else if c == b'$' && next.is_some_and(|d| d.is_ascii_digit()) {
-            i += 1;
-            while i < n && b[i].is_ascii_digit() {
-                i += 1;
-            }
-            Kind::Param
-        } else if c == b'$'
-            && let Some(end) = dollar_tag_end(b, i)
-        {
-            let tag = &b[i..=end];
-            let mut j = end + 1;
-            loop {
-                if j + tag.len() > n {
-                    j = n;
-                    break;
-                }
-                if &b[j..j + tag.len()] == tag {
-                    j += tag.len();
-                    break;
-                }
-                j += 1;
-            }
-            i = j;
-            Kind::Str
-        } else if c == b':' && matches!(next, Some(b':' | b'=')) {
-            i += 2;
-            Kind::Op
-        } else if c == b':' && next.is_some_and(ident_start) {
-            i += 1;
-            while i < n && ident_byte(b[i]) {
-                i += 1;
-            }
-            Kind::Param
-        } else if c == b'@'
-            && flavor == Flavor::Mysql
-            && next.is_some_and(|d| ident_start(d) || d == b'@')
-        {
-            i += 1;
-            while i < n && (ident_byte(b[i]) || b[i] == b'@') {
-                i += 1;
-            }
-            Kind::Word
-        } else if c == b'?' && flavor != Flavor::Postgres {
-            i += 1;
-            while i < n && b[i].is_ascii_digit() {
-                i += 1;
-            }
-            Kind::Param
-        } else if c.is_ascii_digit() || c == b'.' && next.is_some_and(|d| d.is_ascii_digit()) {
-            while i < n && (b[i].is_ascii_digit() || b[i] == b'.') {
-                i += 1;
-            }
-            if i < n && matches!(b[i], b'e' | b'E') {
-                let mut j = i + 1;
-                if j < n && matches!(b[j], b'+' | b'-') {
-                    j += 1;
-                }
-                if j < n && b[j].is_ascii_digit() {
-                    i = j;
-                    while i < n && b[i].is_ascii_digit() {
-                        i += 1;
-                    }
-                }
-            }
-            Kind::Num
-        } else if ident_start(c) {
-            while i < n && ident_byte(b[i]) {
-                i += 1;
-            }
-            Kind::Word
-        } else {
-            match c {
-                b'(' => {
-                    i += 1;
-                    Kind::Open
-                }
-                b')' => {
-                    i += 1;
-                    Kind::Close
-                }
-                b',' => {
-                    i += 1;
-                    Kind::Comma
-                }
-                b';' => {
-                    i += 1;
-                    Kind::Semi
-                }
-                b'.' => {
-                    i += 1;
-                    Kind::Dot
-                }
-                b'[' => {
-                    i += 1;
-                    Kind::LBracket
-                }
-                b']' => {
-                    i += 1;
-                    Kind::RBracket
-                }
-                _ if b"+-*/<>=~!@#%^&|?:".contains(&c) => {
-                    let rest = &text[i..];
-                    let len = OPS
-                        .iter()
-                        .find(|o| rest.starts_with(**o))
-                        .map(|o| o.len())
-                        .unwrap_or(1);
-                    i += len;
-                    Kind::Op
-                }
-                _ => {
-                    i += text[i..].chars().next().map(char::len_utf8).unwrap_or(1);
-                    Kind::Other
-                }
-            }
-        };
-        let mut end = i;
-        if kind == Kind::LineComment {
-            end = start + text[start..i].trim_end().len();
-        }
-        out.push(Token {
-            kind,
-            range: start..end,
-            own_line: newline,
-        });
-        newline = false;
-    }
-    out
-}
-
-/// End index (the closing `$`) of a `$tag$` opener at `i` (the rule of
-/// [`crate::sql`]: never right after an identifier character).
-fn dollar_tag_end(b: &[u8], i: usize) -> Option<usize> {
-    crate::sql::dollar_tag_end(b, i)
+    lex::lex(
+        text,
+        Rules {
+            run_comments: false,
+            ..flavor.into()
+        },
+    )
 }
 
 /// Words cased as keywords (only when not qualified with a `.`).
@@ -1492,6 +1250,20 @@ mod tests {
         let (out, new) = format_range(text, start..end, &pg());
         assert_eq!(out, "select 1;\n\n  SELECT\n      a,\n      b\n  FROM t;\n");
         assert_eq!(&out[new], "SELECT\n      a,\n      b\n  FROM t");
+    }
+
+    #[test]
+    fn numbers_and_operators_are_not_taken_apart() {
+        for part in ["0x1F", "1_000_000", "a @@ b", "a <-> b", "a @> b", "a = -1"] {
+            let out = format(&format!("select {part} from t"), &pg());
+            assert!(out.contains(part), "{out}");
+        }
+        let my = Options {
+            flavor: Flavor::Mysql,
+            ..pg()
+        };
+        let q = "select /*!50001 straight_join  */ a from t";
+        assert!(format(q, &my).contains("/*!50001 straight_join  */"));
     }
 
     #[test]

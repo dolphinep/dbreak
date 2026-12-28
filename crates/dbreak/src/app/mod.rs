@@ -1534,13 +1534,19 @@ impl RunHint {
     /// Byte range of the statement(s) `select_to_run` picks for this caret /
     /// selection, from the first start to the last end; None for an empty
     /// editor. Recomputed only when the text or the cursor changed.
-    fn get(&mut self, text: &str, cursor: Range<usize>) -> Option<Range<usize>> {
+    fn get(
+        &mut self,
+        f: crate::format::Flavor,
+        text: &str,
+        cursor: Range<usize>,
+    ) -> Option<Range<usize>> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         text.hash(&mut h);
+        std::mem::discriminant(&f).hash(&mut h);
         let key = (h.finish(), cursor.clone());
         if self.key.as_ref() != Some(&key) {
-            self.range = run_hint_range(text, cursor);
+            self.range = run_hint_range(f, text, cursor);
             self.key = Some(key);
         }
         self.range.clone()
@@ -1548,12 +1554,16 @@ impl RunHint {
 }
 
 /// See `RunHint::get` (pure, tested).
-fn run_hint_range(text: &str, cursor: Range<usize>) -> Option<Range<usize>> {
+fn run_hint_range(
+    f: crate::format::Flavor,
+    text: &str,
+    cursor: Range<usize>,
+) -> Option<Range<usize>> {
     if text.trim().is_empty() {
         return None;
     }
     let sel = (cursor.start != cursor.end).then(|| cursor.clone());
-    let picked = sql::select_to_run(text, cursor.end.min(text.len()), sel);
+    let picked = sql::select_to_run(f, text, cursor.end.min(text.len()), sel);
     let first = picked.first()?;
     let last = picked.last()?;
     Some(first.range.start..last.range.end)
@@ -1793,21 +1803,24 @@ mod tests {
     fn run_hint_follows_caret_and_selection() {
         let text = "select 1;\nselect 2;\n\nselect 3";
         // Caret inside the second statement.
-        let r = run_hint_range(text, 13..13).unwrap();
+        let r = run_hint_range(Default::default(), text, 13..13).unwrap();
         assert_eq!(&text[r], "select 2");
         // A selection over the first two picks both.
-        let r = run_hint_range(text, 2..14).unwrap();
+        let r = run_hint_range(Default::default(), text, 2..14).unwrap();
         assert_eq!(&text[r], "select 1;\nselect 2");
         // Empty editor: nothing.
-        assert_eq!(run_hint_range("  \n", 0..0), None);
+        assert_eq!(run_hint_range(Default::default(), "  \n", 0..0), None);
     }
 
     #[test]
     fn run_hint_cache_recomputes_on_change() {
         let mut h = RunHint::default();
-        assert_eq!(h.get("select 1", 0..0), Some(0..8));
-        assert_eq!(h.get("select 1", 0..0), Some(0..8));
-        assert_eq!(h.get("select 1; select 22", 15..15), Some(10..19));
+        assert_eq!(h.get(Default::default(), "select 1", 0..0), Some(0..8));
+        assert_eq!(h.get(Default::default(), "select 1", 0..0), Some(0..8));
+        assert_eq!(
+            h.get(Default::default(), "select 1; select 22", 15..15),
+            Some(10..19)
+        );
     }
 
     #[test]

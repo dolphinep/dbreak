@@ -464,7 +464,7 @@ pub fn word_at(text: &str, at: usize) -> Option<Range<usize>> {
 }
 
 /// ⌥↑ extend selection: word → statement → whole text.
-pub fn expand_selection(text: &str, sel: Sel) -> Sel {
+pub fn expand_selection(text: &str, sel: Sel, flavor: Flavor) -> Sel {
     let r = sel.range();
     if let Some(w) = word_at(text, r.start)
         && w.start <= r.start
@@ -473,7 +473,7 @@ pub fn expand_selection(text: &str, sel: Sel) -> Sel {
     {
         return Sel::new(w.start, w.end);
     }
-    let stmts = crate::sql::split(text);
+    let stmts = crate::sql::split(flavor, text);
     if let Some(s) = stmts
         .iter()
         .find(|s| s.range.start <= r.start && r.end <= s.range.end && s.range != r)
@@ -482,7 +482,7 @@ pub fn expand_selection(text: &str, sel: Sel) -> Sel {
     }
     // The caret in the gap after a statement picks that statement.
     if sel.is_empty()
-        && let Some(s) = crate::sql::select_to_run(text, r.start, None)
+        && let Some(s) = crate::sql::select_to_run(flavor, text, r.start, None)
             .into_iter()
             .next()
         && s.range != r
@@ -510,7 +510,7 @@ pub fn rename_targets(text: &str, caret: usize, flavor: Flavor) -> Option<Rename
             && t.range.start <= caret
             && caret <= t.range.end
     })?;
-    let stmt = crate::sql::split(text)
+    let stmt = crate::sql::split(flavor, text)
         .into_iter()
         .map(|s| s.range)
         .find(|r| r.start <= hit.range.start && hit.range.end <= r.end)
@@ -865,11 +865,11 @@ mod tests {
     fn expand_selection_word_statement_all() {
         let text = "select id from menu;\nselect 2;";
         let caret = Sel::caret(9);
-        let w = expand_selection(text, caret);
+        let w = expand_selection(text, caret, Flavor::Postgres);
         assert_eq!(&text[w.range()], "id");
-        let s = expand_selection(text, w);
+        let s = expand_selection(text, w, Flavor::Postgres);
         assert_eq!(&text[s.range()], "select id from menu");
-        let all = expand_selection(text, s);
+        let all = expand_selection(text, s, Flavor::Postgres);
         assert_eq!(all.range(), 0..text.len());
     }
 

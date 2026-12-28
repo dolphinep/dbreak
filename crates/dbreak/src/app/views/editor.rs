@@ -152,11 +152,7 @@ pub(super) struct RenameState {
 
 impl DBreakApp {
     pub(super) fn flavor(&self, ci: usize) -> Flavor {
-        match self.console_source(ci).map(|si| self.sources[si].ds.kind) {
-            Some(wsp::Kind::Mysql) => Flavor::Mysql,
-            Some(wsp::Kind::Sqlite) => Flavor::Sqlite,
-            _ => Flavor::Postgres,
-        }
+        self.dialect_of(ci).flavor()
     }
 
     pub(super) fn format_options(&self, ci: usize) -> fmt::Options {
@@ -288,7 +284,7 @@ impl DBreakApp {
             Cmd::DeleteLine => Some(editing::delete_lines(&text, sel)),
             Cmd::JoinLines => Some(editing::join_lines(&text, sel)),
             Cmd::ExpandSelection => {
-                let next = editing::expand_selection(&text, sel);
+                let next = editing::expand_selection(&text, sel, self.flavor(ci));
                 if next != sel {
                     self.consoles[ci].expand_stack.push(sel);
                 }
@@ -300,7 +296,7 @@ impl DBreakApp {
                 .map(|prev| editing::Edit { text, sel: prev }),
             Cmd::FormatStatement => {
                 let range = if sel.is_empty() {
-                    sql::select_to_run(&text, sel.head, None)
+                    sql::select_to_run(self.flavor(ci), &text, sel.head, None)
                         .first()
                         .map(|s| s.range.clone())
                 } else {

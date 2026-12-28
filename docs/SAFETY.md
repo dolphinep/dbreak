@@ -114,7 +114,13 @@ sources default to read-only.
 | DML (`INSERT` / `UPDATE` / `DELETE` / `MERGE`, `COPY … FROM`, `CALL`, CTE with DML, `EXPLAIN ANALYZE` of DML) | refused | confirm (always) | runs; destructive asks |
 | DDL / admin (`CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `GRANT`, `SET GLOBAL`, `PRAGMA x = …`, …) | refused | refused | runs; destructive asks |
 
-Destructive = `DROP`, `TRUNCATE`, `UPDATE` / `DELETE` without `WHERE`.
+Destructive = `DROP`, `TRUNCATE`, `UPDATE` / `DELETE` without a `WHERE` of
+their own (one inside a CTE or a subquery does not count). `COPY … PROGRAM`
+runs a command on the server and counts as DDL / admin.
+Splitting, classifying, parameters, formatting and highlighting read the text
+with one lexer (`dbreak-core/src/lex.rs`) and the source engine's own rules
+for comments, strings and quoted names. A guarded source refuses text that
+ends inside a string, a quoted name or a comment.
 A statement that switches the server's read-only guard off (`set
 default_transaction_read_only = off`, `begin read write`, MySQL `set
 session transaction read write`, `set_config(…read_only…)`) counts as

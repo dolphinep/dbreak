@@ -14,7 +14,7 @@
 
 use std::ops::Range;
 
-use sqlparser::dialect::{Dialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
+use sqlparser::dialect::{Dialect, DuckDbDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 use sqlparser::parser::Parser;
 
 use crate::format::{self, Flavor};
@@ -36,6 +36,7 @@ fn dialect(flavor: Flavor) -> Box<dyn Dialect> {
         Flavor::Postgres => Box::new(PostgreSqlDialect {}),
         Flavor::Mysql => Box::new(MySqlDialect {}),
         Flavor::Sqlite => Box::new(SQLiteDialect {}),
+        Flavor::Duckdb => Box::new(DuckDbDialect {}),
     }
 }
 
@@ -129,7 +130,7 @@ fn offset_of(s: &str, line: usize, col: usize) -> usize {
 pub fn check(text: &str, flavor: Flavor, caret: Option<usize>) -> Vec<Issue> {
     let d = dialect(flavor);
     let mut out = Vec::new();
-    for st in crate::sql::split(text) {
+    for st in crate::sql::split(flavor, text) {
         let lead = st.text.len() - st.text.trim_start().len();
         let body = st.text.trim();
         if body.is_empty() {
@@ -188,6 +189,7 @@ pub fn dialect_name(flavor: Flavor) -> &'static str {
         Flavor::Postgres => "PostgreSQL",
         Flavor::Mysql => "MySQL",
         Flavor::Sqlite => "SQLite",
+        Flavor::Duckdb => "DuckDB",
     }
 }
 

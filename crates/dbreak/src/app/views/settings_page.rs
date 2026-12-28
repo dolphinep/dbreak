@@ -981,7 +981,7 @@ fn preview(ui: &mut egui::Ui, t: &Theme) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let sql = "-- best sellers\nselect name, sum(qty) as sold\nfrom orders\nwhere price > 80 and day = :day\ngroup by name;";
-            let job = highlight(sql, egui::FontId::monospace(12.5), &pal);
+            let job = highlight(crate::format::Flavor::default(), sql, egui::FontId::monospace(12.5), &pal);
             ui.label(job);
             ui.add_space(6.0);
             Frame::new().fill(t.ui.surface).inner_margin(Margin::same(6)).show(ui, |ui| {

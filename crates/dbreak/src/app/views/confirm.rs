@@ -152,7 +152,7 @@ impl DBreakApp {
         };
         statements
             .iter()
-            .flat_map(|st| lint::check(&st.text, &estimate))
+            .flat_map(|st| lint::check(self.flavor(ci), &st.text, &estimate))
             .collect()
     }
 
