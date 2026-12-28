@@ -8,6 +8,9 @@ yanked = "deny"
 ignore = [
   # chrono is still used by tokio-postgres / mysql_async / rust_xlsxwriter
   # trees and by our own timestamps; moving to jiff is a separate task.
+  # zbus 5 comes with accesskit_unix (egui) and keyring, Linux only; the fix
+  # is in zbus 6.9 and needs both of them to move first.
+  { id = "RUSTSEC-2026-0724", reason = "zbus DoS from the user's own session bus; waiting for accesskit_unix and keyring" },
   { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; replacement tracked separately" },
 ]
 
