@@ -200,6 +200,20 @@ struct ChipLook {
     dim: bool,
 }
 
+/// Screen distance of the background dots: 24 world units, doubled while
+/// they would be closer than 20 px (a zoomed-out canvas drew tens of
+/// thousands of them per frame).
+fn dot_step(zoom: f32) -> Option<f32> {
+    let mut step = 24.0 * zoom;
+    if !step.is_finite() || step <= 0.0 {
+        return None;
+    }
+    while step < 20.0 {
+        step *= 2.0;
+    }
+    Some(step)
+}
+
 impl Canvas {
     /// World point → screen point (for popovers pinned to the diagram).
     pub fn world_to_screen(&self, p: Pos2) -> Pos2 {
@@ -276,6 +290,21 @@ impl Canvas {
         !done
     }
 
+    /// The model may have changed since the last frame (undo, a refresh, a
+    /// timeline step): drop indices it no longer has.
+    fn forget_missing(&mut self, m: &Model) {
+        let (tables, relations) = (m.tables.len(), m.relations.len());
+        self.selected.retain(|&i| i < tables);
+        self.hovered = self.hovered.filter(|&i| i < tables);
+        self.anchor = self.anchor.filter(|&i| i < tables);
+        self.link = self
+            .link
+            .filter(|&(t, c)| m.tables.get(t).is_some_and(|t| c < t.columns.len()));
+        self.edge_selected = self.edge_selected.filter(|&i| i < relations);
+        self.end_drag = self.end_drag.filter(|&(i, _)| i < relations);
+        self.path.retain(|&i| i < relations);
+    }
+
     /// The selection, or the hovered table when nothing is selected.
     fn focus(&self) -> BTreeSet<usize> {
         if self.selected.is_empty() {
@@ -298,6 +327,7 @@ impl Canvas {
     ) -> Output {
         let p = pal(ui);
         let mut out = Output::default();
+        self.forget_missing(m);
         let (rect, bg) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         if self.auto_fit && (rect.size() - self.last_rect.size()).length() > 1.0 {
             self.fit_pending = true;
@@ -829,22 +859,25 @@ impl Canvas {
     }
 
     fn dots(&self, painter: &Painter, rect: Rect, p: &Palette) {
-        let step = 24.0 * self.zoom;
-        if step < 8.0 {
+        let Some(step) = dot_step(self.zoom) else {
+            return;
+        };
+        let c = p.border;
+        // First dot at or after the left / top edge.
+        let first = |edge: f32, pan: f32| edge + pan.rem_euclid(step);
+        let (x0, y0) = (
+            first(rect.left(), self.pan.x),
+            first(rect.top(), self.pan.y),
+        );
+        if !(x0.is_finite() && y0.is_finite()) {
             return;
         }
-        let c = p.border;
-        let origin = rect.min + self.pan;
-        let x0 = origin.x + ((rect.left() - origin.x) / step).ceil() * step;
-        let y0 = origin.y + ((rect.top() - origin.y) / step).ceil() * step;
-        let mut y = y0;
-        while y < rect.bottom() {
-            let mut x = x0;
-            while x < rect.right() {
-                painter.circle_filled(pos2(x, y), 1.0, c);
-                x += step;
+        let count = |from: f32, to: f32| ((to - from) / step).ceil().max(0.0) as usize;
+        for iy in 0..count(y0, rect.bottom()) {
+            for ix in 0..count(x0, rect.right()) {
+                let at = pos2(x0 + ix as f32 * step, y0 + iy as f32 * step);
+                painter.circle_filled(at, 1.0, c);
             }
-            y += step;
         }
     }
 
@@ -1376,6 +1409,11 @@ impl Canvas {
         let visible = Rect::from_min_max(self.to_world(rect.min), self.to_world(rect.max));
         let b = world.union(visible);
         let s = ((size.x - 8.0) / b.width()).min((size.y - 8.0) / b.height());
+        // A camera or a card far outside f32's range: no map rather than a
+        // click that moves the view to NaN.
+        if !s.is_finite() || s <= 0.0 {
+            return;
+        }
         let off = mm.center() - b.center().to_vec2() * s;
         let map = |q: Pos2| off + q.to_vec2() * s;
         painter.rect(
@@ -1527,6 +1565,35 @@ mod zoom_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_dots_stay_far_enough_apart_at_any_zoom() {
+        for i in 1..=300 {
+            let step = dot_step(i as f32 * 0.01).unwrap();
+            assert!((20.0..100.0).contains(&step), "{step}");
+        }
+        assert_eq!(dot_step(0.0), None);
+        assert_eq!(dot_step(f32::NAN), None);
+    }
+
+    /// An undo or a schema refresh leaves fewer tables than the canvas has
+    /// selected: dragging the rest indexed past the end.
+    #[test]
+    fn indices_the_model_no_longer_has_are_forgotten() {
+        let mut c = Canvas {
+            selected: BTreeSet::from([0, 7]),
+            anchor: Some(7),
+            hovered: Some(7),
+            link: Some((7, 0)),
+            edge_selected: Some(3),
+            path: vec![3],
+            ..Default::default()
+        };
+        c.forget_missing(&Model::default());
+        assert!(c.selected.is_empty() && c.path.is_empty());
+        assert_eq!((c.anchor, c.hovered, c.link), (None, None, None));
+        assert_eq!(c.edge_selected, None);
+    }
 
     /// Any zoom gives whole-point text sizes: egui builds a glyph set per
     /// size, and a pinch through fractional sizes filled the font atlas.

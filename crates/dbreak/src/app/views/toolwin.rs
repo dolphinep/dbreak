@@ -2,6 +2,9 @@
 //! with its own tab strip, `Problems` (linter findings of the active
 //! console). The `Terminal` tab is `termview.rs` (W2a).
 
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
 use egui::{Margin, RichText, Sense};
 
 use super::*;
@@ -186,8 +189,30 @@ impl DBreakApp {
         }
     }
 
-    /// Linter findings of console `ci`, statement by statement.
-    pub(super) fn problems(&self, ci: usize) -> Vec<Problem> {
+    /// Linter findings of console `ci`, statement by statement. Review M26:
+    /// linted again only when the text, the engine or the tables' row
+    /// estimates changed (the tab title asks on every frame).
+    pub(super) fn problems(&self, ci: usize) -> Rc<Vec<Problem>> {
+        let c = &self.consoles[ci];
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (c.uid, &c.editor, self.flavor(ci) as u8).hash(&mut h);
+        if let Some(si) = self.console_source(ci) {
+            for t in &self.sources[si].tables {
+                (&t.schema, &t.name, t.row_estimate).hash(&mut h);
+            }
+        }
+        let key = h.finish();
+        if let Some((k, v)) = &*self.lint_cache.borrow()
+            && *k == key
+        {
+            return Rc::clone(v);
+        }
+        let v = Rc::new(self.lint_console(ci));
+        *self.lint_cache.borrow_mut() = Some((key, Rc::clone(&v)));
+        v
+    }
+
+    fn lint_console(&self, ci: usize) -> Vec<Problem> {
         let text = &self.consoles[ci].editor;
         let mut out = Vec::new();
         for st in sql::split(self.flavor(ci), text) {
@@ -198,15 +223,8 @@ impl DBreakApp {
             let lead = st.text.len() - st.text.trim_start().len();
             let at = (st.range.start + lead).min(text.len());
             let line = text[..at].matches('\n').count() + 1;
-            let head: String = st
-                .text
-                .trim_start()
-                .lines()
-                .next()
-                .unwrap_or("")
-                .chars()
-                .take(80)
-                .collect();
+            let first = st.text.trim_start().lines().next().unwrap_or("");
+            let head = dbreak_core::text::clip_chars(first, 80).to_owned();
             for finding in findings {
                 out.push(Problem {
                     line,
@@ -345,7 +363,7 @@ impl DBreakApp {
                             .color(p.text_faint),
                         );
                         ui.add_space(S1);
-                        for pr in &list {
+                        for pr in list.iter() {
                             let (glyph, col) = if pr.finding.always_ask() {
                                 (icon::WARNING_CIRCLE, p.danger)
                             } else {

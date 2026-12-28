@@ -69,6 +69,17 @@ impl CommitPreview {
             .collect()
     }
 
+    /// The same statements, committed the same way (ticks aside).
+    fn same_as(&self, other: &Self) -> bool {
+        self.commit == other.commit
+            && self.items.len() == other.items.len()
+            && self
+                .items
+                .iter()
+                .zip(&other.items)
+                .all(|(a, b)| a.origin == b.origin && a.sql == b.sql)
+    }
+
     /// Every statement, checked or not, one per line.
     pub(super) fn all_sql(&self) -> String {
         self.items
@@ -236,7 +247,25 @@ impl DBreakApp {
                 if let Some((ci, ti)) = self.find_result(cp.result) {
                     let prev = self.active;
                     self.active = ci;
-                    self.submit_checked(ti, true, Some(cp.chosen()));
+                    // Only what was shown runs: statements that came out
+                    // differently since then are reviewed again.
+                    let now = build_dml_tagged(&self.consoles[ci].tabs[ti], self.dialect())
+                        .ok()
+                        .map(|dml| {
+                            let commit = self.tx_mode == TxMode::Auto;
+                            CommitPreview::new(cp.result, cp.source_id.clone(), commit, &dml)
+                        });
+                    match now {
+                        Some(now) if !now.same_as(&cp) => {
+                            self.dialogs.commit_preview = Some(now);
+                            self.notify(
+                                ToastKind::Info,
+                                "the staged edits changed; review them again",
+                            );
+                        }
+                        // An error is said by `submit_checked`.
+                        _ => self.submit_checked(ti, true, Some(cp.chosen())),
+                    }
                     self.active = if prev < self.consoles.len() { prev } else { ci };
                 }
             }

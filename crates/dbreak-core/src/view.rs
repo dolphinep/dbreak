@@ -517,9 +517,29 @@ impl Chip {
             Op::In => in_list(&self.value).into_iter().any(eq),
             Op::IsNull => false,
             Op::NotNull => true,
-            Op::Regex => regex::Regex::new(&self.value).is_ok_and(|re| re.is_match(v)),
+            Op::Regex => regex_matches(&self.value, v),
         }
     }
+}
+
+/// `re` on one cell. The last few compiled patterns are kept: a filter pass
+/// asks for the same one on every row.
+fn regex_matches(re: &str, v: &str) -> bool {
+    const KEEP: usize = 8;
+    type Compiled = Vec<(String, Option<regex::Regex>)>;
+    thread_local! {
+        static SEEN: std::cell::RefCell<Compiled> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    SEEN.with_borrow_mut(|seen| {
+        let at = seen.iter().position(|(s, _)| s == re).unwrap_or_else(|| {
+            if seen.len() == KEEP {
+                seen.remove(0);
+            }
+            seen.push((re.to_owned(), regex::Regex::new(re).ok()));
+            seen.len() - 1
+        });
+        seen[at].1.as_ref().is_some_and(|r| r.is_match(v))
+    })
 }
 
 /// X1 filter-row mini-language: what one cell under a column header means,
@@ -811,6 +831,25 @@ fn fmt_num(x: f64, int: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_regex_chip_filters_and_a_bad_pattern_matches_nothing() {
+        for i in 0..20 {
+            let c = Chip {
+                col: "a".into(),
+                op: Op::Regex,
+                value: format!("^x{i}$"),
+            };
+            assert!(c.matches(Some(&format!("x{i}")), Kind::Text));
+            assert!(!c.matches(Some("y"), Kind::Text));
+        }
+        let bad = Chip {
+            col: "a".into(),
+            op: Op::Regex,
+            value: "(".into(),
+        };
+        assert!(!bad.matches(Some("("), Kind::Text));
+    }
 
     #[test]
     fn parse_time_rejects_a_multibyte_lead_without_panicking() {

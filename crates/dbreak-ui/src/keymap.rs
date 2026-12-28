@@ -23,7 +23,7 @@
 
 use crate::UiResult;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use egui::{Event, Key, Modifiers};
 
@@ -1088,8 +1088,13 @@ struct File {
 
 impl Keymap {
     pub fn chords(&self, cmd: Cmd) -> Vec<Chord> {
+        self.bound(cmd).to_vec()
+    }
+
+    /// The chords in effect, borrowed (asked for many commands per frame).
+    fn bound(&self, cmd: Cmd) -> &[Chord] {
         match self.overrides.get(&cmd) {
-            Some(v) => v.clone(),
+            Some(v) => v,
             None => default_chords(cmd),
         }
     }
@@ -1187,12 +1192,16 @@ impl Keymap {
     }
 }
 
-fn default_chords(cmd: Cmd) -> Vec<Chord> {
-    def(cmd)
-        .keys
-        .iter()
-        .filter_map(|s| Chord::parse(s))
-        .collect()
+fn default_chords(cmd: Cmd) -> &'static [Chord] {
+    static PARSED: LazyLock<BTreeMap<Cmd, Vec<Chord>>> = LazyLock::new(|| {
+        DEFS.iter()
+            .map(|d| {
+                let keys = d.keys.iter().filter_map(|s| Chord::parse(s));
+                (d.cmd, keys.collect())
+            })
+            .collect()
+    });
+    PARSED.get(&cmd).map_or(&[], Vec::as_slice)
 }
 
 /// Where the keymap in use lives: the egui context's temp data, so every
@@ -1207,10 +1216,9 @@ fn data_id() -> egui::Id {
 /// locks the context. Fetch it first and use [`Keymap::consume`] /
 /// [`Keymap::pressed`] inside the closure.
 pub fn of(ctx: &egui::Context) -> Arc<Keymap> {
-    ctx.data_mut(|d| {
-        d.get_temp_mut_or_insert_with(data_id(), || Arc::new(Keymap::default()))
-            .clone()
-    })
+    static DEFAULT: LazyLock<Arc<Keymap>> = LazyLock::new(Arc::default);
+    ctx.data(|d| d.get_temp(data_id()))
+        .unwrap_or_else(|| Arc::clone(&DEFAULT))
 }
 
 /// Make `k` the keymap in use for `ctx`.
@@ -1237,7 +1245,7 @@ pub fn take(ctx: &egui::Context, cmd: Cmd) -> bool {
 impl Keymap {
     /// First chord of `cmd` ("" when unbound).
     pub fn label(&self, cmd: Cmd) -> String {
-        self.chords(cmd)
+        self.bound(cmd)
             .first()
             .map(|c| c.label())
             .unwrap_or_default()
@@ -1253,7 +1261,7 @@ impl Keymap {
 
     /// Consume a key press bound to `cmd` (exact modifiers). True if found.
     pub fn consume(&self, i: &mut egui::InputState, cmd: Cmd) -> bool {
-        let chords = self.chords(cmd);
+        let chords = self.bound(cmd);
         if chords.is_empty() {
             return false;
         }
@@ -1277,7 +1285,7 @@ impl Keymap {
 
     /// Like `consume` but leaves the event for others.
     pub fn pressed(&self, i: &egui::InputState, cmd: Cmd) -> bool {
-        let chords = self.chords(cmd);
+        let chords = self.bound(cmd);
         i.events.iter().any(|e| {
             matches!(e, Event::Key { key, pressed: true, modifiers, .. }
                 if chords.iter().any(|c| c.matches(*key, *modifiers)))
@@ -1478,7 +1486,7 @@ mod tests {
             vec![Chord::parse("cmd+shift+L").unwrap()],
         );
         k.set(Cmd::Duplicate, vec![]);
-        k.set(Cmd::Run, default_chords(Cmd::Run));
+        k.set(Cmd::Run, default_chords(Cmd::Run).to_vec());
         let text = k.to_toml();
         assert!(
             text.contains("\"console.format\" = [\"cmd+shift+L\"]"),

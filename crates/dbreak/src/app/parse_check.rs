@@ -153,7 +153,7 @@ pub(super) fn paint(
         }
         said.push(ln);
         let e = rect_at(line_end);
-        let msg: String = x.message.chars().take(70).collect();
+        let msg: String = dbreak_core::text::clip_chars(&x.message, 70).to_owned();
         painter.text(
             egui::pos2(e.right() + S3, e.center().y),
             egui::Align2::LEFT_CENTER,

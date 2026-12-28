@@ -26,11 +26,18 @@ pub fn icon_button_enabled(ui: &mut Ui, enabled: bool, icon: &str, tip: &str) ->
             .frame_when_inactive(false)
             .min_size(vec2(26.0, 24.0)),
     );
+    name_icon(&r, enabled, tip);
     if enabled {
         r.on_hover_text(tip)
     } else {
         r.on_disabled_hover_text(tip)
     }
+}
+
+/// An icon-only button's name for screen readers: its tooltip, not the
+/// icon font's private-use character.
+pub fn name_icon(r: &Response, enabled: bool, name: &str) {
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
 }
 
 /// Icon button that stays highlighted (accent) while `on` is true.
@@ -56,6 +63,8 @@ pub fn icon_toggle(ui: &mut Ui, on: &mut bool, icon: &str, tip: &str) -> Respons
         *on = !*on;
         r.mark_changed();
     }
+    let on = *on;
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tip));
     r
 }
 
@@ -110,6 +119,7 @@ pub fn primary_button(ui: &mut Ui, enabled: bool, icon: &str, label: &str) -> Re
     if enabled {
         r.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
+        name_icon(&r, false, label);
         r
     }
 }

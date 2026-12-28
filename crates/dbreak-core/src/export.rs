@@ -379,11 +379,7 @@ pub fn update_statements<'a>(
 /// GitHub-flavoured Markdown table; numbers right-aligned, `|` escaped,
 /// newlines as `<br>`, NULL as `NULL`.
 pub fn markdown<'a>(columns: &[Column], rows: impl Iterator<Item = &'a Row>) -> String {
-    let esc = |v: &str| {
-        v.replace('|', "\\|")
-            .replace("\r\n", "<br>")
-            .replace('\n', "<br>")
-    };
+    let esc = markdown_cell;
     let mut out = String::from("|");
     for c in columns {
         out.push_str(&format!(" {} |", esc(&c.name)));
@@ -394,12 +390,24 @@ pub fn markdown<'a>(columns: &[Column], rows: impl Iterator<Item = &'a Row>) -> 
         out.push_str(if right { " ---: |" } else { " --- |" });
     }
     out.push('\n');
+    out + &markdown_rows(rows, "NULL")
+}
+
+fn markdown_cell(v: &str) -> String {
+    v.replace('|', "\\|")
+        .replace("\r\n", "<br>")
+        .replace('\n', "<br>")
+}
+
+/// The body lines of [`markdown`], NULL written as `null`.
+fn markdown_rows<'a>(rows: impl Iterator<Item = &'a Row>, null: &str) -> String {
+    let mut out = String::new();
     for row in rows {
         out.push('|');
         for v in row {
             match v {
-                Some(v) => out.push_str(&format!(" {} |", esc(v))),
-                None => out.push_str(" NULL |"),
+                Some(v) => out.push_str(&format!(" {} |", markdown_cell(v))),
+                None => out.push_str(&format!(" {null} |")),
             }
         }
         out.push('\n');
@@ -635,15 +643,7 @@ impl Writer {
                 } else {
                     self.opts.null_as.as_str()
                 };
-                let body = markdown(&self.columns, it);
-                // Drop the header lines `markdown` repeats; swap its NULL text.
-                let lines: Vec<&str> = body.lines().skip(2).collect();
-                let mut s = String::new();
-                for l in lines {
-                    s.push_str(&l.replace(" NULL |", &format!(" {null} |")));
-                    s.push('\n');
-                }
-                s
+                markdown_rows(it, &markdown_cell(null))
             }
             Format::Xlsx => String::new(),
         };
@@ -816,6 +816,15 @@ pub fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_null_text_never_touches_a_value() {
+        let row = [Some("a NULL |".to_owned()), None];
+        assert_eq!(
+            markdown_rows(std::iter::once(row.as_slice()), "-"),
+            "| a NULL \\| | - |\n"
+        );
+    }
     use crate::model::Column;
 
     fn page() -> Page {

@@ -113,6 +113,13 @@ pub fn highlight(f: Flavor, text: &str, font: egui::FontId, p: &Palette) -> egui
     let mut job = LayoutJob::default();
     let mut toks = Lexer::new(text, f).peekable();
     let mut last = 0;
+    // Plain text (spaces, commas, brackets) is one run up to the next
+    // coloured token, not one section per character.
+    let plain = |job: &mut LayoutJob, from: usize, to: usize| {
+        if to > from {
+            job.append(&text[from..to], 0.0, fmt(p.text));
+        }
+    };
     while let Some(t) = toks.next() {
         let raw = &text[t.range.clone()];
         let format = match t.kind {
@@ -136,16 +143,12 @@ pub fn highlight(f: Flavor, text: &str, font: egui::FontId, p: &Palette) -> egui
                     syn.identifier
                 })
             }
-            _ => fmt(p.text),
+            _ => continue,
         };
-        if t.range.start > last {
-            job.append(&text[last..t.range.start], 0.0, fmt(p.text));
-        }
+        plain(&mut job, last, t.range.start);
         last = t.range.end;
         job.append(raw, 0.0, format);
     }
-    if last < text.len() {
-        job.append(&text[last..], 0.0, fmt(p.text));
-    }
+    plain(&mut job, last, text.len());
     job
 }

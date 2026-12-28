@@ -440,7 +440,7 @@ impl DBreakApp {
                         offset: [0, 4],
                         blur: 16,
                         spread: 0,
-                        color: Color32::from_black_alpha(60),
+                        color: ui.visuals().popup_shadow.color,
                     })
                     .show(ui, |ui| {
                         ui.set_width(420.0);

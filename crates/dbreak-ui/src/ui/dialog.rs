@@ -100,19 +100,17 @@ pub fn modal(
                                 .color(p.text),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new(icon::X).size(14.0))
-                                        .frame_when_inactive(false)
-                                        .min_size(egui::vec2(26.0, 24.0))
-                                        // Not in the Tab order: Esc cancels, and
-                                        // Tab from the opening focus lands on
-                                        // the first field, not on ×.
-                                        .sense(egui::Sense::CLICK),
-                                )
-                                .on_hover_text("Cancel (Esc)")
-                                .clicked()
-                            {
+                            let x = ui.add(
+                                egui::Button::new(RichText::new(icon::X).size(14.0))
+                                    .frame_when_inactive(false)
+                                    .min_size(egui::vec2(26.0, 24.0))
+                                    // Not in the Tab order: Esc cancels, and
+                                    // Tab from the opening focus lands on
+                                    // the first field, not on ×.
+                                    .sense(egui::Sense::CLICK),
+                            );
+                            super::widgets::name_icon(&x, true, "Close");
+                            if x.on_hover_text("Cancel (Esc)").clicked() {
                                 close_x = true;
                             }
                         });

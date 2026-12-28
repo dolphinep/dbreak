@@ -18,6 +18,9 @@ use super::*;
 pub(super) struct UpdateUi {
     pub(super) open: bool,
     state: State,
+    /// Why this copy cannot replace itself, looked up once per opening (the
+    /// check writes a test folder next to the app).
+    blocker: Option<Option<String>>,
 }
 
 #[derive(Default)]
@@ -43,6 +46,7 @@ impl DBreakApp {
     /// Open the window and check (unless a check or install is under way).
     pub(super) fn open_updates(&mut self) {
         self.dialogs.update.open = true;
+        self.dialogs.update.blocker = None;
         if matches!(
             self.dialogs.update.state,
             State::Idle | State::UpToDate | State::Failed(_)
@@ -142,7 +146,11 @@ impl DBreakApp {
         let blocker = if self.demo.is_some() {
             None
         } else {
-            upd::install_blocker()
+            self.dialogs
+                .update
+                .blocker
+                .get_or_insert_with(upd::install_blocker)
+                .clone()
         };
         #[derive(PartialEq)]
         enum Do {

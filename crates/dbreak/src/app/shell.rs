@@ -758,6 +758,18 @@ impl DBreakApp {
         let Some(dir) = self.ws_dir.clone() else {
             return;
         };
+        // Review M25: the throttle comes first. What follows builds the
+        // layout, the settings and workspace.toml to compare them with the
+        // saved ones, too much for every frame.
+        let now = ctx.input(|i| i.time);
+        let wait = 1.0 - (now - self.layout_checked_at);
+        if wait > 0.0 && !self.layout_saved.is_empty() {
+            // egui sleeps when idle: ask for one more frame after the
+            // throttle so the last change still reaches the disk.
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            return;
+        }
+        self.layout_checked_at = now;
         // X13: the explorer's nodes of sources that still exist.
         // X18: a source folder's open state is kept under its name.
         let tree = self
@@ -794,19 +806,6 @@ impl DBreakApp {
             ai: self.ai.clone(),
             mcp: self.mcp.settings.clone(),
         };
-        let ws_changed = self.workspace_file().to_toml() != self.ws_saved;
-        if json == self.layout_saved && settings == self.settings_saved && !ws_changed {
-            return;
-        }
-        let now = ctx.input(|i| i.time);
-        let wait = 1.0 - (now - self.layout_checked_at);
-        if wait > 0.0 && !self.layout_saved.is_empty() {
-            // egui sleeps when idle: ask for one more frame after the
-            // throttle so the change still reaches the disk.
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
-            return;
-        }
-        self.layout_checked_at = now;
         if json != self.layout_saved {
             write_config(&dir, "layout.json", &json);
             self.layout_saved = json;
@@ -815,9 +814,7 @@ impl DBreakApp {
             dbreak_config::settings::save(&dir, &settings);
             self.settings_saved = settings;
         }
-        if ws_changed {
-            self.save_workspace_if_changed();
-        }
+        self.save_workspace_if_changed();
     }
 
     /// Close result tab `ti` of console `ci`, fixing the request → tab map.

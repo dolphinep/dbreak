@@ -127,9 +127,6 @@ pub(super) struct NameDlg {
     pub buf: String,
     /// Save as: write the text to a new file (the old one stays).
     pub save_as: bool,
-    /// Under this point (the tab), else centred.
-    pub at: Option<egui::Pos2>,
-    pub focus: bool,
     /// Why the last Rename / Save was refused (a taken name …): shown
     /// under the field; the popup stays open with what was typed.
     pub error: Option<String>,
@@ -296,7 +293,8 @@ impl DBreakApp {
     pub(super) fn tab_closeable(&self, tab: &Tab) -> bool {
         match tab {
             Tab::Results | Tab::Problems | Tab::Terminal => false,
-            Tab::Console(_) => self.consoles.len() > 1,
+            // A hidden table host is not a console the user sees.
+            Tab::Console(_) => self.consoles.iter().filter(|c| !c.table_host).count() > 1,
             _ => true,
         }
     }
@@ -715,17 +713,10 @@ impl DBreakApp {
         let Some(ci) = self.find_console(uid) else {
             return;
         };
-        let at = self
-            .tabs
-            .rects
-            .get(&Tab::Console(uid))
-            .map(|r| r.left_bottom() + egui::vec2(0.0, 4.0));
         self.tabs.name_dlg = Some(NameDlg {
             uid,
             buf: self.consoles[ci].name.clone(),
             save_as,
-            at,
-            focus: true,
             error: None,
         });
     }
@@ -804,67 +795,58 @@ impl DBreakApp {
             return;
         };
         let mut go: Option<bool> = None;
-        let title = if dlg.save_as {
-            format!("{}  Save console as", icon::FLOPPY_DISK)
-        } else {
-            format!("{}  Rename console", icon::PENCIL_SIMPLE)
-        };
-        let mut win = egui::Window::new(title)
-            .id(egui::Id::unique("tab_name_dlg"))
-            .fade_in(false)
-            .collapsible(false)
-            .resizable(false);
-        win = match dlg.at {
-            Some(at) => win.fixed_pos(at),
-            None => win.anchor(egui::Align2::CENTER_TOP, [0.0, 120.0]),
-        };
         let save_as = dlg.save_as;
-        win.show(ctx, |ui| {
-            let p = pal(ui);
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut dlg.buf)
-                    .hint_text(w::hint("console name"))
-                    .desired_width(260.0),
-            );
-            if r.changed() {
-                dlg.error = None;
-            }
-            if let Some(e) = &dlg.error {
-                ui.label(RichText::new(e).size(FS_SMALL).color(p.danger));
-            }
-            if dlg.focus {
-                r.request_focus();
-                dlg.focus = false;
-            }
-            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                go = Some(true);
-            }
-            ui.label(
-                RichText::new(if save_as {
-                    "saved as queries/<name>.sql; the old file stays"
-                } else {
-                    "renames its queries/<name>.sql file too"
-                })
-                .size(FS_SMALL)
-                .color(p.text_faint),
-            );
-            ui.add_space(S2);
-            ui.horizontal(|ui| {
+        let (glyph, title, text) = if save_as {
+            (icon::FLOPPY_DISK, "Save console as", "Save")
+        } else {
+            (icon::PENCIL_SIMPLE, "Rename console", "Rename")
+        };
+        let shown = crate::ui::dialog::modal(
+            ctx,
+            "tab_name_dlg",
+            glyph,
+            title,
+            crate::ui::dialog::W_S,
+            false,
+            |ui| {
+                let p = pal(ui);
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut dlg.buf)
+                        .hint_text(w::hint("console name"))
+                        .desired_width(f32::INFINITY),
+                );
+                if r.changed() {
+                    dlg.error = None;
+                }
+                crate::ui::dialog::autofocus(ui, &r);
+                // Enter gave the focus up; a refused name is corrected here.
+                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    r.request_focus();
+                }
+                if let Some(e) = &dlg.error {
+                    ui.label(RichText::new(e).size(FS_SMALL).color(p.danger));
+                }
+                ui.label(
+                    RichText::new(if save_as {
+                        "saved as queries/<name>.sql; the old file stays"
+                    } else {
+                        "renames its queries/<name>.sql file too"
+                    })
+                    .size(FS_SMALL)
+                    .color(p.text_faint),
+                );
                 let ok = !dlg.buf.trim().is_empty();
-                let (glyph, text) = if save_as {
-                    (icon::FLOPPY_DISK, "Save")
-                } else {
-                    (icon::CHECK, "Rename")
-                };
-                if w::primary_button(ui, ok, glyph, text).clicked() {
-                    go = Some(true);
-                }
-                if ui.button("Cancel").clicked() {
-                    go = Some(false);
-                }
-            });
-        });
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                crate::ui::dialog::footer(ui, |ui| {
+                    if crate::ui::dialog::primary_keyed(ui, text, ok, false) {
+                        go = Some(true);
+                    }
+                    if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
+                        go = Some(false);
+                    }
+                });
+            },
+        );
+        if shown.cancel {
             go = Some(false);
         }
         match go {
@@ -896,7 +878,6 @@ impl DBreakApp {
             Err(e) => {
                 self.tabs.name_dlg = Some(NameDlg {
                     error: Some(e),
-                    focus: true,
                     ..dlg
                 });
             }
@@ -1600,6 +1581,12 @@ mod tests {
                 tree.find_tab(&Tab::Console(host)).is_none(),
                 "no console tab"
             );
+            // The hidden host does not make the one visible console closeable.
+            let visible = a.consoles.iter().find(|c| !c.table_host).unwrap().uid;
+            assert_eq!(a.consoles.len(), 2);
+            assert!(!a.tab_closeable(&Tab::Console(visible)));
+            // Review M26: the same text is not linted again.
+            assert!(std::rc::Rc::ptr_eq(&a.problems(0), &a.problems(0)));
         }
         // Closing the table closes its host.
         let a = h.state_mut().as_mut().unwrap();

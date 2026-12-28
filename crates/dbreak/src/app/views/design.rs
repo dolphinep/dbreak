@@ -1327,6 +1327,16 @@ impl DBreakApp {
                     if notes == 1 { "is" } else { "are" }
                 ));
             }
+            // A dropped table or column says so, and asks for ⌘↵, as it does
+            // from a console.
+            let texts: Vec<sql::Statement> = statements
+                .iter()
+                .map(|s| sql::Statement {
+                    range: 0..s.len(),
+                    text: s.clone(),
+                })
+                .collect();
+            let findings = self.lint_for(Some(si), d.flavor(), &texts);
             self.dialogs.confirm = Some(Confirm {
                 what: confirm::ConfirmWhat::ApplyDesign {
                     erd: self.erd.views[vi].uid,
@@ -1341,7 +1351,7 @@ impl DBreakApp {
                     .join("\n"),
                 rows: None,
                 source_id: src.ds.id.clone(),
-                findings: Vec::new(),
+                findings,
                 offer_skip: false,
                 skip: false,
             });

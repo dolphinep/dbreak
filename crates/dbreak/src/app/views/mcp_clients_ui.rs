@@ -61,7 +61,7 @@ impl DBreakApp {
             .and_then(|m| m.modified())
             .ok();
         let mut clients = match &self.mcp.clients.loaded {
-            Some((t, c)) if *t == mtime && mtime.is_some() => c.clone(),
+            Some((t, c)) if *t == mtime => c.clone(),
             _ => {
                 let c = McpClients::load(&dir);
                 self.mcp.clients.loaded = Some((mtime, c.clone()));

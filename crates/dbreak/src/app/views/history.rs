@@ -53,7 +53,7 @@ pub(super) fn favorite_name(sql: &str) -> String {
         .map(str::trim)
         .find(|l| !l.is_empty() && !l.starts_with("--"))
         .unwrap_or("query");
-    let mut s: String = line.chars().take(40).collect();
+    let mut s: String = dbreak_core::text::clip_chars(line, 40).to_owned();
     if line.chars().count() > 40 {
         s.push('…');
     }

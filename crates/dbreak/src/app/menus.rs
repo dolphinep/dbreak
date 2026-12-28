@@ -20,7 +20,6 @@ pub(super) struct RenameDlg {
     pub schema: String,
     pub name: String,
     pub new_name: String,
-    pub focus: bool,
 }
 
 /// Which menu a `menus` demo holds open.
@@ -560,7 +559,6 @@ impl DBreakApp {
             schema: schema.to_owned(),
             name: name.to_owned(),
             new_name: name.to_owned(),
-            focus: true,
         });
     }
 
@@ -570,13 +568,14 @@ impl DBreakApp {
         };
         let p = crate::ui::tokens::pal_ctx(ctx);
         let mut go: Option<bool> = None;
-        egui::Window::new(format!("{}  Rename table", icon::PENCIL_SIMPLE))
-            .id(egui::Id::unique("rename_table"))
-            .fade_in(false)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, -80.0])
-            .show(ctx, |ui| {
+        let shown = crate::ui::dialog::modal(
+            ctx,
+            "rename_table",
+            icon::PENCIL_SIMPLE,
+            "Rename table",
+            crate::ui::dialog::W_S,
+            false,
+            |ui| {
                 ui.label(
                     RichText::new(format!("{}.{}", dlg.schema, dlg.name))
                         .monospace()
@@ -586,28 +585,22 @@ impl DBreakApp {
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut dlg.new_name)
                         .hint_text(w::hint("new name"))
-                        .desired_width(300.0)
+                        .desired_width(f32::INFINITY)
                         .font(TextStyle::Monospace),
                 );
-                if dlg.focus {
-                    r.request_focus();
-                    dlg.focus = false;
-                }
-                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    go = Some(true);
-                }
-                ui.add_space(S2);
-                ui.horizontal(|ui| {
-                    let ok = !dlg.new_name.trim().is_empty() && dlg.new_name.trim() != dlg.name;
-                    if w::primary_button(ui, ok, icon::CHECK, "Rename…").clicked() {
+                crate::ui::dialog::autofocus(ui, &r);
+                let ok = !dlg.new_name.trim().is_empty() && dlg.new_name.trim() != dlg.name;
+                crate::ui::dialog::footer(ui, |ui| {
+                    if crate::ui::dialog::primary_keyed(ui, "Rename…", ok, false) {
                         go = Some(true);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
                         go = Some(false);
                     }
                 });
-            });
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            },
+        );
+        if shown.cancel {
             go = Some(false);
         }
         let Some(yes) = go else {

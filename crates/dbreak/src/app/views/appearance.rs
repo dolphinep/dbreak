@@ -291,7 +291,17 @@ impl DBreakApp {
                 Err("no file chosen".to_owned())
             } else {
                 let full = crate::env::expand_home(path.trim());
-                fonts::read_font_file(&full.to_string_lossy())
+                fonts::read_font_file(&full.to_string_lossy()).and_then(|f| {
+                    if i == 0 && fonts::replaces_icons(&f) {
+                        Err(
+                            "it has glyphs of its own where the app's icons are (a Nerd \
+                             Font?); it works as the editor font"
+                                .to_owned(),
+                        )
+                    } else {
+                        Ok(f)
+                    }
+                })
             };
             match res {
                 Ok(f) => loaded[i] = Some(f),

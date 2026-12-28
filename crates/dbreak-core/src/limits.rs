@@ -60,6 +60,8 @@ pub const MAX_AI_STREAM_BYTES: u64 = 32 * MIB;
 /// Bytes of an AI provider's error body that are read (only the start is
 /// shown anyway).
 pub const MAX_AI_ERROR_BODY_BYTES: u64 = 64 * 1024;
+/// A font file of the user's own (the largest CJK faces are ~30 MB).
+pub const MAX_FONT_FILE_BYTES: u64 = 64 * MIB;
 /// Seconds an AI provider's stream may send nothing before the reply stops
 /// with an error (security audit #17; models that think long still send
 /// pings or partial text well within it).

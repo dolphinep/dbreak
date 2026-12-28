@@ -1228,7 +1228,7 @@ fn special_editor(
                     i.key_pressed(Key::Enter),
                 )
             });
-            if up || down {
+            if (up || down) && !labels.is_empty() {
                 let at = labels.iter().position(|l| l == &e.buf);
                 let n = labels.len();
                 let next = match (at, down) {
@@ -2245,9 +2245,18 @@ pub(super) fn grid(
         }
         v
     };
-    let errs = t.row_errs.clone();
+    // Only the open filter row needs copies of its texts.
+    let errs = if opts.filter_row {
+        t.row_errs.clone()
+    } else {
+        Default::default()
+    };
     let fctx = FilterCtx {
-        text: RefCell::new(t.row_text.clone()),
+        text: RefCell::new(if opts.filter_row {
+            t.row_text.clone()
+        } else {
+            Default::default()
+        }),
         errs: &errs,
         sug: RefCell::new(t.row_suggest.take()),
         uid: t.uid,

@@ -224,10 +224,13 @@ pub struct FontFile {
 pub fn read_font_file(path: &str) -> Result<FontFile, String> {
     use skrifa::MetadataProvider as _;
 
-    let bytes = std::fs::read(path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "file not found".to_owned(),
-        _ => e.to_string(),
-    })?;
+    use dbreak_core::limits;
+
+    let file = std::path::Path::new(path);
+    if !file.exists() {
+        return Err("file not found".into());
+    }
+    let bytes = limits::read_capped(file, "The font file", limits::MAX_FONT_FILE_BYTES)?;
     let font = skrifa::FontRef::from_index(&bytes, 0)
         .map_err(|e| format!("not a font file this app can read ({e})"))?;
     let cmap = font.charmap();
@@ -238,6 +241,21 @@ pub fn read_font_file(path: &str) -> Result<FontFile, String> {
         path: path.to_owned(),
         bytes: Arc::new(bytes),
     })
+}
+
+/// Whether `f` draws code points of the app's icons (a Nerd Font does): as
+/// the UI face it would replace them, since a UI face comes first.
+pub fn replaces_icons(f: &FontFile) -> bool {
+    use skrifa::MetadataProvider as _;
+
+    let Ok(font) = skrifa::FontRef::from_index(&f.bytes, 0) else {
+        return false;
+    };
+    let cmap = font.charmap();
+    egui_phosphor::regular::ICONS
+        .iter()
+        .flat_map(|(_, glyph)| glyph.chars())
+        .any(|c| cmap.map(c).is_some())
 }
 
 /// The custom files in effect, per egui context (set with [`set_files`]).
@@ -267,8 +285,8 @@ pub fn set_files(ctx: &egui::Context, ui: Option<FontFile>, mono: Option<FontFil
 struct Installed {
     ui: UiFace,
     mono: MonoFace,
-    ui_file: Option<String>,
-    mono_file: Option<String>,
+    ui_file: Option<FontFile>,
+    mono_file: Option<FontFile>,
 }
 
 /// Install the fonts with `ui` / `mono` when they are not the ones in
@@ -278,16 +296,12 @@ pub fn ensure(ctx: &egui::Context, ui: UiFace, mono: MonoFace) {
     let want = Installed {
         ui,
         mono,
-        ui_file: files
-            .ui
-            .as_ref()
-            .filter(|_| ui == UiFace::Custom)
-            .map(|f| f.path.clone()),
+        ui_file: files.ui.as_ref().filter(|_| ui == UiFace::Custom).cloned(),
         mono_file: files
             .mono
             .as_ref()
             .filter(|_| mono == MonoFace::Custom)
-            .map(|f| f.path.clone()),
+            .cloned(),
     };
     let have: Option<Installed> = ctx.data(|d| d.get_temp(installed_id()));
     if have.as_ref() != Some(&want) {
@@ -299,7 +313,7 @@ pub fn ensure(ctx: &egui::Context, ui: UiFace, mono: MonoFace) {
 /// for a slot on a bundled face).
 pub fn installed_files(ctx: &egui::Context) -> (Option<String>, Option<String>) {
     ctx.data(|d| d.get_temp::<Installed>(installed_id()))
-        .map(|i| (i.ui_file, i.mono_file))
+        .map(|i| (i.ui_file.map(|f| f.path), i.mono_file.map(|f| f.path)))
         .unwrap_or_default()
 }
 
@@ -325,8 +339,8 @@ pub fn install_with(
             Installed {
                 ui,
                 mono,
-                ui_file: ui_file.map(|f| f.path.clone()),
-                mono_file: mono_file.map(|f| f.path.clone()),
+                ui_file: ui_file.cloned(),
+                mono_file: mono_file.cloned(),
             },
         );
     });
@@ -484,7 +498,7 @@ mod tests {
         let custom = width(&ctx, "select 1", FontFamily::Monospace);
         assert!((custom - plex).abs() > 1.0, "{custom} vs {plex}");
         let have: Option<Installed> = ctx.data(|d| d.get_temp(installed_id()));
-        assert_eq!(have.and_then(|i| i.mono_file), Some(geist.path.clone()));
+        assert_eq!(have.and_then(|i| i.mono_file), Some(geist.clone()));
         // No file any more: Custom draws IBM Plex Mono again.
         set_files(&ctx, None, None);
         ensure(&ctx, UiFace::default(), MonoFace::Custom);

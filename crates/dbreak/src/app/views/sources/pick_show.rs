@@ -126,6 +126,9 @@ pub(in crate::app) struct ShowPicker {
     pub search: String,
     pub anchor: egui::Pos2,
     pub opened_at: f64,
+    /// The databases were listed when `dbs` was filled (an empty `dbs` is
+    /// the user's None from then on, not "not listed yet").
+    dbs_listed: bool,
 }
 
 /// One scope as the popup lists it: its key, its (schema, table) pairs.
@@ -148,6 +151,7 @@ impl ShowPicker {
             search: String::new(),
             anchor,
             opened_at: now,
+            dbs_listed: dbs.is_some_and(|l| !l.is_empty()),
         };
         p.merge(ds, scopes);
         p
@@ -160,6 +164,19 @@ impl ShowPicker {
                 let t = Ticks::of(&ds.shown(db.as_deref()), listed);
                 self.ticks.insert(db.clone(), t);
             }
+        }
+    }
+
+    /// The databases, when they were listed only after the popup opened:
+    /// the shown ones get their ticks, once (an empty list of ticks is the
+    /// user's None after that).
+    fn list_dbs(&mut self, ds: &DataSource, listed: &[String]) {
+        if let Some(set) = &mut self.dbs
+            && !self.dbs_listed
+            && !listed.is_empty()
+        {
+            self.dbs_listed = true;
+            set.extend(listed.iter().filter(|d| ds.shows_database(d)).cloned());
         }
     }
 
@@ -350,13 +367,8 @@ impl DBreakApp {
         let scopes = self.show_scopes(si);
         let dbs = self.show_dbs(si);
         pick.merge(&self.sources[si].ds.clone(), &scopes);
-        if let (Some(set), Some(l)) = (&mut pick.dbs, &dbs)
-            && set.is_empty()
-            && !l.is_empty()
-            && self.sources[si].ds.databases.is_none()
-        {
-            // Listed after the popup opened: no filter = every one ticked.
-            set.extend(l.iter().cloned());
+        if let Some(l) = &dbs {
+            pick.list_dbs(&self.sources[si].ds, l);
         }
         let now = ctx.input(|i| i.time);
         let p = crate::ui::tokens::active();
@@ -722,6 +734,16 @@ mod tests {
         let mut p = ShowPicker::new(&srv, Some(&dbs), &[], egui::Pos2::ZERO, 0.0);
         assert_eq!(p.dbs, Some(BTreeSet::from(["shop".to_owned()])));
         p.set_level(Level::Databases, true, &dbs, &[]);
+        assert_eq!(p.dbs.as_ref().map(BTreeSet::len), Some(2));
+        // None stays None, though the source has no filter yet; databases
+        // listed late get their ticks once.
+        let all = DataSource::default();
+        let mut p = ShowPicker::new(&all, Some(&dbs), &[], egui::Pos2::ZERO, 0.0);
+        p.set_level(Level::Databases, false, &dbs, &[]);
+        p.list_dbs(&all, &dbs);
+        assert_eq!(p.dbs.as_ref().map(BTreeSet::len), Some(0));
+        let mut p = ShowPicker::new(&all, Some(&[]), &[], egui::Pos2::ZERO, 0.0);
+        p.list_dbs(&all, &dbs);
         assert_eq!(p.dbs.as_ref().map(BTreeSet::len), Some(2));
     }
 

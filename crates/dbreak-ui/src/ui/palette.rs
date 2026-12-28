@@ -48,10 +48,11 @@ impl CommandPalette {
             return None;
         }
         let p = pal_ctx(ctx);
+        let query = folded(&self.query);
         let mut ranked: Vec<(i32, usize)> = items
             .iter()
             .enumerate()
-            .filter_map(|(i, it)| fuzzy_score(&self.query, &it.label).map(|s| (s, i)))
+            .filter_map(|(i, it)| fuzzy_match(&query, &it.label).map(|s| (s, i)))
             .collect();
         // Best score first; ties keep the caller's order (commands before tables).
         ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -190,34 +191,42 @@ impl CommandPalette {
 /// missing; otherwise a score that favours contiguous runs, word starts and
 /// an early first match. An empty query matches everything with score 0.
 pub fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
-    let q: Vec<char> = query
-        .trim()
+    fuzzy_match(&folded(query), text)
+}
+
+/// A query as [`fuzzy_match`] takes it: lower case, no spaces.
+fn folded(query: &str) -> Vec<char> {
+    query
         .chars()
         .filter(|c| !c.is_whitespace())
         .flat_map(char::to_lowercase)
-        .collect();
+        .collect()
+}
+
+/// [`fuzzy_score`] with the query prepared once for many texts.
+fn fuzzy_match(q: &[char], text: &str) -> Option<i32> {
     if q.is_empty() {
         return Some(0);
     }
-    let t: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
     let mut score = 0i32;
     let mut qi = 0;
     let mut prev: Option<usize> = None;
     let mut first: Option<usize> = None;
-    for (ti, &c) in t.iter().enumerate() {
+    let mut before: Option<char> = None;
+    for (ti, c) in text.chars().flat_map(char::to_lowercase).enumerate() {
         if qi < q.len() && c == q[qi] {
             score += 1;
             if prev.is_some_and(|p| p + 1 == ti) {
                 score += 10;
             }
-            let word_start = ti == 0 || !t[ti - 1].is_alphanumeric();
-            if word_start {
+            if before.is_none_or(|b| !b.is_alphanumeric()) {
                 score += 8;
             }
             first.get_or_insert(ti);
             prev = Some(ti);
             qi += 1;
         }
+        before = Some(c);
     }
     if qi < q.len() {
         return None;

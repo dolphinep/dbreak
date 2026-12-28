@@ -1047,7 +1047,8 @@ fn preview_grid(ui: &mut egui::Ui, dlg: &ImportDialog, p: &Palette) {
                                                 .color(p.text_faint),
                                         );
                                     } else {
-                                        let short: String = v.chars().take(40).collect();
+                                        let short: String =
+                                            dbreak_core::text::clip_chars(v, 40).to_owned();
                                         ui.label(RichText::new(short).monospace().size(11.5));
                                     }
                                 }

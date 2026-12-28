@@ -139,10 +139,17 @@ impl DBreakApp {
     /// Linter findings for statements about to run in console `ci`, with row
     /// estimates from that console's source.
     pub(super) fn lint_statements(&self, ci: usize, statements: &[sql::Statement]) -> Vec<Finding> {
-        let tables: &[TableInfo] = self
-            .console_source(ci)
-            .map(|i| self.sources[i].tables.as_slice())
-            .unwrap_or(&[]);
+        self.lint_for(self.console_source(ci), self.flavor(ci), statements)
+    }
+
+    /// [`Self::lint_statements`] for a source without a console.
+    pub(super) fn lint_for(
+        &self,
+        si: Option<usize>,
+        flavor: crate::format::Flavor,
+        statements: &[sql::Statement],
+    ) -> Vec<Finding> {
+        let tables: &[TableInfo] = si.map(|i| self.sources[i].tables.as_slice()).unwrap_or(&[]);
         let estimate = |schema: Option<&str>, name: &str| {
             tables
                 .iter()
@@ -152,7 +159,7 @@ impl DBreakApp {
         };
         statements
             .iter()
-            .flat_map(|st| lint::check(self.flavor(ci), &st.text, &estimate))
+            .flat_map(|st| lint::check(flavor, &st.text, &estimate))
             .collect()
     }
 

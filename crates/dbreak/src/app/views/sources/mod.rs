@@ -191,7 +191,7 @@ pub(super) fn access_refusal(
         .collect();
     let (first, class) = refused.first()?;
     let head: String = first.split_whitespace().collect::<Vec<_>>().join(" ");
-    let head: String = head.chars().take(60).collect();
+    let head: String = dbreak_core::text::clip_chars(&head, 60).to_owned();
     let why = match mode {
         wsp::AccessMode::ReadOnly if group == Group::Prod => {
             "is a prod data source (read-only)".to_owned()
@@ -4147,17 +4147,17 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut h = rail_harness();
         h.run_steps(3);
-        h.get_by_label(icon::CARET_DOUBLE_LEFT).click();
+        h.get_by_label_contains("Collapse the explorer").click();
         h.run_steps(3);
         assert!(rail(&h));
         assert!(h.query_by_label("Filter tables…").is_none(), "tree hidden");
-        h.get_by_label(icon::CARET_DOUBLE_RIGHT).click();
+        h.get_by_label_contains("Expand the explorer").click();
         h.run_steps(3);
         assert!(!rail(&h));
         h.key_press_modifiers(Modifiers::COMMAND, Key::Num1);
         h.run_steps(3);
         assert!(rail(&h));
-        assert!(h.query_by_label(icon::CARET_DOUBLE_RIGHT).is_some());
+        assert!(h.query_by_label_contains("Expand the explorer").is_some());
         h.key_press_modifiers(Modifiers::COMMAND, Key::Num1);
         h.run_steps(3);
         assert!(!rail(&h));
@@ -4352,7 +4352,7 @@ mod tests {
             .fold(f32::INFINITY, f32::min);
         assert!(title.right() <= leftmost + 1.0, "{title:?} vs {leftmost}");
         // The ⋯ menu holds what the row gave up.
-        h.get_by_label(icon::DOTS_THREE).click();
+        h.get_by_label("more explorer actions").click();
         h.run_steps(2);
         h.get_by_label_contains("Follow the active tab");
         // A longer row (the column with the long type) widens the panel.

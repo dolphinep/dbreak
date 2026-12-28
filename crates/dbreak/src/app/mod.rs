@@ -271,6 +271,9 @@ pub struct DBreakApp {
     demo_force_complete: bool,
     /// X6: parse-check results from the background passes.
     parse_chan: parse_check::ParseChan,
+    /// Review M26: the last console linted for the Problems tab (key,
+    /// findings).
+    lint_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<Vec<toolwin::Problem>>)>>,
     /// W2b: when the current demo step started (seconds, egui time).
     #[cfg_attr(
         not(feature = "demo"),
@@ -785,6 +788,7 @@ impl DBreakApp {
             demo_input: Vec::new(),
             demo_force_complete: false,
             parse_chan: parse_check::ParseChan::default(),
+            lint_cache: Default::default(),
             themes,
             dock: Some(dock),
             // X2: Settings left the side panel for a tab.
@@ -1504,7 +1508,7 @@ fn tab_title(sql_text: &str) -> String {
         .map(str::trim)
         .find(|l| !l.is_empty() && !l.starts_with("--"))
         .unwrap_or("");
-    let mut t: String = first.chars().take(28).collect();
+    let mut t: String = dbreak_core::text::clip_chars(first, 28).to_owned();
     if first.chars().count() > 28 {
         t.push('…');
     }

@@ -14,7 +14,6 @@ pub(in crate::app) struct FolderDlg {
     pub rename: Option<String>,
     pub buf: String,
     pub error: Option<&'static str>,
-    pub focus: bool,
     /// A new folder from a source's "Move to folder ▸ New folder…": the
     /// source moves into it.
     pub then_move: Option<String>,
@@ -26,7 +25,6 @@ impl FolderDlg {
             rename: None,
             buf: String::new(),
             error: None,
-            focus: true,
             then_move,
         }
     }
@@ -36,7 +34,6 @@ impl FolderDlg {
             rename: Some(name.to_owned()),
             buf: name.to_owned(),
             error: None,
-            focus: true,
             then_move: None,
         }
     }
@@ -404,58 +401,52 @@ impl DBreakApp {
             return;
         };
         let mut go: Option<bool> = None;
-        let title = match &dlg.rename {
-            Some(_) => format!("{}  Rename folder", icon::PENCIL_SIMPLE),
-            None => format!("{}  New folder", icon::FOLDER_PLUS),
+        let (glyph, title, text) = match &dlg.rename {
+            Some(_) => (icon::PENCIL_SIMPLE, "Rename folder", "Rename"),
+            None => (icon::FOLDER_PLUS, "New folder", "Create"),
         };
-        egui::Window::new(title)
-            .id(egui::Id::unique("source_folder_dlg"))
-            .fade_in(false)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_TOP, [0.0, 120.0])
-            .show(ctx, |ui| {
+        let shown = crate::ui::dialog::modal(
+            ctx,
+            "source_folder_dlg",
+            glyph,
+            title,
+            crate::ui::dialog::W_S,
+            false,
+            |ui| {
                 let p = pal(ui);
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut dlg.buf)
                         .hint_text(w::hint("folder name, e.g. Client A"))
-                        .desired_width(260.0),
+                        .desired_width(f32::INFINITY),
                 );
                 if r.changed() {
                     dlg.error = None;
                 }
-                if dlg.focus {
+                crate::ui::dialog::autofocus(ui, &r);
+                // Enter gave the focus up; a refused name is corrected here.
+                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     r.request_focus();
-                    dlg.focus = false;
                 }
                 if let Some(e) = dlg.error {
                     ui.label(RichText::new(e).size(FS_SMALL).color(p.danger));
-                }
-                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    go = Some(true);
                 }
                 ui.label(
                     RichText::new("folders group saved data sources in the explorer")
                         .size(FS_SMALL)
                         .color(p.text_faint),
                 );
-                ui.add_space(S2);
-                ui.horizontal(|ui| {
-                    let ok = !dlg.buf.trim().is_empty();
-                    let text = if dlg.rename.is_some() {
-                        "Rename"
-                    } else {
-                        "Create"
-                    };
-                    if w::primary_button(ui, ok, icon::CHECK, text).clicked() {
+                let ok = !dlg.buf.trim().is_empty();
+                crate::ui::dialog::footer(ui, |ui| {
+                    if crate::ui::dialog::primary_keyed(ui, text, ok, false) {
                         go = Some(true);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if crate::ui::dialog::secondary(ui, "Cancel").clicked() {
                         go = Some(false);
                     }
                 });
-            });
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            },
+        );
+        if shown.cancel {
             go = Some(false);
         }
         match go {

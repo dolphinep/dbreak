@@ -828,7 +828,7 @@ fn page_stats(t: &ResultTab, col: usize) -> Vec<(&'static str, String)> {
         ("nulls", nulls.to_string()),
         ("distinct", distinct.to_string()),
     ];
-    let clip = |v: String| -> String { v.chars().take(40).collect() };
+    let clip = |v: String| -> String { dbreak_core::text::clip_chars(&v, 40).to_owned() };
     if is_numeric_type(c) {
         let nums: Vec<f64> = present
             .iter()
@@ -997,7 +997,7 @@ pub(super) fn stats_pane(ui: &mut egui::Ui, t: &ResultTab) -> StatsAct {
                     ui.painter()
                         .rect_filled(bar, 3.0, p.accent.gamma_multiply(0.28));
                     let font = egui::FontId::monospace(FS_SMALL);
-                    let shown: String = label.chars().take(28).collect();
+                    let shown: String = dbreak_core::text::clip_chars(&label, 28).to_owned();
                     ui.painter().text(
                         rect.left_center() + egui::vec2(6.0, 0.0),
                         egui::Align2::LEFT_CENTER,
