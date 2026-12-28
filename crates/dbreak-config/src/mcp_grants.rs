@@ -40,7 +40,14 @@ impl McpGrant {
     /// Live at `now` (Unix seconds): not run out, and not set further ahead
     /// than [`MAX_SECS`] from when it was made.
     pub fn live(&self, now: i64) -> bool {
-        now < self.until && self.until - self.granted <= MAX_SECS && self.granted <= now
+        self.granted >= 0
+            && self.granted <= now
+            && now < self.until
+            // Review G-9: a hand-edited file must not overflow into "live".
+            && self
+                .until
+                .checked_sub(self.granted)
+                .is_some_and(|secs| secs <= MAX_SECS)
     }
 
     /// `until` as local `HH:MM`.
@@ -138,6 +145,21 @@ impl McpGrants {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review G-9: a hand-edited grant cannot overflow into one for ever.
+    #[test]
+    fn a_grant_with_absurd_times_is_not_live() {
+        let g = |granted, until| McpGrant {
+            source: "s".into(),
+            act: AgentAct::ProposeDml,
+            until,
+            granted,
+        };
+        assert!(!g(-1, i64::MAX).live(100));
+        assert!(!g(i64::MIN, i64::MAX).live(100));
+        assert!(!g(-5, 200).live(100));
+        assert!(g(50, 200).live(100));
+    }
 
     fn temp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("dbreak-grants-{tag}-{}", std::process::id()));

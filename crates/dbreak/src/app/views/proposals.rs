@@ -495,6 +495,15 @@ impl DBreakApp {
         if idx.is_empty() {
             return;
         }
+        // Review M8: one at a time; a second Apply would lose the first
+        // one's answer and leave it "pending" although it ran.
+        if self.proposals_ui.applying.is_some() {
+            self.notify(
+                ToastKind::Info,
+                "another proposal is still being applied: wait for it to finish",
+            );
+            return;
+        }
         let Some(si) = self.proposal_source(&prop) else {
             self.notify(
                 ToastKind::Error,

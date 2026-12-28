@@ -8,10 +8,24 @@ pub enum McpError {
     /// Already worded for the MCP client / the user.
     #[error("{0}")]
     Msg(String),
+    /// Review H18: the database's own words. They can hold row values, so
+    /// they reach a model only where rows may.
+    #[error("{0}")]
+    Db(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
+}
+
+impl McpError {
+    /// This error for a caller who may not see rows.
+    pub fn without_values(self) -> Self {
+        match self {
+            Self::Db(m) => Self::Msg(dbreak_core::sql::withheld_error(&m)),
+            e => e,
+        }
+    }
 }
 
 impl From<String> for McpError {

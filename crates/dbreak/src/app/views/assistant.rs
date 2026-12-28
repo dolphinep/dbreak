@@ -383,28 +383,53 @@ impl DBreakApp {
     }
 
     /// The last error of the active console (result tab or statement chain).
-    fn last_error(&self) -> Option<(String, String)> {
+    fn last_error(&self) -> Option<LastError> {
         let c = &self.consoles[self.active];
         c.tabs
             .get(c.active_tab)
-            .and_then(|t| t.error.clone().map(|e| (e, t.sql.clone())))
+            .and_then(|t| self.tab_error(t))
+            .or_else(|| c.tabs.iter().rev().find_map(|t| self.tab_error(t)))
             .or_else(|| {
-                c.tabs
-                    .iter()
-                    .rev()
-                    .find_map(|t| t.error.clone().map(|e| (e, t.sql.clone())))
-            })
-            .or_else(|| {
-                c.chain_error.clone().map(|e| {
-                    (
-                        e,
-                        c.chain_current
-                            .as_ref()
-                            .map(|s| s.text.clone())
-                            .unwrap_or_default(),
-                    )
+                c.chain_error.clone().map(|error| LastError {
+                    error,
+                    sql: c
+                        .chain_current
+                        .as_ref()
+                        .map(|s| s.text.clone())
+                        .unwrap_or_default(),
+                    privacy: self.ai_privacy(),
                 })
             })
+    }
+
+    fn tab_error(&self, t: &ResultTab) -> Option<LastError> {
+        t.error.clone().map(|error| LastError {
+            error,
+            sql: t.sql.clone(),
+            privacy: self.tab_privacy(t),
+        })
+    }
+
+    /// Review M7: what of result `t` AI may see: the rule of the source it
+    /// came from (its console may have moved to another one since), and
+    /// never more than the active console's source allows.
+    pub(super) fn tab_privacy(&self, t: &ResultTab) -> wsp::AiPrivacy {
+        let here = self.ai_privacy();
+        if t.source_id.is_empty() {
+            return here;
+        }
+        let its = self
+            .src_index(&t.source_id)
+            .map_or(wsp::AiPrivacy::Nothing, |si| {
+                self.sources[si].ds.agent_privacy()
+            });
+        if !here.schema() || !its.schema() {
+            wsp::AiPrivacy::Nothing
+        } else if here.rows() && its.rows() {
+            its
+        } else {
+            wsp::AiPrivacy::SchemaOnly
+        }
     }
 
     /// X17 (P5): why AI is off for source `si`, if it is.
@@ -447,23 +472,23 @@ impl DBreakApp {
         // none under `nothing`, values hidden under `schema_only`.
         let err = self
             .last_error()
-            .and_then(|(e, _)| private_error(privacy, &e));
+            .and_then(|e| private_error(e.privacy, self.ai.share_sample_rows, &e.error));
         let descriptions = self.ai_descriptions();
-        let (cols, rows): (Vec<String>, Vec<Vec<Option<String>>>) =
-            if self.ai.share_sample_rows && privacy.rows() {
-                c.tabs
-                    .get(c.active_tab)
-                    .and_then(|t| t.page.as_ref())
-                    .map(|p| {
-                        (
-                            p.columns.iter().map(|c| c.name.clone()).collect(),
-                            p.rows.iter().take(5).map(|r| r.to_vec()).collect(),
-                        )
-                    })
-                    .unwrap_or_default()
-            } else {
-                Default::default()
-            };
+        let (cols, rows): (Vec<String>, Vec<Vec<Option<String>>>) = if self.ai.share_sample_rows {
+            c.tabs
+                .get(c.active_tab)
+                .filter(|t| self.tab_privacy(t).rows())
+                .and_then(|t| t.page.as_ref())
+                .map(|p| {
+                    (
+                        p.columns.iter().map(|c| c.name.clone()).collect(),
+                        p.rows.iter().take(5).map(|r| r.to_vec()).collect(),
+                    )
+                })
+                .unwrap_or_default()
+        } else {
+            Default::default()
+        };
         let built = ai::context::build(&ai::context::Input {
             dialect,
             source: &self.source_name(self.active),
@@ -567,7 +592,9 @@ impl DBreakApp {
         }
         // X17 (P4): session grants apply to the Assistant as well.
         if let Some(dir) = self.grants_dir() {
-            backend = backend.with_grants(dir);
+            backend = backend
+                .with_grants(dir)
+                .with_grant_server(self.sources[si].parent.clone());
         }
         let db: Arc<dyn crate::mcp::tools::Db> = Arc::new(backend);
         self.assistant
@@ -841,13 +868,15 @@ impl DBreakApp {
                 self.assistant.focus_input = true;
             }
             Ask::ExplainError | Ask::FixError => {
-                let Some((err, stmt)) = self.last_error() else {
+                let Some(last) = self.last_error() else {
                     self.notify(ToastKind::Info, "no error in this console");
                     return;
                 };
                 // Review #45: the same privacy as the context (no error under
                 // `nothing`, values hidden under `schema_only`).
-                let Some(err) = private_error(self.ai_privacy(), &err) else {
+                let stmt = last.sql;
+                let Some(err) = private_error(last.privacy, self.ai.share_sample_rows, &last.error)
+                else {
                     self.notify(
                         ToastKind::Info,
                         "this data source shares nothing with AI (privacy `nothing`)",
@@ -877,17 +906,17 @@ impl DBreakApp {
             }
             Ask::ExplainPlan => {
                 let c = &self.consoles[self.active];
-                let Some((raw, sql)) = c
-                    .tabs
-                    .get(c.active_tab)
-                    .and_then(|t| t.plan.as_ref().map(|p| (p.raw.clone(), t.sql.clone())))
-                else {
+                let Some((raw, sql, privacy)) = c.tabs.get(c.active_tab).and_then(|t| {
+                    t.plan
+                        .as_ref()
+                        .map(|p| (p.raw.clone(), t.sql.clone(), self.tab_privacy(t)))
+                }) else {
                     self.notify(ToastKind::Info, "open a plan first (Explain)");
                     return;
                 };
                 // Review #45: no plan under `nothing`; under `schema_only`
                 // without the row estimates (an oracle on row values).
-                let Some(raw) = private_plan(self.ai_privacy(), &raw) else {
+                let Some(raw) = private_plan(privacy, &raw) else {
                     self.notify(
                         ToastKind::Info,
                         "this data source shares nothing with AI (privacy `nothing`)",
@@ -2159,16 +2188,24 @@ mod tests {
     }
 }
 
+/// The error the quick asks are about.
+struct LastError {
+    error: String,
+    sql: String,
+    privacy: wsp::AiPrivacy,
+}
+
 /// A database error as AI privacy allows: none under `nothing`, quoted
-/// values hidden under `schema_only` (reviews #5, #45).
-pub(super) fn private_error(privacy: wsp::AiPrivacy, err: &str) -> Option<String> {
+/// code only (review H18) under `schema_only` or while sample rows are not
+/// shared (reviews #5, #45, G-15).
+fn private_error(privacy: wsp::AiPrivacy, share_rows: bool, err: &str) -> Option<String> {
     if !privacy.schema() {
         return None;
     }
-    Some(if privacy.rows() {
+    Some(if privacy.rows() && share_rows {
         err.to_owned()
     } else {
-        sql::redact_values(err)
+        sql::withheld_error(err)
     })
 }
 
@@ -2189,14 +2226,50 @@ pub(super) fn private_plan(privacy: wsp::AiPrivacy, raw: &str) -> Option<String>
 mod privacy_tests {
     use super::*;
 
+    /// Review M7: a result keeps its own source's rule when its console is
+    /// bound to a more open one.
+    #[test]
+    fn a_result_keeps_the_privacy_of_its_source() {
+        let ctx = egui::Context::default();
+        let mut a = DBreakApp::new_with(&ctx, "test".into(), true, false);
+        for (id, p) in [
+            ("prod", wsp::AiPrivacy::Nothing),
+            ("dev", wsp::AiPrivacy::SchemaAndSamples),
+        ] {
+            let mut ds = DataSource {
+                id: id.into(),
+                name: id.into(),
+                ..Default::default()
+            };
+            ds.ai.privacy = Some(p);
+            a.sources.push(SourceState::new(ds, true, &ctx));
+        }
+        a.consoles[a.active].source = "dev".into();
+        let mut t = ResultTab {
+            title: "t".into(),
+            ..Default::default()
+        };
+        t.error = Some("6789".into());
+        for (source, want) in [
+            ("prod", wsp::AiPrivacy::Nothing),
+            ("gone", wsp::AiPrivacy::Nothing),
+            ("dev", wsp::AiPrivacy::SchemaAndSamples),
+        ] {
+            t.source_id = source.into();
+            assert_eq!(a.tab_privacy(&t), want, "{source}");
+        }
+    }
+
     #[test]
     fn quick_asks_follow_ai_privacy() {
         let err = r#"invalid input syntax for type integer: "123-45-6789""#;
-        assert_eq!(private_error(wsp::AiPrivacy::Nothing, err), None);
-        let e = private_error(wsp::AiPrivacy::SchemaOnly, err).unwrap();
+        assert_eq!(private_error(wsp::AiPrivacy::Nothing, true, err), None);
+        let e = private_error(wsp::AiPrivacy::SchemaOnly, true, err).unwrap();
+        assert!(!e.contains("6789"), "{e}");
+        let e = private_error(wsp::AiPrivacy::SchemaAndSamples, false, err).unwrap();
         assert!(!e.contains("6789"), "{e}");
         assert_eq!(
-            private_error(wsp::AiPrivacy::SchemaAndSamples, err).unwrap(),
+            private_error(wsp::AiPrivacy::SchemaAndSamples, true, err).unwrap(),
             err
         );
         let plan = "Index Scan using users_email on users  (cost=0.29..8.30 rows=1 width=40)";

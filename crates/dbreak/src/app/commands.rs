@@ -54,7 +54,12 @@ impl DBreakApp {
                     self.param_values.entry(name).or_default();
                 }
             }
-            self.param_prompt = Some(statements);
+            let c = &self.consoles[self.active];
+            self.param_prompt = Some(console_ui::ParamPrompt {
+                console: c.uid,
+                source: c.source.clone(),
+                statements,
+            });
             return;
         }
         self.run_bound(statements);

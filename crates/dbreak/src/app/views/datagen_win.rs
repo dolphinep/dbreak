@@ -461,8 +461,14 @@ impl DBreakApp {
         // X17 (P5): the generator's source may have AI off (the active
         // console's is checked again by ai_send_as).
         let off = prompt.as_ref().and_then(|_| {
-            self.src_index(&source_id)
-                .and_then(|si| self.ai_off_for(si))
+            self.src_index(&source_id).and_then(|si| {
+                self.ai_off_for(si).or_else(|| {
+                    // Review G-13: the prompt is the schema.
+                    (!self.sources[si].ds.agent_privacy().schema()).then(|| {
+                        "AI privacy of this data source is \"nothing\": nothing is sent".to_owned()
+                    })
+                })
+            })
         });
         let prompt = match off {
             Some(why) => {

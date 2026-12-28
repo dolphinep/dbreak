@@ -1459,52 +1459,82 @@ pub fn strip_estimates(plan: &str) -> String {
     out
 }
 
-/// A database error message with the values it quotes hidden: the text
-/// between `'…'` / `"…"` quotes and in `=(…)` (PostgreSQL's `Key (x)=(v)`)
-/// becomes `…`. For AI privacy `schema_only` (review #5): errors such as
-/// `invalid input syntax for type integer: "123-45-6789"` echo row values.
-/// Quoted identifiers are hidden too; the error class stays readable.
-pub fn redact_values(msg: &str) -> String {
-    let mut out = String::with_capacity(msg.len());
-    let mut it = msg.chars().peekable();
-    while let Some(c) = it.next() {
-        match c {
-            '\'' | '"' => {
-                out.push(c);
-                out.push('…');
-                for d in it.by_ref() {
-                    if d == c {
-                        out.push(c);
-                        break;
-                    }
-                }
-            }
-            '=' if it.peek() == Some(&'(') => {
-                out.push_str("=(…)");
-                it.next();
-                let mut depth = 1;
-                for d in it.by_ref() {
-                    match d {
-                        '(' => depth += 1,
-                        ')' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => out.push(c),
-        }
-    }
-    out
+/// What a model may read of a database error when rows are not shared
+/// (review H18): the error code or class the engine puts first and a fixed
+/// sentence. The message itself is never shortened or masked: a query picks
+/// what it says (`('"' || ssn)::int`), so any part of it can be a value.
+pub fn withheld_error(msg: &str) -> String {
+    let code = msg
+        .trim_start()
+        .strip_prefix('[')
+        .and_then(|r| r.split_once(']'))
+        .map(|(c, _)| c)
+        .filter(|c| {
+            c.len() <= 24
+                && c.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '_'))
+        });
+    // DuckDB: `Conversion Error: …`.
+    let class = DUCK_ERRORS
+        .iter()
+        .find(|c| msg.trim_start().starts_with(*c));
+    let state = code.and_then(|c| c.rsplit(' ').next()).unwrap_or_default();
+    let what = match (state, class) {
+        ("42P01" | "42S02", _) | (_, Some(&"Catalog Error")) => "no such table or function",
+        ("42703" | "42S22", _) | (_, Some(&"Binder Error")) => "no such column, or wrong types",
+        ("42601" | "42000", _) | (_, Some(&"Parser Error")) => "the statement was not accepted",
+        ("42501", _) => "permission denied",
+        ("57014", _) => "cancelled or timed out",
+        (s, _) if s.starts_with("22") => "a value did not fit the type or operation",
+        _ => "the database refused the statement",
+    };
+    let label = code.or(class.copied()).unwrap_or("database error");
+    format!(
+        "[{label}] {what}; the database's own message can hold row values and is shown to the user only"
+    )
 }
+
+/// DuckDB's error classes, as its messages start.
+const DUCK_ERRORS: [&str; 9] = [
+    "Binder Error",
+    "Catalog Error",
+    "Constraint Error",
+    "Conversion Error",
+    "Invalid Input Error",
+    "IO Error",
+    "Not implemented Error",
+    "Out of Range Error",
+    "Parser Error",
+];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review H18: nothing of the message passes, however it is quoted.
+    #[test]
+    fn a_withheld_error_carries_the_code_only() {
+        for (m, code) in [
+            (
+                r#"[22P02] invalid input syntax for type integer: ""123-45-6789""#,
+                "[22P02]",
+            ),
+            ("[1292 22007] Incorrect value 6789", "[1292 22007]"),
+            (
+                "Conversion Error: Could not convert 6789",
+                "[Conversion Error]",
+            ),
+            (
+                "[a 6789 long note that is no code at all] x",
+                "[database error]",
+            ),
+            ("6789", "[database error]"),
+        ] {
+            let e = withheld_error(m);
+            assert!(e.starts_with(code) && !e.contains("6789"), "{e}");
+        }
+        assert!(withheld_error("[42703] column x").contains("no such column"));
+    }
 
     /// Review H8: a plan with Thai text (a filter on a string).
     #[test]
@@ -1954,25 +1984,6 @@ mod tests {
             bind_parameters(t, &v),
             "select 'it''s', ':b', x::int -- :c\nfrom t where y = 'it''s' and z = '7'"
         );
-    }
-
-    #[test]
-    fn redact_values_hides_quoted_values() {
-        assert_eq!(
-            redact_values("invalid input syntax for type integer: \"123-45-6789\""),
-            "invalid input syntax for type integer: \"…\""
-        );
-        assert_eq!(
-            redact_values("Key (email)=(a@b.c) already exists."),
-            "Key (email)=(…) already exists."
-        );
-        assert_eq!(
-            redact_values("Truncated incorrect DOUBLE value: 'abc'"),
-            "Truncated incorrect DOUBLE value: '…'"
-        );
-        assert_eq!(redact_values("division by zero"), "division by zero");
-        // An unterminated quote hides the rest.
-        assert_eq!(redact_values("bad 'x y"), "bad '…");
     }
 
     #[test]

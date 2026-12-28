@@ -19,6 +19,18 @@ pub struct Shown {
     pub cancel: bool,
 }
 
+fn any_id() -> egui::Id {
+    egui::Id::unique("dbreak_dialog_any")
+}
+
+/// A dialog was drawn in this frame or the one before: the app behind it
+/// takes no shortcuts.
+pub fn any_open(ctx: &egui::Context) -> bool {
+    let now = ctx.cumulative_frame_nr();
+    ctx.data(|d| d.get_temp::<u64>(any_id()))
+        .is_some_and(|last| last.saturating_add(1) >= now)
+}
+
 /// A modal dialog. `dismissable`: a click on the scrim cancels too (only
 /// for dialogs that hold no typed input).
 pub fn modal(
@@ -53,6 +65,7 @@ pub fn modal(
         .is_none_or(|last| last.saturating_add(1) < now);
     ctx.data_mut(|d| {
         d.insert_temp(seen, now);
+        d.insert_temp(any_id(), now);
         d.insert_temp(fresh_id(), fresh);
     });
     // The widget that had the keyboard before the dialog opened (the

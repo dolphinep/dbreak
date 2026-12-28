@@ -236,7 +236,7 @@ pub struct DBreakApp {
     /// W4a: ⇧F6 rename popup.
     rename: Option<editor::RenameState>,
     /// Statements waiting for `:name` values, and the remembered values.
-    param_prompt: Option<Vec<sql::Statement>>,
+    param_prompt: Option<console_ui::ParamPrompt>,
     param_values: BTreeMap<String, String>,
     /// Show each statement's result under the editor (notebook-like) as well.
     results_in_editor: bool,
@@ -996,6 +996,7 @@ impl DBreakApp {
             when: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             console: self.consoles[ci].name.clone(),
             source: self.source_name(ci),
+            source_id: self.consoles[ci].source.clone(),
             sql: sql_text.to_owned(),
         };
         // Demo / screenshot runs never write the owner's config folder.
@@ -1336,6 +1337,10 @@ impl DBreakApp {
     /// the terminal toggle (a focused terminal would send the key to its
     /// shell).
     fn early_keys(&mut self, ctx: &egui::Context) {
+        // Review M6: a dialog answers for what was in front when it opened.
+        if crate::ui::dialog::any_open(ctx) {
+            return;
+        }
         use crate::keymap::Cmd;
         let hit = |c: Cmd| crate::keymap::take(ctx, c);
         if hit(Cmd::TabNext) {
@@ -1352,6 +1357,9 @@ impl DBreakApp {
     /// Global shortcuts, from the keymap registry (`crate::keymap`, the
     /// Keymap page shows and rebinds them).
     fn keymap(&mut self, ctx: &egui::Context) {
+        if crate::ui::dialog::any_open(ctx) {
+            return;
+        }
         use crate::keymap::Cmd;
         let hit = |c: Cmd| crate::keymap::take(ctx, c);
         if hit(Cmd::Palette) {

@@ -26,6 +26,9 @@ pub struct HistoryEntry {
     /// Data source name (V3; empty in older files).
     #[serde(default)]
     pub source: String,
+    /// Review W6: its id (names can repeat; empty in older files).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_id: String,
     pub sql: String,
     /// W4a: order number in this run (not saved; set on load).
     #[serde(skip)]
@@ -133,6 +136,7 @@ mod tests {
             when: "2026-12-06 10:00:00".into(),
             console: "console".into(),
             source: "demo".into(),
+            source_id: String::new(),
             sql: format!("select {n}"),
             seq: 0,
             ok,

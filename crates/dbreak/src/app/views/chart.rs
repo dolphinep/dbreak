@@ -291,17 +291,19 @@ impl DBreakApp {
             self.notify(ToastKind::Info, why);
             return;
         }
-        if self.ai_privacy() == wsp::AiPrivacy::Nothing {
-            self.notify(
-                ToastKind::Info,
-                "AI privacy of this data source is \"nothing\": nothing is sent",
-            );
-            return;
-        }
         let c = &self.consoles[self.active];
         let Some(t) = c.tabs.get(tab) else {
             return;
         };
+        // Review M7: the result's own source decides.
+        let privacy = self.tab_privacy(t);
+        if privacy == wsp::AiPrivacy::Nothing {
+            self.notify(
+                ToastKind::Info,
+                "AI privacy of this result's data source is \"nothing\": nothing is sent",
+            );
+            return;
+        }
         let Some(page) = &t.page else {
             self.notify(ToastKind::Info, "no rows to ask about yet");
             return;
@@ -316,7 +318,7 @@ impl DBreakApp {
             .map(|c| (c.name.as_str(), c.type_name.as_str()))
             .collect();
         prompt.push_str(&columns_for_ai(
-            self.ai_privacy(),
+            privacy,
             &t.sql,
             page.rows.len(),
             page.precise,
@@ -326,7 +328,7 @@ impl DBreakApp {
             prompt.push_str(&format!("\nStatement:\n```sql\n{}\n```\n", t.sql.trim()));
         }
         // X9 (4): the source's AI privacy wins over the sample toggle.
-        let shared = self.ai.share_sample_rows && self.ai_privacy().rows();
+        let shared = self.ai.share_sample_rows && privacy.rows();
         if shared {
             prompt.push_str(&format!(
                 "\nFirst {} rows (tab separated, NULL as \\N):\n",

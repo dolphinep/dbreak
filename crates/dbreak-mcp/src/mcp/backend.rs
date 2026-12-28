@@ -140,6 +140,9 @@ pub type PasswordLookup = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send +
 /// alive on a file system with coarse modification times.
 struct Grants {
     dir: std::path::PathBuf,
+    /// Review W9: the server source whose grants the backend's one source
+    /// (a database of it) shares, when the server itself is not in it.
+    server: Option<String>,
 }
 
 impl Grants {
@@ -256,7 +259,16 @@ impl DbBackend {
     /// (read on every call, so a grant or its revoke in the app applies to
     /// the next one).
     pub fn with_grants(mut self, dir: std::path::PathBuf) -> Self {
-        self.grants = Some(Grants { dir });
+        self.grants = Some(Grants { dir, server: None });
+        self
+    }
+
+    /// Review W9: this backend holds one database of server source `id`
+    /// only (the Assistant's); a grant on the server covers it.
+    pub fn with_grant_server(mut self, id: Option<String>) -> Self {
+        if let Some(g) = &mut self.grants {
+            g.server = id;
+        }
         self
     }
 
@@ -325,7 +337,8 @@ impl DbBackend {
         let granted = self.grants.as_ref().and_then(|g| {
             let server = parent
                 .as_ref()
-                .and_then(|_| wsp::split_child_id(&ds.id).map(|(p, _)| p));
+                .and_then(|_| wsp::split_child_id(&ds.id).map(|(p, _)| p))
+                .or(g.server.as_deref());
             g.active(&ds.id, server, dbreak_config::mcp_grants::now())
         });
         // X15 (C1): only a server source filters its databases.

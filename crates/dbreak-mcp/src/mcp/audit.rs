@@ -134,7 +134,8 @@ impl Entry {
 
     pub fn with_reason(mut self, reason: &str) -> Self {
         self.outcome = Outcome::of_error(reason);
-        self.reason = Some(clip(reason));
+        // Review W10: an error can quote the statement, password included.
+        self.reason = Some(clip(&crate::sql::redact_secrets(reason)));
         self
     }
 }

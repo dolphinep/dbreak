@@ -309,6 +309,16 @@ const FILE_READERS: &[&str] = &[
     "read_json",
     "read_ndjson",
     "read_xlsx",
+    "read_avro",
+    "read_duckdb",
+    "sqlite_scan",
+    "postgres_scan",
+    "postgres_query",
+    "mysql_scan",
+    "mysql_query",
+    "delta_scan",
+    "iceberg_scan",
+    "st_read",
     "sniff_csv",
     // Review #40: parquet metadata functions open the file too.
     "parquet_metadata",
@@ -372,45 +382,131 @@ fn calls_fn(text: &str, name: &str) -> bool {
     false
 }
 
-/// DuckDB reads a file for `FROM 'data.csv'`: any single-quoted string
-/// right after FROM / JOIN (review #8: also with a comment in between; the
-/// caller passes comment-free text), a double-quoted name there that looks
-/// like a path (`.`, `/`, `\`, `~`), and a path-like quoted string after a
-/// comma (`FROM t, 'x.csv'`).
+/// Does DuckDB statement `lower` (lower case, comments removed) name a file
+/// where a table goes? DuckDB reads one for a quoted path in any table
+/// position: `FROM 'x.csv'`, `JOIN`, `TABLE "x.csv"`, `DESCRIBE 'x.csv'`,
+/// `SUMMARIZE`, a prefix alias `t: 'x.csv'`, a comma list … (reviews #8,
+/// H19). Rather than list the places, a quoted text that looks like a path
+/// (`.`, `/`, `\`, `~`) is refused everywhere except as a plain value: a
+/// single- or dollar-quoted string after an operator, `(` or a word such as
+/// LIKE. A string right after FROM / JOIN is refused whatever it says.
 fn duckdb_file_scan(lower: &str) -> bool {
+    /// Words a string value can follow.
+    const VALUE_AFTER: &[&str] = &[
+        "select",
+        "distinct",
+        "all",
+        "like",
+        "ilike",
+        "glob",
+        "similar",
+        "to",
+        "and",
+        "or",
+        "not",
+        "when",
+        "then",
+        "else",
+        "case",
+        "between",
+        "escape",
+        "is",
+        "date",
+        "timestamp",
+        "time",
+        "interval",
+        "by",
+        "having",
+        "where",
+        "on",
+        "in",
+        "separator",
+        "return",
+        "e",
+        "x",
+        "b",
+    ];
     let b = lower.as_bytes();
     let pathy = |s: &str| s.contains(['.', '/', '\\', '~']);
-    let mut at = 0;
-    while let Some(i) = lower[at..].find(',') {
-        let rest = lower[at + i + 1..].trim_start();
-        at += i + 1;
-        if let Some(q) = rest.chars().next().filter(|c| *c == '\'' || *c == '"') {
-            let body = &rest[1..];
-            if pathy(body.split(q).next().unwrap_or(body)) {
-                return true;
-            }
+    // The last token before the current one: a word, or one character.
+    let mut prev = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
         }
-    }
-    for kw in ["from", "join"] {
-        let mut at = 0;
-        while let Some(i) = lower[at..].find(kw) {
-            let start = at + i;
-            at = start + kw.len();
-            let before_ok =
-                start == 0 || !(b[start - 1].is_ascii_alphanumeric() || b[start - 1] == b'_');
-            if !before_ok {
-                continue;
+        if c.is_ascii_alphanumeric() || c == b'_' || !c.is_ascii() {
+            let s = i;
+            while i < b.len()
+                && (b[i].is_ascii_alphanumeric() || matches!(b[i], b'_' | b'$') || !b[i].is_ascii())
+            {
+                i += 1;
             }
-            let rest = lower[at..].trim_start();
-            let Some(q) = rest.chars().next().filter(|c| *c == '\'' || *c == '"') else {
-                continue;
-            };
-            let body = &rest[1..];
-            let name = body.split(q).next().unwrap_or(body);
-            if q == '\'' || pathy(name) {
-                return true;
+            let word = &lower[s..i];
+            // `e'…'`: the prefix belongs to the string.
+            if !(word == "e" && b.get(i) == Some(&b'\'')) {
+                word.clone_into(&mut prev);
             }
+            continue;
         }
+        let quoted = match c {
+            b'\'' | b'"' => {
+                let s = i + 1;
+                i = s;
+                while i < b.len() {
+                    if b[i] == c {
+                        if b.get(i + 1) == Some(&c) {
+                            i += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+                let body = &lower[s..i.min(b.len())];
+                i += 1;
+                Some((body, c == b'"'))
+            }
+            b'$' => {
+                // `$tag$ … $tag$`; `$1` is a parameter.
+                let tag = lower[i + 1..]
+                    .find('$')
+                    .map(|n| &lower[i..i + n + 2])
+                    .filter(|t| {
+                        t[1..t.len() - 1]
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    });
+                tag.map(|t| {
+                    let s = i + t.len();
+                    let e = lower[s..].find(t).map_or(b.len(), |n| s + n);
+                    i = (e + t.len()).min(b.len());
+                    (&lower[s..e], false)
+                })
+            }
+            _ => None,
+        };
+        let Some((body, ident)) = quoted else {
+            prev.clear();
+            prev.push(char::from(c));
+            i += 1;
+            continue;
+        };
+        if !ident && (prev == "from" || prev == "join") {
+            return true;
+        }
+        let value = !ident
+            && (VALUE_AFTER.contains(&prev.as_str())
+                || matches!(
+                    prev.as_str(),
+                    "=" | "<" | ">" | "(" | "|" | "+" | "-" | "*" | "/" | "%" | "~" | "^" | "["
+                ));
+        if pathy(body) && !value {
+            return true;
+        }
+        "\"".clone_into(&mut prev);
     }
     false
 }
@@ -473,10 +569,21 @@ pub fn check_read_only(d: &dyn Dialect, sql: &str) -> McpResult<String> {
     if calls_fn(&bare, "glob") {
         return Err("refused: `glob` lists files; DBreak MCP only reads tables".into());
     }
-    if d.name() == "DuckDB" && duckdb_file_scan(&bare) {
-        return Err(
-            "refused: a quoted file path in FROM reads a file; DBreak MCP only reads tables".into(),
-        );
+    if d.name() == "DuckDB" {
+        if duckdb_file_scan(&bare) {
+            return Err(
+                "refused: a quoted file path reads a file; DBreak MCP only reads tables".into(),
+            );
+        }
+        // Review H19: both take SQL / a table name as text.
+        if let Some(f) = ["query", "query_table"].iter().find(|f| calls_fn(&bare, f)) {
+            return Err(format!("refused: `{f}` runs text as SQL; write the query itself").into());
+        }
+    }
+    // Review G-C2: `#` starts a comment on MySQL; a quote in it would hide
+    // the rest of the statement from the checks above.
+    if d.name() == "MySQL" && st.contains('#') {
+        return Err("refused: `#` starts a comment on MySQL; leave it out of the query".into());
     }
     // Review #6 / #66: MariaDB runs `/*M! … */` the same way.
     if dbreak_core::dialect::mysql::has_exec_comment(&st) {
@@ -494,6 +601,11 @@ pub fn check_read_only(d: &dyn Dialect, sql: &str) -> McpResult<String> {
         return Err("refused: not a read-only statement".into());
     }
     Ok(st)
+}
+
+/// What a query failed with is the database's text (see [`super::McpError::Db`]).
+fn db_error(e: super::McpError) -> super::McpError {
+    super::McpError::Db(e.to_string())
 }
 
 fn arg<'a>(args: &'a Map<String, Value>, k: &str) -> McpResult<&'a str> {
@@ -709,11 +821,7 @@ pub fn privacy_filter(
     // into a yes / no oracle, and PIVOT makes row values into column
     // names, so under schema_only neither reaches the model.
     // Review #9: DuckDB's `PIVOT_WIDER` is the same PIVOT.
-    let pivot = sql.is_some_and(|q| {
-        crate::sql::words(q)
-            .iter()
-            .any(|w| w == "pivot" || w == "pivot_wider")
-    });
+    let pivot = sql.is_some_and(pivots);
     let mut v: Value = serde_json::from_str(&out.text).unwrap_or(Value::Null);
     if let Some(o) = v.as_object_mut() {
         o.remove("rows");
@@ -721,13 +829,7 @@ pub fn privacy_filter(
         o.remove("truncated");
         o.insert("rows_withheld".into(), Value::Bool(true));
         if pivot {
-            let n = o
-                .get("columns")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
-            o.remove("columns");
-            o.insert("column_count".into(), json!(n));
-            o.insert("columns_withheld".into(), Value::Bool(true));
+            withhold_columns(o);
         }
         o.insert(
             "privacy".into(),
@@ -741,11 +843,28 @@ pub fn privacy_filter(
     out
 }
 
+/// PIVOT makes row values into column names.
+fn pivots(sql: &str) -> bool {
+    crate::sql::words(sql)
+        .iter()
+        .any(|w| w == "pivot" || w == "pivot_wider")
+}
+
+fn withhold_columns(o: &mut Map<String, Value>) {
+    let n = o
+        .get("columns")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    o.remove("columns");
+    o.insert("column_count".into(), json!(n));
+    o.insert("columns_withheld".into(), Value::Bool(true));
+}
+
 /// Review W2: "share sample rows" is off in the app, so a `run_query`
 /// result the source's privacy would allow reaches the agent's model as
 /// column names + row count only; the rows stay in `rows` for the app's
 /// tool card and result grid. A result already withheld is left as it is.
-pub fn withhold_shared_rows(tool: &str, mut out: ToolOut) -> ToolOut {
+pub fn withhold_shared_rows(tool: &str, sql: Option<&str>, mut out: ToolOut) -> ToolOut {
     if tool != "run_query" || out.withheld {
         return out;
     }
@@ -753,6 +872,10 @@ pub fn withhold_shared_rows(tool: &str, mut out: ToolOut) -> ToolOut {
     if let Some(o) = v.as_object_mut() {
         o.remove("rows");
         o.insert("rows_withheld".into(), Value::Bool(true));
+        // Review G-15.
+        if sql.is_some_and(pivots) {
+            withhold_columns(o);
+        }
         o.insert(
             "privacy".into(),
             json!("share sample rows is off in DBreak: the rows are shown to the user, not sent to you; you get the column names and the row count"),
@@ -890,11 +1013,11 @@ fn call_checked(
             }
             privacy_filter(privacy, name, sql, o)
         })
-        // Review #5: errors echo row values (`invalid input syntax …:
-        // "<value>"`); without rows allowed, the quoted values are hidden.
+        // Reviews #5, H18: errors echo row values (`invalid input syntax …:
+        // "<value>"`); without rows allowed, the database's text stays here.
         .map_err(|e| {
             if privacy.is_some_and(|p| !p.rows()) {
-                crate::sql::redact_values(&e.to_string()).into()
+                e.without_values()
             } else {
                 e
             }
@@ -1048,7 +1171,7 @@ fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<T
                 .map(|n| (n as usize).clamp(1, MAX_LIMIT))
                 .unwrap_or(DEFAULT_LIMIT);
             let st = check_read_only(db.dialect(source)?, sql)?;
-            let page = db.query(source, &st, limit)?;
+            let page = db.query(source, &st, limit).map_err(db_error)?;
             let v = page_json(&page, limit);
             let n = v["row_count"].as_u64().unwrap_or(0) as usize;
             let more = v["truncated"].as_bool().unwrap_or(false);
@@ -1076,7 +1199,7 @@ fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<T
             let plan_sql = d
                 .explain(&st, false)
                 .ok_or_else(|| format!("{} has no EXPLAIN here", d.name()))?;
-            let page = db.query(source, &plan_sql, MAX_LIMIT)?;
+            let page = db.query(source, &plan_sql, MAX_LIMIT).map_err(db_error)?;
             let text: Vec<String> = page
                 .rows
                 .iter()
@@ -1207,7 +1330,7 @@ fn call_inner(db: &dyn Db, name: &str, args: &Map<String, Value>) -> McpResult<T
                 && let Some(e) = v.get_mut("error")
                 && let Some(t) = e.as_str()
             {
-                *e = Value::String(crate::sql::redact_values(t));
+                *e = Value::String(crate::sql::withheld_error(t));
             }
             Ok(ToolOut::new(
                 pretty(v),
@@ -2068,5 +2191,41 @@ mod tests {
             assert!(v[4].get(key).is_some(), "{key}");
         }
         assert!(v[4].get("parent").is_none());
+    }
+
+    /// Reviews H19, G-C2: every table position DuckDB reads a file from,
+    /// and MySQL's `#` comment.
+    #[test]
+    fn files_and_hash_comments_are_refused() {
+        let duck = crate::driver::dialect(crate::workspace::Kind::Duckdb);
+        for q in [
+            "table \"/tmp/x.csv\"",
+            "select * from (table '/tmp/x.csv')",
+            "describe '/tmp/x.csv'",
+            "explain describe '/tmp/x.csv'",
+            "select * from t: \"/tmp/x.csv\"",
+            "select * from t : '/tmp/x.csv'",
+            "select * from $$/tmp/x.csv$$",
+            "select * from $a$/tmp/x.csv$a$",
+            "select * from e'/tmp/x.csv'",
+            "select * from (summarize 'x.csv')",
+            "select * from a, 'x.csv'",
+            "select * from a positional join 'x.csv'",
+            "select * from query('from ''/tmp/x.csv'' ')",
+            "select * from query_table('/tmp/x.csv')",
+            "select * from \"read_csv\"('/tmp/x')",
+        ] {
+            assert!(check_read_only(duck, q).is_err(), "{q}");
+        }
+        for q in [
+            "select * from menu where path like '/a/%' and x = '~' or y in ('a.b')",
+            "select 'a/b' as p, concat('x.y') from menu",
+            "select case when a = '1/2' then 'n/a' else './' end from \"menu\"",
+            "select date '2026-01-01', $1 from cafe.\"specials\"",
+        ] {
+            assert!(check_read_only(duck, q).is_ok(), "{q}");
+        }
+        let my = crate::driver::dialect(crate::workspace::Kind::Mysql);
+        assert!(check_read_only(my, "select 1 # '\n into outfile '/tmp/p' -- '").is_err());
     }
 }

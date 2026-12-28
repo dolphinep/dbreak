@@ -227,6 +227,7 @@ impl ServerHandler for Server {
                         .as_str()
                         .map(str::to_owned)
                         .unwrap_or_else(|| v.to_string());
+                    let v = crate::sql::redact_secrets(&v);
                     parts.push(format!("{k}={}", text::clip(&text::one_line(&v), 80)));
                 }
             }
@@ -457,10 +458,17 @@ impl HttpServer {
                     Some(_) = conns.join_next(), if !conns.is_empty() => {}
                     r = listener.accept() => {
                         let Ok((stream, _)) = r else { continue };
+                        // Review G-17: a client that only opens connections
+                        // cannot use up the app's file handles.
+                        if conns.len() >= MAX_CONNS {
+                            tracing::warn!("MCP HTTP: over {MAX_CONNS} connections, one refused");
+                            continue;
+                        }
                         let (service, gate) = (service.clone(), gate.clone());
-                        let svc = hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
+                        let svc = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
                             let (service, gate) = (service.clone(), gate.clone());
                             async move {
+                                let mut req = req.map(|b| http_body_util::Limited::new(b, MAX_BODY));
                                 // Review #11: our own Host / Origin check,
                                 // not only rmcp's (DNS rebinding).
                                 if !loopback_request(req.headers(), port) {
@@ -486,17 +494,25 @@ impl HttpServer {
                                             .get("mcp-session-id")
                                             .and_then(|v| v.to_str().ok())
                                             .map(str::to_owned);
-                                        if let Some(sid) = &sid
-                                            && !auth.session_ok(sid, client.as_deref())
-                                        {
-                                            return Ok::<_, Infallible>(unauthorized());
+                                        // Review G-17: only sessions this
+                                        // server opened, by whoever opened them.
+                                        match sid.as_deref().map(|s| auth.session(s, client.as_deref())) {
+                                            Some(super::scope::SessionIs::Unknown) => {
+                                                return Ok::<_, Infallible>(no_session());
+                                            }
+                                            Some(super::scope::SessionIs::Another) => {
+                                                return Ok::<_, Infallible>(unauthorized());
+                                            }
+                                            Some(super::scope::SessionIs::Yours) | None => {}
                                         }
+                                        let ends = req.method() == hyper::Method::DELETE;
                                         if let Some(c) = &client {
                                             req.extensions_mut().insert(c.clone());
                                         }
                                         let resp = service.handle(req).await;
-                                        if sid.is_none()
-                                            && let Some(new) = resp
+                                        if ends && let Some(sid) = &sid {
+                                            auth.end_session(sid);
+                                        } else if let Some(new) = resp
                                                 .headers()
                                                 .get("mcp-session-id")
                                                 .and_then(|v| v.to_str().ok())
@@ -512,6 +528,8 @@ impl HttpServer {
                         });
                         conns.spawn(async move {
                             if let Err(e) = hyper::server::conn::http1::Builder::new()
+                                .timer(hyper_util::rt::TokioTimer::new())
+                                .header_read_timeout(HEADER_WAIT)
                                 .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
                                 .with_upgrades()
                                 .await
@@ -556,6 +574,13 @@ enum Gate {
     /// X17 (P3): the workspace's named clients (none = anyone on loopback).
     Clients(Option<Arc<ClientAuth>>),
 }
+
+/// The largest request body read (a tool call's SQL is far below it).
+const MAX_BODY: usize = 4 * 1024 * 1024;
+/// Open connections at once.
+const MAX_CONNS: usize = 64;
+/// How long a client may take to send a request's headers.
+const HEADER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long [`HttpServer::stop`] waits for the listener and connections.
 const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -612,6 +637,16 @@ fn forbidden() -> hyper::Response<http_body_util::combinators::BoxBody<bytes::By
         http_body_util::Full::new(bytes::Bytes::from_static(b"forbidden host or origin\n")).boxed(),
     );
     *r.status_mut() = hyper::StatusCode::FORBIDDEN;
+    r
+}
+
+/// 404: the client starts a new session (MCP's answer to a lost one).
+fn no_session() -> hyper::Response<http_body_util::combinators::BoxBody<bytes::Bytes, Infallible>> {
+    use http_body_util::BodyExt;
+    let mut r = hyper::Response::new(
+        http_body_util::Full::new(bytes::Bytes::from_static(b"no such session\n")).boxed(),
+    );
+    *r.status_mut() = hyper::StatusCode::NOT_FOUND;
     r
 }
 

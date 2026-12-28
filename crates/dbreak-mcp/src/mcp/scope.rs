@@ -130,7 +130,21 @@ pub struct ClientAuth {
     require: AtomicBool,
     /// `Mcp-Session-Id` -> the client id it was opened with (`None` = no
     /// token). A session is never used by another token, or without one.
-    sessions: Mutex<HashMap<String, Option<String>>>,
+    sessions: Mutex<HashMap<String, (u64, Option<String>)>>,
+}
+
+/// Sessions remembered; the oldest is forgotten first (its client gets a
+/// 404 and starts a new one).
+const MAX_SESSIONS: usize = 256;
+
+/// Whose session a request names.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SessionIs {
+    Yours,
+    /// Opened with another token (or without one, or with one).
+    Another,
+    /// Never opened here, or ended.
+    Unknown,
 }
 
 /// Why a request was turned away.
@@ -179,24 +193,44 @@ impl ClientAuth {
             .ok_or(Denied::BadToken)
     }
 
-    /// A request on session `sid` by `client`: false when the session was
-    /// opened by another client (or without a token, or with one).
-    pub fn session_ok(&self, sid: &str, client: Option<&McpClient>) -> bool {
-        let map = self
-            .sessions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.get(sid)
-            .is_none_or(|owner| owner.as_deref() == client.map(|c| c.id.as_str()))
+    /// Session `sid` as seen by `client`.
+    pub fn session(&self, sid: &str, client: Option<&McpClient>) -> SessionIs {
+        match self.lock().get(sid) {
+            None => SessionIs::Unknown,
+            Some((_, owner)) if owner.as_deref() == client.map(|c| c.id.as_str()) => {
+                SessionIs::Yours
+            }
+            Some(_) => SessionIs::Another,
+        }
     }
 
     /// Remember who opened session `sid` (from the initialize response).
     pub fn bind_session(&self, sid: &str, client: Option<&McpClient>) {
+        let mut map = self.lock();
+        if map.contains_key(sid) {
+            return;
+        }
+        if map.len() >= MAX_SESSIONS
+            && let Some(old) = map
+                .iter()
+                .min_by_key(|(_, (n, _))| *n)
+                .map(|(k, _)| k.clone())
+        {
+            map.remove(&old);
+        }
+        let n = map.values().map(|(n, _)| n + 1).max().unwrap_or(0);
+        map.insert(sid.to_owned(), (n, client.map(|c| c.id.clone())));
+    }
+
+    /// The client ended session `sid`.
+    pub fn end_session(&self, sid: &str) {
+        self.lock().remove(sid);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, (u64, Option<String>)>> {
         self.sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(sid.to_owned())
-            .or_insert_with(|| client.map(|c| c.id.clone()));
     }
 }
 
@@ -235,9 +269,17 @@ mod tests {
         let a = c.clients[0].clone();
         auth.bind_session("s1", Some(&a));
         auth.bind_session("s1", None);
-        assert!(auth.session_ok("s1", Some(&a)));
-        assert!(!auth.session_ok("s1", None));
-        assert!(auth.session_ok("unknown", None));
+        assert_eq!(auth.session("s1", Some(&a)), SessionIs::Yours);
+        assert_eq!(auth.session("s1", None), SessionIs::Another);
+        // Review G-17: a made-up id is no session, and one that ended is gone.
+        assert_eq!(auth.session("unknown", None), SessionIs::Unknown);
+        for i in 0..2 * MAX_SESSIONS {
+            auth.bind_session(&format!("n{i}"), None);
+        }
+        assert_eq!(auth.lock().len(), MAX_SESSIONS);
+        assert_eq!(auth.session("s1", Some(&a)), SessionIs::Unknown);
+        auth.end_session("n511");
+        assert_eq!(auth.session("n511", None), SessionIs::Unknown);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

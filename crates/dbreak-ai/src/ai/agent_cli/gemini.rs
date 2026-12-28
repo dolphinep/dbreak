@@ -37,6 +37,9 @@ pub const EXCLUDED: &[&str] = &[
     "write_todos",
 ];
 
+/// The allowed server when DBreak's tools are off: a name nobody has.
+const NO_SERVER: &str = "dbreak-tools-off";
+
 /// The workspace `.gemini/settings.json` of a run.
 pub fn settings(mcp: Option<(&str, &str)>, max_turns: usize) -> String {
     let mut v = json!({
@@ -55,7 +58,13 @@ pub fn plan(i: &PlanIn<'_>) -> Plan {
         "stream-json",
         "--skip-trust",
         "--allowed-mcp-server-names",
-        SERVER_NAME,
+        // Review G-16: without the flag every server of the user's own
+        // settings would load, and one may be called `dbreak`.
+        if i.mcp.is_some() {
+            SERVER_NAME
+        } else {
+            NO_SERVER
+        },
         "-p",
         "Answer the DBreak request above.",
     ]

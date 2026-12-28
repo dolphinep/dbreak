@@ -45,7 +45,9 @@ Review round (7 Dec 2026): on PostgreSQL the backend sets
 `default_transaction_read_only` again before every query, and `run_query` /
 `explain` also refuse `set_config`, MySQL `/*! … */` comments, functions
 that read files (`read_text`, `read_csv`, … on DuckDB; `load_file`,
-`pg_read_file`, `lo_import`, …) and DuckDB `FROM 'path'` scans.
+`pg_read_file`, `lo_import`, …), a quoted path anywhere a table goes on
+DuckDB (`FROM`, `TABLE`, `DESCRIBE`, `t: 'path'` …), DuckDB's `query()`, and
+MySQL `#` comments.
 Sessions: one per source, opened on first use; at most 8 stay open (the
 least recently used closes first) and one unused for 10 minutes closes
 (X15: checked every 30 s by headless `dbreak --mcp` and by the app's frame
@@ -185,9 +187,11 @@ clients you connect yourself are not affected by it.
 
 The source is found the way the backend finds it (exact name, then
 ignoring case), so another spelling gets the same policy. Under
-`schema_only` the values a database error quotes are hidden (`invalid
-input syntax …: "…"`). The in-app server restarts when a source's settings
-change, so a new policy applies at once.
+`schema_only` (and while *share sample rows* is off in the app) a database
+error reaches the model as its code and a fixed sentence (`[22P02] a value
+did not fit the type or operation; …`): the message itself can be made to
+hold a row value. That a query fails or not still tells one bit; the
+database role is the boundary for that.
 
 ## Agent permissions: See, Data, Act (X17)
 

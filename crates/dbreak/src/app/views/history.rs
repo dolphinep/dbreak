@@ -24,6 +24,9 @@ pub(super) struct Favorite {
     pub sql: String,
     #[serde(default)]
     pub source: String,
+    /// Review W6: its id (two sources may share a name).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_id: String,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
@@ -173,10 +176,26 @@ pub(super) struct RecentPopup {
     pub focus: bool,
 }
 
+/// Where a statement ran: the source's name as shown, and its id.
+#[derive(Clone)]
+struct RanOn {
+    name: String,
+    id: String,
+}
+
+impl RanOn {
+    fn new(name: &str, id: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            id: id.to_owned(),
+        }
+    }
+}
+
 enum Act {
     Paste(String),
-    Rerun(String, String),
-    Open(String, String),
+    Rerun(String, RanOn),
+    Open(String, RanOn),
     Copy(String),
     Star(usize),
     Unstar(usize),
@@ -387,7 +406,12 @@ impl DBreakApp {
                                         .truncate(),
                                     )
                                 });
-                                row_actions(ui, &f.sql, &f.source, &mut acts);
+                                row_actions(
+                                    ui,
+                                    &f.sql,
+                                    &RanOn::new(&f.source, &f.source_id),
+                                    &mut acts,
+                                );
                             });
                         });
                     }
@@ -455,7 +479,12 @@ impl DBreakApp {
                                     .truncate(),
                                 )
                             });
-                            row_actions(ui, &e.sql, &e.source, &mut acts);
+                            row_actions(
+                                ui,
+                                &e.sql,
+                                &RanOn::new(&e.source, &e.source_id),
+                                &mut acts,
+                            );
                         });
                     });
                     let r = r
@@ -500,8 +529,7 @@ impl DBreakApp {
             }
             Act::Open(sql_text, source) => self.open_in_console(&sql_text, &source),
             Act::Rerun(sql_text, source) => {
-                let here = self.source_name(self.active);
-                if source.is_empty() || source == here {
+                if self.ran_here(&source) {
                     self.run_statements(sql::split(&sql_text));
                 } else {
                     // Never run on another source than the one it ran on.
@@ -509,7 +537,12 @@ impl DBreakApp {
                     self.notify(
                         ToastKind::Info,
                         format!(
-                            "opened in a console on {source} — {} runs it",
+                            "opened in a new console ({}): {} runs it",
+                            if source.name.is_empty() {
+                                "check its data source"
+                            } else {
+                                &source.name
+                            },
                             crate::keymap::label(&self.ctx, crate::keymap::Cmd::Run)
                         ),
                     );
@@ -521,6 +554,7 @@ impl DBreakApp {
                         name: favorite_name(&e.sql),
                         sql: e.sql.clone(),
                         source: e.source.clone(),
+                        source_id: e.source_id.clone(),
                     });
                     self.save_favorites();
                 }
@@ -544,14 +578,30 @@ impl DBreakApp {
         }
     }
 
+    /// The source a statement ran on: by id, else (an older entry) by a
+    /// name only one source has.
+    fn ran_on(&self, on: &RanOn) -> Option<usize> {
+        if !on.id.is_empty() {
+            return self.src_index(&on.id);
+        }
+        let mut named = (0..self.sources.len()).filter(|&i| self.sources[i].ds.name == on.name);
+        named.next().filter(|_| named.next().is_none())
+    }
+
+    /// May "rerun" run in the active console?
+    fn ran_here(&self, on: &RanOn) -> bool {
+        (on.name.is_empty() && on.id.is_empty())
+            || self
+                .ran_on(on)
+                .is_some_and(|si| self.sources[si].ds.id == self.consoles[self.active].source)
+    }
+
     /// A new console bound to the source called `source` (else the active
     /// console's), holding `sql`.
-    fn open_in_console(&mut self, sql_text: &str, source: &str) {
+    fn open_in_console(&mut self, sql_text: &str, source: &RanOn) {
         let id = self
-            .sources
-            .iter()
-            .find(|s| s.ds.name == source)
-            .map(|s| s.ds.id.clone())
+            .ran_on(source)
+            .map(|si| self.sources[si].ds.id.clone())
             .unwrap_or_else(|| self.consoles[self.active].source.clone());
         let name = self.unique_console_name();
         self.push_console(name, format!("{sql_text}\n"), id);
@@ -688,6 +738,7 @@ impl DBreakApp {
                         when,
                         console: "console".into(),
                         source: src.clone(),
+                        source_id: String::new(),
                         sql: sql_text.into(),
                         seq,
                         ok,
@@ -717,6 +768,7 @@ impl DBreakApp {
                             name: "Pricey dishes".into(),
                             sql: e.sql.clone(),
                             source: e.source.clone(),
+                            source_id: e.source_id.clone(),
                         });
                     }
                     self.history.panel.filter.since = Since::Week;
@@ -778,13 +830,13 @@ fn fit<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     .inner
 }
 
-fn row_actions(ui: &mut egui::Ui, sql_text: &str, source: &str, acts: &mut Vec<Act>) {
+fn row_actions(ui: &mut egui::Ui, sql_text: &str, source: &RanOn, acts: &mut Vec<Act>) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if w::icon_button(ui, icon::COPY, "copy").clicked() {
             acts.push(Act::Copy(sql_text.to_owned()));
         }
         if w::icon_button(ui, icon::ARROW_SQUARE_OUT, "open in a new console").clicked() {
-            acts.push(Act::Open(sql_text.to_owned(), source.to_owned()));
+            acts.push(Act::Open(sql_text.to_owned(), source.clone()));
         }
         if w::icon_button(
             ui,
@@ -793,7 +845,7 @@ fn row_actions(ui: &mut egui::Ui, sql_text: &str, source: &str, acts: &mut Vec<A
         )
         .clicked()
         {
-            acts.push(Act::Rerun(sql_text.to_owned(), source.to_owned()));
+            acts.push(Act::Rerun(sql_text.to_owned(), source.clone()));
         }
     });
 }
@@ -807,6 +859,7 @@ mod tests {
             when: when.into(),
             console: "console".into(),
             source: source.into(),
+            source_id: String::new(),
             sql: sql.into(),
             seq: 0,
             ok,
@@ -880,11 +933,13 @@ mod tests {
                 name: "Pricey dishes".into(),
                 sql: "select *\nfrom menu where price > 80".into(),
                 source: "breakfast".into(),
+                source_id: String::new(),
             },
             Favorite {
                 name: "count".into(),
                 sql: "select count(*) from orders".into(),
                 source: String::new(),
+                source_id: String::new(),
             },
         ];
         let text = favorites_toml(&v);

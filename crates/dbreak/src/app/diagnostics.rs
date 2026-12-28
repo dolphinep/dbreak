@@ -103,7 +103,9 @@ impl DBreakApp {
         );
         if with_log {
             let words = self.private_words();
-            let home = std::env::var("HOME").ok();
+            let home = std::env::var("HOME")
+                .or_else(|_| std::env::var("USERPROFILE"))
+                .ok();
             let lines = crate::logging::tail(LOG_LINES);
             let _ = writeln!(o, "\nlast {} log lines (redacted):", lines.len());
             for l in lines {
@@ -168,19 +170,39 @@ impl DBreakApp {
 /// `line` with every private word (3+ characters, longest first) replaced
 /// by `<hidden>` and the home folder by `~`.
 pub(super) fn redact_line(line: &str, words: &[String], home: Option<&str>) -> String {
+    let home = home.filter(|h| h.len() > 1);
     let mut out = line.to_owned();
-    if let Some(h) = home.filter(|h| h.len() > 1) {
-        out = out.replace(h, "~");
-    }
-    let mut words: Vec<&str> = words
+    let mut all: Vec<String> = Vec::new();
+    for w in words
         .iter()
         .map(|w| w.trim())
         .filter(|w| w.chars().count() >= 3 && *w != HIDDEN)
-        .collect();
-    words.sort_by_key(|w| std::cmp::Reverse(w.len()));
-    words.dedup();
-    for w in words {
+    {
+        all.push(w.to_owned());
+        // Review G-12: a path is written with the home folder or `~`, and
+        // its file name alone names the database.
+        if let Some(h) = home {
+            if let Some(rest) = w.strip_prefix(h) {
+                all.push(format!("~{rest}"));
+            } else if let Some(rest) = w.strip_prefix('~') {
+                all.push(format!("{h}{rest}"));
+            }
+        }
+        if let Some((_, file)) = w.rsplit_once(['/', '\\'])
+            && file.chars().count() >= 3
+        {
+            all.push(file.to_owned());
+        }
+    }
+    all.sort_by_key(|w| std::cmp::Reverse(w.len()));
+    all.dedup();
+    // The words first: a path under the home folder no longer matches once
+    // that is `~`.
+    for w in &all {
         out = out.replace(w, HIDDEN);
+    }
+    if let Some(h) = home {
+        out = out.replace(h, "~");
     }
     out
 }
@@ -199,8 +221,18 @@ mod tests {
         let line = "WARN connect alice@db.internal:5432 failed; key /Users/alice/.ssh/id (db)";
         let r = redact_line(line, &words, Some("/Users/alice"));
         assert!(!r.contains("db.internal") && !r.contains("alice"), "{r}");
-        assert!(r.contains("~/.ssh/id"), "{r}");
+        assert!(r.contains("/.ssh/id"), "{r}");
         assert!(r.contains("(db)"), "two-letter words stay: {r}");
+        // Review G-12: files under the home folder, however written.
+        let words = vec!["/home/bob/corp-payroll.sqlite".to_owned()];
+        for line in [
+            "open /home/bob/corp-payroll.sqlite failed",
+            "open ~/corp-payroll.sqlite failed",
+            "corp-payroll.sqlite is locked",
+        ] {
+            let r = redact_line(line, &words, Some("/home/bob"));
+            assert!(!r.contains("payroll") && !r.contains("bob"), "{r}");
+        }
     }
 
     #[test]

@@ -70,13 +70,14 @@ impl ToolExec for AgentTools {
         // The agent works on the console's source only.
         args.insert("source".into(), Value::String(self.source.clone()));
         let caller = super::audit::Caller::via(self.via);
-        let out = tools::call_by(self.db.as_ref(), name, &args, &caller).map(|o| {
-            if self.share_rows {
-                o
-            } else {
-                tools::withhold_shared_rows(name, o)
-            }
-        });
+        let mut out = tools::call_by(self.db.as_ref(), name, &args, &caller);
+        if !self.share_rows {
+            let sql = args.get("sql").and_then(Value::as_str);
+            out = out
+                .map(|o| tools::withhold_shared_rows(name, sql, o))
+                // Review G-15: an error can quote a row value as well.
+                .map_err(super::McpError::without_values);
+        }
         match out {
             Ok(o) => ToolOutput {
                 for_model: o.text,

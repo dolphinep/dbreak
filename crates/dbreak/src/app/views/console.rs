@@ -77,9 +77,23 @@ struct EditorKeys {
     click_old: Option<crate::editing::Sel>,
 }
 
+/// Statements waiting for their `:name` values, and the console (and its
+/// data source) they were run in.
+#[derive(Clone)]
+pub(super) struct ParamPrompt {
+    pub console: u64,
+    pub source: String,
+    pub statements: Vec<sql::Statement>,
+}
+
 impl DBreakApp {
     pub(super) fn param_window(&mut self, ctx: &egui::Context) {
-        let Some(statements) = self.param_prompt.clone() else {
+        let Some(ParamPrompt {
+            console,
+            source,
+            statements,
+        }) = self.param_prompt.clone()
+        else {
             return;
         };
         let mut names: Vec<String> = Vec::new();
@@ -144,6 +158,18 @@ impl DBreakApp {
         }
         if run {
             self.param_prompt = None;
+            // Review M6: they run where they were asked for, or not at all.
+            let Some(ci) = self
+                .find_console(console)
+                .filter(|&ci| self.consoles[ci].source == source)
+            else {
+                self.notify(
+                    ToastKind::Error,
+                    "not run: its console was closed or moved to another data source",
+                );
+                return;
+            };
+            self.active = ci;
             let bound: Vec<sql::Statement> = statements
                 .into_iter()
                 .map(|st| sql::Statement {

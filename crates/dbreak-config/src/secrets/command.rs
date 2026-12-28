@@ -133,23 +133,60 @@ pub fn expand(template: &str, vars: &Vars) -> Result<String, CommandError> {
             "%{name}% inside single quotes stays literal: use double quotes (\"%{name}%\") or none"
         )));
     }
-    let mut out = template.to_owned();
-    for (name, value) in vars.pairs() {
-        let ph = format!("%{name}%");
-        if !out.contains(&ph) {
-            continue;
-        }
-        let with = if cfg!(windows) {
-            if cmd_unsafe(&value) {
-                return Err(CommandError::Unsafe(format!(
-                    "{name} contains characters cmd would interpret"
-                )));
+    let mut out = String::with_capacity(template.len());
+    // Review G-8: inside `"…"` the reference goes in bare (`"$X"` there
+    // would close the user's quotes and leave the value unquoted). `$(…)`
+    // starts afresh; one entry per level, true = inside double quotes.
+    let mut quotes = vec![false];
+    let mut single = false;
+    let mut rest = template;
+    'next: while let Some(c) = rest.chars().next() {
+        if c == '%' {
+            for (name, value) in vars.pairs() {
+                let Some(after) = rest[1..]
+                    .strip_prefix(name)
+                    .and_then(|r| r.strip_prefix('%'))
+                else {
+                    continue;
+                };
+                if cfg!(windows) {
+                    if cmd_unsafe(&value) {
+                        return Err(CommandError::Unsafe(format!(
+                            "{name} contains characters cmd would interpret"
+                        )));
+                    }
+                    out.push_str(&value);
+                } else if quotes.last() == Some(&true) {
+                    out.push_str(&format!("${{DBREAK_{name}}}"));
+                } else {
+                    out.push_str(&format!("\"$DBREAK_{name}\""));
+                }
+                rest = after;
+                continue 'next;
             }
-            value
-        } else {
-            format!("\"$DBREAK_{name}\"")
-        };
-        out = out.replace(&ph, &with);
+        }
+        let mut take = c.len_utf8();
+        let dq = quotes.last() == Some(&true);
+        match c {
+            '\'' if !dq => single = !single,
+            _ if single => {}
+            '\\' => take += rest[1..].chars().next().map_or(0, char::len_utf8),
+            '"' => {
+                if let Some(q) = quotes.last_mut() {
+                    *q = !*q;
+                }
+            }
+            '$' if rest[1..].starts_with('(') => {
+                quotes.push(false);
+                take += 1;
+            }
+            ')' if !dq && quotes.len() > 1 => {
+                quotes.pop();
+            }
+            _ => {}
+        }
+        out.push_str(&rest[..take]);
+        rest = &rest[take..];
     }
     Ok(out)
 }
@@ -583,5 +620,26 @@ mod tests {
         let e = run("sleep 5; echo late", &vars(), Duration::from_millis(300)).unwrap_err();
         assert!(matches!(e, CommandError::Timeout(_)), "{e:?}");
         assert!(t.elapsed() < Duration::from_secs(3));
+    }
+
+    /// Review G-8: the placeholder inside double quotes stays one word.
+    #[cfg(unix)]
+    #[test]
+    fn placeholders_inside_double_quotes_stay_quoted() {
+        let vars = Vars {
+            host: "db host; echo pwned".into(),
+            ..Default::default()
+        };
+        let x = |t: &str| expand(t, &vars).unwrap();
+        assert_eq!(x("get \"%HOSTNAME%\""), "get \"${DBREAK_HOSTNAME}\"");
+        assert_eq!(x("get %HOSTNAME%"), "get \"$DBREAK_HOSTNAME\"");
+        assert_eq!(
+            x("get \"a/%HOSTNAME%/$(id %HOSTNAME%)/%HOSTNAME%\""),
+            "get \"a/${DBREAK_HOSTNAME}/$(id \"$DBREAK_HOSTNAME\")/${DBREAK_HOSTNAME}\""
+        );
+        assert_eq!(
+            x("a \\\" %HOSTNAME% 100%"),
+            "a \\\" \"$DBREAK_HOSTNAME\" 100%"
+        );
     }
 }

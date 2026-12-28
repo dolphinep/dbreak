@@ -165,7 +165,11 @@ impl DBreakApp {
         let Some(plan) = &t.plan else {
             return;
         };
-        let Some(si) = self.console_source(ci) else {
+        // Review M7: the plan's own source, not the console's of today.
+        let Some(si) = self
+            .src_index(&t.source_id)
+            .or_else(|| self.console_source(ci).filter(|_| t.source_id.is_empty()))
+        else {
             self.notify(ToastKind::Info, "index advice needs a data source");
             return;
         };
@@ -174,14 +178,14 @@ impl DBreakApp {
             return;
         }
         let src = &self.sources[si];
-        if !src.ds.agent_privacy().schema() {
+        let Some(raw) = assistant::private_plan(self.tab_privacy(t), &plan.raw) else {
             self.notify(
                 ToastKind::Info,
                 "AI privacy of this data source is \"nothing\": nothing is sent",
             );
             return;
-        }
-        let user = advice::prompt(&t.sql, &plan.raw, &src.tables);
+        };
+        let user = advice::prompt(&t.sql, &raw, &src.tables);
         let tab_uid = t.uid;
         let source_id = src.ds.id.clone();
         if let Some(old) = self.index_advice.take()

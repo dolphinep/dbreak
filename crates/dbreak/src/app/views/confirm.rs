@@ -497,6 +497,14 @@ impl DBreakApp {
                 statements,
             } => {
                 if let Some(ci) = self.find_console(console) {
+                    // The dialog named this source.
+                    if self.consoles[ci].source != c.source_id {
+                        self.notify(
+                            ToastKind::Error,
+                            "not run: the console moved to another data source",
+                        );
+                        return;
+                    }
                     let prev = self.active;
                     self.active = ci;
                     self.run_checked(statements, Check::Confirmed);
