@@ -123,6 +123,23 @@ fn text_of(v: Option<&Value>, kind: TypeKind) -> Option<String> {
     }
 }
 
+/// Cell `i` as text. `BIT(n)` comes as big-endian bytes: shown as the
+/// number, not as the characters of those codes.
+fn row_text(row: &Row, i: usize, kind: TypeKind) -> Option<String> {
+    let bit = row
+        .columns_ref()
+        .get(i)
+        .is_some_and(|c| c.column_type() == ColumnType::MYSQL_TYPE_BIT);
+    match row.as_ref(i) {
+        Some(Value::Bytes(b)) if bit => Some(
+            b.iter()
+                .fold(0u64, |n, x| (n << 8) | u64::from(*x))
+                .to_string(),
+        ),
+        v => text_of(v, kind),
+    }
+}
+
 fn params_of(params: &[Option<String>]) -> Params {
     Params::Positional(
         params
@@ -196,7 +213,7 @@ async fn read_pending<P: mysql_async::prelude::Protocol>(
         let c: Vec<Option<String>> = kinds
             .iter()
             .enumerate()
-            .map(|(i, k)| text_of(row.as_ref(i), *k))
+            .map(|(i, k)| row_text(&row, i, *k))
             .collect();
         if rows.len() < n {
             rows.push(c);
@@ -419,7 +436,7 @@ async fn collect<P: mysql_async::prelude::Protocol>(
         kinds
             .iter()
             .enumerate()
-            .map(|(i, k)| text_of(row.as_ref(i), *k))
+            .map(|(i, k)| row_text(row, i, *k))
             .collect()
     };
     if cut {
@@ -969,7 +986,7 @@ async fn export(
     }
     let mut file = std::io::BufWriter::new(create_export_file(&job.path)?);
     let (mut writer, head) =
-        crate::export::Writer::start_with(job.format.clone(), job.opts.clone(), columns)
+        crate::export::Writer::start_with(&MYSQL, job.format.clone(), job.opts.clone(), columns)
             .map_err(DriverError::msg)?;
     file.write_all(head.as_bytes())?;
     let mut batch: Vec<Vec<Option<String>>> = Vec::new();
@@ -980,7 +997,7 @@ async fn export(
             kinds
                 .iter()
                 .enumerate()
-                .map(|(i, k)| text_of(row.as_ref(i), *k))
+                .map(|(i, k)| row_text(&row, i, *k))
                 .collect(),
         );
         if batch.len() >= job.fetch.max(1) {

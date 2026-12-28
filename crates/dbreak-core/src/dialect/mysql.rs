@@ -342,6 +342,17 @@ impl Dialect for Mysql {
             Some(s) => format!("'{}'", s.replace('\\', "\\\\").replace('\'', "''")),
         }
     }
+    /// A `bit` column reads the text `'1'` as its character code: `?+0`
+    /// makes it the number.
+    fn param_cast(&self, type_name: &str) -> String {
+        let ty = type_name.split('(').next().unwrap_or("").trim();
+        if ty.eq_ignore_ascii_case("bit") {
+            // As an integer; `+ 0` would go through a double.
+            " div 1".into()
+        } else {
+            String::new()
+        }
+    }
     fn placeholder(&self, _n: usize) -> String {
         "?".into()
     }

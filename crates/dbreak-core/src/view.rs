@@ -663,15 +663,20 @@ pub fn row_passes(
 
 /// X1: spreadsheet text from the clipboard as rows of cells: tab-separated,
 /// one row per line, Excel-style quotes (`"a\tb"`, `""` inside quotes). An
-/// empty cell is NULL, as in DBreak's own copy. A trailing newline does not
+/// empty cell is NULL and `""` empty text, as in DBreak's own copy. A trailing newline does not
 /// make an extra row.
 pub fn parse_clip(s: &str) -> Vec<Vec<Option<String>>> {
     let mut rows: Vec<Vec<Option<String>>> = Vec::new();
     let mut row: Vec<Option<String>> = Vec::new();
     let mut cell = String::new();
     let mut quoted = false;
+    // The cell had quotes: empty text, not NULL.
+    let mut had_quotes = false;
     let mut chars = s.chars().peekable();
-    let finish = |cell: &mut String| (!cell.is_empty()).then(|| std::mem::take(cell));
+    let finish = |cell: &mut String, had_quotes: &mut bool| {
+        let text = std::mem::take(had_quotes) || !cell.is_empty();
+        text.then(|| std::mem::take(cell))
+    };
     while let Some(ch) = chars.next() {
         if quoted {
             match ch {
@@ -685,18 +690,21 @@ pub fn parse_clip(s: &str) -> Vec<Vec<Option<String>>> {
             continue;
         }
         match ch {
-            '"' if cell.is_empty() => quoted = true,
-            '\t' => row.push(finish(&mut cell)),
+            '"' if cell.is_empty() && !had_quotes => {
+                quoted = true;
+                had_quotes = true;
+            }
+            '\t' => row.push(finish(&mut cell, &mut had_quotes)),
             '\r' => {}
             '\n' => {
-                row.push(finish(&mut cell));
+                row.push(finish(&mut cell, &mut had_quotes));
                 rows.push(std::mem::take(&mut row));
             }
             _ => cell.push(ch),
         }
     }
-    if !cell.is_empty() || !row.is_empty() {
-        row.push(finish(&mut cell));
+    if !cell.is_empty() || had_quotes || !row.is_empty() {
+        row.push(finish(&mut cell, &mut had_quotes));
         rows.push(row);
     }
     rows
@@ -821,6 +829,11 @@ mod tests {
         assert_eq!(
             parse_clip("\"x\ty\"\t\"say \"\"hi\"\"\"\r\n\"two\nlines\""),
             vec![vec![s("x\ty"), s("say \"hi\"")], vec![s("two\nlines")]]
+        );
+        // A quoted empty cell is empty text, a bare one NULL.
+        assert_eq!(
+            parse_clip("\"\"\t\n\t\"\""),
+            vec![vec![s(""), None], vec![None, s("")]]
         );
         assert!(parse_clip("").is_empty());
         assert_eq!(parse_clip("solo"), vec![vec![s("solo")]]);

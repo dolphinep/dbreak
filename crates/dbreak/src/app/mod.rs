@@ -1717,22 +1717,34 @@ mod tests {
         let (view, vis) = (vec![0, 1, 2], vec![0, 1, 2]);
         let mut t = paste_tab();
         t.selected = Some((1, 1));
-        assert_eq!(paste_cells(&mut t, &view, &vis, "x\ty\nz\t\n"), 4);
+        assert_eq!(paste_cells(&mut t, &view, &vis, "x\ty\nz\t\n", false), 4);
         assert_eq!(t.pending.cells.get(&(1, 1)), Some(&s("x")));
         assert_eq!(t.pending.cells.get(&(2, 2)), Some(&None));
         assert_eq!((t.selected, t.sel_end), (Some((1, 1)), Some((2, 2))));
         // Past the last row / column is dropped.
         let mut t = paste_tab();
         t.selected = Some((2, 2));
-        assert_eq!(paste_cells(&mut t, &view, &vis, "p\tq\nr\ts"), 1);
+        assert_eq!(paste_cells(&mut t, &view, &vis, "p\tq\nr\ts", false), 1);
         // One value fills a whole range.
         let mut t = paste_tab();
         t.selected = Some((0, 0));
         t.sel_end = Some((2, 1));
-        assert_eq!(paste_cells(&mut t, &view, &vis, "k\n"), 6);
+        assert_eq!(paste_cells(&mut t, &view, &vis, "k\n", false), 6);
         assert!(t.pending.cells.values().all(|v| v == &s("k")));
         // Nothing selected: nothing pasted.
-        assert_eq!(paste_cells(&mut paste_tab(), &view, &vis, "k"), 0);
+        assert_eq!(paste_cells(&mut paste_tab(), &view, &vis, "k", false), 0);
+    }
+
+    #[test]
+    fn a_transposed_paste_follows_the_screen() {
+        let s = |v: &str| Some(v.to_owned());
+        let (view, vis) = (vec![0, 1, 2], vec![0, 1, 2]);
+        let mut t = paste_tab();
+        t.selected = Some((0, 1));
+        // Two cells of one line are two records side by side.
+        assert_eq!(paste_cells(&mut t, &view, &vis, "x\ty", true), 2);
+        assert_eq!(t.pending.cells.get(&(0, 1)), Some(&s("x")));
+        assert_eq!(t.pending.cells.get(&(1, 1)), Some(&s("y")));
     }
 
     #[test]

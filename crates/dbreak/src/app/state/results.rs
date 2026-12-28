@@ -106,12 +106,23 @@ pub(super) struct Editing {
     pub(super) fresh: bool,
     /// The cell was NULL: leaving the buffer empty keeps it NULL.
     pub(super) orig_null: bool,
+    /// W11: the cell held the text `<null>`, which stands for NULL when typed.
+    pub(super) orig_word: bool,
     /// W4b: the editor this column gets (text, calendar, boolean, enum).
     pub(super) kind: crate::celledit::EditorKind,
     /// W4b: month shown in the calendar (year, month).
     pub(super) cal: Option<(i32, u32)>,
     /// W4b: the editor popup's rect last frame (clicks inside keep editing).
     pub(super) popup: Option<egui::Rect>,
+}
+
+impl Editing {
+    /// What the text editor's buffer stands for.
+    pub(super) fn value(&self) -> Option<String> {
+        let null =
+            (self.buf == NULL_TEXT && !self.orig_word) || (self.buf.is_empty() && self.orig_null);
+        (!null).then(|| self.buf.clone())
+    }
 }
 
 /// X9 (2): what `grid::display_rows` depends on.

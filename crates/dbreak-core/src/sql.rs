@@ -470,10 +470,12 @@ pub fn is_reserved(s: &str) -> bool {
     RESERVED.binary_search(&l.as_str()).is_ok()
 }
 
-/// Quote an identifier the way the server wants it (only when needed).
+/// Quote an identifier the way the server wants it (only when needed). A
+/// reserved word needs it: bare `user` is the current user, not a column.
 pub fn quote_ident(s: &str) -> String {
-    if s.chars()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    if !is_reserved(s)
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
         && s.chars()
             .next()
             .is_some_and(|c| c.is_ascii_lowercase() || c == '_')

@@ -186,7 +186,7 @@ impl DBreakApp {
         let t = &self.consoles[ci].tabs[ti];
         let uid = t.uid;
         let (columns, rows) = scope_rows(t, Scope::Page);
-        let size = export::render(format, &dlg.opts, &columns, &rows)
+        let size = export::render(self.dialect_of(ci), format, &dlg.opts, &columns, &rows)
             .map(|b| b.len())
             .unwrap_or(0);
         let loaded = rows.len();
@@ -248,6 +248,7 @@ impl DBreakApp {
             self.dialogs.export_dlg = None;
             return;
         };
+        let dialect = self.dialect_of(ci);
         let Some(dlg) = self.dialogs.export_dlg.as_mut() else {
             return;
         };
@@ -412,9 +413,9 @@ impl DBreakApp {
                         transpose: dlg.opts.transpose,
                         ..Options::default()
                     };
-                    export::render(&Format::Markdown, &o, &columns, &rows)
+                    export::render(dialect, &Format::Markdown, &o, &columns, &rows)
                 } else {
-                    export::render(f, &dlg.opts, &columns, &rows)
+                    export::render(dialect, f, &dlg.opts, &columns, &rows)
                 };
                 let preview = match preview {
                     Ok(b) => String::from_utf8_lossy(&b).into_owned(),
@@ -579,7 +580,7 @@ impl DBreakApp {
         let t = &self.consoles[ci].tabs[ti];
         let (columns, rows) = scope_rows(t, dlg.scope);
         let n = rows.len();
-        let bytes = match export::render(&format, &dlg.opts, &columns, &rows) {
+        let bytes = match export::render(self.dialect_of(ci), &format, &dlg.opts, &columns, &rows) {
             Ok(b) => b,
             Err(e) => {
                 self.log(format!("export failed: {e}"), true);

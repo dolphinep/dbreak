@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::dialect::Dialect;
-use crate::model::Engine;
+use crate::model::{Engine, TypeKind};
 
 // ------------------------------------------------------------------ text
 
@@ -247,6 +247,8 @@ pub enum Guess {
     Float,
     Date,
     Timestamp,
+    /// A timestamp with an offset (`+07:00`, `Z`).
+    TimestampTz,
     Text,
 }
 
@@ -259,6 +261,7 @@ impl Guess {
             Guess::Float => "float",
             Guess::Date => "date",
             Guess::Timestamp => "timestamp",
+            Guess::TimestampTz => "timestamp with time zone",
             Guess::Text => "text",
         }
     }
@@ -367,7 +370,12 @@ pub fn value_kind(v: &str) -> Guess {
         return Guess::Date;
     }
     if is_timestamp(v) {
-        return Guess::Timestamp;
+        // Behind the date, only an offset has a sign or a `Z`.
+        return if v[11..].contains(['+', '-', 'Z']) {
+            Guess::TimestampTz
+        } else {
+            Guess::Timestamp
+        };
     }
     Guess::Text
 }
@@ -403,7 +411,8 @@ pub fn guess_column<'a>(values: impl Iterator<Item = &'a str>, null_text: &str) 
                 match (lo, hi) {
                     (Guess::Int, Guess::BigInt | Guess::Float) => hi,
                     (Guess::BigInt, Guess::Float) => Guess::Float,
-                    (Guess::Date, Guess::Timestamp) => Guess::Timestamp,
+                    (Guess::Date, Guess::Timestamp | Guess::TimestampTz)
+                    | (Guess::Timestamp, Guess::TimestampTz) => hi,
                     // "1" / "0" next to true/false stays text: ambiguous.
                     _ => Guess::Text,
                 }
@@ -426,13 +435,15 @@ pub fn sql_type(engine: Engine, g: &ColumnGuess) -> String {
         (Engine::Postgres, Guess::Float) => "numeric",
         (Engine::Postgres, Guess::Date) => "date",
         (Engine::Postgres, Guess::Timestamp) => "timestamp",
+        // A plain `timestamp` drops the offset without a word.
+        (Engine::Postgres, Guess::TimestampTz) => "timestamptz",
         (Engine::Postgres, Guess::Text) => "text",
         (Engine::Mysql, Guess::Bool) => "boolean",
         (Engine::Mysql, Guess::Int) => "int",
         (Engine::Mysql, Guess::BigInt) => "bigint",
         (Engine::Mysql, Guess::Float) => "double",
         (Engine::Mysql, Guess::Date) => "date",
-        (Engine::Mysql, Guess::Timestamp) => "datetime(6)",
+        (Engine::Mysql, Guess::Timestamp | Guess::TimestampTz) => "datetime(6)",
         (Engine::Mysql, Guess::Text) => {
             return if g.max_len <= 255 {
                 "varchar(255)".into()
@@ -443,7 +454,7 @@ pub fn sql_type(engine: Engine, g: &ColumnGuess) -> String {
         (Engine::Sqlite, Guess::Bool | Guess::Int | Guess::BigInt) => "INTEGER",
         (Engine::Sqlite, Guess::Float) => "REAL",
         (Engine::Sqlite, Guess::Date) => "DATE",
-        (Engine::Sqlite, Guess::Timestamp) => "TIMESTAMP",
+        (Engine::Sqlite, Guess::Timestamp | Guess::TimestampTz) => "TIMESTAMP",
         (Engine::Sqlite, Guess::Text) => "TEXT",
         (Engine::Duckdb, Guess::Bool) => "BOOLEAN",
         (Engine::Duckdb, Guess::Int) => "INTEGER",
@@ -451,6 +462,7 @@ pub fn sql_type(engine: Engine, g: &ColumnGuess) -> String {
         (Engine::Duckdb, Guess::Float) => "DOUBLE",
         (Engine::Duckdb, Guess::Date) => "DATE",
         (Engine::Duckdb, Guess::Timestamp) => "TIMESTAMP",
+        (Engine::Duckdb, Guess::TimestampTz) => "TIMESTAMPTZ",
         (Engine::Duckdb, Guess::Text) => "VARCHAR",
     };
     s.to_owned()
@@ -501,6 +513,7 @@ pub fn type_choices(engine: Engine) -> &'static [&'static str] {
             "BOOLEAN",
             "DATE",
             "TIMESTAMP",
+            "TIMESTAMPTZ",
             "VARCHAR",
             "JSON",
         ],
@@ -644,7 +657,7 @@ pub fn insert_sql(d: &dyn Dialect, table: &str, cols: &[Target], rows: usize) ->
                 .map(|c| {
                     n += 1;
                     if pg && !c.type_name.is_empty() {
-                        format!("{}::{}", d.placeholder(n), c.type_name)
+                        format!("{}::{}", d.placeholder(n), cast_type(&c.type_name))
                     } else {
                         d.placeholder(n)
                     }
@@ -660,12 +673,39 @@ pub fn insert_sql(d: &dyn Dialect, table: &str, cols: &[Target], rows: usize) ->
     )
 }
 
+/// The type of a parameter's cast. Without the length of a character type:
+/// an explicit cast to `varchar(5)` cuts a longer value silently, storing it
+/// in the column is an error.
+fn cast_type(ty: &str) -> String {
+    let base = ty.split('(').next().unwrap_or(ty).trim();
+    match base.to_ascii_lowercase().as_str() {
+        "varchar" | "character varying" | "char" | "character" | "bpchar" if ty.contains('(') => {
+            format!(
+                "varchar{}",
+                if ty.trim_end().ends_with("[]") {
+                    "[]"
+                } else {
+                    ""
+                }
+            )
+        }
+        _ => ty.to_owned(),
+    }
+}
+
 /// The parameters of one record for `cols`.
 pub fn record_params(rec: &[String], cols: &[Target], job: &Job) -> Vec<Option<String>> {
+    let d = crate::dialect::dialect(job.engine);
     cols.iter()
         .map(|c| {
+            // `Y` / `N` of a text column are words, not booleans.
+            let guess = match d.kind_of(&c.type_name) {
+                TypeKind::Bool | TypeKind::Number => c.guess,
+                _ if c.guess == Guess::Bool => Guess::Text,
+                _ => c.guess,
+            };
             let v = rec.get(c.file_col).map(String::as_str).unwrap_or("");
-            cell_value(v, &job.csv.null_text, c.guess, job.engine)
+            cell_value(v, &job.csv.null_text, guess, job.engine)
         })
         .collect()
 }
@@ -812,8 +852,8 @@ mod tests {
         assert_eq!(value_kind("2026-12-06"), Guess::Date);
         assert_eq!(value_kind("2026-13-06"), Guess::Text);
         assert_eq!(value_kind("2026-12-06 08:30"), Guess::Timestamp);
-        assert_eq!(value_kind("2026-12-06T08:30:00.123Z"), Guess::Timestamp);
-        assert_eq!(value_kind("2026-12-06T08:30:00+07:00"), Guess::Timestamp);
+        assert_eq!(value_kind("2026-12-06T08:30:00.123Z"), Guess::TimestampTz);
+        assert_eq!(value_kind("2026-12-06T08:30:00+07:00"), Guess::TimestampTz);
         assert_eq!(value_kind("2026-12-06 25:00"), Guess::Text);
         assert_eq!(value_kind("ข้าว"), Guess::Text);
         // Longer than a timestamp, multi-byte at byte 10: no slicing panic.
@@ -937,6 +977,56 @@ mod tests {
             text,
             "\"7\",\"ข้าว, ไข่\",\"no\"\n\"8\",\\N,\"say \"\"hi\"\"\"\n"
         );
+    }
+
+    #[test]
+    fn a_word_that_looks_like_a_boolean_stays_a_word_in_a_text_column() {
+        let mut j = job(Engine::Mysql);
+        j.columns = vec![
+            Target {
+                file_col: 0,
+                name: "grade".into(),
+                type_name: "varchar(5)".into(),
+                guess: Guess::Bool,
+                nullable: true,
+            },
+            Target {
+                file_col: 0,
+                name: "ok".into(),
+                type_name: "boolean".into(),
+                guess: Guess::Bool,
+                nullable: true,
+            },
+        ];
+        assert_eq!(
+            record_params(&["Y".into()], &j.columns, &j),
+            vec![Some("Y".into()), Some("1".into())]
+        );
+    }
+
+    #[test]
+    fn a_length_is_not_part_of_the_cast() {
+        // `'abcdef'::varchar(5)` would store `abcde` without an error.
+        assert_eq!(cast_type("varchar(5)"), "varchar");
+        assert_eq!(cast_type("character varying(5)[]"), "varchar[]");
+        assert_eq!(cast_type("numeric(10,2)"), "numeric(10,2)");
+        assert_eq!(cast_type("char"), "char");
+    }
+
+    #[test]
+    fn an_offset_makes_a_timestamp_with_time_zone() {
+        let g = |v: &[&str]| guess_column(v.iter().copied(), "");
+        for v in ["2026-01-01T10:00:00Z", "2026-01-01 10:00:00+07:00"] {
+            assert_eq!(g(&[v]).guess, Guess::TimestampTz, "{v}");
+            assert_eq!(
+                g(&["2026-01-01", "2026-01-01 10:00", v]).guess,
+                Guess::TimestampTz
+            );
+        }
+        let tz = g(&["2026-01-01T10:00:00Z"]);
+        assert_eq!(sql_type(Engine::Postgres, &tz), "timestamptz");
+        assert_eq!(g(&["2026-01-01 10:00:00"]).guess, Guess::Timestamp);
+        assert_eq!(g(&["2026-01-01T10:00:00Z", "x"]).guess, Guess::Text);
     }
 
     #[test]

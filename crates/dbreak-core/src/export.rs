@@ -3,10 +3,10 @@
 //! SQL INSERT, SQL UPDATE) written page by page by the db worker.
 
 use crate::CoreResult;
+use crate::dialect::{Dialect, is_plain_number};
 #[cfg(test)]
 use crate::model::Page;
 use crate::model::{Column, TypeKind};
-use crate::sql::quote_ident;
 
 type Row = [Option<String>];
 
@@ -116,7 +116,7 @@ fn quote(v: &str) -> String {
 }
 
 /// Tab-separated, the format spreadsheets paste: no header, NULL as an empty
-/// field; values with a tab or newline (or a leading quote) wrapped in quotes.
+/// field and empty text as `""`; values with a tab or newline (or a leading quote) wrapped in quotes.
 /// `guard` = [`formula_guard`] on every field.
 pub fn tsv<'a>(rows: impl Iterator<Item = &'a Row>, guard: bool) -> String {
     let lines: Vec<String> = rows
@@ -124,6 +124,7 @@ pub fn tsv<'a>(rows: impl Iterator<Item = &'a Row>, guard: bool) -> String {
             row.iter()
                 .map(|c| match c {
                     None => String::new(),
+                    Some(v) if v.is_empty() => "\"\"".to_owned(),
                     Some(v) => {
                         let v = guarded(v, guard);
                         if v.contains(['\t', '\n', '\r']) || v.starts_with('"') {
@@ -149,98 +150,121 @@ pub fn json(page: &Page) -> String {
 }
 
 pub fn json_rows<'a>(columns: &[Column], rows: impl Iterator<Item = &'a Row>) -> String {
-    let rows: Vec<serde_json::Value> = rows.map(|row| json_object(columns, row)).collect();
-    serde_json::to_string_pretty(&rows).unwrap_or_default()
+    let rows: Vec<String> = rows
+        .map(|row| {
+            let fields: Vec<String> = fields(columns, row)
+                .map(|(k, v)| format!("    {k}: {v}"))
+                .collect();
+            format!("  {{\n{}\n  }}", fields.join(",\n"))
+        })
+        .collect();
+    if rows.is_empty() {
+        return "[]".into();
+    }
+    format!("[\n{}\n]", rows.join(",\n"))
 }
 
-fn json_object(columns: &[Column], row: &Row) -> serde_json::Value {
-    let obj: serde_json::Map<String, serde_json::Value> = columns
+fn json_object(columns: &[Column], row: &Row) -> String {
+    let fields: Vec<String> = fields(columns, row)
+        .map(|(k, v)| format!("{k}:{v}"))
+        .collect();
+    format!("{{{}}}", fields.join(","))
+}
+
+/// (name, value) of a row as JSON text.
+fn fields<'a>(columns: &'a [Column], row: &'a Row) -> impl Iterator<Item = (String, String)> + 'a {
+    columns
         .iter()
         .zip(row)
-        .map(|(c, v)| (c.name.clone(), cell(v.as_deref(), c)))
-        .collect();
-    serde_json::Value::Object(obj)
+        .map(|(c, v)| (json_text(&c.name), json_cell(v.as_deref(), c)))
 }
 
-fn cell(v: Option<&str>, c: &Column) -> serde_json::Value {
+fn json_text(v: &str) -> String {
+    serde_json::Value::from(v).to_string()
+}
+
+/// A cell as JSON text. Numbers and JSON documents go out digit for digit:
+/// through an `f64` a `numeric` or a large `bigint` would be rounded.
+fn json_cell(v: Option<&str>, c: &Column) -> String {
     let Some(v) = v else {
-        return serde_json::Value::Null;
+        return "null".into();
     };
     match c.type_name.as_str() {
-        "int2" | "int4" | "int8" | "oid" => v
-            .parse::<i64>()
-            .ok()
-            .map(serde_json::Value::from)
-            .unwrap_or_else(|| serde_json::Value::String(v.to_owned())),
-        "numeric" | "float4" | "float8" => v
-            .parse::<f64>()
-            .ok()
-            .and_then(serde_json::Number::from_f64)
-            .map(serde_json::Value::Number)
-            .unwrap_or_else(|| serde_json::Value::String(v.to_owned())),
-        "bool" => serde_json::Value::Bool(v == "t" || v == "true"),
-        "json" | "jsonb" => {
-            serde_json::from_str(v).unwrap_or_else(|_| serde_json::Value::String(v.to_owned()))
+        "bool" => return (v == "t" || v == "true").to_string(),
+        "int2" | "int4" | "int8" | "oid" | "numeric" | "float4" | "float8" if json_number(v) => {
+            return v.to_owned();
         }
-        // Other engines' type names: go by the dialect's kind.
-        _ => match c.kind {
-            TypeKind::Number => v
-                .parse::<i64>()
-                .ok()
-                .map(serde_json::Value::from)
-                .or_else(|| {
-                    v.parse::<f64>()
-                        .ok()
-                        .and_then(serde_json::Number::from_f64)
-                        .map(serde_json::Value::Number)
-                })
-                .unwrap_or_else(|| serde_json::Value::String(v.to_owned())),
-            TypeKind::Json => {
-                serde_json::from_str(v).unwrap_or_else(|_| serde_json::Value::String(v.to_owned()))
-            }
-            _ => serde_json::Value::String(v.to_owned()),
-        },
+        _ => {}
+    }
+    match c.kind {
+        TypeKind::Number if json_number(v) => v.to_owned(),
+        TypeKind::Json if serde_json::from_str::<serde::de::IgnoredAny>(v).is_ok() => {
+            v.trim().to_owned()
+        }
+        _ => json_text(v),
     }
 }
 
-/// A value as a SQL literal: numbers and booleans bare, NULL, else quoted.
-pub fn sql_value(v: Option<&str>, type_name: &str) -> String {
+/// Is `v` a number as JSON writes one (no `+1`, `007`, `1.`, `NaN`)?
+fn json_number(v: &str) -> bool {
+    let digits = v.strip_prefix('-').unwrap_or(v);
+    let whole = digits.split(['.', 'e', 'E']).next().unwrap_or("");
+    plain_number(v)
+        && !v.starts_with('+')
+        && !whole.is_empty()
+        && (whole == "0" || !whole.starts_with('0'))
+        && !v.ends_with('.')
+        && !v.contains(".e")
+        && !v.contains(".E")
+}
+
+/// A value as a SQL literal of `d`: numbers and booleans bare, NULL, bytes
+/// in the engine's hex form, else quoted.
+pub fn sql_value(d: &dyn Dialect, v: Option<&str>, c: &Column) -> String {
     let Some(v) = v else {
         return "NULL".into();
     };
-    match type_name {
-        "int2" | "int4" | "int8" | "oid" | "float4" | "float8" | "numeric"
-            if v.parse::<f64>().is_ok() =>
-        {
-            v.to_owned()
-        }
-        "bool" => match v {
+    match c.kind {
+        TypeKind::Number if is_plain_number(v) => v.to_owned(),
+        TypeKind::Bool => match v {
             "t" | "true" => "true".into(),
             "f" | "false" => "false".into(),
-            _ => crate::sql::literal(Some(v)),
+            v if is_plain_number(v) => v.to_owned(),
+            v => d.literal(Some(v)),
         },
-        _ => crate::sql::literal(Some(v)),
+        TypeKind::Bytes => match hex_digits(v) {
+            Some(h) => d.bytes_literal(h),
+            None => d.literal(Some(v)),
+        },
+        _ => d.literal(Some(v)),
     }
 }
 
+/// The digits of `\\xdead` (how every driver shows bytes).
+fn hex_digits(v: &str) -> Option<&str> {
+    let h = v.strip_prefix("\\x")?;
+    (h.len().is_multiple_of(2) && h.bytes().all(|b| b.is_ascii_hexdigit())).then_some(h)
+}
+
 /// `table` → `schema.table` with quoting; a dotted name is split first.
-fn qualified(table: &str) -> String {
+fn qualified(d: &dyn Dialect, table: &str) -> String {
     match table.split_once('.') {
-        Some((s, t)) => format!("{}.{}", quote_ident(s), quote_ident(t)),
-        None => quote_ident(table),
+        Some((s, t)) => format!("{}.{}", d.quote_ident(s), d.quote_ident(t)),
+        None => d.quote_ident(table),
     }
 }
 
 /// One `insert into t (…) values (…);` per row.
 pub fn insert_statements<'a>(
+    d: &dyn Dialect,
     table: &str,
     columns: &[Column],
     rows: impl Iterator<Item = &'a Row>,
 ) -> String {
-    let names: Vec<String> = columns.iter().map(|c| quote_ident(&c.name)).collect();
+    let names: Vec<String> = columns.iter().map(|c| d.quote_ident(&c.name)).collect();
     let head = format!(
         "insert into {} ({}) values (",
-        qualified(table),
+        qualified(d, table),
         names.join(", ")
     );
     let mut out = String::new();
@@ -248,7 +272,7 @@ pub fn insert_statements<'a>(
         let values: Vec<String> = columns
             .iter()
             .zip(row)
-            .map(|(c, v)| sql_value(v.as_deref(), &c.type_name))
+            .map(|(c, v)| sql_value(d, v.as_deref(), c))
             .collect();
         out.push_str(&head);
         out.push_str(&values.join(", "));
@@ -259,12 +283,16 @@ pub fn insert_statements<'a>(
 
 /// X6: `(v1, v2, …)` of the selected cells (distinct, in order; NULLs left
 /// out), typed like INSERT values: paste after `where id in`.
-pub fn in_list<'a>(columns: &[Column], rows: impl Iterator<Item = &'a Row>) -> String {
+pub fn in_list<'a>(
+    d: &dyn Dialect,
+    columns: &[Column],
+    rows: impl Iterator<Item = &'a Row>,
+) -> String {
     let mut seen: Vec<String> = Vec::new();
     for row in rows {
         for (c, v) in columns.iter().zip(row) {
             if let Some(v) = v.as_deref() {
-                let lit = sql_value(Some(v), &c.type_name);
+                let lit = sql_value(d, Some(v), c);
                 if !seen.contains(&lit) {
                     seen.push(lit);
                 }
@@ -276,19 +304,19 @@ pub fn in_list<'a>(columns: &[Column], rows: impl Iterator<Item = &'a Row>) -> S
 
 /// X6: a WHERE condition matching each row exactly (`a = 1 and b is
 /// null`); several rows are OR-ed, one per line.
-pub fn where_clause<'a>(columns: &[Column], rows: impl Iterator<Item = &'a Row>) -> String {
+pub fn where_clause<'a>(
+    d: &dyn Dialect,
+    columns: &[Column],
+    rows: impl Iterator<Item = &'a Row>,
+) -> String {
     let conds: Vec<String> = rows
         .map(|row| {
             columns
                 .iter()
                 .zip(row)
                 .map(|(c, v)| match v.as_deref() {
-                    None => format!("{} is null", quote_ident(&c.name)),
-                    Some(v) => format!(
-                        "{} = {}",
-                        quote_ident(&c.name),
-                        sql_value(Some(v), &c.type_name)
-                    ),
+                    None => format!("{} is null", d.quote_ident(&c.name)),
+                    Some(v) => format!("{} = {}", d.quote_ident(&c.name), sql_value(d, Some(v), c)),
                 })
                 .collect::<Vec<_>>()
                 .join(" and ")
@@ -308,6 +336,7 @@ pub fn where_clause<'a>(columns: &[Column], rows: impl Iterator<Item = &'a Row>)
 /// One `update t set … where key = …;` per row; `keys` are column indices
 /// (the primary key). Key columns are not repeated in the SET list.
 pub fn update_statements<'a>(
+    d: &dyn Dialect,
     table: &str,
     columns: &[Column],
     keys: &[usize],
@@ -322,8 +351,8 @@ pub fn update_statements<'a>(
             .map(|(i, c)| {
                 format!(
                     "{} = {}",
-                    quote_ident(&c.name),
-                    sql_value(row.get(i).cloned().flatten().as_deref(), &c.type_name)
+                    d.quote_ident(&c.name),
+                    sql_value(d, row.get(i).and_then(Option::as_deref), c)
                 )
             })
             .collect();
@@ -332,18 +361,14 @@ pub fn update_statements<'a>(
             .map(|&i| {
                 let c = &columns[i];
                 match row.get(i).and_then(|v| v.as_deref()) {
-                    None => format!("{} is null", quote_ident(&c.name)),
-                    Some(v) => format!(
-                        "{} = {}",
-                        quote_ident(&c.name),
-                        sql_value(Some(v), &c.type_name)
-                    ),
+                    None => format!("{} is null", d.quote_ident(&c.name)),
+                    Some(v) => format!("{} = {}", d.quote_ident(&c.name), sql_value(d, Some(v), c)),
                 }
             })
             .collect();
         out.push_str(&format!(
             "update {} set {} where {};\n",
-            qualified(table),
+            qualified(d, table),
             set.join(", "),
             cond.join(" and ")
         ));
@@ -475,6 +500,8 @@ impl Default for Options {
 /// the file never needs the full result in memory — except Excel and
 /// transposed output, which are built in `finish_bytes`.
 pub struct Writer {
+    /// Whose SQL the statements are written in.
+    dialect: &'static dyn Dialect,
     format: Format,
     opts: Options,
     columns: Vec<Column>,
@@ -486,12 +513,17 @@ pub struct Writer {
 
 impl Writer {
     /// Start an export with default options; returns the file head.
-    pub fn start(format: Format, columns: Vec<Column>) -> CoreResult<(Self, String)> {
-        Self::start_with(format, Options::default(), columns)
+    pub fn start(
+        dialect: &'static dyn Dialect,
+        format: Format,
+        columns: Vec<Column>,
+    ) -> CoreResult<(Self, String)> {
+        Self::start_with(dialect, format, Options::default(), columns)
     }
 
     /// Start an export once the columns are known; returns the file head.
     pub fn start_with(
+        dialect: &'static dyn Dialect,
         format: Format,
         opts: Options,
         columns: Vec<Column>,
@@ -516,6 +548,7 @@ impl Writer {
             _ => Vec::new(),
         };
         let w = Self {
+            dialect,
             format,
             opts,
             columns,
@@ -588,12 +621,14 @@ impl Writer {
                         s.push(',');
                     }
                     s.push_str("\n  ");
-                    s.push_str(&json_object(&self.columns, r).to_string());
+                    s.push_str(&json_object(&self.columns, r));
                 }
                 s
             }
-            Format::Insert(t) => insert_statements(t, &self.columns, it),
-            Format::Update { table, .. } => update_statements(table, &self.columns, &self.keys, it),
+            Format::Insert(t) => insert_statements(self.dialect, t, &self.columns, it),
+            Format::Update { table, .. } => {
+                update_statements(self.dialect, table, &self.columns, &self.keys, it)
+            }
             Format::Markdown => {
                 let null = if self.opts.null_as.is_empty() {
                     "NULL"
@@ -642,7 +677,7 @@ impl Writer {
             transpose: false,
             ..self.opts.clone()
         };
-        let (mut w, head) = Writer::start_with(self.format.clone(), opts, columns)?;
+        let (mut w, head) = Writer::start_with(self.dialect, self.format.clone(), opts, columns)?;
         let body = w.chunk(&rows);
         Ok((head + &body + &w.finish()).into_bytes())
     }
@@ -654,12 +689,14 @@ impl Writer {
 
 /// Whole export of some rows in one go (page / selected rows scope).
 pub fn render(
+    dialect: &'static dyn Dialect,
     format: &Format,
     opts: &Options,
     columns: &[Column],
     rows: &[Vec<Option<String>>],
 ) -> CoreResult<Vec<u8>> {
-    let (mut w, head) = Writer::start_with(format.clone(), opts.clone(), columns.to_vec())?;
+    let (mut w, head) =
+        Writer::start_with(dialect, format.clone(), opts.clone(), columns.to_vec())?;
     let mut out = head.into_bytes();
     out.extend_from_slice(w.chunk(rows).as_bytes());
     out.extend(w.finish_bytes()?);
@@ -688,6 +725,15 @@ fn transpose(
         })
         .collect();
     (cols, out)
+}
+
+/// Significant digits of a number, zeros at either end left out
+/// (`-0.001200` has 2).
+fn digits_of(v: &str) -> usize {
+    let m = v.split(['e', 'E']).next().unwrap_or("");
+    let d: String = m.chars().filter(char::is_ascii_digit).collect();
+    let d = d.trim_start_matches('0');
+    d.trim_end_matches('0').len()
 }
 
 /// One worksheet: bold header row (when `opts.header`), numbers as numbers,
@@ -721,7 +767,8 @@ fn xlsx(columns: &[Column], rows: &[Vec<Option<String>>], opts: &Options) -> Cor
                         .get(c)
                         .is_some_and(|col| col.kind == TypeKind::Number);
                     match v.parse::<f64>() {
-                        Ok(n) if number && n.is_finite() => {
+                        // Excel keeps 15 digits: a longer number is text.
+                        Ok(n) if number && n.is_finite() && digits_of(v) <= 15 => {
                             sheet.write_number(r, c16, n).map_err(err)?;
                         }
                         _ => {
@@ -805,7 +852,7 @@ mod tests {
         let j = json(&page());
         assert!(j.contains("\"id\": 1,"));
         assert!(j.contains("\"name\": null"));
-        assert!(j.contains("\"n\": 1"));
+        assert!(j.contains("\"tags\": {\"n\":1}"), "{j}");
     }
 
     fn rows(p: &Page) -> Vec<Vec<Option<String>>> {
@@ -821,7 +868,14 @@ mod tests {
             .iter()
             .map(|r| vec![r.get(0).map(std::borrow::Cow::into_owned)])
             .collect();
-        assert_eq!(in_list(ids, one.iter().map(Vec::as_slice)), "(1, 2)");
+        assert_eq!(
+            in_list(
+                &crate::dialect::postgres::PG,
+                ids,
+                one.iter().map(Vec::as_slice)
+            ),
+            "(1, 2)"
+        );
         let names = &p.columns[1..2];
         let col: Vec<Vec<Option<String>>> = p
             .rows
@@ -829,10 +883,25 @@ mod tests {
             .map(|r| vec![r.get(1).map(std::borrow::Cow::into_owned)])
             .collect();
         // NULL is left out of an IN list; text is quoted.
-        assert_eq!(in_list(names, col.iter().map(Vec::as_slice)), "('a,b')");
-        let w = where_clause(&p.columns[..2], rows(&p).iter().map(Vec::as_slice).take(1));
+        assert_eq!(
+            in_list(
+                &crate::dialect::postgres::PG,
+                names,
+                col.iter().map(Vec::as_slice)
+            ),
+            "('a,b')"
+        );
+        let w = where_clause(
+            &crate::dialect::postgres::PG,
+            &p.columns[..2],
+            rows(&p).iter().map(Vec::as_slice).take(1),
+        );
         assert_eq!(w, "id = 1 and name = 'a,b'");
-        let w = where_clause(&p.columns[..2], rows(&p).iter().map(Vec::as_slice));
+        let w = where_clause(
+            &crate::dialect::postgres::PG,
+            &p.columns[..2],
+            rows(&p).iter().map(Vec::as_slice),
+        );
         assert_eq!(
             w,
             "(id = 1 and name = 'a,b')\n   or (id = 2 and name is null)"
@@ -869,7 +938,8 @@ mod tests {
         ];
         let rows = vec![vec![Some("=cmd|' /C calc'!A0".into()), Some("-5".into())]];
         let out = |f: &Format, o: &Options| {
-            String::from_utf8(render(f, o, &columns, &rows).unwrap()).unwrap()
+            String::from_utf8(render(&crate::dialect::postgres::PG, f, o, &columns, &rows).unwrap())
+                .unwrap()
         };
         assert_eq!(
             out(&Format::Csv, &Options::default()),
@@ -899,7 +969,7 @@ mod tests {
         p.rows.set(0, 1, Some("a\tb".into()));
         assert_eq!(
             tsv(rows(&p).iter().map(Vec::as_slice), true),
-            "1\t\"a\tb\"\t{\"n\":1}\n2\t\t"
+            "1\t\"a\tb\"\t{\"n\":1}\n2\t\t\"\""
         );
     }
 
@@ -908,6 +978,7 @@ mod tests {
         let p = page();
         assert_eq!(
             insert_statements(
+                &crate::dialect::postgres::PG,
                 "public.menu",
                 &p.columns,
                 rows(&p).iter().map(Vec::as_slice)
@@ -915,9 +986,67 @@ mod tests {
             "insert into public.menu (id, name, tags) values (1, 'a,b', '{\"n\":1}');\n\
              insert into public.menu (id, name, tags) values (2, NULL, '');\n"
         );
-        assert_eq!(sql_value(Some("t"), "bool"), "true");
-        assert_eq!(sql_value(Some("NaN?"), "numeric"), "'NaN?'");
-        assert_eq!(sql_value(Some("it's"), "text"), "'it''s'");
+        let d = &crate::dialect::postgres::PG;
+        let lit = |v, ty| sql_value(d, Some(v), &Column::new("x", ty, d));
+        assert_eq!(lit("t", "bool"), "true");
+        assert_eq!(lit("NaN?", "numeric"), "'NaN?'");
+        assert_eq!(lit("it's", "text"), "'it''s'");
+    }
+
+    #[test]
+    fn sql_export_is_written_in_the_sources_own_dialect() {
+        use crate::dialect::dialect;
+        use crate::model::Engine;
+        let row = [vec![Some("a\\b's".to_owned())]];
+        let insert = |e: Engine| {
+            let d = dialect(e);
+            let cols = [Column::new("order", "text", d)];
+            insert_statements(d, "my table", &cols, row.iter().map(Vec::as_slice))
+        };
+        // MySQL: backticks, and a backslash escapes inside a string.
+        assert_eq!(
+            insert(Engine::Mysql),
+            "insert into `my table` (`order`) values ('a\\\\b''s');\n"
+        );
+        assert_eq!(
+            insert(Engine::Postgres),
+            "insert into \"my table\" (\"order\") values (E'a\\\\b''s');\n"
+        );
+    }
+
+    #[test]
+    fn json_export_keeps_every_digit() {
+        let d = &crate::dialect::postgres::PG;
+        let cols = [
+            Column::new("n", "numeric", d),
+            Column::new("id", "int8", d),
+            Column::new("doc", "json", d),
+        ];
+        let page = Page {
+            columns: cols.to_vec(),
+            rows: vec![vec![
+                Some("12345678901234567890.123456789".into()),
+                Some("9007199254740993".into()),
+                Some("{\"a\":\n 1.10}".into()),
+            ]]
+            .into(),
+            offset: 0,
+            page_size: 1,
+            total: 1,
+            precise: true,
+        };
+        let row = &rows(&page)[0];
+        let got: Vec<String> = fields(&cols, row).map(|(_, v)| v).collect();
+        assert_eq!(got[0], "12345678901234567890.123456789");
+        assert_eq!(got[1], "9007199254740993");
+        assert!(got[2].contains("1.10"), "{}", got[2]);
+    }
+
+    #[test]
+    fn long_numbers_do_not_fit_an_xlsx_number() {
+        assert_eq!(digits_of("9007199254740993"), 16);
+        assert_eq!(digits_of("-0.001200"), 2);
+        assert_eq!(digits_of("1500000000000000000000"), 2);
     }
 
     #[test]
@@ -925,6 +1054,7 @@ mod tests {
         let p = page();
         assert_eq!(
             update_statements(
+                &crate::dialect::postgres::PG,
                 "My Table",
                 &p.columns,
                 &[0],
@@ -948,13 +1078,23 @@ mod tests {
     #[test]
     fn streamed_json_and_csv_match_the_one_shot_formats() {
         let p = page();
-        let (mut w, head) = Writer::start(Format::Csv, p.columns.clone()).unwrap();
+        let (mut w, head) = Writer::start(
+            &crate::dialect::postgres::PG,
+            Format::Csv,
+            p.columns.clone(),
+        )
+        .unwrap();
         let body = head
             + &w.chunk(&p.rows.to_vecs()[..1])
             + &w.chunk(&p.rows.to_vecs()[1..])
             + &w.finish();
         assert_eq!(body, csv(&p));
-        let (mut w, head) = Writer::start(Format::Json, p.columns.clone()).unwrap();
+        let (mut w, head) = Writer::start(
+            &crate::dialect::postgres::PG,
+            Format::Json,
+            p.columns.clone(),
+        )
+        .unwrap();
         let body = head
             + &w.chunk(&p.rows.to_vecs()[..1])
             + &w.chunk(&p.rows.to_vecs()[1..])
@@ -963,7 +1103,12 @@ mod tests {
         let expected: serde_json::Value = serde_json::from_str(&json(&p)).unwrap();
         assert_eq!(parsed, expected);
         assert_eq!(w.rows(), 2);
-        let (w, head) = Writer::start(Format::Json, p.columns.clone()).unwrap();
+        let (w, head) = Writer::start(
+            &crate::dialect::postgres::PG,
+            Format::Json,
+            p.columns.clone(),
+        )
+        .unwrap();
         assert_eq!(head + &w.finish(), "[]\n");
     }
 
@@ -974,12 +1119,13 @@ mod tests {
             table: "menu".into(),
             keys: vec!["nope".into()],
         };
-        assert!(Writer::start(f, p.columns.clone()).is_err());
+        assert!(Writer::start(&crate::dialect::postgres::PG, f, p.columns.clone()).is_err());
         let f = Format::Update {
             table: "menu".into(),
             keys: vec!["id".into()],
         };
-        let (mut w, _) = Writer::start(f, p.columns.clone()).unwrap();
+        let (mut w, _) =
+            Writer::start(&crate::dialect::postgres::PG, f, p.columns.clone()).unwrap();
         assert!(
             w.chunk(&p.rows.to_vecs()[1..])
                 .starts_with("update menu set name = NULL")
@@ -995,9 +1141,17 @@ mod tests {
             null_as: "NULL".into(),
             ..Options::default()
         };
-        let out =
-            String::from_utf8(render(&Format::Csv, &o, &p.columns, &p.rows.to_vecs()).unwrap())
-                .unwrap();
+        let out = String::from_utf8(
+            render(
+                &crate::dialect::postgres::PG,
+                &Format::Csv,
+                &o,
+                &p.columns,
+                &p.rows.to_vecs(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             out,
             "\"id\";\"name\";\"tags\"\n\"1\";\"a,b\";\"{\"\"n\"\":1}\"\n\"2\";NULL;\"\"\n"
@@ -1006,9 +1160,17 @@ mod tests {
             header: false,
             ..Options::default()
         };
-        let out =
-            String::from_utf8(render(&Format::Tsv, &o, &p.columns, &p.rows.to_vecs()).unwrap())
-                .unwrap();
+        let out = String::from_utf8(
+            render(
+                &crate::dialect::postgres::PG,
+                &Format::Tsv,
+                &o,
+                &p.columns,
+                &p.rows.to_vecs(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!(out, "1\ta,b\t\"{\"\"n\"\":1}\"\n2\t\t\"\"\n");
     }
 
@@ -1016,6 +1178,7 @@ mod tests {
     fn default_options_match_the_old_csv() {
         let p = page();
         let out = render(
+            &crate::dialect::postgres::PG,
             &Format::Csv,
             &Options::default(),
             &p.columns,
@@ -1032,15 +1195,24 @@ mod tests {
             transpose: true,
             ..Options::default()
         };
-        let out =
-            String::from_utf8(render(&Format::Csv, &o, &p.columns, &p.rows.to_vecs()).unwrap())
-                .unwrap();
+        let out = String::from_utf8(
+            render(
+                &crate::dialect::postgres::PG,
+                &Format::Csv,
+                &o,
+                &p.columns,
+                &p.rows.to_vecs(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             out,
             "column,#1,#2\nid,1,2\nname,\"a,b\",\ntags,\"{\"\"n\"\":1}\",\"\"\n"
         );
         assert!(
             render(
+                &crate::dialect::postgres::PG,
                 &Format::Insert("t".into()),
                 &o,
                 &p.columns,
@@ -1053,8 +1225,13 @@ mod tests {
     #[test]
     fn markdown_streams_with_one_header() {
         let p = page();
-        let (mut w, head) =
-            Writer::start_with(Format::Markdown, Options::default(), p.columns.clone()).unwrap();
+        let (mut w, head) = Writer::start_with(
+            &crate::dialect::postgres::PG,
+            Format::Markdown,
+            Options::default(),
+            p.columns.clone(),
+        )
+        .unwrap();
         let body = head
             + &w.chunk(&p.rows.to_vecs()[..1])
             + &w.chunk(&p.rows.to_vecs()[1..])
@@ -1069,6 +1246,7 @@ mod tests {
     fn xlsx_is_a_zip_workbook() {
         let p = page();
         let bytes = render(
+            &crate::dialect::postgres::PG,
             &Format::Xlsx,
             &Options::default(),
             &p.columns,

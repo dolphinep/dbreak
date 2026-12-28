@@ -117,6 +117,9 @@ impl Dialect for Duckdb {
     fn literal(&self, v: Option<&str>) -> String {
         crate::sql::literal(v)
     }
+    fn bytes_literal(&self, hex: &str) -> String {
+        format!("from_hex('{hex}')")
+    }
     fn placeholder(&self, n: usize) -> String {
         format!("${n}")
     }

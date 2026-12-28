@@ -140,6 +140,73 @@ fn pg_live_import_uses_copy() {
 
 #[test]
 #[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
+fn pg_live_import_refuses_a_value_longer_than_the_column() {
+    use dbreak_core::import::{CsvOptions, Guess, Job, Target, create_table_sql};
+    let Some(url) = dbreak_config::env::live_var("TEST_PG") else {
+        return;
+    };
+    let u = dbreak_config::workspace::parse_url(&url).expect("DBREAK_TEST_PG");
+    let h = DbHandle::spawn(|| {});
+    let wait = || {
+        for _ in 0..3000 {
+            if let Some(r) = h.try_recv() {
+                return r;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no response")
+    };
+    h.send(Request::Connect(ConnectionInfo {
+        host: u.host.unwrap_or_else(|| "127.0.0.1".into()),
+        port: u.port.unwrap_or(5432),
+        user: u.user.unwrap_or_default(),
+        password: u.password.unwrap_or_default(),
+        database: u.database.unwrap_or_default(),
+        ssl: u.ssl.unwrap_or_default(),
+        ..Default::default()
+    }));
+    assert!(matches!(wait(), Response::Connected(_)));
+    let dir = std::env::temp_dir().join(format!("dbreak-pg-import-len-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let csv = dir.join("x.csv");
+    std::fs::write(&csv, "code\nabcdefgh\n").unwrap();
+    let columns = vec![Target {
+        file_col: 0,
+        name: "code".into(),
+        type_name: "varchar(5)".into(),
+        guess: Guess::Text,
+        nullable: true,
+    }];
+    // The CREATE is in the import's transaction: nothing stays behind.
+    let table = "public.r5_live_import_len";
+    h.send(Request::Import {
+        id: 1,
+        job: Job {
+            path: csv,
+            csv: CsvOptions::default(),
+            engine: Engine::Postgres,
+            table: table.into(),
+            prelude: vec![create_table_sql(&PG, table, &columns)],
+            columns,
+            copy: false,
+            batch_rows: 500,
+        },
+        cancel: Default::default(),
+    });
+    let error = loop {
+        match wait() {
+            Response::ImportProgress { .. } => {}
+            Response::Imported { error, .. } => break error,
+            other => panic!("{other:?}"),
+        }
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    let error = error.expect("the value is too long").to_string();
+    assert!(error.contains("too long"), "{error}");
+}
+
+#[test]
+#[ignore = "needs DBREAK_TEST_PG (demo/up.sh)"]
 fn pg_live_paging_plan_and_read_only() {
     let Some(url) = dbreak_config::env::live_var("TEST_PG") else {
         return;

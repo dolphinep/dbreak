@@ -964,6 +964,7 @@ async fn export(
                     })
                     .collect();
                 let (w, head) = crate::export::Writer::start_with(
+                    &PG,
                     job.format.clone(),
                     job.opts.clone(),
                     columns,

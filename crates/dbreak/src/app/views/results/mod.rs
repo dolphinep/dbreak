@@ -121,6 +121,7 @@ impl DBreakApp {
                                     prefs: &mut prefs,
                                     freeze: false,
                                     formula_guard: true,
+                                    dialect: db::dialect(db::Engine::Postgres),
                                     compact: true,
                                     has_keys: false,
                                     sort: t.sort.clone(),

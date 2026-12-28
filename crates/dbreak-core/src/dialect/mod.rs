@@ -38,6 +38,10 @@ pub trait Dialect: Sync {
     fn quote_ident(&self, s: &str) -> String;
     /// A text value (or NULL) as a SQL literal.
     fn literal(&self, v: Option<&str>) -> String;
+    /// Bytes given as hex digits, as a SQL literal.
+    fn bytes_literal(&self, hex: &str) -> String {
+        format!("x'{hex}'")
+    }
     /// Bind placeholder number `n` (1-based): `$1` or `?`.
     fn placeholder(&self, n: usize) -> String;
     /// Cast appended to a text parameter so the server converts it to the

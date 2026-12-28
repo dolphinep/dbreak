@@ -1220,18 +1220,26 @@ pub fn format_range(text: &str, range: Range<usize>, opts: &Options) -> (String,
     let at_line_start = text[line_start..core.start].trim().is_empty();
     let formatted = format(&text[core.clone()], opts);
     let formatted = if at_line_start && !pad.is_empty() {
-        formatted
-            .lines()
-            .enumerate()
-            .map(|(k, l)| {
-                if k == 0 || l.is_empty() {
-                    l.to_owned()
-                } else {
-                    format!("{pad}{l}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        // A line break inside a string or a quoted name is part of it.
+        let inside: Vec<Range<usize>> = tokenize(&formatted, opts.flavor)
+            .into_iter()
+            .filter(|t| matches!(t.kind, Kind::Str | Kind::Quoted))
+            .map(|t| t.range)
+            .filter(|r| formatted[r.clone()].contains('\n'))
+            .collect();
+        let mut s = String::with_capacity(formatted.len());
+        let mut at = 0;
+        for l in formatted.split_inclusive('\n') {
+            if at > 0
+                && !l.trim_end_matches('\n').is_empty()
+                && !inside.iter().any(|r| r.start < at && at < r.end)
+            {
+                s.push_str(&pad);
+            }
+            s.push_str(l);
+            at += l.len();
+        }
+        s
     } else {
         formatted
     };
@@ -1484,5 +1492,13 @@ mod tests {
         let (out, new) = format_range(text, start..end, &pg());
         assert_eq!(out, "select 1;\n\n  SELECT\n      a,\n      b\n  FROM t;\n");
         assert_eq!(&out[new], "SELECT\n      a,\n      b\n  FROM t");
+    }
+
+    #[test]
+    fn format_range_never_indents_inside_a_string() {
+        let text = "  select 'one\ntwo\n\nthree' as x, b from t";
+        let (out, _) = format_range(text, 0..text.len(), &pg());
+        assert!(out.contains("'one\ntwo\n\nthree'"), "{out}");
+        assert!(out.contains("\n  FROM t"), "{out}");
     }
 }

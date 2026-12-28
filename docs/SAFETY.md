@@ -168,6 +168,14 @@ EXPLAIN is sent (an error would abort it). The file is written as
 Progress (rows of ~estimate, %) and Cancel show in the status bar and above
 the result.
 
+**Values as they are.** SQL exports are written for the source's engine
+(quoting, escapes, bytes). JSON keeps every digit of a number, and an Excel
+number of more than 15 digits goes out as text, because Excel would round it.
+In a TSV an empty cell is NULL and `""` is empty text. CSV import never cuts a
+value to a column's length: a value too long for `varchar(n)` is an error and
+the import rolls back. Pasting DBreak's own copy gives back the values, not
+the `'` of the formula guard.
+
 **Spreadsheet formulas (security audit #21).** A CSV / TSV export (file,
 clipboard, Export schema) and a grid copy (⌘C, Copy as CSV) put a `'` before
 any value or column name that starts with `=`, `+`, `-`, `@`, a tab or a CR

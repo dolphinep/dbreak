@@ -63,6 +63,8 @@ pub(super) struct GridOpts<'a> {
     pub(super) freeze: bool,
     /// #21: TSV / CSV copies guard spreadsheet formulas.
     pub(super) formula_guard: bool,
+    /// Whose SQL Copy as INSERT / WHERE / IN is written in.
+    pub(super) dialect: &'static dyn db::Dialect,
     pub(super) compact: bool,
     /// The grid has the keyboard (its result is focused, no text field is).
     pub(super) has_keys: bool,
@@ -488,15 +490,87 @@ impl CopyAs {
     ];
 }
 
+/// How a copy is written.
+pub(super) struct CopyTo<'a> {
+    pub(super) dialect: &'static dyn db::Dialect,
+    /// Table an INSERT goes into.
+    pub(super) table: &'a str,
+    /// Guard spreadsheet formulas (`GridPrefs::formula_guard`).
+    pub(super) guard: bool,
+}
+
+/// The last grid copy of this app: what went to the clipboard, and the
+/// values it stands for (records as rows, no formula guard).
+#[derive(Clone)]
+struct OwnCopy {
+    clipboard: String,
+    values: String,
+}
+
+fn own_copy_id() -> egui::Id {
+    egui::Id::unique("grid_own_copy")
+}
+
+/// Copy the selection to the clipboard; returns what the toast says.
+pub(super) fn copy_selection(
+    ctx: &egui::Context,
+    t: &ResultTab,
+    view: &[usize],
+    vis: &[usize],
+    how: CopyAs,
+    to: &CopyTo<'_>,
+) -> Option<String> {
+    let (text, label) = copy_text(t, view, vis, how, to)?;
+    if how == CopyAs::Tsv {
+        let (_, rows) = selection_values(t, view, vis)?;
+        let own = OwnCopy {
+            clipboard: text.clone(),
+            values: export::tsv(rows.iter().map(Vec::as_slice), false),
+        };
+        ctx.data_mut(|d| d.insert_temp(own_copy_id(), own));
+    }
+    ctx.copy_text(text);
+    Some(label)
+}
+
+/// `text` from the clipboard: when it is this app's own grid copy, the
+/// values as they were (`true`), without the `'` the formula guard put in.
+pub(super) fn pasted(ctx: &egui::Context, text: String) -> (String, bool) {
+    let same = |a: &str, b: &str| {
+        let norm = |s: &str| s.replace("\r\n", "\n").trim_end_matches('\n').to_owned();
+        norm(a) == norm(b)
+    };
+    match ctx.data(|d| d.get_temp::<OwnCopy>(own_copy_id())) {
+        Some(own) if same(&own.clipboard, &text) => (own.values, true),
+        _ => (text, false),
+    }
+}
+
+/// Rows as columns (a transposed grid copies what it shows).
+fn turned(rows: &[Vec<Option<String>>]) -> Vec<Vec<Option<String>>> {
+    let w = rows.iter().map(Vec::len).max().unwrap_or(0);
+    (0..w)
+        .map(|c| {
+            rows.iter()
+                .map(|r| r.get(c).cloned().flatten())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// Text for a copy of the selection; `None` when nothing is selected.
 pub(super) fn copy_text(
     t: &ResultTab,
     view: &[usize],
     vis: &[usize],
     how: CopyAs,
-    table: &str,
-    guard: bool,
+    to: &CopyTo<'_>,
 ) -> Option<(String, String)> {
+    let CopyTo {
+        dialect,
+        table,
+        guard,
+    } = *to;
     let (columns, rows) = selection_values(t, view, vis)?;
     let it = || rows.iter().map(|r| r.as_slice());
     let n = rows.len();
@@ -506,6 +580,10 @@ pub(super) fn copy_text(
         format!("{n} row{}", if n == 1 { "" } else { "s" })
     };
     let (text, label) = match how {
+        CopyAs::Tsv if t.transpose => (
+            export::tsv(turned(&rows).iter().map(Vec::as_slice), guard),
+            format!("Copied {what}"),
+        ),
         CopyAs::Tsv => (export::tsv(it(), guard), format!("Copied {what}")),
         CopyAs::Csv => (
             export::csv_rows(&columns, it(), guard),
@@ -516,7 +594,7 @@ pub(super) fn copy_text(
             format!("Copied {what} as JSON"),
         ),
         CopyAs::Insert => (
-            export::insert_statements(table, &columns, it()),
+            export::insert_statements(dialect, table, &columns, it()),
             format!("Copied {what} as INSERT"),
         ),
         CopyAs::Markdown => (
@@ -524,11 +602,11 @@ pub(super) fn copy_text(
             format!("Copied {what} as Markdown"),
         ),
         CopyAs::InList => (
-            export::in_list(&columns, it()),
+            export::in_list(dialect, &columns, it()),
             format!("Copied {what} as an IN list"),
         ),
         CopyAs::Where => (
-            export::where_clause(&columns, it()),
+            export::where_clause(dialect, &columns, it()),
             format!("Copied {what} as a WHERE clause"),
         ),
         CopyAs::Names => (
@@ -793,12 +871,7 @@ impl Cells<'_> {
             if ui.input(|i| i.key_pressed(Key::Escape)) {
                 self.actions.push(CellAction::Cancel);
             } else if resp.lost_focus() {
-                let v = if e.buf == NULL_TEXT || (e.buf.is_empty() && e.orig_null) {
-                    None
-                } else {
-                    Some(e.buf.clone())
-                };
-                self.actions.push(CellAction::Commit(r, c, v));
+                self.actions.push(CellAction::Commit(r, c, e.value()));
             }
             return;
         }
@@ -2437,10 +2510,12 @@ pub(super) fn grid(
             CellAction::CloneRow(r) => clone_row(t, r),
             CellAction::RevertRow(r) => revert_row(t, r),
             CellAction::Copy(how) => {
-                if let Some((text, label)) =
-                    copy_text(t, view, &vis, how, &table_name, opts.formula_guard)
-                {
-                    ui.ctx().copy_text(text);
+                let to = CopyTo {
+                    dialect: opts.dialect,
+                    table: &table_name,
+                    guard: opts.formula_guard,
+                };
+                if let Some(label) = copy_selection(ui.ctx(), t, view, &vis, how, &to) {
                     out.copied = Some(label);
                 }
             }
@@ -2480,7 +2555,12 @@ pub(super) fn grid(
         }
     }
     if opts.has_keys {
-        keyboard(ui, t, view, &vis, &table_name, opts.formula_guard, &mut out);
+        let to = CopyTo {
+            dialect: opts.dialect,
+            table: &table_name,
+            guard: opts.formula_guard,
+        };
+        keyboard(ui, t, view, &vis, &to, &mut out);
         if opts.editable && t.editing.is_none() {
             paste_keys(ui, t, &mut out);
         }
@@ -2563,16 +2643,14 @@ fn keyboard(
     t: &mut ResultTab,
     view: &[usize],
     vis: &[usize],
-    table: &str,
-    guard: bool,
+    to: &CopyTo<'_>,
     out: &mut GridAction,
 ) {
     if t.editing.is_some() || view.is_empty() || vis.is_empty() {
         return;
     }
     let copy = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
-    if copy && let Some((text, label)) = copy_text(t, view, vis, CopyAs::Tsv, table, guard) {
-        ui.ctx().copy_text(text);
+    if copy && let Some(label) = copy_selection(ui.ctx(), t, view, vis, CopyAs::Tsv, to) {
         out.copied = Some(label);
     }
     if crate::keymap::take(ui.ctx(), crate::keymap::Cmd::GridSelectAll) {
@@ -2637,6 +2715,7 @@ pub(super) fn start_edit(t: &mut ResultTab, r: usize, c: usize, labels: Option<&
     let kind = crate::celledit::editor_for(&col.type_name, col.kind, labels);
     let cur = cell_value(t, page, r, c).filter(|v| *v != DEFAULT_TEXT);
     let orig_null = cur.is_none();
+    let orig_word = cur.as_deref() == Some(NULL_TEXT);
     let buf = match (&kind, cur) {
         (_, Some(v)) => v.into_owned(),
         (EditorKind::Date { .. }, None) => String::new(),
@@ -2650,6 +2729,7 @@ pub(super) fn start_edit(t: &mut ResultTab, r: usize, c: usize, labels: Option<&
         buf,
         fresh: true,
         orig_null,
+        orig_word,
         kind,
         cal: None,
         popup: None,
@@ -2987,6 +3067,7 @@ mod kittest_tests {
                         prefs: &mut s.prefs,
                         freeze: false,
                         formula_guard: true,
+                        dialect: db::dialect(db::Engine::Postgres),
                         compact: false,
                         has_keys: true,
                         sort: Vec::new(),
@@ -3040,6 +3121,7 @@ mod kittest_tests {
                         prefs: &mut s.prefs,
                         freeze: false,
                         formula_guard: true,
+                        dialect: db::dialect(db::Engine::Postgres),
                         compact: false,
                         has_keys: true,
                         sort: Vec::new(),
@@ -3060,6 +3142,51 @@ mod kittest_tests {
             );
         h.run();
         h.get_by_label("3a");
+    }
+
+    #[test]
+    fn a_pasted_own_copy_is_the_values_not_the_guarded_text() {
+        let ctx = egui::Context::default();
+        let mut t = tab();
+        t.pending.cells.insert((0, 1), Some("=1+1".into()));
+        t.pending.cells.insert((0, 2), Some(String::new()));
+        t.selected = Some((0, 1));
+        t.sel_end = Some((0, 2));
+        let to = CopyTo {
+            dialect: db::dialect(db::Engine::Postgres),
+            table: "t",
+            guard: true,
+        };
+        let view = [0, 1, 2];
+        let (guarded, _) = copy_text(&t, &view, &view, CopyAs::Tsv, &to).unwrap();
+        assert!(guarded.contains("'=1+1"), "{guarded}");
+        copy_selection(&ctx, &t, &view, &view, CopyAs::Tsv, &to).unwrap();
+        // Windows hands the text back with CRLF.
+        let (text, own) = pasted(&ctx, guarded.replace('\n', "\r\n"));
+        assert!(own);
+        assert_eq!(
+            view::parse_clip(&text),
+            vec![vec![Some("=1+1".to_owned()), Some(String::new())]]
+        );
+        assert_eq!(pasted(&ctx, "else".into()), ("else".to_owned(), false));
+        // The transposed grid copies what it shows: one column.
+        t.transpose = true;
+        let (text, _) = copy_text(&t, &view, &view, CopyAs::Tsv, &to).unwrap();
+        assert_eq!(view::parse_clip(&text).len(), 2, "{text}");
+    }
+
+    #[test]
+    fn the_text_null_is_not_turned_into_null() {
+        let mut t = tab();
+        t.pending.cells.insert((0, 1), Some(NULL_TEXT.into()));
+        t.pending.cells.insert((0, 2), Some("x".into()));
+        start_edit(&mut t, 0, 1, None);
+        let e = t.editing.take().unwrap();
+        assert_eq!(e.value(), Some(NULL_TEXT.to_owned()));
+        start_edit(&mut t, 0, 2, None);
+        let mut e = t.editing.take().unwrap();
+        e.buf = NULL_TEXT.into();
+        assert_eq!(e.value(), None);
     }
 
     #[test]

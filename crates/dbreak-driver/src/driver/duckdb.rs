@@ -700,6 +700,7 @@ fn export_blocking(
     }
     let mut file = std::io::BufWriter::new(create_export_file(&job.path)?);
     let (mut w, head) = crate::export::Writer::start_with(
+        &DUCKDB,
         job.format.clone(),
         job.opts.clone(),
         make_columns(&names, &types),

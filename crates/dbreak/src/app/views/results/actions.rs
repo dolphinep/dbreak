@@ -164,7 +164,13 @@ pub(super) fn filter_row(
 
 /// Grid actions that only touch this tab: a new chip, a sort click, freeze,
 /// add row, copied text, paste.
-pub(super) fn grid_actions(t: &mut ResultTab, st: &mut State, view_rows: &[usize], server: bool) {
+pub(super) fn grid_actions(
+    ctx: &egui::Context,
+    t: &mut ResultTab,
+    st: &mut State,
+    view_rows: &[usize],
+    server: bool,
+) {
     let State { o, prefs, .. } = st;
     let Some(g) = &mut o.grid else {
         return;
@@ -226,11 +232,14 @@ pub(super) fn grid_actions(t: &mut ResultTab, st: &mut State, view_rows: &[usize
         o.copied = Some(c);
     }
     match g.paste.take() {
-        Some((text, true)) => o.paste_rows = Some(text),
+        Some((text, true)) => o.paste_rows = Some(grid::pasted(ctx, text).0),
         Some((text, false)) => {
             let page = t.page.as_ref().expect("checked");
             let vis = grid::visible_cols(page, t.hidden_col(), prefs);
-            let n = paste_cells(t, view_rows, &vis, &text);
+            let (text, own) = grid::pasted(ctx, text);
+            // Someone else's text has the shape the grid shows.
+            let across = t.transpose && !own;
+            let n = paste_cells(t, view_rows, &vis, &text, across);
             o.copied = Some(if n == 0 {
                 "Nothing to paste: select a cell first".to_owned()
             } else {

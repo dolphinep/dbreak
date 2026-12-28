@@ -171,7 +171,7 @@ pub(super) fn show(ui: &mut egui::Ui, t: &mut ResultTab, cx: &Cx, st: &mut State
     data_area(ui, t, cx, st, &facts, &view_rows);
     paging::pager(ui, t, cx, &mut st.o, view_rows.len());
     actions::filter_row(ui, t, cx, &mut st.o, server);
-    actions::grid_actions(t, st, &view_rows, server);
+    actions::grid_actions(ui.ctx(), t, st, &view_rows, server);
     actions::row_keys(ui, t, cx, st, &facts, &view_rows);
     paging::hold_while_pending(t, &mut st.o, facts.has_pending);
     if t.viewer.is_some() {
@@ -395,6 +395,7 @@ fn data_area(
                     prefs: &mut *prefs,
                     freeze: cx.freeze,
                     formula_guard: cx.formula_guard,
+                    dialect: cx.dialect,
                     compact: *compact,
                     has_keys: cx.has_keys,
                     sort,

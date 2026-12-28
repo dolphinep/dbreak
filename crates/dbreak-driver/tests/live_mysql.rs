@@ -307,3 +307,46 @@ fn mysql_live_server_source_lists_databases() {
     assert_eq!(browsed, names);
     eprintln!("mysql server source: {names:?}");
 }
+
+#[test]
+#[ignore = "needs DBREAK_TEST_MYSQL (demo/mysql.sh)"]
+fn mysql_live_bit_columns_read_and_write_as_numbers() {
+    let Some(info) = live_info() else {
+        return;
+    };
+    let h = session(info);
+    exec(&h, "drop table if exists dfz_test_bit");
+    exec(
+        &h,
+        "create table dfz_test_bit (id int primary key, one bit(1), many bit(16), big bit(64))",
+    );
+    exec(
+        &h,
+        "insert into dfz_test_bit values (1, b'1', b'100000001', null), (2, b'0', null, null)",
+    );
+    // `49` is the character code of `1`: a text parameter would store that.
+    let cast = dialect(Engine::Mysql).param_cast("bit");
+    let update = format!("update dfz_test_bit set many = ?{cast}, big = ?{cast} where id = 2");
+    match run(
+        &h,
+        &update,
+        vec![Some("5".into()), Some("9007199254740993".into())],
+        0,
+        RunMode::Console,
+    ) {
+        Response::Affected { .. } => {}
+        other => panic!("{other:?}"),
+    }
+    let sql = "select id, one, many, big from dfz_test_bit order by id";
+    let got = run(&h, sql, Vec::new(), 0, RunMode::Console);
+    exec(&h, "drop table dfz_test_bit");
+    let Response::Rows { page, .. } = got else {
+        panic!("{got:?}");
+    };
+    let s = |v: &str| Some(v.to_owned());
+    assert_eq!(page.rows.row_vec(0), vec![s("1"), s("1"), s("257"), None]);
+    assert_eq!(
+        page.rows.row_vec(1),
+        vec![s("2"), s("0"), s("5"), s("9007199254740993")]
+    );
+}

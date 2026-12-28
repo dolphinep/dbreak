@@ -1880,12 +1880,7 @@ pub(super) fn record_form(
                     if ui.input(|i| i.key_pressed(Key::Escape)) {
                         cancel = true;
                     } else if r.lost_focus() {
-                        let v = if e.buf == NULL_TEXT || (e.buf.is_empty() && e.orig_null) {
-                            None
-                        } else {
-                            Some(e.buf.clone())
-                        };
-                        commit = Some((c, v));
+                        commit = Some((c, e.value()));
                     }
                 } else {
                     let v = values[i].as_deref();
@@ -1975,6 +1970,7 @@ pub(super) fn record_form(
             .as_ref()
             .and_then(|pg| cell_value(t, pg, row, c).map(std::borrow::Cow::into_owned));
         let orig_null = cur.is_none();
+        let orig_word = cur.as_deref() == Some(NULL_TEXT);
         let buf = match cur {
             Some(s)
                 if t.page
@@ -1992,6 +1988,7 @@ pub(super) fn record_form(
             buf,
             fresh: true,
             orig_null,
+            orig_word,
             kind: crate::celledit::EditorKind::Text,
             cal: None,
             popup: None,

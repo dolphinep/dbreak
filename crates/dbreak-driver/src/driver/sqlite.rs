@@ -638,9 +638,13 @@ fn export_blocking(
                 .zip(types)
                 .map(|(n, t)| Column::new(n.clone(), t.clone().unwrap_or_default(), &SQLITE))
                 .collect();
-            let (w, head) =
-                crate::export::Writer::start_with(job.format.clone(), job.opts.clone(), columns)
-                    .map_err(DriverError::msg)?;
+            let (w, head) = crate::export::Writer::start_with(
+                &SQLITE,
+                job.format.clone(),
+                job.opts.clone(),
+                columns,
+            )
+            .map_err(DriverError::msg)?;
             file.write_all(head.as_bytes())?;
             *writer = Some(w);
         }

@@ -93,6 +93,9 @@ impl Dialect for Postgres {
             v => crate::sql::literal(v),
         }
     }
+    fn bytes_literal(&self, hex: &str) -> String {
+        format!("'\\x{hex}'::bytea")
+    }
     fn placeholder(&self, n: usize) -> String {
         format!("${n}")
     }

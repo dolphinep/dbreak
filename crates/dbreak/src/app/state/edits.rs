@@ -172,9 +172,16 @@ pub(super) fn new_row_cells(
 
 /// X1 (⌘V): paste spreadsheet text into the grid from the top-left
 /// selected cell, as staged edits; one copied value fills a whole selected
-/// range. Cells past the last row / column are dropped. Returns how many
-/// cells changed and selects the pasted range.
-pub(super) fn paste_cells(t: &mut ResultTab, view: &[usize], vis: &[usize], text: &str) -> usize {
+/// range. Cells past the last row / column are dropped. `across`: the text
+/// has the shape of a transposed grid (its lines are columns). Returns how
+/// many cells changed and selects the pasted range.
+pub(super) fn paste_cells(
+    t: &mut ResultTab,
+    view: &[usize],
+    vis: &[usize],
+    text: &str,
+    across: bool,
+) -> usize {
     let clip = view::parse_clip(text);
     if clip.is_empty() || view.is_empty() || vis.is_empty() {
         return 0;
@@ -188,7 +195,8 @@ pub(super) fn paste_cells(t: &mut ResultTab, view: &[usize], vis: &[usize], text
     let (h, w) = if fill {
         (rows.count(), cols.count())
     } else {
-        (clip.len(), clip.iter().map(Vec::len).max().unwrap_or(0))
+        let (h, w) = (clip.len(), clip.iter().map(Vec::len).max().unwrap_or(0));
+        if across { (w, h) } else { (h, w) }
     };
     let mut n = 0;
     let mut last = (r0, c0);
@@ -199,7 +207,8 @@ pub(super) fn paste_cells(t: &mut ResultTab, view: &[usize], vis: &[usize], text
             let v = if fill {
                 clip[0][0].clone()
             } else {
-                match clip[i].get(j) {
+                let (line, at) = if across { (j, i) } else { (i, j) };
+                match clip[line].get(at) {
                     Some(v) => v.clone(),
                     None => continue,
                 }
