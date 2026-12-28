@@ -1204,14 +1204,7 @@ fn source_badge(ui: &egui::Ui, canvas: Rect, ds: &DataSource, schema: Option<&st
     );
 }
 
-/// `~/Downloads/x.svg` for toasts.
-fn home_label(path: &std::path::Path) -> String {
-    let s = path.display().to_string();
-    match std::env::var("HOME") {
-        Ok(h) if !h.is_empty() && s.starts_with(&h) => format!("~{}", &s[h.len()..]),
-        _ => s,
-    }
-}
+use dbreak_core::home::label as home_label;
 
 /// One statement DBreak built itself from quoted catalog names, placed at
 /// byte `at` of the console: never re-split, so a `;` inside a quoted name

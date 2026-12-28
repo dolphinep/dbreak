@@ -470,7 +470,13 @@ impl DBreakApp {
         let Some(ds) = self.erd.views[vi].design.as_mut() else {
             return;
         };
-        let body = ds.doc.to_json();
+        let body = match ds.doc.to_json() {
+            Ok(b) => b,
+            Err(e) => {
+                self.notify(ToastKind::Error, format!("design not saved: {e}"));
+                return;
+            }
+        };
         // The user's text as it stands (errors and all); the JSON keeps
         // the last good document.
         let dbml = ds

@@ -1534,6 +1534,7 @@ impl DBreakApp {
                         .hint_text(w::hint(ai::DEFAULT_OLLAMA_URL))
                         .desired_width(f32::INFINITY),
                 );
+                clear_text_note(ui, &self.ai.ollama_url);
                 ui.label(dim("Model"));
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt("ollama_model")
@@ -1590,6 +1591,7 @@ impl DBreakApp {
                         ))
                         .desired_width(f32::INFINITY),
                 );
+                clear_text_note(ui, &self.ai.openai_url);
                 ui.label(dim("Model"));
                 ui.add(
                     egui::TextEdit::singleline(&mut self.ai.openai_model)
@@ -1769,6 +1771,20 @@ fn chart_button(ui: &mut egui::Ui, about: bool) -> bool {
 }
 
 /// A choice in the header's model menu, applied after the menu is drawn.
+/// Under a provider's URL: what is sent there can be read on the way.
+fn clear_text_note(ui: &mut egui::Ui, url: &str) {
+    if ai::sent_in_the_clear(url) {
+        ui.label(
+            RichText::new(
+                "http:// to another machine: questions, schema and the key travel unencrypted. \
+                 Use https:// unless you trust the network.",
+            )
+            .size(FS_SMALL)
+            .color(pal(ui).yolk_text),
+        );
+    }
+}
+
 type ModelPick = Box<dyn FnOnce(&mut ai::AiSettings)>;
 
 /// The header model menu's popup id (demos open it).

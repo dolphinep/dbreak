@@ -496,7 +496,9 @@ mod tests {
         assert_eq!(svg.matches("<g class=\"table\"").count(), m.tables.len());
         assert!(svg.contains("orders.menu_id → menu.id (on delete cascade)"));
         // Parses as XML.
-        assert!(resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).is_ok());
+        assert!(
+            resvg::usvg::Tree::from_str(&svg, &Default::default(), &Default::default()).is_ok()
+        );
         let light_svg = diagram(&m, &rects(&m), Shown::Keys, light());
         assert!(light_svg.contains(&hex(light().bg)));
     }

@@ -95,11 +95,10 @@ async fn open_builtin(ssh: &SshTunnel, db_host: &str, db_port: u16) -> DbResult<
     if ssh.host.trim().is_empty() || ssh.user.trim().is_empty() {
         bail!("SSH tunnel needs a host and a user");
     }
-    let config = Arc::new(client::Config {
-        inactivity_timeout: None,
-        keepalive_interval: Some(Duration::from_secs(30)),
-        ..Default::default()
-    });
+    let mut config = client::Config::default();
+    config.inactivity_timeout = None;
+    config.keepalive_interval = Some(Duration::from_secs(30));
+    let config = Arc::new(config);
     let checker = Checker {
         host: ssh.host.clone(),
         port: ssh.port,

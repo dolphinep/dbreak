@@ -137,8 +137,7 @@ pub fn export_dir() -> PathBuf {
     if let Some(d) = var_os("EXPORT_DIR") {
         return d.into();
     }
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
+    dbreak_core::home::dir()
         .unwrap_or_default()
         .join("Downloads")
 }
@@ -148,11 +147,11 @@ pub fn export_dir_label() -> String {
     crate::export::home_label(&export_dir())
 }
 
-/// `~/rest` → `$HOME/rest` (review S18: one copy for ssh keys and database
+/// `~/rest` → `<home>/rest` (review S18: one copy for ssh keys and database
 /// files). Only a leading `~/` is expanded; no `~user`, no `$VAR`. Without
-/// `HOME` the path is returned as it is.
+/// a home folder the path is returned as it is.
 pub fn expand_home(path: &str) -> PathBuf {
-    expand_home_in(path, std::env::var_os("HOME"))
+    expand_home_in(path, dbreak_core::home::dir().map(Into::into))
 }
 
 fn expand_home_in(path: &str, home: Option<OsString>) -> PathBuf {

@@ -870,6 +870,7 @@ mod tests {
         assert!(
             a.workspace_file()
                 .to_toml()
+                .unwrap()
                 .contains("tables = [\"audit.log\"]")
         );
     }

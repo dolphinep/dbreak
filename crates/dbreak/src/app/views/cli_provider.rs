@@ -75,7 +75,7 @@ impl DBreakApp {
             let p = self.cli_demo_dir().join(kind.programs()[0]);
             return p.is_file().then_some(p);
         }
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = dbreak_core::home::dir();
         let path = std::env::var("PATH").ok();
         detect::find(
             kind,

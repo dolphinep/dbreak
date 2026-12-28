@@ -57,8 +57,8 @@ impl SemanticsFile {
         toml::from_str(text)
     }
 
-    pub fn to_toml(&self) -> String {
-        toml::to_string_pretty(self).unwrap_or_default()
+    pub fn to_toml(&self) -> ConfigResult<String> {
+        toml::to_string_pretty(self).map_err(|e| e.to_string().into())
     }
 
     /// The workspace's file; missing = empty. A broken file is an error
@@ -75,7 +75,7 @@ impl SemanticsFile {
     pub fn save(&self, ws_dir: &Path) -> ConfigResult<()> {
         Ok(crate::files::write_atomic(
             &Self::path(ws_dir),
-            self.to_toml(),
+            self.to_toml()?,
         )?)
     }
 
@@ -118,8 +118,8 @@ columns.status = "new, paid, shipped, cancelled"
         assert_eq!(t.description.as_deref(), Some("One row per checkout."));
         assert_eq!(t.columns["status"], "new, paid, shipped, cancelled");
         assert_eq!(f.glossary["AOV"], "average order value");
-        assert_eq!(SemanticsFile::from_toml(&f.to_toml()).unwrap(), f);
-        assert_eq!(SemanticsFile::default().to_toml().trim(), "");
+        assert_eq!(SemanticsFile::from_toml(&f.to_toml().unwrap()).unwrap(), f);
+        assert_eq!(SemanticsFile::default().to_toml().unwrap().trim(), "");
     }
 
     #[test]

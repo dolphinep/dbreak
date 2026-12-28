@@ -41,7 +41,12 @@ Do not open a public issue. We aim to answer within a week.
 * **Agent CLIs** (X10) run with a minimal environment and are pointed at
   a per-run DBreak MCP server. Claude Code, Codex and Gemini load no MCP
   server of the user's; GitHub Copilot may start the user's own servers
-  but allows none of their tools (`docs/ASSISTANT.md`).
+  but allows none of their tools (`docs/ASSISTANT.md`). Claude Code reads
+  your own user settings (a login helper or proxy may be set there), so
+  hooks in them run too; project settings are not read.
+* **AI over plain HTTP.** Settings → AI says so when an Ollama or
+  OpenAI-compatible URL is `http://` to another machine: questions, schema
+  and the key could be read on the way.
 * **Prod guard.** Sources marked prod or read-only refuse write statements
   until you allow them for the session; explorer writes always ask for
   confirmation. The read / write classifier works on SQL text and is a
@@ -57,6 +62,11 @@ Do not open a public issue. We aim to answer within a week.
   another token. Only token hashes are written
   (`<workspace>/mcp-clients.toml`, 0600). Every MCP session is opened
   read-only and statements must pass a read-only check.
+* **What `schema_only` does not stop.** Rows, row counts and values in error
+  texts are withheld from the model, but whether a statement fails, and how
+  long it takes, still tells it something: an agent that means to can ask
+  yes / no questions (`1 / case when … then 0 end`) one bit at a time. Set
+  `see = "hidden"` for a source no agent should learn anything about.
 * **SSH tunnels** check host keys against `~/.ssh/known_hosts` (or
   `DBREAK_KNOWN_HOSTS`).
 * **Logs** stay on this machine: `~/.config/dbreak/logs/` (0700), the last

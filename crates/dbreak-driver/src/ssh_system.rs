@@ -327,7 +327,7 @@ fn stop(mut l: Live) {
 /// Run `ssh -O cancel …` for at most [`CANCEL_TIMEOUT`]; its failure (no
 /// master, nothing to cancel) is only logged.
 fn cancel_forward(program: &std::path::Path, argv: &[String]) {
-    let child = Command::new(program)
+    let child = dbreak_core::process::no_window(&mut Command::new(program))
         .args(argv)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -524,7 +524,7 @@ async fn open_once(
         None
     };
     tracing::info!("system ssh: {} {}", program.display(), argv.join(" "));
-    let mut child = Command::new(program)
+    let mut child = dbreak_core::process::no_window(&mut Command::new(program))
         .args(&argv)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

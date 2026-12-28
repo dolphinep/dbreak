@@ -213,6 +213,7 @@ pub enum Exit {
 
 fn command(s: &Spawn) -> Command {
     let mut c = Command::new(&s.program);
+    dbreak_core::process::no_window(&mut c);
     c.args(&s.args)
         .env_clear()
         .envs(s.env.iter().map(|(k, v)| (k, v)))
@@ -240,6 +241,7 @@ fn kill_tree(child: &mut Child) {
     let mut k = if cfg!(windows) {
         let mut k = Command::new("taskkill");
         k.args(["/T", "/F", "/PID", &pid]);
+        dbreak_core::process::no_window(&mut k);
         k
     } else {
         let mut k = Command::new(if Path::new("/bin/kill").exists() {

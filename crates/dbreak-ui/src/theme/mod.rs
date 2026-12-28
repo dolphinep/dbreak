@@ -908,12 +908,16 @@ pub fn load_user(dir: &Path) -> Vec<UserTheme> {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let text = match std::fs::read_to_string(&path) {
+        let text = match dbreak_core::limits::read_text_capped(
+            &path,
+            "Theme file",
+            dbreak_core::limits::MAX_THEME_FILE_BYTES,
+        ) {
             Ok(t) => t,
             Err(e) => {
                 out.push(UserTheme {
                     path,
-                    theme: Err(e.to_string().into()),
+                    theme: Err(e.into()),
                     notes: Vec::new(),
                 });
                 continue;

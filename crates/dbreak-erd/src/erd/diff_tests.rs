@@ -101,7 +101,7 @@ fn only_what_the_design_knew_is_dropped() {
         ["alter table app.users drop column total".to_owned()]
     );
     // The same after a save and load.
-    let d = Design::from_json(&d.to_json()).unwrap();
+    let d = Design::from_json(&d.to_json().unwrap()).unwrap();
     assert_eq!(ddl(&now, &d).len(), 1);
 }
 
@@ -157,7 +157,7 @@ fn an_index_the_columns_do_not_describe_is_kept_whole() {
         i.method = None;
     }
     t(&mut old).indexes.retain(|i| !i.columns.is_empty());
-    let old = Design::from_json(&old.to_json().replace("\"e\"", "\"-\"")).unwrap();
+    let old = Design::from_json(&old.to_json().unwrap().replace("\"e\"", "\"-\"")).unwrap();
     assert_eq!(ddl(&now, &old), Vec::<String>::new());
 }
 

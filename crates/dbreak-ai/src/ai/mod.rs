@@ -446,6 +446,39 @@ pub fn spawn(
     })
 }
 
+/// What every HTTP client of DBreak starts from: a bounded connect, and the
+/// TLS of the OS.
+pub fn http_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        // The TLS stacks of some systems still accept 1.0 by default.
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .connect_timeout(std::time::Duration::from_secs(15))
+}
+
+/// `url` sends what is asked (and a key) unencrypted to another machine:
+/// `http://` with a host that is not this computer. Pure.
+pub fn sent_in_the_clear(url: &str) -> bool {
+    let url = url.trim();
+    let Some(rest) = url
+        .get(..7)
+        .filter(|s| s.eq_ignore_ascii_case("http://"))
+        .map(|_| &url[7..])
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host.split(':').next().unwrap_or(""),
+    };
+    let here = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    !host.is_empty() && !here
+}
+
 /// HTTP client shared by the providers: no proxy surprises, bounded connect.
 ///
 /// One for the process: the rounds of an agent loop reuse its connections.
@@ -456,8 +489,7 @@ pub(crate) fn http_client() -> AiResult<reqwest::Client> {
     if let Some(c) = CLIENT.get() {
         return Ok(c.clone());
     }
-    let c = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(15))
+    let c = http_builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("http client: {e}"))?;
@@ -707,6 +739,28 @@ pub fn segments(text: &str) -> Vec<Segment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_http_to_another_machine_is_noticed() {
+        for url in [
+            "http://ai.example.com/v1",
+            "HTTP://192.168.1.5:8080",
+            "http://127.0.0.1@evil.example/",
+            "http://localhost.example.com",
+        ] {
+            assert!(sent_in_the_clear(url), "{url}");
+        }
+        for url in [
+            "https://ai.example.com/v1",
+            "http://localhost:11434",
+            "http://127.0.0.1:1234/v1",
+            "http://[::1]:8080",
+            "",
+            "ไทย",
+        ] {
+            assert!(!sent_in_the_clear(url), "{url}");
+        }
+    }
 
     fn rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()

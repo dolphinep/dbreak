@@ -141,7 +141,8 @@ mod mac {
         let app = NSApplication::sharedApplication(mtm);
         let Some(app_menu) = app
             .mainMenu()
-            .and_then(|m| m.itemAtIndex(0))
+            // An empty menu would raise on index 0.
+            .and_then(|m| (m.numberOfItems() > 0).then(|| m.itemAtIndex(0))?)
             .and_then(|i| i.submenu())
         else {
             return false;

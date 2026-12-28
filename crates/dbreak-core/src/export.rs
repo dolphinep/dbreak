@@ -55,11 +55,20 @@ fn csv_line(row: &Row, guard: bool) -> String {
 /// Security audit #21: a spreadsheet that opens a CSV / TSV file (or gets a
 /// paste) runs a field that starts with `=`, `+`, `-`, `@`, a tab or a CR as
 /// a formula. Such a field gets a leading `'`, which spreadsheets read as
-/// "this is text". Leading spaces are looked through; a plain number (`-5`,
+/// "this is text". Leading white space is looked through, and the full-width
+/// forms count (some locales read them as formulas); a plain number (`-5`,
 /// `+3.2`, `-1e3`) is left as it is.
 pub fn formula_guard(v: &str) -> std::borrow::Cow<'_, str> {
-    let first = v.trim_start_matches(' ').chars().next();
-    let risky = matches!(first, Some('=' | '+' | '-' | '@' | '\t' | '\r'));
+    let lead = v.trim_start_matches(' ').chars().next();
+    let first = v
+        .trim_start_matches(|c: char| c.is_whitespace() || c.is_control() || c == '\u{feff}')
+        .chars()
+        .next();
+    let risky = matches!(lead, Some('\t' | '\r'))
+        || matches!(
+            first,
+            Some('=' | '+' | '-' | '@' | '＝' | '＋' | '－' | '＠')
+        );
     if risky && !plain_number(v) {
         std::borrow::Cow::Owned(format!("'{v}"))
     } else {
@@ -782,16 +791,7 @@ fn xlsx(columns: &[Column], rows: &[Vec<Option<String>>], opts: &Options) -> Cor
     book.save_to_buffer().map_err(err)
 }
 
-/// A path for display, with the home folder as `~`.
-pub fn home_label(path: &std::path::Path) -> String {
-    let dir = path.display().to_string();
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && dir.starts_with(&home) => {
-            format!("~{}", &dir[home.len()..])
-        }
-        _ => dir,
-    }
-}
+pub use crate::home::label as home_label;
 
 /// `<dir>/<name>-<timestamp>.<ext>` for a new export file (`dir`: the save
 /// folder, `crate::env::export_dir()` in the app).
@@ -927,6 +927,11 @@ mod tests {
             "\tx",
             "\rx",
             "  =HYPERLINK(1)",
+            "\n=1+1",
+            "\u{b}=1",
+            "\u{a0}=1",
+            "\u{feff}@x",
+            "＝1+1",
             "-",
             "+-1",
         ] {

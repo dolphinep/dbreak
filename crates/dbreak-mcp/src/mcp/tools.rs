@@ -495,7 +495,13 @@ fn duckdb_file_scan(lower: &str) -> bool {
             i += 1;
             continue;
         };
-        if !ident && (prev == "from" || prev == "join") {
+        // `TABLE 'x'`, `DESCRIBE 'x'` and `SUMMARIZE 'x'` read a file too.
+        if !ident
+            && matches!(
+                prev.as_str(),
+                "from" | "join" | "table" | "describe" | "desc" | "summarize"
+            )
+        {
             return true;
         }
         let value = !ident
@@ -1780,6 +1786,9 @@ mod tests {
             "select * from 'creds'",
             "select * from t, '~/x.csv'",
             // Review #40.
+            "table 'creds'",
+            "describe 'creds'",
+            "with a as (table 'x.csv') select * from a",
             "select * from glob ('~/**')",
             "select * from \"glob\"('*')",
             "select * from parquet_metadata('~/x.parquet')",

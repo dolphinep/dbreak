@@ -16,12 +16,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use super::LogErr;
+
 /// The latest published release (drafts and pre-releases are not listed).
 pub(crate) const FEED: &str = "https://api.github.com/repos/dolphinep/dbreak/releases/latest";
 /// Where people download by hand; also the fallback when the API refuses
 /// (60 unauthenticated calls per hour per IP, shared by everyone behind
 /// one office address): it redirects to `/releases/tag/<tag>`.
 pub(crate) const RELEASES_PAGE: &str = "https://github.com/dolphinep/dbreak/releases/latest";
+const REPO: &str = "https://github.com/dolphinep/dbreak/";
 /// Release files by tag: `<DOWNLOADS>/<tag>/<asset>` (not rate-limited).
 const DOWNLOADS: &str = "https://github.com/dolphinep/dbreak/releases/download";
 /// The checksum file every release carries (`release.yml`).
@@ -35,6 +38,12 @@ pub(crate) fn feed_url() -> String {
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| FEED.to_owned())
+}
+
+/// `file://` addresses are for a local test feed only, never for a file the
+/// real feed names.
+fn local_feed() -> bool {
+    feed_url().starts_with("file://")
 }
 
 /// This system's release asset (names fixed by `release.yml`, D15).
@@ -154,7 +163,11 @@ pub(crate) fn offer_from(json: &str, current: &Version) -> Result<Option<Offer>,
     Ok(Some(Offer {
         title: r.name.unwrap_or_else(|| format!("DBreak {version}")),
         notes: r.body.unwrap_or_default(),
-        page: r.html_url.unwrap_or_else(|| RELEASES_PAGE.to_owned()),
+        // It opens in the browser: only our own repository.
+        page: r
+            .html_url
+            .filter(|u| u.starts_with(REPO))
+            .unwrap_or_else(|| RELEASES_PAGE.to_owned()),
         asset: asset_name()
             .and_then(find)
             .map(|a| (a.name.clone(), a.browser_download_url.clone(), a.size)),
@@ -208,7 +221,7 @@ pub(crate) fn current() -> Version {
     })
 }
 
-/// GET `url` (http(s) or `file://`), at most `max` bytes, reporting
+/// GET `url` (https, or `file://` with a local test feed), at most `max` bytes, reporting
 /// progress; `cancel` stops it.
 fn fetch(url: &str, max: u64, got: &AtomicU64, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
     fetch_status(url, max, got, cancel).map_err(|(_, e)| e)
@@ -222,8 +235,9 @@ fn fetch_status(
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, (Option<u16>, String)> {
     let plain = |e: String| (None, e);
-    if let Some(path) = url.strip_prefix("file://") {
-        let b = std::fs::read(path).map_err(|e| plain(format!("{path}: {e}")))?;
+    if let Some(path) = url.strip_prefix("file://").filter(|_| local_feed()) {
+        let b = dbreak_core::limits::read_capped(Path::new(path), "update file", max)
+            .map_err(|e| plain(format!("{path}: {e}")))?;
         got.store(b.len() as u64, Ordering::Relaxed);
         return Ok(b);
     }
@@ -231,9 +245,7 @@ fn fetch_status(
         return Err(plain(format!("refusing a non-https update URL: {url}")));
     }
     dbreak_driver::runtime().block_on(async {
-        let client = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .user_agent(concat!("dbreak/", env!("CARGO_PKG_VERSION")))
+        let client = client()
             .build()
             .map_err(|e| plain(format!("http client: {e}")))?;
         let mut resp = client
@@ -271,6 +283,13 @@ fn fetch_status(
     })
 }
 
+/// https only, redirects included.
+fn client() -> reqwest::ClientBuilder {
+    dbreak_ai::http_builder()
+        .user_agent(concat!("dbreak/", env!("CARGO_PKG_VERSION")))
+        .https_only(true)
+}
+
 /// Ask the feed (blocking: call it off the UI thread).
 pub(crate) fn check() -> Result<Option<Offer>, String> {
     let feed = feed_url();
@@ -294,9 +313,7 @@ pub(crate) fn check() -> Result<Option<Offer>, String> {
 /// The latest release's tag from where `RELEASES_PAGE` redirects to.
 fn latest_tag() -> Result<String, String> {
     dbreak_driver::runtime().block_on(async {
-        let client = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .user_agent(concat!("dbreak/", env!("CARGO_PKG_VERSION")))
+        let client = client()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("http client: {e}"))?;
@@ -337,7 +354,7 @@ pub(crate) fn install_blocker() -> Option<String> {
     let probe = parent.join(format!(".dbreak-write-test-{}", std::process::id()));
     match std::fs::create_dir(&probe) {
         Ok(()) => {
-            std::fs::remove_dir(&probe).ok();
+            std::fs::remove_dir(&probe).log_warn("update: remove the write test");
             None
         }
         Err(e) => Some(format!(
@@ -381,7 +398,7 @@ pub(crate) fn download_and_install(offer: &Offer, prog: &Arc<Progress>) -> Resul
     let dmg = dir.join(&name);
     std::fs::write(&dmg, &bytes).map_err(|e| format!("{}: {e}", dmg.display()))?;
     let r = install_dmg(&dmg, &dir, &app);
-    std::fs::remove_file(&dmg).ok();
+    std::fs::remove_file(&dmg).log_warn("update: remove the download");
     r.map(|()| app)
 }
 
@@ -394,7 +411,7 @@ fn install_dmg(dmg: &Path, work: &Path, app: &Path) -> Result<(), String> {
     let mnt = work.join(format!("mnt-{}", std::process::id()));
     std::fs::create_dir_all(&mnt).map_err(|e| format!("{}: {e}", mnt.display()))?;
     run(
-        "hdiutil",
+        "/usr/bin/hdiutil",
         &[
             "attach".as_ref(),
             "-nobrowse".as_ref(),
@@ -415,21 +432,20 @@ fn install_dmg(dmg: &Path, work: &Path, app: &Path) -> Result<(), String> {
         let parent = app.parent().ok_or("no parent folder")?;
         let staged = parent.join(format!(".DBreak-update-{}.app", std::process::id()));
         if staged.exists() {
-            std::fs::remove_dir_all(&staged).ok();
+            std::fs::remove_dir_all(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
         }
-        run("ditto", &[src.as_os_str(), staged.as_os_str()])?;
+        run("/usr/bin/ditto", &[src.as_os_str(), staged.as_os_str()])?;
         Ok::<PathBuf, String>(staged)
     })();
     run(
-        "hdiutil",
+        "/usr/bin/hdiutil",
         &["detach".as_ref(), "-quiet".as_ref(), mnt.as_os_str()],
     )
-    .map_err(|e| tracing::warn!("update: {e}"))
-    .ok();
-    std::fs::remove_dir(&mnt).ok();
+    .log_warn("update: unmount the download");
+    std::fs::remove_dir(&mnt).log_warn("update: remove the mount folder");
     let staged = copied?;
     if !staged.join("Contents/MacOS/dbreak").is_file() {
-        std::fs::remove_dir_all(&staged).ok();
+        std::fs::remove_dir_all(&staged).log_warn("update: remove the new copy");
         return Err("the new DBreak.app has no dbreak binary; nothing was changed".into());
     }
     swap(app, &staged)
@@ -441,16 +457,22 @@ pub(crate) fn swap(app: &Path, staged: &Path) -> Result<(), String> {
     let old = parent.join(format!(".DBreak-old-{}.app", std::process::id()));
     std::fs::rename(app, &old).map_err(|e| format!("move the old app aside: {e}"))?;
     if let Err(e) = std::fs::rename(staged, app) {
-        std::fs::rename(&old, app).ok();
-        std::fs::remove_dir_all(staged).ok();
-        return Err(format!(
-            "put the new app in place: {e}; the old one is back"
-        ));
+        let back = std::fs::rename(&old, app);
+        if staged.exists() {
+            std::fs::remove_dir_all(staged).log_warn("update: remove the new copy");
+        }
+        return Err(match back {
+            Ok(()) => format!("put the new app in place: {e}; the old one is back"),
+            Err(b) => format!(
+                "put the new app in place: {e}. The old one could not be moved back ({b}): \
+                 it is at {}, rename it to {}",
+                old.display(),
+                app.display()
+            ),
+        });
     }
     // The running process keeps its open files; the folder can go now.
-    std::fs::remove_dir_all(&old)
-        .map_err(|e| tracing::warn!("update: remove {}: {e}", old.display()))
-        .ok();
+    std::fs::remove_dir_all(&old).log_warn("update: remove the old app");
     Ok(())
 }
 
@@ -576,6 +598,19 @@ mod tests {
         assert_eq!(o.sums_url.as_deref(), Some("https://x/sums"));
         assert_eq!(o.asset.map(|a| a.0).as_deref(), asset_name());
         assert!(offer_from("{not json", &cur).is_err());
+    }
+
+    /// The feed cannot make DBreak read a local file, use plain http or
+    /// open another site.
+    #[test]
+    fn addresses_from_the_feed_are_not_trusted() {
+        let get = |u: &str| fetch(u, 1024, &AtomicU64::new(0), &AtomicBool::new(false));
+        assert!(get("file:///etc/hosts").is_err());
+        assert!(get("http://example.invalid/x").is_err());
+        let o = offer_from(&feed("v9.0.0"), &v("0.1.0"))
+            .expect("parses")
+            .expect("newer");
+        assert_eq!(o.page, RELEASES_PAGE);
     }
 
     #[test]

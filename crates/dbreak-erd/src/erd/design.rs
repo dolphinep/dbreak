@@ -604,8 +604,8 @@ impl Design {
         id
     }
 
-    pub fn to_json(&self) -> String {
-        serde_json::to_string_pretty(self).unwrap_or_default()
+    pub fn to_json(&self) -> ErdResult<String> {
+        serde_json::to_string_pretty(self).map_err(|e| e.to_string().into())
     }
 
     pub fn from_json(text: &str) -> ErdResult<Self> {
@@ -2669,7 +2669,7 @@ pub(crate) mod tests {
     fn json_round_trip_is_stable_and_versioned() {
         let (mut d, _) = seeded();
         d.tables[0].pos = [40.0, 80.0];
-        let text = d.to_json();
+        let text = d.to_json().unwrap();
         assert!(text.contains("\"version\": 2"));
         let back = Design::from_json(&text).unwrap();
         // Live-only fields (`pk_name`, `unique_name`) are not saved.
@@ -2681,7 +2681,11 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(back, expect);
-        assert_eq!(back.to_json(), text, "same text twice: stable key order");
+        assert_eq!(
+            back.to_json().unwrap(),
+            text,
+            "same text twice: stable key order"
+        );
         // Keys come in declaration order.
         let v = text.find("\"version\"").unwrap();
         let n = text.find("\"name\"").unwrap();
@@ -2713,9 +2717,9 @@ pub(crate) mod tests {
             pos: [1.0, 2.0],
         });
         d2.tables[0].color = Some("#3498db".into());
-        let back = Design::from_json(&d2.to_json()).unwrap();
+        let back = Design::from_json(&d2.to_json().unwrap()).unwrap();
         assert_eq!(back, d2);
-        assert!(d2.to_json().contains("\"version\": 2"));
+        assert!(d2.to_json().unwrap().contains("\"version\": 2"));
     }
 
     #[test]
@@ -2945,6 +2949,7 @@ pub(crate) mod tests {
         // A file from before X3 (no flags) gets them on load.
         let text = d
             .to_json()
+            .unwrap()
             .replace("\"parent_required\": true", "\"parent_required\": false");
         let back = Design::from_json(&text).unwrap();
         assert!(back.fk(o, f).unwrap().parent_required);

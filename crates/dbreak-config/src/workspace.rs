@@ -1160,8 +1160,9 @@ impl From<&str> for ConfigError {
 pub type ConfigResult<T> = Result<T, ConfigError>;
 
 impl WorkspaceFile {
-    pub fn to_toml(&self) -> String {
-        toml::to_string_pretty(self).unwrap_or_default()
+    /// The file's text. An error must not become an empty file.
+    pub fn to_toml(&self) -> ConfigResult<String> {
+        toml::to_string_pretty(self).map_err(|e| e.to_string().into())
     }
 
     /// Parse `workspace.toml`; X9: sources without `access` get the mode
@@ -1191,8 +1192,7 @@ impl WorkspaceFile {
 
 /// `~/.config/dbreak`.
 pub fn config_root() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(".config").join("dbreak"))
+    Some(dbreak_core::home::dir()?.join(".config").join("dbreak"))
 }
 
 /// S3 (reviews #10, #54): a folder only this user can use, under the config
@@ -1304,7 +1304,13 @@ pub fn load_recent(root: &Path) -> Vec<String> {
 }
 
 fn save_recent(root: &Path, recent: Vec<String>) {
-    let body = serde_json::to_string_pretty(&Recent { recent }).unwrap_or_default();
+    let body = match serde_json::to_string_pretty(&Recent { recent }) {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!("{RECENT_FILE} not saved: {e}");
+            return;
+        }
+    };
     std::fs::create_dir_all(root).log_warn("create the config dir");
     if let Err(e) = crate::files::write_atomic(&root.join(RECENT_FILE), &body) {
         tracing::warn!("{RECENT_FILE} not saved: {e}");
@@ -1410,7 +1416,8 @@ pub fn pid_alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        match std::process::Command::new("tasklist")
+        let mut c = std::process::Command::new("tasklist");
+        match dbreak_core::process::no_window(&mut c)
             .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
             .output()
         {
@@ -1593,7 +1600,7 @@ pub fn file_stem(name: &str) -> String {
 
 /// What a `postgres://` URL fills in. The password is returned apart, so the
 /// caller can hand it straight to the keychain.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct ParsedUrl {
     /// `mysql://` / `mariadb://` name the engine; `None` = PostgreSQL.
     pub kind: Option<Kind>,
@@ -1603,6 +1610,43 @@ pub struct ParsedUrl {
     pub password: Option<String>,
     pub database: Option<String>,
     pub ssl: Option<SslMode>,
+}
+
+// Never print the passwords (logs, panics, debug output).
+impl std::fmt::Debug for ParsedUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParsedUrl")
+            .field("kind", &self.kind)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("password", &self.password.is_some())
+            .field("database", &self.database)
+            .field("ssl", &self.ssl)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for PgEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgEnv")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("password", &!self.password.is_empty())
+            .field("database", &self.database)
+            .field("ssl", &self.ssl)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for EnvSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EnvSource")
+            .field("ds", &self.ds)
+            .field("password", &!self.password.is_empty())
+            .finish()
+    }
 }
 
 /// Parse `postgres[ql]://[user[:password]@][host][:port][/db][?sslmode=…]`,
@@ -1665,7 +1709,11 @@ pub fn parse_url(url: &str) -> ConfigResult<ParsedUrl> {
         out.host = Some(decode(host)?);
     }
     if let Some(p) = port.filter(|p| !p.is_empty()) {
-        out.port = Some(p.parse().map_err(|_| format!("bad port {p:?}"))?);
+        // Not the text itself: with an unescaped `/` in the password this is
+        // the password.
+        out.port = Some(p.parse().map_err(
+            |_| "bad port (a `/`, `?` or `@` in the password must be written %2F, %3F, %40)",
+        )?);
     }
     if let Some(db) = path.filter(|p| !p.is_empty()) {
         out.database = Some(decode(db)?);
@@ -1722,7 +1770,7 @@ fn decode(s: &str) -> ConfigResult<String> {
     while i < b.len() {
         if b[i] == b'%' {
             let hex = s.get(i + 1..i + 3).ok_or("truncated %-escape")?;
-            out.push(u8::from_str_radix(hex, 16).map_err(|_| format!("bad %-escape %{hex}"))?);
+            out.push(u8::from_str_radix(hex, 16).map_err(|_| "bad %-escape (write a `%` as %25)")?);
             i += 3;
         } else {
             out.push(b[i]);
@@ -1738,7 +1786,7 @@ fn decode(s: &str) -> ConfigResult<String> {
 /// `PGSSLMODE` (missing or empty = libpq's defaults; an unknown mode =
 /// verify-full, never weaker). The driver's
 /// `ConnectionInfo::from_env` and [`env_sources`] both read this.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PgEnv {
     pub host: String,
     pub port: u16,
@@ -1779,7 +1827,7 @@ impl PgEnv {
 
 /// An unsaved source from the environment with its password (kept in
 /// memory only, never written to a store).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EnvSource {
     pub ds: DataSource,
     pub password: String,
@@ -1962,21 +2010,23 @@ database = "d"
         assert_eq!(ids, ["b", "a"]);
         assert!(f.folders.is_empty());
         assert!(f.sources.iter().all(|s| s.folder.is_none()));
-        let text = f.to_toml();
+        let text = f.to_toml().unwrap();
         assert!(!text.contains("folder"), "{text}");
         let mut g = f.clone();
         g.folders = vec!["Client A".into(), "empty".into()];
         g.sources[1].folder = Some("Client A".into());
-        let text = g.to_toml();
+        let text = g.to_toml().unwrap();
         assert!(text.contains("folders = ["), "{text}");
         assert!(text.contains("folder = \"Client A\""), "{text}");
         assert_eq!(WorkspaceFile::from_toml(&text).unwrap(), g);
         // Hand-written: a folder only a source names; a blank one = root.
         let mut h = g.clone();
         h.folders.clear();
-        let hand =
-            h.to_toml()
-                .replacen("name = \"second\"", "name = \"second\"\nfolder = \" \"", 1);
+        let hand = h.to_toml().unwrap().replacen(
+            "name = \"second\"",
+            "name = \"second\"\nfolder = \" \"",
+            1,
+        );
         let back = WorkspaceFile::from_toml(&hand).unwrap();
         assert_eq!(back.folders, ["Client A"]);
         assert_eq!(back.sources[0].folder, None);
@@ -2047,7 +2097,30 @@ database = "d"
                 ..Default::default()
             }
             .to_toml()
+            .unwrap()
         }
+    }
+
+    #[test]
+    fn url_errors_and_debug_output_never_show_the_password() {
+        for url in [
+            "postgres://me:hun/ter2@db:5432/app",
+            "postgres://me:hun%zzter2@db/app",
+            "postgres://me:hun?ter2@db/app",
+        ] {
+            let e = parse_url(url).unwrap_err().to_string();
+            assert!(!e.contains("hun") && !e.contains("zz"), "{e}");
+        }
+        let ok = parse_url("postgres://me:hunter2@db:5432/app").unwrap();
+        assert!(!format!("{ok:?}").contains("hunter2"));
+        let env = PgEnv::from_vars(&|k| (k == "PGPASSWORD").then(|| "hunter2".to_owned()));
+        assert_eq!(env.password, "hunter2");
+        assert!(!format!("{env:?}").contains("hunter2"));
+        let src = EnvSource {
+            ds: DataSource::default(),
+            password: "hunter2".into(),
+        };
+        assert!(!format!("{src:?}").contains("hunter2"));
     }
 
     /// Review #19: an unknown PGSSLMODE never weakens TLS.
@@ -2256,7 +2329,7 @@ database = "d"
                 },
             ],
         };
-        let text = ws.to_toml();
+        let text = ws.to_toml().unwrap();
         assert!(!text.contains("password"));
         assert!(text.contains("group = \"prod\""));
         assert!(text.contains("ssl = \"verify-full\""));
@@ -2312,7 +2385,7 @@ database = "d"
         a.id = "c".into();
         a.password_mode = PasswordMode::Session;
         ws.sources.push(a);
-        let text = ws.to_toml();
+        let text = ws.to_toml().unwrap();
         assert_eq!(text.matches("password_mode").count(), 2, "{text}");
         assert!(text.contains("password_mode = \"ask\""));
         assert!(text.contains("password_mode = \"session\""));
@@ -2343,13 +2416,13 @@ database = "d"
             database: String::new(),
             ..Default::default()
         });
-        let text = ws.to_toml();
+        let text = ws.to_toml().unwrap();
         assert!(text.contains("database = \"\""), "{text}");
         let back = WorkspaceFile::from_toml(&text).unwrap();
         assert_eq!(back.sources[0].database, "");
         assert!(back.sources[0].server_level());
         assert_eq!(back.sources[0].label(), "postgres@localhost:5432");
-        let again = WorkspaceFile::from_toml(&back.to_toml()).unwrap();
+        let again = WorkspaceFile::from_toml(&back.to_toml().unwrap()).unwrap();
         assert_eq!(again.sources, back.sources);
     }
 
@@ -2363,7 +2436,7 @@ database = "d"
         assert_eq!(back.sources[0].databases, None);
         assert!(back.sources[0].shows_database("anything"));
         assert!(
-            !back.to_toml().contains("databases"),
+            !back.to_toml().unwrap().contains("databases"),
             "nothing written when unset"
         );
 
@@ -2374,7 +2447,7 @@ database = "d"
             ws.sources[0].databases.as_deref(),
             Some(&["sales".to_owned(), "shop".to_owned()][..])
         );
-        let text = ws.to_toml();
+        let text = ws.to_toml().unwrap();
         assert!(text.contains("databases = ["), "{text}");
         let again = WorkspaceFile::from_toml(&text).unwrap();
         assert_eq!(again.sources, ws.sources);
@@ -2471,7 +2544,7 @@ database = "d"
             ),
             ..Default::default()
         });
-        let text = ws.to_toml();
+        let text = ws.to_toml().unwrap();
         assert!(text.contains("command"), "{text}");
         let back = WorkspaceFile::from_toml(&text).unwrap();
         let m = &back.sources[0].password_mode;
@@ -2498,14 +2571,14 @@ database = "d"
         let ssh = back.sources[0].ssh.clone().unwrap();
         assert_eq!(ssh.mode, SshMode::Builtin);
         assert_eq!(ssh.port, 22);
-        let text = back.to_toml();
+        let text = back.to_toml().unwrap();
         assert!(!text.contains("mode"), "{text}");
         let mut ws = back;
         if let Some(s) = ws.sources[0].ssh.as_mut() {
             s.mode = SshMode::System;
             s.user.clear();
         }
-        let text = ws.to_toml();
+        let text = ws.to_toml().unwrap();
         assert!(text.contains("mode = \"system\""), "{text}");
         let again = WorkspaceFile::from_toml(&text).unwrap();
         assert_eq!(again.sources[0].ssh.as_ref().unwrap().mode, SshMode::System);
@@ -2570,7 +2643,7 @@ privacy = "nothing"
         );
         // Missing stays missing (the group default can change later).
         assert!(f.sources[1].ai.privacy.is_none());
-        let out = f.to_toml();
+        let out = f.to_toml().unwrap();
         assert_eq!(out.matches("[source.ai]").count(), 1, "{out}");
         assert!(out.contains("privacy = \"nothing\""), "{out}");
         assert_eq!(WorkspaceFile::from_toml(&out).unwrap(), f);
@@ -2659,7 +2732,7 @@ act = "propose_ddl"
         assert_eq!(f.sources[0].agent_privacy(), AiPrivacy::SchemaAndSamples);
         // Missing stays missing; set values are written back.
         assert!(f.sources[0].ai.see.is_none() && f.sources[0].ai.act.is_none());
-        let out = f.to_toml();
+        let out = f.to_toml().unwrap();
         assert!(out.contains("see = \"on_request\""), "{out}");
         assert!(out.contains("act = \"propose_ddl\""), "{out}");
         assert_eq!(WorkspaceFile::from_toml(&out).unwrap(), f);
@@ -2705,7 +2778,7 @@ database = "d"
             [AccessMode::Full, AccessMode::ReadOnly, AccessMode::ReadOnly]
         );
         assert!(f.sources.iter().all(|s| s.access.is_some()));
-        let text = f.to_toml();
+        let text = f.to_toml().unwrap();
         assert!(text.contains("access = \"full\""), "{text}");
         assert!(text.contains("access = \"read-only\""), "{text}");
         // Read back: same modes, and `read_only` mirrors read-only.
@@ -2721,7 +2794,7 @@ database = "d"
             sources: vec![p],
             ..Default::default()
         };
-        let again = WorkspaceFile::from_toml(&one.to_toml()).unwrap();
+        let again = WorkspaceFile::from_toml(&one.to_toml().unwrap()).unwrap();
         assert_eq!(again.sources[0].access(), AccessMode::ReadWrite);
         assert_eq!(AccessMode::default_for(Group::Prod), AccessMode::ReadOnly);
         // What each mode lets through and confirms.

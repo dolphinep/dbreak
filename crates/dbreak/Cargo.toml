@@ -42,7 +42,7 @@ image.workspace = true
 toml.workspace = true
 # Native file dialog for the SQLite file picker (portal on Linux, no GTK).
 rfd.workspace = true
-# V6 assistant: Claude Messages API + Ollama over HTTP (rustls, chunked reads).
+# V6 assistant: Claude Messages API + Ollama over HTTP (chunked reads).
 reqwest.workspace = true
 # Software update: the downloaded file is checked against SHA256SUMS.
 sha2.workspace = true

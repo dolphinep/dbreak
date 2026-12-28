@@ -144,17 +144,26 @@ pub fn parse_tags(body: &str) -> AiResult<Vec<String>> {
 
 /// The installed models (blocking; call it off the UI thread and outside
 /// the runtime `rt`, which drives the request).
+const MAX_TAGS_BYTES: usize = 4 << 20;
+
 pub fn list_models_blocking(rt: &tokio::runtime::Handle, url: &str) -> AiResult<Vec<String>> {
     rt.block_on(async {
         let client = super::http_client()?;
-        let resp = client
+        let mut resp = client
             .get(format!("{}/api/tags", url.trim_end_matches('/')))
             .timeout(std::time::Duration::from_secs(5))
             .send()
             .await
             .map_err(|e| format!("Ollama at {url}: {e}"))?;
-        let body = resp.text().await.map_err(|e| e.to_string())?;
-        parse_tags(&body)
+        // A list of names: anything larger is not Ollama.
+        let mut body = Vec::new();
+        while let Some(c) = resp.chunk().await.map_err(|e| e.to_string())? {
+            body.extend_from_slice(&c);
+            if body.len() > MAX_TAGS_BYTES {
+                return Err(format!("Ollama at {url}: the model list is too long").into());
+            }
+        }
+        parse_tags(&String::from_utf8_lossy(&body))
     })
 }
 

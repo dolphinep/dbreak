@@ -151,15 +151,32 @@ struct Capped {
     full: bool,
 }
 
+/// Create `dir` for this user only; one that exists is tightened.
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if std::fs::metadata(dir)?.permissions().mode() & 0o077 != 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
+}
+
 impl CappedFile {
     fn start(dir: &Path) -> std::io::Result<CappedFile> {
-        std::fs::create_dir_all(dir)?;
+        private_dir(dir)?;
         rotate(dir)?;
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(dir.join(LOG_FILE))?;
+        let mut o = std::fs::OpenOptions::new();
+        o.create(true).write(true).truncate(true);
+        // Errors in the log name hosts and files: this user only.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            o.mode(0o600);
+        }
+        let file = o.open(dir.join(LOG_FILE))?;
         Ok(CappedFile(Arc::new(Mutex::new(Capped {
             file,
             written: 0,
@@ -263,6 +280,20 @@ mod tests {
         assert_eq!(err.log_warn("x"), None);
         let err: Result<u8, String> = Err("boom".into());
         assert_eq!(err.log_debug("x"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_log_is_readable_by_this_user_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("dbreak-log-mode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        super::CappedFile::start(&dir).unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join(super::LOG_FILE)), 0o600);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

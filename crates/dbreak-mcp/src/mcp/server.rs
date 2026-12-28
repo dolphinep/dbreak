@@ -250,7 +250,10 @@ impl ServerHandler for Server {
             Err(e) => {
                 (self.log)(format!(
                     "mcp: {name}({shown}) · {} · {ms} ms",
-                    text::clip(&text::one_line(&e.to_string()), 160)
+                    text::clip(
+                        &text::one_line(&crate::sql::redact_secrets(&e.to_string())),
+                        160
+                    )
                 ));
                 Ok(CallToolResult::error(vec![ContentBlock::text(e.to_string())]).into())
             }

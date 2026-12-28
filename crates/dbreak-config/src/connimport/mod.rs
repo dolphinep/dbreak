@@ -231,30 +231,14 @@ pub fn hex_color(s: &str) -> String {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
-    #[error("{path}: {source}")]
-    Io {
-        path: String,
-        source: std::io::Error,
-    },
     #[error("{0}")]
     Parse(String),
 }
 
 fn read(path: &Path) -> Result<String, ImportError> {
     use dbreak_core::limits;
-    if let Ok(m) = std::fs::metadata(path)
-        && m.len() > limits::MAX_CONN_IMPORT_BYTES
-    {
-        return Err(ImportError::Parse(limits::too_big(
-            "Connection file",
-            m.len(),
-            limits::MAX_CONN_IMPORT_BYTES,
-        )));
-    }
-    std::fs::read_to_string(path).map_err(|source| ImportError::Io {
-        path: path.display().to_string(),
-        source,
-    })
+    limits::read_text_capped(path, "Connection file", limits::MAX_CONN_IMPORT_BYTES)
+        .map_err(ImportError::Parse)
 }
 
 /// Read one app's file. DataGrip also reads `dataSources.local.xml` (user
@@ -275,7 +259,16 @@ pub fn read_file(app: App, path: &Path) -> Result<Vec<Imported>, ImportError> {
     match app {
         App::DataGrip => {
             let dir = path.parent().unwrap_or(Path::new("."));
-            let local = std::fs::read_to_string(dir.join("dataSources.local.xml")).ok();
+            // Optional files: missing is normal, anything else is said.
+            let beside = |p: PathBuf| {
+                if !p.exists() {
+                    return None;
+                }
+                read(&p)
+                    .map_err(|e| tracing::warn!("connection import: {e}"))
+                    .ok()
+            };
+            let local = beside(dir.join("dataSources.local.xml"));
             let ssh = [
                 dir.join("sshConfigs.xml"),
                 dir.join("options/sshConfigs.xml"),
@@ -288,7 +281,7 @@ pub fn read_file(app: App, path: &Path) -> Result<Vec<Imported>, ImportError> {
                     .map(|c| c.join("options/sshConfigs.xml"))
                     .as_ref(),
             )
-            .find_map(|p| std::fs::read_to_string(p).ok());
+            .find_map(|p| beside(p.clone()));
             datagrip::parse(&text, local.as_deref(), ssh.as_deref())
         }
         App::DBeaver => dbeaver::parse(&text),

@@ -151,15 +151,9 @@ fn quick(
 ) -> AiResult<(bool, String)> {
     // v0.2 review: the per-user scratch base, not the shared temp folder
     // (a CLI reads project instruction files from its working folder and
-    // its parents); the temp folder only when that cannot be made.
-    let cwd = {
-        let base = super::default_scratch();
-        if super::private_base(&base).is_ok() {
-            base
-        } else {
-            std::env::temp_dir()
-        }
-    };
+    // its parents); without it nothing runs.
+    let cwd = super::default_scratch();
+    super::private_base(&cwd).map_err(|e| format!("scratch folder: {e}"))?;
     let extra: Vec<PathBuf> = program
         .parent()
         .map(Path::to_path_buf)
@@ -206,7 +200,7 @@ pub fn parse_version(out: &str) -> Option<String> {
 /// Detect `kind` (blocking, a few seconds at most; call it off the UI
 /// thread). Never starts a login.
 pub fn check(kind: CliKind, over: Option<&str>) -> Status {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = dbreak_core::home::dir();
     let path = std::env::var("PATH").ok();
     let Some(program) = find(kind, over, path.as_deref(), home.as_deref()) else {
         return Status {

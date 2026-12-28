@@ -324,6 +324,7 @@ fn shell(line: &str) -> Command {
         // Review #25: std quotes an argument for the C runtime (`"` becomes
         // `\"`), which cmd does not undo; cmd reads its line as is.
         c.arg("/C").raw_arg(line);
+        dbreak_core::process::no_window(&mut c);
         c
     }
     #[cfg(not(windows))]
@@ -350,6 +351,7 @@ fn kill_tree(child: &mut std::process::Child) {
     let mut k = if cfg!(windows) {
         let mut k = Command::new("taskkill");
         k.args(["/T", "/F", "/PID", &pid]);
+        dbreak_core::process::no_window(&mut k);
         k
     } else {
         let mut k = Command::new(if std::path::Path::new("/bin/kill").exists() {
@@ -385,7 +387,7 @@ pub fn run(template: &str, vars: &Vars, timeout: Duration) -> Result<String, Com
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = dbreak_core::home::dir() {
         c.current_dir(home);
     }
     let mut child = c.spawn().map_err(|e| CommandError::Spawn(e.to_string()))?;

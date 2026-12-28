@@ -175,8 +175,16 @@ fn parse_header(b: &[u8]) -> Result<(KdfParams, [u8; SALT_LEN], [u8; NONCE_LEN])
     Ok((k, salt, nonce))
 }
 
+fn release(lock: &std::fs::File) {
+    if let Err(e) = lock.unlock() {
+        tracing::warn!("secrets file: unlock failed: {e}");
+    }
+}
+
 impl Vault {
-    /// A new, empty file protected by `master` (written at once).
+    /// A new, empty file protected by `master` (written at once). A file
+    /// that is there is never replaced: another DBreak window may have made
+    /// it a moment ago.
     pub fn create(path: &Path, master: &str, params: KdfParams) -> Result<Self, VaultError> {
         let salt = random::<SALT_LEN>()?;
         let key = derive(master, &salt, params)?;
@@ -187,7 +195,14 @@ impl Vault {
             key,
             entries: BTreeMap::new(),
         };
-        v.save()?;
+        v.locked(|| {
+            if !matches!(path.try_exists(), Ok(false)) {
+                return Err(VaultError::Format(
+                    "a secrets file is there already: unlock it with its master password".into(),
+                ));
+            }
+            v.save()
+        })?;
         Ok(v)
     }
 
@@ -270,6 +285,21 @@ impl Vault {
         &mut self,
         change: impl FnOnce(&mut Self) -> Result<(), VaultError>,
     ) -> Result<(), VaultError> {
+        let lock = self.take_lock()?;
+        let out = self.reload().and_then(|()| change(self));
+        release(&lock);
+        out
+    }
+
+    /// Run `work` under the same lock, without reading the file again.
+    fn locked(&self, work: impl FnOnce() -> Result<(), VaultError>) -> Result<(), VaultError> {
+        let lock = self.take_lock()?;
+        let out = work();
+        release(&lock);
+        out
+    }
+
+    fn take_lock(&self) -> Result<std::fs::File, VaultError> {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -282,11 +312,7 @@ impl Vault {
         }
         let lock = o.open(self.lock_path())?;
         lock.lock()?;
-        let out = self.reload().and_then(|()| change(self));
-        if let Err(e) = lock.unlock() {
-            tracing::warn!("secrets file: unlock failed: {e}");
-        }
-        out
+        Ok(lock)
     }
 
     /// The lock file next to the secrets file.
@@ -578,6 +604,9 @@ mod tests {
         let again = Vault::open(&path, "master pw 1").expect("reopen");
         assert_eq!(again.get("ds-a"), None);
         assert_eq!(again.len(), 3);
+        // Two windows set the file up at once: the second does not win.
+        assert!(Vault::create(&path, "another master", TEST_KDF).is_err());
+        assert!(Vault::open(&path, "master pw 1").is_ok());
         // A file re-created under another master password is left alone.
         std::fs::remove_file(&path).expect("rm");
         Vault::create(&path, "another master", TEST_KDF).expect("create 2");

@@ -577,7 +577,13 @@ mod tests {
         );
         let ids: Vec<String> = order_of(&h).into_iter().map(|(id, _)| id).collect();
         assert_eq!(ids, ["env", "bravo", "alpha", "charlie"]);
-        let text = h.state().as_ref().unwrap().workspace_file().to_toml();
+        let text = h
+            .state()
+            .as_ref()
+            .unwrap()
+            .workspace_file()
+            .to_toml()
+            .unwrap();
         assert!(text.contains("folders = [\"Client A\"]"), "{text}");
         assert!(text.contains("folder = \"Client A\""), "{text}");
         assert!(text.find("\"bravo\"") < text.find("\"alpha\""), "{text}");

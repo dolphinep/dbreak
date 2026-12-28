@@ -4,7 +4,7 @@
 //! known table and column, and what an existing index already covers.
 
 use crate::ai::AiResult;
-use dbreak_core::lex::Flavor;
+use dbreak_core::lex::{Flavor, Kind, Lexer};
 use dbreak_core::model::ConstraintKind;
 use serde::{Deserialize, Serialize};
 
@@ -139,6 +139,27 @@ fn is_create_index(sql: &str) -> bool {
     )
 }
 
+/// The table a `CREATE INDEX` names after `ON`, as `find` takes it.
+fn target(sql: &str) -> Option<String> {
+    let mut on = false;
+    let mut name = String::new();
+    for t in Lexer::new(sql, Flavor::default()) {
+        let raw = &sql[t.range.clone()];
+        match t.kind {
+            k if k.is_comment() => {}
+            Kind::Word if !on => on = raw.eq_ignore_ascii_case("on"),
+            _ if !on => {}
+            Kind::Word if name.is_empty() && raw.eq_ignore_ascii_case("only") => {}
+            Kind::Word | Kind::Quoted if name.is_empty() || name.ends_with('.') => {
+                name.push_str(raw.trim_matches('`'));
+            }
+            Kind::Dot => name.push('.'),
+            _ => break,
+        }
+    }
+    (!name.is_empty()).then_some(name)
+}
+
 /// Keep the suggestions worth showing; drop (with a reason) the rest.
 pub fn precheck(
     suggestions: Vec<Suggestion>,
@@ -154,6 +175,11 @@ pub fn precheck(
             let Some(t) = find(tables, &s.table) else {
                 return Some(format!("no table {} here", s.table));
             };
+            // What is shown and run is the SQL: it must be about that table.
+            let on = target(&s.create_sql).and_then(|n| find(tables, &n));
+            if !on.is_some_and(|o| o.schema == t.schema && o.name == t.name) {
+                return Some(format!("the SQL is not an index on {}", s.table));
+            }
             if let Some(c) = s
                 .columns
                 .iter()
@@ -250,6 +276,28 @@ mod tests {
             why: String::new(),
             create_sql: sql.into(),
         }
+    }
+
+    #[test]
+    fn an_index_on_another_table_than_the_one_named_is_dropped() {
+        let mut t = orders();
+        let mut other = t[0].clone();
+        other.name = "Pay ments".into();
+        t.push(other);
+        let on = |sql: &str| {
+            precheck(vec![sug("shop.orders", &["status"], sql)], &t)
+                .0
+                .len()
+        };
+        assert_eq!(on("create index i on shop.orders (status)"), 1);
+        assert_eq!(
+            on(
+                "create index if not exists \"on\" on only \"shop\".\"orders\" using btree (status)"
+            ),
+            1
+        );
+        assert_eq!(on("create index i on shop.\"Pay ments\" (status)"), 0);
+        assert_eq!(on("create index i on nowhere (status)"), 0);
     }
 
     #[test]

@@ -232,7 +232,10 @@ impl DBreakApp {
             return;
         };
         let ours = self.workspace_file();
-        let body = ours.to_toml();
+        let body = match ours.to_toml() {
+            Ok(b) => b,
+            Err(e) => return self.workspace_not_saved(&e),
+        };
         if body == self.ws_saved || self.ws_blocked {
             return;
         }
@@ -252,21 +255,26 @@ impl DBreakApp {
             Some(d) => wsp::merge(&self.ws_base, d, &ours),
             None => ours.clone(),
         };
-        let text = format!(
-            "# DBreak workspace. Passwords are in the OS keychain, never here.\n\n{}",
-            merged.to_toml()
-        );
+        let text = match merged.to_toml() {
+            Ok(t) => {
+                format!("# DBreak workspace. Passwords are in the OS keychain, never here.\n\n{t}")
+            }
+            Err(e) => return self.workspace_not_saved(&e),
+        };
         match files::write_atomic(&path, text) {
             Ok(()) => {
                 self.ws_saved = body;
                 self.ws_base = ours;
                 self.ws_save_failed = false;
             }
-            Err(e) => {
-                if !std::mem::replace(&mut self.ws_save_failed, true) {
-                    self.log(format!("{WORKSPACE_FILE} not saved: {e}"), true);
-                }
-            }
+            Err(e) => self.workspace_not_saved(&e),
+        }
+    }
+
+    /// Said once until a save works again (saving is tried all the time).
+    fn workspace_not_saved(&mut self, e: &dyn std::fmt::Display) {
+        if !std::mem::replace(&mut self.ws_save_failed, true) {
+            self.log(format!("{WORKSPACE_FILE} not saved: {e}"), true);
         }
     }
 

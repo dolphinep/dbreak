@@ -229,14 +229,7 @@ pub(super) fn pre_connect_line(pre: &str) -> String {
     format!("( {pre} ) &")
 }
 
-/// `~/…` for paths under the home directory (what the popup shows).
-pub(super) fn tilde(path: &Path) -> String {
-    let p = path.to_string_lossy().into_owned();
-    match std::env::var("HOME") {
-        Ok(h) if !h.is_empty() && p.starts_with(&h) => format!("~{}", &p[h.len()..]),
-        _ => p,
-    }
-}
+pub(super) use dbreak_core::home::label as tilde;
 
 // ------------------------------------------------------------ launching
 
@@ -325,7 +318,7 @@ fn clean_old_scripts(dir: &Path) {
             .and_then(|t| t.elapsed().ok())
             .is_some_and(|age| age > day);
         if old && e.file_name().to_string_lossy().starts_with("terminal-") {
-            let _ = std::fs::remove_file(e.path());
+            std::fs::remove_file(e.path()).log_warn("remove an old terminal script");
         }
     }
 }
@@ -343,7 +336,7 @@ impl DBreakApp {
     pub(super) fn terminal_dir(&self) -> PathBuf {
         self.ws_dir
             .clone()
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .or_else(dbreak_core::home::dir)
             .unwrap_or_else(|| PathBuf::from("."))
     }
 

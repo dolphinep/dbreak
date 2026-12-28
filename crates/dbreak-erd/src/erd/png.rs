@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use resvg::usvg::fontdb::Database;
+use resvg::usvg::{FontdbResolver, Options, Resolvers, Tree, fontdb::Database};
 
 use crate::erd::ErdResult;
 
@@ -16,10 +16,10 @@ const MAX_PIXELS: f32 = 64_000_000.0;
 
 /// The parsed fonts of the last call (the app always passes the same ones),
 /// with where each file starts and how long it is.
-type Parsed = (Vec<(usize, usize)>, Arc<Database>);
+type Parsed = (Vec<(usize, usize)>, Arc<FontdbResolver>);
 static FONTS: Mutex<Option<Parsed>> = Mutex::new(None);
 
-fn font_db(fonts: &[&'static [u8]]) -> Arc<Database> {
+fn font_db(fonts: &[&'static [u8]]) -> Arc<FontdbResolver> {
     let key: Vec<(usize, usize)> = fonts
         .iter()
         .map(|f| (f.as_ptr() as usize, f.len()))
@@ -36,7 +36,7 @@ fn font_db(fonts: &[&'static [u8]]) -> Arc<Database> {
     }
     db.set_sans_serif_family("Inter");
     db.set_monospace_family("IBM Plex Mono");
-    let db = Arc::new(db);
+    let db = Arc::new(FontdbResolver::new(|| db));
     *slot = Some((key, db.clone()));
     db
 }
@@ -52,11 +52,12 @@ pub fn from_svg(svg: &str, scale: f32, fonts: &[&'static [u8]]) -> ErdResult<Vec
     if !scale.is_finite() || scale <= 0.0 {
         return Err("the image scale is not a positive number".into());
     }
-    let opt = resvg::usvg::Options {
-        fontdb: font_db(fonts),
+    let font = font_db(fonts);
+    let resolvers = Resolvers {
+        font: &*font,
         ..Default::default()
     };
-    let tree = resvg::usvg::Tree::from_str(svg, &opt)?;
+    let tree = Tree::from_str(svg, &Options::default(), &resolvers)?;
     let size = tree.size();
     let scale = scale * fit(size.width() * scale, size.height() * scale);
     let (w, h) = (

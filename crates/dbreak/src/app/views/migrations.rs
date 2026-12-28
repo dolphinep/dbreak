@@ -1004,14 +1004,7 @@ fn cell(ui: &mut egui::Ui, w: f32, text: RichText) {
     );
 }
 
-/// `~/x/migrations` (or the path) for the window.
-fn folder_label(f: &Path) -> String {
-    let s = f.display().to_string();
-    match std::env::var("HOME") {
-        Ok(h) if !h.is_empty() && s.starts_with(&h) => format!("~{}", &s[h.len()..]),
-        _ => s,
-    }
-}
+use dbreak_core::home::label as folder_label;
 
 /// The `Export migration…` window.
 pub(super) struct ExportMigDlg {
@@ -1089,8 +1082,11 @@ impl DBreakApp {
         let now = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
         let label = export::slug(label);
         let path = dir.join(format!("{now}_{label}.design.json"));
-        let body = ds.doc.to_json();
-        match dbreak_config::files::write_atomic(&path, body) {
+        let saved =
+            ds.doc.to_json().map_err(|e| e.to_string()).and_then(|b| {
+                dbreak_config::files::write_atomic(&path, b).map_err(|e| e.to_string())
+            });
+        match saved {
             Ok(()) => self.notify(ToastKind::Success, format!("Snapshot {label} saved")),
             Err(e) => self.notify(ToastKind::Error, format!("snapshot not saved: {e}")),
         }

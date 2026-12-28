@@ -1160,23 +1160,59 @@ fn secrets_in(f: Flavor, sql: &str, base: usize, hide: &mut Vec<Range<usize>>) {
     }
 }
 
-/// Inside one literal: `password=…` / `pwd=…` (libpq / ODBC style, up to a
-/// space or `;`) and a URL's `scheme://user:…@` password are hidden.
+/// Bytes of `s` before the closing `shut` (a backslash escapes the next
+/// character); all of it when it never closes.
+fn quoted_len(s: &str, shut: &str) -> usize {
+    let mut escaped = false;
+    for (i, c) in s.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if s[i..].starts_with(shut) {
+            return i;
+        }
+    }
+    s.len()
+}
+
+/// Inside one literal: `password=…` / `pwd=…` (libpq / ODBC style, quoted or
+/// up to a space or `;`) and a URL's `scheme://user:…@` password are hidden.
 fn conn_secrets(s: &str, base: usize, hide: &mut Vec<Range<usize>>) {
     let lower = s.to_ascii_lowercase();
-    for key in ["password=", "pwd=", "passwd="] {
+    for key in ["password", "pwd", "passwd"] {
         let mut from = 0;
         while let Some(k) = lower[from..].find(key) {
-            let start = from + k + key.len();
-            let before = from + k;
-            let word_start = before == 0 || !lower.as_bytes()[before - 1].is_ascii_alphanumeric();
-            let end = lower[start..]
-                .find(|c: char| c.is_whitespace() || c == ';' || c == '&')
-                .map_or(lower.len(), |e| start + e);
-            if word_start && end > start {
+            from += k + key.len();
+            // libpq allows spaces around `=`.
+            let Some(rest) = lower[from..].trim_start().strip_prefix('=') else {
+                continue;
+            };
+            let rest = rest.trim_start();
+            let start = lower.len() - rest.len();
+            // A quoted value may hold spaces; inside an SQL literal its
+            // quotes are doubled.
+            let quote = ["''", "'", "\"", "{"]
+                .into_iter()
+                .find(|q| rest.starts_with(q));
+            let (start, end) = match quote {
+                Some(q) => {
+                    let at = start + q.len();
+                    let shut = if q == "{" { "}" } else { q };
+                    (at, at + quoted_len(&lower[at..], shut))
+                }
+                None => (
+                    start,
+                    start
+                        + rest
+                            .find(|c: char| c.is_whitespace() || c == ';' || c == '&')
+                            .unwrap_or(rest.len()),
+                ),
+            };
+            if end > start {
                 hide.push(base + start..base + end);
             }
-            from = end.max(start);
+            from = end.max(from);
         }
     }
     let mut from = 0;
@@ -1449,6 +1485,26 @@ mod tests {
             (
                 "attach 'postgres://me:pw@db:5432/app' as pg",
                 "attach 'postgres://me:***@db:5432/app' as pg",
+            ),
+            (
+                "select dblink_connect('host=db password = ''my big secret'' dbname=x')",
+                "select dblink_connect('host=db password = ''***'' dbname=x')",
+            ),
+            (
+                "attach 'host=db sslpassword=k password=\"a b\"' as pg (type postgres)",
+                "attach 'host=db sslpassword=*** password=\"***\"' as pg (type postgres)",
+            ),
+            (
+                "create server s options (conn 'Driver=x;PWD={a;b};Port=1')",
+                "create server s options (conn 'Driver=x;PWD={***};Port=1')",
+            ),
+            (
+                "alter user bob password $$hunter2$$",
+                "alter user bob password $$***$$",
+            ),
+            (
+                "create user u identified by \"hunter2\"",
+                "create user u identified by \"***\"",
             ),
         ];
         for (sql, want) in cases {

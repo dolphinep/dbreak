@@ -103,9 +103,7 @@ impl DBreakApp {
         );
         if with_log {
             let words = self.private_words();
-            let home = std::env::var("HOME")
-                .or_else(|_| std::env::var("USERPROFILE"))
-                .ok();
+            let home = dbreak_core::home::dir().map(|h| h.display().to_string());
             let lines = crate::logging::tail(LOG_LINES);
             let _ = writeln!(o, "\nlast {} log lines (redacted):", lines.len());
             for l in lines {

@@ -55,25 +55,26 @@ keyring = "4"
 toml = "1"
 postgres-native-tls = "0.5"
 native-tls = "0.2"
-russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
-resvg = { version = "0.50.0", default-features = false, features = ["text"] }
+russh = { version = "0.67", default-features = false, features = ["ring", "rsa", "flate2"] }
+resvg = { version = "0.51.0", default-features = false, features = ["fontdb"] }
 # V5 dialects: SQLite compiled in (no system library), declared column types.
-rusqlite = { version = "0.43", default-features = false, features = ["bundled", "column_decltype"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "column_decltype"] }
 # X9 (3): DuckDB compiled in (C++ amalgamation, MIT) with its JSON and
 # Parquet readers; no extension is ever downloaded at run time.
 duckdb = { version = "1.20001.0", default-features = false, features = ["bundled", "json", "parquet"] }
 mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "native-tls-tls"] }
 # Native file dialog for the SQLite file picker (portal on Linux, no GTK).
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
-# V6 assistant: Claude Messages API + Ollama over HTTP (rustls, chunked reads).
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# V6 assistant: Claude Messages API + Ollama over HTTP (chunked reads).
+# The TLS of the OS, as for the databases: one stack, one certificate store.
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 # V6 MCP server: stdio + Streamable HTTP (served with hyper on 127.0.0.1).
 rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 # X10: the 401 body of the per-run agent-CLI MCP server.
 http-body-util = "0.1"
-rust_xlsxwriter = { version = "0.105.0", default-features = false }
+rust_xlsxwriter = { version = "0.107.0", default-features = false }
 portable-pty = "0.9.0"
 vt100 = "0.18.1"
 # W2c: COPY FROM STDIN sink (tokio-postgres) and Find in files regex.
@@ -83,13 +84,13 @@ regex = "1"
 # X4: DBML lexer (ERD as code).
 logos = "0.16"
 # X5: SQL / migration import (parser only; the AST changes between minors, so pinned).
-sqlparser = "=0.64.0"
+sqlparser = "~0.64.0"
 # X8: the master-password file (argon2id key, XChaCha20-Poly1305 content) and
 # the connection importers (DataGrip XML, TablePlus XML plist).
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
-getrandom = "0.3"
-sha2 = "0.10"
+getrandom = "0.4"
+sha2 = "0.11"
 zeroize = "1"
 roxmltree = "0.21"
 

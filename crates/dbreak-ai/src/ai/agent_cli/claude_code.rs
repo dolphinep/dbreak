@@ -7,7 +7,8 @@
 //!
 //! ```text
 //! claude -p --output-format stream-json --verbose --include-partial-messages
-//!        --no-session-persistence --strict-mcp-config --tools ""
+//!        --no-session-persistence --strict-mcp-config
+//!        --setting-sources user --tools ""
 //!        [--mcp-config <run>/mcp.json --allowedTools mcp__dbreak]
 //!        --permission-mode dontAsk --system-prompt <short> --max-turns N
 //!        < prompt
@@ -15,7 +16,9 @@
 //!
 //! `--tools ""` removes every built-in tool (shell, files, web);
 //! `--strict-mcp-config` ignores the user's other MCP servers;
-//! `dontAsk` denies whatever is not allowed instead of prompting.
+//! `--setting-sources user` leaves out project and local settings (the run
+//! has no project); the user's own stay, since their login helper or proxy
+//! may be set there. `dontAsk` denies whatever is not allowed instead of prompting.
 
 use std::path::PathBuf;
 
@@ -44,6 +47,8 @@ pub fn plan(i: &PlanIn<'_>) -> Plan {
         "--include-partial-messages",
         "--no-session-persistence",
         "--strict-mcp-config",
+        "--setting-sources",
+        "user",
         "--tools",
         "",
     ]

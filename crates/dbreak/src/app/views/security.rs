@@ -30,20 +30,7 @@ pub(super) struct ConnImport {
     pub found: Vec<std::path::PathBuf>,
 }
 
-fn home() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(std::path::PathBuf::from)
-}
-
-/// `$HOME/…` → `~/…` for display.
-fn tilde(p: &std::path::Path) -> String {
-    let s = p.display().to_string();
-    match home().map(|h| h.display().to_string()) {
-        Some(h) if !h.is_empty() && s.starts_with(&h) => format!("~{}", &s[h.len()..]),
-        _ => s,
-    }
-}
+use dbreak_core::home::{dir as home, label as tilde};
 
 impl DBreakApp {
     // ------------------------------------------------------------ security
