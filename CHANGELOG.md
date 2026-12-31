@@ -9,6 +9,8 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-31
+
 Two whole-codebase reviews, fixed item by item. Most of it is about not
 losing work, not writing twice or to the wrong place, and schema changes
 that touch only what you changed.
@@ -95,6 +97,8 @@ that touch only what you changed.
 - Log files are readable by you only; passwords no longer show in URL errors
   or MCP log lines, and history and audit hide more kinds of them.
 - Updater: HTTPS only, size limits, the release page only from this repo.
+- Linux: zbus 5.19.2 and zvariant 5.15.2, where one D-Bus message could use up
+  memory or cut the connection (RUSTSEC-2026-0740, RUSTSEC-2026-0741).
 
 ## [0.1.2] - 2026-12-25
 
