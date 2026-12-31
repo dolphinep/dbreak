@@ -55,6 +55,10 @@ objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-app-kit.workspace = true
 
+# The icon and version details of dbreak.exe (build.rs).
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
+
 [dev-dependencies]
 # Reads back the welcome page's sample SQLite file.
 rusqlite.workspace = true

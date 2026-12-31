@@ -1257,5 +1257,10 @@ mod tests {
             assert!(wf.contains(name), "release.yml lacks {name}");
             assert!(site.contains(name), "site/src/data.ts lacks {name}");
         }
+        // The installer script writes the name the workflow looks for.
+        let iss = std::fs::read_to_string(root().join("packaging/windows/dbreak.iss"))
+            .expect("dbreak.iss");
+        assert!(iss.contains("OutputBaseFilename=DBreak-windows-x64-setup"));
+        assert!(wf.contains("DBreak-windows-x64-setup.exe"));
     }
 }

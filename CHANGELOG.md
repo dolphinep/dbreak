@@ -9,6 +9,24 @@ long write-up of each phase with screenshots is in the git history of
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-31
+
+DBreak on Windows is an app like any other: an installer, an icon, and no
+black console window.
+
+### Added
+- Windows installer (`DBreak-windows-x64-setup.exe`): installs for your user
+  without an administrator, adds DBreak to the Start menu (and the desktop if
+  you like), updates in place and uninstalls from Settings → Apps. Your
+  workspaces and settings are kept. The `.zip` stays.
+- `dbreak.exe` has the DBreak icon and its version details.
+
+### Fixed
+- Windows: a black console window no longer opens with DBreak.
+- Windows: when the window cannot open (an old graphics driver) or an
+  argument is wrong, a message box says why.
+- Windows: DBreak starts on a PC without the Visual C++ Redistributable.
+
 ## [0.2.0] - 2026-12-31
 
 Two whole-codebase reviews, fixed item by item. Most of it is about not

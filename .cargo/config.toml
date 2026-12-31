@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# Windows: the C runtime goes into dbreak.exe. Linked the usual way it needs
+# the Visual C++ Redistributable, which a new PC does not have.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

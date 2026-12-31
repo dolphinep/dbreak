@@ -101,7 +101,7 @@ or [dbreak.breakfastz.dev](https://dbreak.breakfastz.dev):
 |---|---|
 | macOS 11+ (Apple Silicon and Intel) | `DBreak-macos-universal.dmg` |
 | Linux x86_64 | `DBreak-linux-x86_64.AppImage` or `.tar.gz` |
-| Windows x64 (experimental) | `DBreak-windows-x64.zip` |
+| Windows 10+ x64 (experimental) | `DBreak-windows-x64-setup.exe`, or `DBreak-windows-x64.zip` without installing |
 
 Every release includes DuckDB. Check a download with `shasum -a 256 -c
 SHA256SUMS --ignore-missing` (Linux: `sha256sum`).
@@ -121,7 +121,9 @@ checks it against `SHA256SUMS`, replaces `DBreak.app` and restarts;
 
 Or in Terminal: `xattr -dr com.apple.quarantine /Applications/DBreak.app`.
 
-Linux: `chmod +x` the AppImage. Windows: SmartScreen → **More info → Run anyway**.
+Linux: `chmod +x` the AppImage. Windows: run the installer; SmartScreen →
+**More info → Run anyway**. It installs for your user only (no administrator
+needed), and a newer installer updates it in place.
 </details>
 
 ## Quick start

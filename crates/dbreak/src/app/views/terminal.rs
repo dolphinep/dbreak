@@ -273,6 +273,8 @@ pub(super) fn launch(ds: &DataSource, dir: &Path, app: &str) -> Result<PathBuf, 
         clean_env(&mut c);
         if c.spawn().is_err() {
             let mut c = std::process::Command::new("cmd");
+            // `start` opens the window; this cmd needs none of its own.
+            dbreak_core::process::no_window(&mut c);
             c.args(["/C", "start", "", "cmd", "/K", &script]);
             clean_env(&mut c);
             c.spawn().map_err(|e| format!("cmd: {e}"))?;

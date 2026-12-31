@@ -126,6 +126,16 @@ jobs:
                      (cd target/pack && 7z a ../assets/DBreak-windows-x64.zip .) ;;
           esac
           ls -l target/assets
+      # Inno Setup 6 comes with the runner image, like 7z.
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DAppVersion=$v" packaging\windows\dbreak.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./packaging/windows/smoke.ps1 -Setup (Resolve-Path target/assets/DBreak-windows-x64-setup.exe).Path -Version $v
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dbreak-${{ runner.os }}
@@ -146,7 +156,8 @@ jobs:
           mkdir -p out
           find artifacts -name 'DBreak-*' -type f -exec cp {} out/ \;
           for f in DBreak-macos-universal.dmg DBreak-linux-x86_64.AppImage \
-                   DBreak-linux-x86_64.tar.gz DBreak-windows-x64.zip; do
+                   DBreak-linux-x86_64.tar.gz DBreak-windows-x64.zip \
+                   DBreak-windows-x64-setup.exe; do
             [ -f "out/$f" ] || { echo "missing $f" >&2; exit 1; }
           done
           cd out && sha256sum DBreak-* > SHA256SUMS && cat SHA256SUMS && ls -l

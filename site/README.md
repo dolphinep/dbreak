@@ -22,7 +22,7 @@ Rules
 - Download buttons point at `releases/latest/download/<fixed name>`; the
   release must keep these names: `DBreak-macos-universal.dmg`,
   `DBreak-linux-x86_64.AppImage`, `DBreak-linux-x86_64.tar.gz`,
-  `DBreak-windows-x64.zip`, `SHA256SUMS`.
+  `DBreak-windows-x64-setup.exe`, `DBreak-windows-x64.zip`, `SHA256SUMS`.
 
 Deploy (Cloudflare Pages, Git integration): root directory `site`, build
 command `npm run build`, output `dist`, custom domain

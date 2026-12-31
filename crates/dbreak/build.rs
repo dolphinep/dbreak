@@ -34,6 +34,26 @@ fn main() {
         .map(|s| s.chars().take(9).collect::<String>())
         .unwrap_or_else(|| "unknown".to_owned());
     println!("cargo:rustc-env=DBREAK_GIT_SHA={sha}");
+    #[cfg(windows)]
+    windows_resource();
+}
+
+/// The icon and the details Explorer, the taskbar and the installer show.
+#[cfg(windows)]
+fn windows_resource() {
+    let icon = "../../packaging/windows/dbreak.ico";
+    println!("cargo:rerun-if-changed={icon}");
+    let done = winresource::WindowsResource::new()
+        .set_icon(icon)
+        .set("ProductName", "DBreak")
+        .set("FileDescription", "DBreak")
+        .set("LegalCopyright", "MIT OR Apache-2.0")
+        .compile();
+    // A machine without the Windows SDK still builds; release.yml checks
+    // that a shipped binary has it.
+    if let Err(e) = done {
+        println!("cargo:warning=no icon in dbreak.exe: {e}");
+    }
 }
 
 fn git_sha() -> Option<String> {

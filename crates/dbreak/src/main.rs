@@ -4,6 +4,11 @@
 //! a SQL console with completion, an editable paged grid and DDL views,
 //! talking to PostgreSQL.
 
+// Windows: a window app, or the system opens a console window beside it. A
+// debug build keeps the console for its log. What this program says without
+// a window (`--help`, start errors) goes through `cli_out`.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use dbreak_ai as ai;
 use dbreak_config::{connimport, env, secrets, semantics, snippets, workspace};
 use dbreak_core::{
@@ -17,6 +22,7 @@ use dbreak_ui as ui;
 use dbreak_ui::{keymap, theme};
 
 mod app;
+mod cli_out;
 
 /// The app icon (docs/app-icon.png: the mark on a white tile, Apple's icon
 /// grid), decoded at start for the window / Dock icon.
@@ -52,7 +58,6 @@ fn window_icon() -> egui::IconData {
 /// window opens the last workspace, `--mcp` the default one).
 /// `--mcp`: run the MCP server on stdio instead of the window; X17 (P3)
 /// `--client <name>`: as that named client (its sources and Act ceiling).
-#[expect(clippy::print_stdout, reason = "--help belongs on stdout")]
 fn workspace_arg() -> Result<(Option<String>, bool, Option<String>), String> {
     let mut args = std::env::args().skip(1);
     let mut name = None;
@@ -70,8 +75,8 @@ fn workspace_arg() -> Result<(Option<String>, bool, Option<String>), String> {
         } else if let Some(v) = a.strip_prefix("--workspace=") {
             name = Some(v.to_owned());
         } else if a == "--help" || a == "-h" {
-            println!(
-                "usage: dbreak [--workspace <name>] [--mcp [--client <name>]] | --update\n  --update  check GitHub for a newer release and, on macOS, install it over this DBreak.app\n  --mcp     serve the workspace's data sources read-only over MCP (stdio), no window\n  --client  as a client from Settings -> MCP -> clients (its sources and limits)"
+            cli_out::CliOut::stdout().line(
+                "usage: dbreak [--workspace <name>] [--mcp [--client <name>]] | --update\n  --update  check GitHub for a newer release and, on macOS, install it over this DBreak.app\n  --mcp     serve the workspace's data sources read-only over MCP (stdio), no window\n  --client  as a client from Settings -> MCP -> clients (its sources and limits)",
             );
             std::process::exit(0);
         } else {
@@ -143,7 +148,7 @@ fn main() -> eframe::Result {
             return Ok(());
         }
         Err(e) => {
-            eprintln!("dbreak: {e}");
+            cli_out::CliOut::stderr().line(&format!("dbreak: {e}"));
             std::process::exit(2);
         }
     };
@@ -160,9 +165,19 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     app::bench::phase("main: arguments, window icon");
-    eframe::run_native(
+    let done = eframe::run_native(
         "DBreak",
         options,
         Box::new(move |cc| Ok(Box::new(app::DBreakApp::new(cc, ws)))),
-    )
+    );
+    // Other systems print the returned error; a Windows app has nowhere to.
+    if cfg!(windows)
+        && let Err(e) = &done
+    {
+        tracing::error!("the window could not open: {e}");
+        cli_out::CliOut::stderr().line(&format!(
+            "DBreak could not open its window: {e}\n\nIt needs OpenGL 2.0 or newer: update the graphics driver."
+        ));
+    }
+    done
 }

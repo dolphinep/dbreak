@@ -53,7 +53,7 @@ pub(crate) fn asset_name() -> Option<&'static str> {
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Some("DBreak-linux-x86_64.tar.gz")
     } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-        Some("DBreak-windows-x64.zip")
+        Some("DBreak-windows-x64-setup.exe")
     } else {
         None
     }
@@ -345,7 +345,11 @@ pub(crate) fn current_bundle() -> Option<PathBuf> {
 /// Why in-app install is not offered here; `None` = it is.
 pub(crate) fn install_blocker() -> Option<String> {
     if !cfg!(target_os = "macos") {
-        return Some("on this system, download the new version from the release page".into());
+        return Some(if cfg!(windows) {
+            "on Windows, download the new installer from the release page and run it: it updates the installed DBreak and keeps your settings".into()
+        } else {
+            "on this system, download the new version from the release page".into()
+        });
     }
     let Some(app) = current_bundle() else {
         return Some("this DBreak is not running from DBreak.app (a dev build?)".into());
@@ -500,34 +504,42 @@ pub(crate) fn relaunch_after_exit(app: &Path) -> Result<(), String> {
 /// installed, 1 = failed. The running app (if any) keeps the old copy
 /// until it restarts.
 pub(crate) fn run_cli() -> i32 {
-    eprintln!(
+    let mut out = crate::cli_out::CliOut::stderr();
+    out.line(&format!(
         "dbreak {}: checking {}",
         super::build_info::version_line(),
         feed_url()
-    );
+    ));
     let offer = match check() {
         Ok(Some(o)) => o,
         Ok(None) => {
-            eprintln!("up to date");
+            out.line("up to date");
             return 0;
         }
         Err(e) => {
-            eprintln!("update check failed: {e}");
+            out.line(&format!("update check failed: {e}"));
             return 1;
         }
     };
-    eprintln!("DBreak {} is available ({})", offer.version, offer.page);
+    out.line(&format!(
+        "DBreak {} is available ({})",
+        offer.version, offer.page
+    ));
     if let Some(why) = install_blocker() {
-        eprintln!("not installing: {why}");
+        out.line(&format!("not installing: {why}"));
         return 1;
     }
     match download_and_install(&offer, &Arc::new(Progress::default())) {
         Ok(app) => {
-            eprintln!("installed DBreak {} at {}", offer.version, app.display());
+            out.line(&format!(
+                "installed DBreak {} at {}",
+                offer.version,
+                app.display()
+            ));
             0
         }
         Err(e) => {
-            eprintln!("update failed: {e}");
+            out.line(&format!("update failed: {e}"));
             1
         }
     }
@@ -581,6 +593,7 @@ mod tests {
                 {"name": "DBreak-macos-universal.dmg", "browser_download_url": "https://x/m.dmg", "size": 9},
                 {"name": "DBreak-linux-x86_64.tar.gz", "browser_download_url": "https://x/l.tgz", "size": 8},
                 {"name": "DBreak-windows-x64.zip", "browser_download_url": "https://x/w.zip", "size": 7},
+                {"name": "DBreak-windows-x64-setup.exe", "browser_download_url": "https://x/w.exe", "size": 6},
                 {"name": "SHA256SUMS", "browser_download_url": "https://x/sums", "size": 1}
             ]
         })
@@ -634,7 +647,7 @@ mod tests {
         for n in [
             "DBreak-macos-universal.dmg",
             "DBreak-linux-x86_64.tar.gz",
-            "DBreak-windows-x64.zip",
+            "DBreak-windows-x64-setup.exe",
             SUMS,
         ] {
             assert!(yml.contains(n), "{n} not in release.yml");

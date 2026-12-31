@@ -8,7 +8,7 @@ Already on 0.1.1 or later? **About DBreak → Check for updates…** (macOS: **D
 |---|---|
 | macOS 11+ (Apple Silicon and Intel) | `DBreak-macos-universal.dmg` |
 | Linux x86_64 | `DBreak-linux-x86_64.AppImage` or `DBreak-linux-x86_64.tar.gz` |
-| Windows x64 (experimental) | `DBreak-windows-x64.zip` |
+| Windows 10+ x64 (experimental) | `DBreak-windows-x64-setup.exe` (installer) or `DBreak-windows-x64.zip` (no install) |
 
 Every build includes DuckDB (open CSV, Parquet and JSON files). Check a download against `SHA256SUMS`:
 
@@ -36,7 +36,7 @@ You do this once per downloaded version.
 
 ## Windows (experimental)
 
-Unzip and run `dbreak.exe`. SmartScreen warns about an unknown publisher: **More info → Run anyway**. The terminal and some paths are untested on Windows.
+Run `DBreak-windows-x64-setup.exe`. It installs for your user only, so it needs no administrator; a newer installer updates it in place, and uninstalling (Settings → Apps) keeps your settings. The `.zip` is the same app without installing: unzip and run `dbreak.exe`. SmartScreen warns about an unknown publisher: **More info → Run anyway**. The terminal and some paths are untested on Windows.
 
 ## Something broke?
 

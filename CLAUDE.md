@@ -250,6 +250,11 @@ returns None; the in-app MCP server uses memory only (`mcp.missing_pw` → resta
 keychain at start.** `DBREAK_NO_KEYCHAIN=1` also applies to the app; `DBREAK_WINDOW=WxH` first window size. Demos
 `source-new` (→ `x6b-source-password.png`), `password-prompt` (→ `x6b-password-prompt.png`), `table:menu` with
 `DBREAK_UI_FONT=inter|plex-sans|source-sans` (→ `x6b-font-inter|plex|source.png`); nothing saved.
+**Windows (0.2.1):** a release `dbreak.exe` is a window app (`windows_subsystem`), without stdout / stderr unless piped: text for
+the user outside a window goes through `cli_out::CliOut` (message box then), every helper program through `process::no_window`.
+Installer = `packaging/windows/dbreak.iss` (Inno Setup, per user; never change `AppId`), checked on the runner by
+`packaging/windows/smoke.ps1`; icon `packaging/windows/dbreak.ico` via `winresource` in `build.rs`; static CRT in `.cargo/config.toml`.
+A dry run of all of it: `gh workflow run release.yml --ref <branch>`.
 **X8 secrets (`docs/SECRETS.md`):** 4th mode `password_mode = { command = { cmd } }` (`PwKind` for the UI;
 `PasswordMode` is Clone, not Copy) → `dbreak_config::secrets::command::run` inside the driver worker's Connect
 (`ConnectionInfo::resolve_password`), placeholders as `DBREAK_*` env vars, minimal env, 30 s. `Secrets` backends
