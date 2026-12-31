@@ -13,7 +13,6 @@ use crate::erd::geom::{self as eg, Shown};
 use crate::erd::graph::Sim;
 use crate::erd::layout::{LayoutOpts, layout};
 use crate::erd::model::Model;
-use crate::logging::LogErr;
 use crate::ui::canvas::{Canvas, Mode};
 use crate::ui::tokens::semibold;
 
@@ -2108,6 +2107,7 @@ impl DBreakApp {
                                 &crate::ui::fonts::FONT_FILES,
                             ) {
                                 Ok(bytes) => {
+                                    use crate::logging::LogErr;
                                     std::fs::write(&png, bytes).log_warn("write the ERD PNG");
                                 }
                                 Err(e) => tracing::error!("ERD PNG not written: {e}"),

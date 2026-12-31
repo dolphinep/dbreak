@@ -3,6 +3,9 @@
 //! ones are `#[ignore]`d and need `DBREAK_TEST_PG` / `DBREAK_TEST_MYSQL`.
 //! They create and drop only tables named `txs_*`.
 
+// DuckDB alone has no test here.
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -285,6 +288,7 @@ fn mysql_live_a_read_only_export_is_one_statement() {
 
 /// A file that cannot be written is not the server's failure: the user's
 /// transaction (and the session) goes on.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
 #[test]
 #[ignore = "needs DBREAK_TEST_PG / DBREAK_TEST_MYSQL"]
 fn live_an_export_that_cannot_write_its_file_keeps_the_transaction() {
